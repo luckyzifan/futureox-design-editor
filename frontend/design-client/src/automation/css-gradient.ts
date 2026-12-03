@@ -1,5 +1,5 @@
 import { inverse } from '../commands/affine'
-import type { Matrix } from '../model'
+import type { Matrix, Paint } from '../model'
 
 /** One color stop already checked by the caller. Offset is the native 0–1 parameter. */
 export type GradientStopCss = { offset: number; color: string }
@@ -51,6 +51,7 @@ export function cssLinearGradient(
   angle: number,
   transform: Matrix | undefined,
   stops: readonly GradientStopCss[],
+  interpolation?: Paint['colorInterpolation'],
 ): string | undefined {
   if (!(width > 0) || !(height > 0) || !stops.length) return undefined
   const field = linearField(angle, transform)
@@ -76,7 +77,7 @@ export function cssLinearGradient(
     if (position === undefined) return undefined
     parts.push(`${stop.color} ${position}%`)
   }
-  return `linear-gradient(${angleText}deg,${parts.join(',')})`
+  return `linear-gradient(${angleText}deg${interpolation ? ' in ' + interpolation : ''},${parts.join(',')})`
 }
 
 /**
@@ -104,7 +105,7 @@ function radialEllipse(transform: Matrix | undefined): string | undefined {
   return `ellipse ${rx}% ${ry}% at ${cx}% ${cy}%`
 }
 
-export function cssRadialGradient(stops: readonly GradientStopCss[], transform?: Matrix): string | undefined {
+export function cssRadialGradient(stops: readonly GradientStopCss[], transform?: Matrix, interpolation?: Paint['colorInterpolation']): string | undefined {
   if (!stops.length) return undefined
   const shape = radialEllipse(transform)
   if (!shape) return undefined
@@ -116,5 +117,5 @@ export function cssRadialGradient(stops: readonly GradientStopCss[], transform?:
     if (position === undefined) return undefined
     parts.push(`${stop.color} ${position}%`)
   }
-  return `radial-gradient(${shape},${parts.join(',')})`
+  return `radial-gradient(${shape}${interpolation ? ' in ' + interpolation : ''},${parts.join(',')})`
 }

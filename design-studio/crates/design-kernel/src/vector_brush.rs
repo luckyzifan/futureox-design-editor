@@ -1275,6 +1275,7 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
                 blend: "normal".into(),
                 adjust: None,
                 tile: None,
+                color_interpolation: None,
                 mesh: None,
             }];
             child.strokes = if node.brush_width_profile().is_empty() {

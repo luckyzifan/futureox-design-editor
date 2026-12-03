@@ -7,6 +7,7 @@ pub(crate) enum PaintChange { Material, ZoomFocus, Bounds }
 
 fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
     let Stroke {
+        side_weights,
         start_marker,
         end_marker,
         id,
@@ -22,7 +23,8 @@ fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
         visible,
         width_profile,
     } = old;
-    *start_marker == next.start_marker
+    *side_weights == next.side_weights
+        && *start_marker == next.start_marker
         && *end_marker == next.end_marker
         && *id == next.id
         && *width == next.width
@@ -61,6 +63,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         constrain_proportions,
         graphic,
         sketch_template,
+        sketch_fade,
         derived_path,
         derived_text_paint,
         boolean_operation,
@@ -86,6 +89,8 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         stroke_weights,
         effects: _,
         radii,
+        corner_style,
+        auto_corners,
         smoothing,
         clip,
         mask,
@@ -131,6 +136,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *constrain_proportions == next.constrain_proportions
         && *graphic == next.graphic
         && *sketch_template == next.sketch_template
+        && *sketch_fade == next.sketch_fade
         && *derived_path == next.derived_path
         && *derived_text_paint == next.derived_text_paint
         && *boolean_operation == next.boolean_operation
@@ -152,6 +158,8 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *blend == next.blend
         && *stroke_weights == next.stroke_weights
         && *radii == next.radii
+        && *corner_style == next.corner_style
+        && *auto_corners == next.auto_corners
         && *smoothing == next.smoothing
         && *clip == next.clip
         && *mask == next.mask

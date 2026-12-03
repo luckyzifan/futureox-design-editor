@@ -1669,6 +1669,7 @@ pub struct Sampler {
     image: Option<SampleImage>,
     opacity: f32,
     gradient_coordinates: Option<GradientCoordinates>,
+    color_ramp: Option<Box<crate::gradient_color::Ramp>>,
     mesh_sampler: Option<crate::mesh_gradient::MeshSampler>,
     /// Authored image adjustments; `None` covers absent and identity. The
     /// storage domain flag (managed = linear working space, else sRGB bytes)
@@ -1936,6 +1937,7 @@ impl Sampler {
         p.transform.map(|m| m.inverse()).transpose()?;
         Ok(Self {
             gradient_coordinates,
+            color_ramp: crate::gradient_color::Ramp::new(p, images.settings)?,
             mesh_sampler,
             image_coordinates,
             sketch_cover_fill_footprint: false,
@@ -2114,7 +2116,7 @@ impl Sampler {
     }
     pub fn at_rgba8(&self, device: Point) -> Pixel {
         let Some(image) = &self.image else {
-            if self.kind == "mesh" {
+            if self.kind == "mesh" || self.color_ramp.is_some() {
                 let sampled = self.at(device);
                 return Pixel(sampled.0.map(|v| (v * 255.).round_ties_even() / 255.));
             }
@@ -2265,6 +2267,8 @@ impl Sampler {
                 Some((left, right, k)) => {
                     if left == right {
                         self.stops[left].1
+                    } else if let Some(ramp) = &self.color_ramp {
+                        ramp.sample(left, right, k)
                     } else {
                         let a = self.stops[left].1;
                         let b = self.stops[right].1;

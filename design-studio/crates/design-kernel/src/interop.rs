@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod sections;
 #[cfg(not(target_arch="wasm32"))]
 mod source_size;
 
@@ -487,6 +488,22 @@ impl LegacyConstraintReceipt {
 }
 
 const SKETCH_TRIM_EXPORT: &str = "sketchTrimTransparentPixels";
+const SKETCH_FADE: &str = "sketchSourceFade";
+pub(crate) const FADE_WARNING: &str =
+    "Sketch Fade is preserved in .sketch files but unavailable in this canvas, inspector and image exports.";
+
+fn sketch_fade(style: &Value) -> Option<Value> {
+    let context = style.get("contextSettings")?;
+    let gradient = context.get("gradient").filter(|v| v.is_object())?;
+    Some(json!({"isProgressive": context.get("isProgressive").is_some_and(sketch_flag), "gradient": gradient}))
+}
+
+fn restore_fade(context: &mut Value, fade: &Value) {
+    if let Some(gradient) = fade.get("gradient").filter(|v| v.is_object()) {
+        context["gradient"] = gradient.clone();
+        context["isProgressive"] = json!(fade.get("isProgressive").is_some_and(sketch_flag));
+    }
+}
 const SKETCH_FIXED_UNPINNED_AXES: &str = "sketchFixedUnpinnedAxes";
 const SKETCH_RESPONSIVE_MASTER: &str = "sketchResponsiveSymbolMaster";
 const SKETCH_RESPONSIVE_INSTANCE: &str = "sketchResponsiveSymbolInstance";
@@ -619,18 +636,52 @@ pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
 pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
 pub(crate) const SKETCH_MASTER_STYLE_FILL: &str = "sketch-master-style-fill";
 
+/// Sketch stores side *insets* relative to the border thickness. These
+/// belong to the border, unlike Figma's one set of weights for the layer.
+const SKETCH_SIDE_INSETS: [&str; 4] = ["topInset", "rightInset", "bottomInset", "leftInset"];
+
+pub(crate) fn sketch_border_weights(border: &Value) -> std::result::Result<Option<Box<[f64; 4]>>, &'static str> {
+    let Some(sides) = border.get("sides").filter(|v| !v.is_null()) else { return Ok(None); };
+    let error = "invalid-sketch-border-sides";
+    if !sides.is_object() || sides.get("_class").is_some_and(|v| v != "MSImmutableStyleBorderSides") {
+        return Err(error);
+    }
+    let width = border.get("thickness").and_then(Value::as_f64)
+        .filter(|w| (0. ..=10000.).contains(w)).ok_or(error)?;
+    let mut weights = [0.; 4];
+    for (out, field) in weights.iter_mut().zip(SKETCH_SIDE_INSETS) {
+        let inset = match sides.get(field) {
+            Some(value) => value.as_f64().ok_or(error)?,
+            None => 0.,
+        };
+        *out = (width - inset).max(0.);
+        if *out > 10000. { return Err(error); }
+    }
+    Ok(Some(Box::new(weights)))
+}
+
+fn write_sketch_sides(border: &mut Value, weights: [f64; 4], width: f64) {
+    let thickness = weights.iter().copied().fold(width, f64::max);
+    let mut sides = json!({"_class":"MSImmutableStyleBorderSides"});
+    for (field, weight) in SKETCH_SIDE_INSETS.into_iter().zip(weights) {
+        sides[field] = json!(thickness - weight);
+    }
+    border["thickness"] = json!(thickness);
+    border["sides"] = sides;
+}
+
 /// Sketch continuous corners (`MSCornerStyle::Smooth` / `pointRadiusBehaviour == 2`).
 /// Real Sketch archives `pointRadiusBehaviour = 1` on ordinary circular rectangles
 /// and `2` on V1Smooth (`smoothing = 0.6`), or `style.corners.style = 1` in Marina.
 /// Plural `pointsRadiusBehaviour` (`1` or `2`) is also accepted for compatibility.
-fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
+pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
     if let Some(corners) = style.get("corners")
         && corners.get("style").and_then(Value::as_i64) == Some(1)
     {
         return corners
             .get("smoothing")
             .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v > 0. && *v <= 1.)
+            .filter(|v| v.is_finite() && *v >= 0. && *v <= 1.)
             .unwrap_or(0.6);
     }
     if layer.get("pointRadiusBehaviour").and_then(Value::as_i64) == Some(2)
@@ -644,11 +695,107 @@ fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
     0.
 }
 
+// The point enum differs from MSImmutableStyleCorners: an inside
+// arc is 1 on a curve point, but 4 on a frame or graphic.
+fn cut_corner_style(code: i64, point: bool) -> Option<crate::scene::CornerStyle> {
+    use crate::scene::CornerStyle::*;
+    match code {
+        2 => Some(Angled),
+        3 => Some(InsideSquare),
+        1 if point => Some(InsideArc),
+        4 if !point => Some(InsideArc),
+        _ => None,
+    }
+}
+
+fn sketch_corner_code(node: &Node, point: bool) -> u8 {
+    use crate::scene::CornerStyle::*;
+    match node.corner_style {
+        Some(Angled) => 2,
+        Some(InsideSquare) => 3,
+        Some(InsideArc) if point => 1,
+        Some(InsideArc) => 4,
+        None => u8::from(!point && node.smoothing > 0.),
+    }
+}
+
+pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
+    node.smoothing = sketch_smooth_corner_value(layer, style);
+    node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
+    if node.auto_corners {
+        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
+    }
+    if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
+        let shape = |i: usize| cut_corner_style(points[i]["cornerStyle"].as_i64().unwrap_or(0), true);
+        let active = node.radii.iter().position(|r| *r > 0.).unwrap_or(0);
+        node.corner_style = shape(active);
+        if node.radii.iter().enumerate().any(|(i,r)| *r > 0. && shape(i) != node.corner_style) {
+            notes.push("mixed-rectangle-corner-styles-not-modeled".into());
+        }
+    }
+    if node.corner_style.is_some() {
+        node.smoothing = 0.;
+    }
+}
+
+/// Frame and Graphic have no curve points. Sketch repeats the compact radius
+/// list clockwise starting at the top left (including two- and three-entry
+/// lists). Rectangles still use their individual point radii.
+fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
+    let source = corners.get("radii")?.as_array()?;
+    if source.is_empty() || source.len() > 4 {
+        return None;
+    }
+    let mut radii = [0.; 4];
+    for (i, radius) in radii.iter_mut().enumerate() {
+        *radius = source[i % source.len()].as_f64().filter(|r| (0. ..=1e7).contains(r))?;
+    }
+    Some(radii)
+}
+
+/// Retain only the typed native corner options. Bindings from imported FD
+/// files are untrusted too, so export uses the same projection.
+fn sketch_corner_receipt(corners: &Value) -> Value {
+    let mut receipt = json!({"_class":"MSImmutableStyleCorners", "radii":corners["radii"]});
+    if let Some(style) = corners.get("style").and_then(Value::as_u64).filter(|v| *v <= 4) {
+        receipt["style"] = json!(style);
+    }
+    if let Some(smooth) = corners.get("smoothing").and_then(Value::as_f64).filter(|v| (0. ..=1.).contains(v)) {
+        receipt["smoothing"] = json!(smooth);
+    }
+    if let Some(auto) = sketch_bool(corners.get("prefersConcentric")) {
+        receipt["prefersConcentric"] = json!(auto);
+    }
+    receipt
+}
+
+pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &mut Vec<String>) -> Option<Value> {
+    let corners = style.get("corners")?;
+    node.auto_corners = sketch_bool(corners.get("prefersConcentric")) == Some(true);
+    if node.auto_corners {
+        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
+    }
+    let Some(radii) = sketch_container_radii(corners) else {
+        if corners.get("radii").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty())) {
+            notes.push("invalid-container-corner-radii".into());
+        }
+        return None;
+    };
+    node.radii = radii;
+    node.corner_style = cut_corner_style(corners["style"].as_i64().unwrap_or(0), false);
+    node.smoothing = sketch_smooth_corner_value(&Value::Null, style);
+    if corners.get("style").and_then(Value::as_i64).is_some_and(|v| !matches!(v, 0..=4))
+    {
+        notes.push("unknown-container-corner-shape".into());
+    }
+    Some(sketch_corner_receipt(corners))
+}
+
 fn sketch_smoothing_rejected(kind: &str, smoothing: f64) -> bool {
     smoothing != 0.
         && match kind {
             "rectangle" | "rect" => (smoothing - 0.6).abs() >= 1e-6,
-            "frame" | "section" | "slice" => true,
+            "section" | "slice" => true,
             _ => false,
         }
 }
@@ -1079,6 +1226,7 @@ fn blank_paint(kind: &str) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }
 }
@@ -1147,7 +1295,7 @@ pub(crate) fn sketch_vertical_alignment(layer: &Value, attributes: &Value) -> Op
         .or_else(|| attributes["textStyleVerticalAlignmentKey"].as_i64())
 }
 
-fn sketch_point(value: &Value) -> Option<[f64; 2]> {
+pub(crate) fn sketch_point(value: &Value) -> Option<[f64; 2]> {
     let (x, y) = match value {
         Value::String(text) => {
             let inner = text.trim().strip_prefix('{')?.strip_suffix('}')?;
@@ -1364,7 +1512,7 @@ fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
         .collect()
 }
 
-fn gradient_paint(
+pub(crate) fn gradient_paint(
     gradient: &Value,
     fill_type: u64,
     size: [f64; 2],
@@ -1381,6 +1529,7 @@ fn gradient_paint(
         _ => return None,
     };
     let mut paint = blank_paint(kind);
+    paint.color_interpolation = crate::scene::GradientInterpolation::from_sketch(gradient["colorInterpolation"].as_u64());
     if let (Some(from), Some(to)) = (gradient.get("from"), gradient.get("to")) {
         let (mut x, mut y) = point_xy(from);
         let (tx, ty) = point_xy(to);
@@ -1835,12 +1984,17 @@ impl<'a> Importer<'a> {
                 continue;
             };
             paint.id = String::new();
+            let side_weights = sketch_border_weights(part).unwrap_or_else(|note| {
+                lossy.push(note.into());
+                None
+            });
             out.push((part,Stroke {
+                side_weights,
                 start_marker,
                 end_marker,
                 id: String::new(),
                 paint,
-                width: f64_at(part, "thickness").max(0.01),
+                width: f64_at(part, "thickness").max(0.),
                 align: match part.get("position").and_then(Value::as_i64).unwrap_or(0) {
                     1 => "inside",
                     2 => "outside",
@@ -2028,7 +2182,8 @@ impl<'a> Importer<'a> {
         // Pre-Frames artboards and Symbol sources have their own layer classes.
         // A plain group can retain clippingBehavior=1 without clipping its children.
         let modern_frame = class == "group" && matches!(behavior, Some(1 | 2));
-        let kind = if modern_frame { "frame" } else { kind_for_class(class) };
+        let is_section = class == "group" && matches!(behavior, Some(3 | 4));
+        let kind = if is_section { "section" } else if modern_frame { "frame" } else { kind_for_class(class) };
         let mut node = crate::facet::sample_node(&id, kind);
         if renamed.is_some() {
             let wire = layer.get("do_objectID").and_then(Value::as_str).unwrap_or(&source_id);
@@ -2124,6 +2279,13 @@ impl<'a> Importer<'a> {
         }
 
         let style = layer.get("style").unwrap_or(&Value::Null);
+        if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
+            node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
+        }
+        if let Some(fade) = sketch_fade(style) {
+            node.sketch_fade = crate::sketch_fade::Fade::read(&fade);
+            node.bindings.insert(SKETCH_FADE.into(), fade.to_string());
+        }
         if !style.is_null() {
             if ["fills","borders"].iter().any(|key|style.get(key).and_then(Value::as_array).into_iter().flatten().any(|part|matches!(part.pointer("/contextSettings/blendMode").and_then(Value::as_u64),Some(16|17)))) {
                 import_lossy.push("plus-blend-native-roundtrip-preserved-portable-compositing-differs".into());
@@ -2497,7 +2659,7 @@ impl<'a> Importer<'a> {
                         }
                     }
                 }
-                node.smoothing = sketch_smooth_corner_value(layer, style);
+                sketch_rectangle_style(&mut node, layer, style, &mut import_lossy);
             }
             "oval" | "star" | "polygon" | "triangle" => {
                 node.points = layer
@@ -3588,9 +3750,12 @@ impl<'a> Importer<'a> {
                     .unwrap_or("png")
                     .to_lowercase();
                 let scale = f.get("scale").and_then(Value::as_f64).unwrap_or(1.);
-                // Positive-scale TIFF and HEIC are executable exports. EPS and the
-                // Sketch absolute-size sentinel (scale 0) stay source-only.
-                if format == "eps" || scale == 0. {
+                // Native width and height presets use zero as a sentinel.
+                // Only valid absolute sizes are executable by the export planner.
+                let absolute = matches!(f["visibleScaleType"].as_u64(), Some(1 | 2))
+                    && f["absoluteSize"].as_f64().is_some_and(|v|
+                        (1. ..=f64::from(crate::export::MAX_SIDE)).contains(&v) && v.fract() == 0.);
+                if format == "eps" || scale == 0. && !absolute {
                     import_lossy.push("export-setting-preserved-without-local-render-support".into());
                 }
                 node.export_settings.push(ExportSetting {
@@ -3644,6 +3809,17 @@ impl<'a> Importer<'a> {
             children.reverse();
         }
         node.children = children;
+        if style.pointer("/contextSettings/isProgressive").is_some_and(sketch_flag)
+            && !crate::sketch_fade::active(&node)
+        {
+            import_lossy.push(FADE_WARNING.into());
+        }
+        if is_section {
+            node.component_set = false;
+            if behavior == Some(3) {
+                sections::import_set(&mut node, layer, &mut self.nodes, &mut import_lossy);
+            }
+        }
         if class == "group" && node.kind == "group" {
             node.bindings.insert("sketchSourceGroup".into(), "true".into());
         }
@@ -3904,6 +4080,55 @@ fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
     }
 }
 
+/// The page's single solid fill is the Sketch canvas color. Its disabled
+/// value remains editable, independent of the current display background.
+pub(crate) fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
+    let fill = style.get("fills")?.as_array()?.first()?;
+    if fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0 || fill.get("image").is_some() {
+        return None;
+    }
+    let color = fill.get("color")?.as_object()?;
+    let mut byte_aligned = true;
+    for key in ["red", "green", "blue"] {
+        let channel = color.get(key)?.as_f64().filter(|v| (0. ..=1.).contains(v))?;
+        // Sketch writes byte colors with about 15 significant digits. Do
+        // not quantize genuinely fractional channels to the nearest byte.
+        byte_aligned &= (channel - (255. * channel).round() / 255.).abs() <= 1e-15;
+    }
+    let alpha = color.get("alpha").and_then(Value::as_f64).unwrap_or(1.);
+    if !(0. ..=1.).contains(&alpha) { return None; }
+    let value = if byte_aligned && alpha == 1. {
+        color_hex(&fill["color"])
+    } else {
+        sketch_css_color(&fill["color"], space, alpha)
+    };
+    Some((sketch_bool(fill.get("isEnabled")).unwrap_or(true), value))
+}
+
+fn export_sketch_page_color(doc: &Document, authored: &Page, map: &mut Map<String, Value>) -> Result<()> {
+    let stored = doc.design_system.as_ref()
+        .and_then(|system| system.sketch_containers.get("sketchPageMetadata"))
+        .and_then(|pages| pages.get(&authored.id))
+        .and_then(|page| page.get("canvasColor"));
+    // Explicit colors from other layouts and earlier documents remain
+    // authoritative. The editor's legacy unconfigured backdrops are neutral.
+    let neutral = ["#ffffff", "#f5f5f5", "#eeeff3"].iter()
+        .any(|s| authored.background.eq_ignore_ascii_case(s));
+    let active = !neutral || stored.is_some_and(|color| color["enabled"].as_bool() == Some(true));
+    let value = if active {
+        authored.background.as_str()
+    } else if let Some(value) = stored.and_then(|color| color["color"].as_str()) {
+        value
+    } else {
+        return Ok(());
+    };
+    let color = hex_to_rgba(value, 1., doc.color_management.unwrap_or_default())?;
+    map.insert("style".into(), json!({"_class":"style","fills":[{
+        "_class":"fill", "fillType":0, "isEnabled":active, "color":color,
+    }]}));
+    Ok(())
+}
+
 fn sketch_page_metadata(page: &Value) -> Map<String, Value> {
     let mut fields = sketch_layer_flags(page);
     for key in [
@@ -4058,7 +4283,7 @@ fn overlay_sketch_page_metadata(doc: &Document, page_id: &str, page: &mut Map<St
         return;
     };
     for (key, value) in fields {
-        if matches!(key.as_str(), "_class" | "do_objectID" | "layers" | "name" | "frame" | "style" | "userInfo") {
+        if matches!(key.as_str(), "_class" | "do_objectID" | "layers" | "name" | "frame" | "style" | "userInfo" | "canvasColor") {
             continue;
         }
         page.insert(key.clone(), value.clone());
@@ -4400,7 +4625,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         files: &files,
         shared_paint_sources,
         futureox_archive: meta.get("app").and_then(Value::as_str) == Some("com.futureox.design-kernel"),
-        native_archive: meta.get("app").and_then(Value::as_str) == Some("com.bohemiancoding.sketch3"),
+        native_archive: matches!(meta.get("app").and_then(Value::as_str),
+            Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool")),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -4487,7 +4713,12 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
         page_node.children = children.clone();
         let guides = crate::sketch::rulers::import(&mut page_node, &file_id, page_json, &mut importer.ruler_data);
-        let fields = sketch_page_metadata(page_json);
+        let mut fields = sketch_page_metadata(page_json);
+        let mut background = "#ffffff".to_owned();
+        if let Some((enabled, color)) = sketch_page_color(&page_json["style"], importer.color_space) {
+            if enabled { background.clone_from(&color); }
+            fields.insert("canvasColor".into(), json!({"enabled":enabled, "color":color}));
+        }
         if !fields.is_empty() {
             page_metadata.insert(kernel_id.clone(), Value::Object(fields));
         }
@@ -4497,7 +4728,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             id: kernel_id,
             name: page_name,
             children,
-            background: "#ffffff".into(),
+            background,
         });
     }
     // P0-4: color space (document.json colorSpace: 0 unmanaged, 1 sRGB, 2 P3).
@@ -4640,6 +4871,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             let mut colors = Map::new();
             let mut swatches = Map::new();
             let mut entry = Map::new();
+            if let Some(fade) = sketch_fade(&style_object) {
+                entry.insert(SKETCH_FADE.into(), fade);
+            }
             for (key, raw) in fidelity {
                 if key == "updatableColors" || key == "importLossy" {
                     entry.insert(key, serde_json::from_str(&raw).unwrap_or(Value::Null));
@@ -5718,6 +5952,16 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     let mut replacements = Vec::new();
     let mut stale_by_instance: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut stale_notices: Vec<StaleOverrideNotice> = Vec::new();
+    let mut stale_swaps = BTreeSet::new();
+    // Only a standalone symbol library with all real instances resolved
+    // can treat a missing UUID replacement as a historical local swap.
+    // Declared dependencies and partial library reads must still block.
+    let standalone = library_context.is_empty()
+        && document.design_system.as_ref().is_none_or(|system|
+            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", "sketchCheckedLibraries"]
+                .iter().all(|key| system.sketch_containers.get(*key)
+                    .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))))
+        && !document.nodes.values().any(|node| node.bindings.contains_key("sketchForeignLibraryID"));
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
@@ -5736,6 +5980,10 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                     .unwrap_or(ov_name)
                     .to_owned();
                 stale_by_instance.entry(node.id.clone()).or_default().push(entry.clone());
+                if entry["missingLocalSwap"] == true && let Some(symbol) = entry["value"].as_str() {
+                    stale_swaps.insert(clip_id(symbol));
+                    continue;
+                }
                 stale_notices.push(StaleOverrideNotice {
                     instance_id: node.id.clone(),
                     instance_name: node.name.clone(),
@@ -5837,6 +6085,18 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                             push_override(&mut overrides, key, "visible".into(), json!(false))?;
                             continue;
                         }
+                        if standalone && symbol.len() == 36 && sketch_id(symbol) == symbol
+                            && !symbols.contains_key(&symbol.to_ascii_uppercase())
+                            && target_node.instance.as_ref().is_some_and(|i|
+                                document.nodes.get(&i.component_id).is_some_and(|n| n.component.is_some()))
+                        {
+                            stale_by_instance.entry(node.id.clone()).or_default().push(json!({
+                                "_class":"overrideValue","overrideName":raw_override_name,
+                                "value":symbol,"missingLocalSwap":true
+                            }));
+                            stale_swaps.insert(clip_id(symbol));
+                            continue;
+                        }
                         let master = symbols.get(&symbol.to_ascii_uppercase()).ok_or_else(|| {
                             let repair = if library_context.contains("未展开") {
                                 "未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
@@ -5913,7 +6173,13 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     if let Some(system) = document.design_system.as_mut() {
         system.sketch_containers.remove("sketchCheckedLibraries");
     }
-    Ok(format_stale_override_warnings(&stale_notices))
+    let mut warnings = format_stale_override_warnings(&stale_notices);
+    for symbol in stale_swaps.iter().take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS) {
+        warnings.push(format!(
+            "Sketch nested replacement {symbol} is missing. The original symbol is used and the override retained for export."
+        ));
+    }
+    Ok(warnings)
 }
 
 pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
@@ -6756,6 +7022,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
 }
 
 struct ExportedImages {
+    archive_version: u32,
     font_weight_axes: BTreeMap<String, bool>,
     color_settings: Option<ColorSettings>,
     entries: Vec<(String, Vec<u8>)>,
@@ -6976,10 +7243,17 @@ fn export_paint(
                 "diamond" => 1,
                 _ => 0,
             };
+            let mut gradient = json!({"_class": "gradient", "from": from, "to": to, "elipseLength": ellipse_length,
+                "stops": stops, "gradientType": gradient_type});
+            if let Some(mode) = paint.color_interpolation {
+                gradient["colorInterpolation"] = json!(match mode {
+                    crate::scene::GradientInterpolation::Oklab => 1,
+                    crate::scene::GradientInterpolation::Oklch => 2,
+                });
+            }
             Some(json!({
                 "_class": "fill", "isEnabled": paint.visible, "fillType": 1,
-                "gradient": {"_class": "gradient", "from": from, "to": to, "elipseLength": ellipse_length,
-                              "stops": stops, "gradientType": gradient_type},
+                "gradient": gradient,
                 "contextSettings": {"_class": "graphicsContextSettings",
                                      "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.),
                                      "isProgressive": false}
@@ -7168,7 +7442,7 @@ fn export_style_parts(
             stroke.paint.kind
         )));
     }
-    let borders: Vec<Value> = strokes
+    let mut borders: Vec<Value> = strokes
         .iter()
         .map(|s| -> Result<Value> {
             if s.paint.kind != "solid" {
@@ -7189,6 +7463,11 @@ fn export_style_parts(
             }))
         })
         .collect::<Result<Vec<_>>>()?;
+    for (border, stroke) in borders.iter_mut().zip(strokes) {
+        if let Some(weights) = stroke.side_weights.as_deref() {
+            write_sketch_sides(border, *weights, stroke.width);
+        }
+    }
     // Dash/cap/join live on the style's borderOptions in Sketch (one set
     // shared by every border); kernel strokes each own them, so mixed sets
     // are reported instead of silently collapsed.
@@ -8278,7 +8557,7 @@ fn export_prepared_layer(
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
     if let Some(n) = node {
-        if n.graphic { class = "group"; }
+        if n.graphic || n.component_set { class = "group"; }
         // Admission represents native bitmaps as ordinary image-filled
         // rectangles. Restore that native class while the geometry/paint can
         // still express it, otherwise Sketch ignores bitmap color controls.
@@ -8293,8 +8572,7 @@ fn export_prepared_layer(
         if n.bindings.contains_key("sketchSourceHotspot") && n.kind == "rectangle" && n.fills.is_empty() && n.strokes.is_empty() && n.effects.is_empty() && n.children.is_empty() { class = "hotspot"; }
         if n.instance.is_some() {
             class = "symbolInstance";
-        } else if n.kind == "frame"
-            && (n.component.is_some() || n.bindings.contains_key("symbolID"))
+        } else if n.component.is_some() || n.kind == "frame" && n.bindings.contains_key("symbolID")
         {
             class = "symbolMaster";
         } else if matches!(n.kind.as_str(), "group" | "vector") && n.boolean_operation.is_some() {
@@ -8667,6 +8945,13 @@ fn export_prepared_layer(
             [n.width, n.height],
             true,
         )?;
+        if let Some(weights) = crate::individual_stroke::active_weights(n) {
+            for (border, stroke) in borders.iter_mut().zip(&n.strokes) {
+                if stroke.side_weights.is_none() {
+                    write_sketch_sides(border, weights, stroke.width);
+                }
+            }
+        }
         if let Some(positions) = n.bindings.get("sketchOpenBorderPositions")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
@@ -8820,8 +9105,34 @@ fn export_prepared_layer(
             }}
         }
         style.insert("colorControls".into(), color_controls);
-        if matches!(class, "rectangle" | "shapePath") && n.smoothing > 0. {
-            if (n.smoothing - 0.6).abs() >= 1e-6 {
+        if n.kind == "frame" && n.instance.is_none() {
+            let original = sketch_binding(doc, n, "sketchContainerCorners")
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
+                    && (sketch_bool(corners.get("prefersConcentric")) == Some(true)) == n.auto_corners
+                    && cut_corner_style(corners["style"].as_i64().unwrap_or(0), false) == n.corner_style
+                    && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners})) == n.smoothing);
+            if let Some(corners) = original {
+                style.insert("corners".into(), sketch_corner_receipt(&corners));
+            } else if n.auto_corners || n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
+                let radii = if n.radii == [n.radii[0]; 4] { vec![n.radii[0]] } else { n.radii.to_vec() };
+                style.insert("corners".into(), json!({
+                    "_class":"MSImmutableStyleCorners", "radii":radii,
+                    "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
+                    "prefersConcentric":n.auto_corners
+                }));
+            }
+        }
+        // In modern archives Sketch paints an individual border from the
+        // style's radius list, even on a rectangle whose fill still uses
+        // point radii. Older Sketch migrations supplied this missing carrier.
+        let rounded_border = class == "rectangle" && n.radii != [0.; 4]
+            && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
+        if rounded_border
+            || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
+            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some()))
+        {
+            if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
             }
             let corner_radii: Vec<f64> = if class == "rectangle" {
@@ -8842,8 +9153,8 @@ fn export_prepared_layer(
                 json!({
                     "_class": "MSImmutableStyleCorners",
                     "radii": corner_radii,
-                    "style": 1,
-                    "prefersConcentric": false,
+                    "style": sketch_corner_code(n, false),
+                    "prefersConcentric": n.auto_corners,
                     "smoothing": n.smoothing,
                 }),
             );
@@ -8854,6 +9165,14 @@ fn export_prepared_layer(
                                           "blendMode": blend_code(&n.blend), "opacity": n.opacity.clamp(0., 1.),
                                           "isProgressive": false}),
         );
+        if let Some(fade) = n.bindings.get(SKETCH_FADE)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            restore_fade(style.get_mut("contextSettings").unwrap(), &fade);
+        }
+        if let Some(fade) = &n.sketch_fade {
+            fade.write(style.get_mut("contextSettings").unwrap());
+        }
         layer.insert("style".into(), Value::Object(style));
         if n.kind == "frame" && n.instance.is_none() {
             crate::sketch::rulers::export(doc, id, &n.guides, &mut layer);
@@ -8872,7 +9191,11 @@ fn export_prepared_layer(
                         0.
                     }),
                 );
-                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false})).collect::<Vec<_>>();
+                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| {
+                    let mut entry = json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false});
+                    if n.corner_style.is_some() { entry["cornerStyle"] = json!(sketch_corner_code(n, true)); }
+                    entry
+                }).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));
                 layer.insert("needsConversion".into(), json!(false));
                 if n.smoothing > 0. {
@@ -9674,7 +9997,13 @@ fn export_prepared_layer(
                 group["bordersAffectLayout"] = json!(true);
                 group["version"] = json!(1);
             }
-            if let Some(order) = l.stacking_order {
+            // In a post-Athens archive every Frame needs groupBehavior=1.
+            // A forward stack must then declare the order explicitly.
+            let order = l.stacking_order.or_else(|| {
+                (images.archive_version >= 196 && class == "artboard" && !l.reverse_flow)
+                    .then_some(crate::layout::StackingOrder::LastOnTop)
+            });
+            if let Some(order) = order {
                 group["stackingOrder"] = json!(u8::from(order == crate::layout::StackingOrder::LastOnTop));
                 group["version"] = json!(1);
             }
@@ -9849,6 +10178,9 @@ fn export_prepared_layer(
         if layer.get("groupLayout").and_then(|layout| layout.get("stackingOrder")).and_then(Value::as_u64) == Some(1) {
             children.reverse();
         }
+        if class == "group" && (n.kind == "section" || n.component_set) {
+            sections::export(doc, n, &mut layer, &mut children)?;
+        }
         if !children.is_empty() {
             layer.insert("layers".into(), Value::Array(children));
         } else if class == "shapeGroup" {
@@ -9953,6 +10285,13 @@ fn export_prepared_layer(
                 && let Ok(mut stale_val) = serde_json::from_str::<Value>(raw_stale)
             {
                 externalize_userinfo_data_images(&mut stale_val, images);
+                // An explicit replacement wins over a dormant swap in both
+                // native and private payloads, including subsequent reopens.
+                if let Some(entries) = stale_val.as_array_mut() {
+                    entries.retain(|entry| entry["missingLocalSwap"] != true ||
+                        layer.get("overrideValues").and_then(Value::as_array).is_some_and(|values|
+                            values.iter().any(|v| v["overrideName"] == entry["overrideName"] && v["value"] == entry["value"])));
+                }
                 user_info.insert("staleOverrides".into(), stale_val);
             }
         }
@@ -10011,6 +10350,9 @@ fn export_prepared_layer(
         // updatableColors recolor markers.
         adaptable_apply_layer(&mut layer, n);
         apply_sketch_layer_flags(&mut layer, n);
+        if images.archive_version >= 196 && class == "artboard" {
+            layer.insert("groupBehavior".into(), json!(1));
+        }
     }
     Ok(Value::Object(layer))
 }
@@ -10149,6 +10491,8 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
+        // Field diffs must not migrate an existing source archive.
+        archive_version: 0,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
         entries: Vec::new(),
@@ -10184,7 +10528,7 @@ pub fn export_sketch_layer_edit(
     else if old.text_path != next.text_path { Some("textPath") }
     else if old.path_offset != next.path_offset { Some("pathOffset") }
     else if old.smoothing != next.smoothing
-        && sketch_smoothing_rejected(&next.kind, next.smoothing)
+        && (sketch_smoothing_rejected(&next.kind, next.smoothing) || next.instance.is_some())
     {
         Some("smoothing")
     } else if old.clip != next.clip {
@@ -10198,10 +10542,17 @@ pub fn export_sketch_layer_edit(
         // Rectangle cornerRadius point fields encode Node.radii, not the
         // polygon/star fillet property Node.corner_radius.
         Some("cornerRadius")
-    } else if old.radii != next.radii && matches!(next.kind.as_str(), "frame" | "section" | "slice")
+    } else if old.radii != next.radii && (matches!(next.kind.as_str(), "section" | "slice") || next.instance.is_some())
     {
-        // Only the rectangle class emits fixedRadius and four curve-point radii.
+        // Sections, slices and instances have no supported corner carrier.
         Some("radii")
+    } else if old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
+        && (old.component.as_ref().is_some_and(|c| !c.variants.is_empty())
+            || next.component.as_ref().is_some_and(|c| !c.variants.is_empty()))
+    {
+        // A layer-only source patch cannot update the parent catalog and
+        // the master's ID references atomically. Use full archive export.
+        Some("variants")
     } else if old.export_settings != next.export_settings {
         // Full archive round trips retain settings; source-edit admission is stricter.
         Some("exportSettings")
@@ -10226,7 +10577,7 @@ pub fn export_sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
-    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing) {
+    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing) || (node.instance.is_some() && node.smoothing != 0.) {
         // Preserve unrepresentable smoothing even with zero radii or no visible pixels.
         Some("smoothing")
     } else if node.clip {
@@ -10239,9 +10590,9 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
     } else if node.corner_radius != 0. && matches!(node.kind.as_str(), "polygon" | "star") {
         Some("cornerRadius")
     } else if node.radii.iter().any(|radius| *radius != 0.)
-        && matches!(node.kind.as_str(), "frame" | "section" | "slice")
+        && (matches!(node.kind.as_str(), "section" | "slice") || node.instance.is_some())
     {
-        // Rectangle radii have a native mapping and remain admissible.
+        // Rectangles and Frames have native corner carriers.
         Some("radii")
     } else if node.text_path.is_some() {Some("textPath")}
     else if node.path_offset != 0. {Some("pathOffset")}
@@ -10671,7 +11022,12 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported("Sketch export cannot preserve editable 3D effects".into()));
     }
-    let source = boolean_worksets::source_view(doc)?;
+    let mut source = boolean_worksets::source_view(doc)?;
+    if source.nodes.values().any(|n| n.auto_corners) {
+        // Sketch's CLI paints the archived radius without a layout edit.
+        // Project current container geometry without mutating the author.
+        crate::layout::resolve_auto_corners(source.to_mut(), None);
+    }
     let doc = source.as_ref();
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
         return Err(Error::Unsupported(format!(
@@ -10701,7 +11057,19 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     for node in doc.nodes.values().filter(|node| node.instance_origin.is_none()) {
         required_sketch_placement(node)?;
     }
+    // Tag modern controls with a matching archive version. Older versions
+    // cause Sketch to migrate modern pins and Section layouts as artboards.
+    let ghent = doc.requires_schema38() || doc.nodes.values().any(|n|
+        n.kind == "section" || n.component_set || n.graphic
+            || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
+            || sketch_binding(doc, n, "sketchModernLayout").is_some()
+            || sketch_binding(doc, n, SKETCH_FADE).is_some()
+            || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
+    let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
+        doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
+    let archive_version = if ghent { 197 } else if has_glass { 196 } else { 160 };
     let mut images = ExportedImages {
+        archive_version,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
         entries: Vec::new(),
@@ -10735,16 +11103,13 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 map.remove("frame");
                 map.remove("style");
                 overlay_sketch_page_metadata(doc, &page.id, map);
+                export_sketch_page_color(doc, page, map)?;
             }
             page_layer
         };
         let mut artboard_map = Map::new();
-        for child in &page.children {
-            if let Some(node) = doc.nodes.get(child)
-                && node.kind == "frame"
-            {
-                artboard_map.insert(sketch_id(&child), json!({"name": node.name}));
-            }
+        if let Some(layers) = page_json["layers"].as_array() {
+            sections::index(layers, &mut artboard_map);
         }
         pages_and_artboards.insert(
             sketch_id(&page.id),
@@ -10921,6 +11286,13 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 .get("sharedStyleFidelity")
                 .and_then(|f| f.get(style_id))
             {
+                if let Some(fade) = fidelity.get(SKETCH_FADE) {
+                    let context = &mut object["value"]["contextSettings"];
+                    if !context.is_object() {
+                        *context = json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
+                    }
+                    restore_fade(context, fade);
+                }
                 if fidelity.get("model") == Some(&json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects})) {
                     adaptable_apply_shared_style(&mut object, fidelity);
                 }
@@ -11031,9 +11403,6 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     }
     export_sketch_asset_images(&mut document, doc, &mut images)?;
     validate_sketch_shared_style_ids(&document)?;
-    let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
-        doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
-    let archive_version=if has_glass {196} else {160};
     let producer = json!({
         "app": "com.futureox.design-kernel",
         "appVersion": env!("CARGO_PKG_VERSION"),

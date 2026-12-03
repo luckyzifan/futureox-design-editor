@@ -106,7 +106,7 @@ fn brush(
         if !matches!(
             paint.kind.as_str(),
             "linear" | "radial" | "angular" | "diamond"
-        ) || paint.stops.is_empty()
+        ) || paint.color_interpolation.is_some() || paint.stops.is_empty()
             || paint.stops.len() > 32
         {
             return None;

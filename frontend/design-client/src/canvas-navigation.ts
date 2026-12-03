@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { userPages } from './fig-document'
 import type { Bounds, DesignDocument, Point } from './model'
 import { allParents, scene, type SceneEntry } from './geometry'
@@ -135,6 +136,29 @@ export function jumpToNode(editor: Editor, id: string, size: CanvasSize): boolea
   const entry = editor.entries().find(item => item.id === id)
   if (!entry) return true
   editor.set({ view: fitBounds(entry.bounds, size) })
+  return true
+}
+
+/** Fn+Left/Right follows Sketch's frame order, including graphics and frames in sections.
+ * Pan to the target without changing the user's magnification. */
+export function stepSketchFrame(editor: Editor, direction: 1 | -1, size: CanvasSize, inset = 0): boolean {
+  const { doc, page, selection } = editor.state
+  const ids = selectTopLevelCanvasIds(doc, page)
+  if (!ids.length) return false
+  const parents = editor.parentMap(doc)
+  const frames = new Set(ids)
+  let current = selection.at(-1)
+  while (current && !frames.has(current)) current = parents.get(current)
+  const index = current ? ids.indexOf(current) : direction === 1 ? -1 : 0
+  const target = ids[(index + direction + ids.length) % ids.length]
+  const bounds = editor.entries().find(entry => entry.id === target)?.bounds
+  if (!bounds) return false
+  const view = editor.flushPendingView()
+  editor.select([target])
+  editor.setViewFromCommand({ ...view,
+    x: size.width / 2 - (bounds.x + bounds.width / 2) * view.zoom,
+    y: (inset + size.height) / 2 - (bounds.y + bounds.height / 2) * view.zoom,
+  })
   return true
 }
 

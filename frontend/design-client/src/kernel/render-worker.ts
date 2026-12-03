@@ -3767,6 +3767,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
         : linear
           ? color_encode_rgba8(linear, settingsJson)
           : await kernel.render_cpu_frame(options, paintDamage, packetWait?.controller.signal)
+      // Record the actual raster dimensions before any alternate encoder
+      // consumes the tagged PNG. The original plan still governs admission.
+      const header = request.png && request.options.exportRegion?.trimTransparentPixels
+        ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : undefined
+      const exportSize = header && { width: header.getUint32(16), height: header.getUint32(20) }
       if (request.png && exportFormat) bytes = transcode_export_png(bytes, exportFormat, request.options.exportRegion?.scale ?? request.options.view.zoom)
       // Color encoding above is CPU sRGB SDR (clip). Explicit readback keeps
       // the original float buffer even when GPU presentation is disabled.
@@ -3780,6 +3785,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
         {
           id: request.id,
           buffer: bytes.buffer,
+          exportSize,
           linearBuffer: displayLinear?.buffer,
           colorManagement: color,
           intermediateFormat: color ? 'rgba32float' : 'rgba8unorm',

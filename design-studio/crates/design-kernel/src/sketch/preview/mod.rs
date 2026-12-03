@@ -300,6 +300,7 @@ fn style(layer: &Layer, scene: &mut GpuScene) -> Result<(Vec<GpuPaint>, f64)> {
                 blend: "normal".into(),
                 adjust: None,
                 tile: None,
+                color_interpolation: None,
                 mesh: None,
             },
             constant_color: (!linear).then_some(text),

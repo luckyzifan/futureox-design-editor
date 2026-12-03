@@ -83,3 +83,22 @@ test('Remove Links drops only the selected interactions and keeps undo history',
     expect(editor.state.doc.prototype?.interactions?.[button.id]).toHaveLength(1)
   } finally { editor.dispose() }
 })
+test('Sketch preview honors page, nested selection and multiple start points', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { sketchPreviewStart, setSketchStart, setSketchNavigation } = await import('./sketch-prototype-actions')
+  try {
+    editor.reparent(button.id, other.id)
+    const page = editor.state.page
+    const start = (id: string) => sketchPreviewStart(editor.state.doc, page, id)
+    expect(start(button.id)).toBe(other.id)
+    editor.change('Link', draft => setSketchNavigation(draft, [button.id], frame.id))
+    expect(start(frame.id)).toBe(other.id)
+    editor.select([frame.id]); setPrototypeStart(editor)
+    expect(start(frame.id)).toBe(frame.id)
+    expect(start(other.id)).toBe(other.id)
+    editor.change('Unmark', draft => setSketchStart(draft, page, other.id, false))
+    expect(start(other.id)).toBe(frame.id)
+    editor.undo()
+    expect(start(other.id)).toBe(other.id)
+  } finally { editor.dispose() }
+})

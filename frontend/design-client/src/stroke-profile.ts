@@ -1,4 +1,9 @@
 import type { DesignNode, Stroke, WidthPoint } from './model'
+import { supportsIndividualStrokes } from './schema-features'
+
+export function individualStrokeWeights(n: DesignNode, s: Stroke) {
+  return supportsIndividualStrokes(n) ? s.sideWeights ?? n.strokeWeights : undefined
+}
 
 export function profileTopology(n: DesignNode) {
   if (!n.network) return { branched: false, closed: n.kind !== 'line' }
@@ -33,6 +38,8 @@ export function validStroke(s: Stroke): boolean {
     !s ||
     ![undefined, 'none', 'arrow', 'triangle', 'circle', 'diamond', 'square', 'bar'].includes(s.startMarker) ||
     ![undefined, 'none', 'arrow', 'triangle', 'circle', 'diamond', 'square', 'bar'].includes(s.endMarker) ||
+    (s.sideWeights !== undefined && (!Array.isArray(s.sideWeights) || s.sideWeights.length !== 4 ||
+      !Array.from(s.sideWeights).every(w => Number.isFinite(w) && w >= 0 && w <= 10000))) ||
     !Number.isFinite(s.width) ||
     s.width < 0 ||
     s.width > 10000 ||

@@ -258,12 +258,12 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
           {group.tasks.map(task => <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20 }}>
             <input
               type="checkbox"
-              aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.scale}x ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.scale}x ${task.suffix || 'no suffix'}`)}
+              aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
               checked={checked.has(task.id)}
               disabled={busy}
               onChange={event => toggleIds([task], event.target.checked)}
             />
-            <span>{formatLabel(task.format, english)} · {task.scale}x · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+            <span>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
           </label>)}
         </section>
       })}

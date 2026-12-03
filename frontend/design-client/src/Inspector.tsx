@@ -4,6 +4,8 @@ import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLa
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
+import { canChangeSketchContainer } from './sketch-sections'
+import { Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
@@ -22,6 +24,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
+import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -32,6 +35,7 @@ import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
 import type { PaintColorTarget } from './property-preview'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
@@ -44,6 +48,7 @@ import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
 import { CornerRadiusFields } from './corner-radius-fields'
+import { SketchCornerControls } from './SketchCornerControls'
 import { VectorCornerFields } from './VectorCornerFields'
 import { CalculatedDimension, NumberField } from './fields'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -337,6 +342,18 @@ function PaintEditor({
       </details> : paintOptions}
       {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
         <>
+          {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
+            <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
+              value={p.colorInterpolation ?? 'classic'}
+              onChange={({currentTarget}) => {
+                const mode = currentTarget.value
+                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : undefined })
+              }}>
+              <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
+              <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
+              <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
+            </select>
+          </label>}
           <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
             label={tr("渐变角度")}
             value={p.angle}
@@ -347,7 +364,7 @@ function PaintEditor({
             role="listbox"
             aria-label={tr('色标')}
             style={{
-              background: `linear-gradient(90deg,${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+              background: `linear-gradient(90deg${p.colorInterpolation ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
             }}
             onPointerDown={event => {
               if ((event.target as Element).closest('button')) return
@@ -646,6 +663,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
     const profile = space === 'display-p3' ? 'Display P3' : space === 'srgb' ? 'sRGB' : (space ?? defaultProfile)
     const PageColorRow = onOpenDocumentColors ? 'div' : 'label'
+    const page = s.doc.pages.find(p => p.id === s.page)!
+    const canvasColor = onOpenDocumentColors ? sketchPageColor(s.doc, page) : undefined
     const viewOptions = <>
       <label className="check-row">
         <input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />
@@ -671,13 +690,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
           <PageColorRow className={onOpenDocumentColors ? 'sketch-document-field' : 'paint-row'}>
-            {onOpenDocumentColors && <span>{tr('画布颜色')}</span>}
+            {canvasColor && <label className="sketch-canvas-switch">
+              <input type="checkbox" role="switch" checked={canvasColor.enabled} disabled={s.busy || editor.interactionActive}
+                onChange={event => {
+                  const enabled = event.target.checked
+                  editor.change('页面背景', doc => setSketchPageColor(doc, s.page, { ...canvasColor, enabled }))
+                }} />
+              {locale === 'en' ? 'Canvas color' : '添加画布颜色'}
+            </label>}
             <ColorInput
               label={tr(onOpenDocumentColors ? "画布颜色" : "页面背景")}
-              value={s.doc.pages.find((p) => p.id === s.page)!.background}
+              value={canvasColor?.color ?? page.background}
+              editableHex={!!canvasColor}
               onChange={(color) =>
                 editor.change('页面背景', (d) => {
-                  d.pages.find((p) => p.id === s.page)!.background = color
+                  if (canvasColor) setSketchPageColor(d, s.page, { enabled: true, color })
+                  else d.pages.find(p => p.id === s.page)!.background = color
                 })
               }
             />
@@ -831,7 +859,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const proportion = <label className="geometry-proportion" title={tr("锁定宽高比")}>
     <input type="checkbox" aria-label={tr("锁定宽高比")} checked={!!n.constrainProportions}
       onChange={event => update(node => { node.constrainProportions = event.target.checked }, '锁定宽高比')} />
-    {n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
+    {sketchStyles ? (n.constrainProportions ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
   </label>
   const primitiveShape = n.kind === 'polygon' || n.kind === 'star'
   const primitiveCount = primitiveShape && <NumberField historyLabel="顶点数量" diagnosticFamily={2} unit="number"
@@ -853,9 +881,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         searchLabel="搜索宽度变量" filterLabel="宽度变量集合" listLabel="宽度变量" emptyLabel="没有匹配的数值变量">
         {dimensionField('width')}
       </PropertyVariableSlot> : dimensionField('width')}
-      {uiMode === 'sketch' && proportion}
       {dimensionField('height')}
-      {uiMode === 'sketch' ? <div className="geometry-actions"><FlipControls editor={editor} /></div> : proportion}
+      {proportion}
+      {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
+        aria-label={locale === 'en' ? 'Scale' : '缩放'}
+        disabled={n.locked || s.busy || editor.interactionActive}
+        onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
     </div>
     {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
@@ -964,7 +995,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const usesSketchRamp = (effect: Effect) => !!(effect.gradientBlur?.sketch || effect.inactiveGradientBlur?.parameters.sketch)
   const nativeBlurSettings = (kind: Effect['kind']) =>
     uiMode === 'figma' ? kind === 'blur' || kind === 'background-blur' : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
-  const activeComponent = uiMode === 'figma' && (n.component || n.componentSet || n.instance)
+  const activeComponent = n.component || n.componentSet || n.instance
   const extraLayerControls = uiMode === 'figma' ? <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
@@ -988,11 +1019,24 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   return (
     <>
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} aria-label={propertyOwnerLabel(n.name, locale)}>
-      {uiMode === 'sketch' && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
           <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
-        </div> : <span>{layerKind}</span>}
+        </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
+          !n.component && !n.componentSet && !n.instance && !n.booleanOperation ? (
+          <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
+            disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
+            value={n.graphic ? 'graphic' : n.kind}
+            onChange={event => {
+              const next = event.currentTarget.value
+              if (next === 'section' || next === 'frame' || next === 'graphic' || next === 'group')
+                void dispatchEditorCommand(editor, `sketch-container-${next}`)
+            }}>
+            {([['frame', '画框', 'Frame'], ['graphic', '图形', 'Graphic'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+              .map(([target, zh, en]) => <option key={target} value={target}
+                disabled={!canChangeSketchContainer(s.doc, n, constraintParent, target)}>{locale === 'en' ? en : zh}</option>)}
+          </select>
+        ) : <span>{n.componentSet ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
             <button
@@ -1028,17 +1072,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }}>⋯</button>
         </div>
       </div>
+      {sketchStyles && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
         <section className="geometry-position-section" data-property-section="position">
-          {uiMode === 'sketch' && framePresetButton}
-          {uiMode === 'sketch' ? <>
-            <div className="geometry-position">{positionFields}{angleField}</div>
+          {sketchStyles ? <div className="sketch-position-fields">
+            <div className="geometry-position">{positionFields}</div>
             {frameEdgeFields}
-            {dimensions}
-            {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
-          </> : <>
+            {n.kind !== 'section' && <div className="geometry-rotation">{angleField}
+              <div className="geometry-actions"><FlipControls editor={editor} /></div>
+            </div>}
+          </div> : <>
             <h3>{tr("位置")}</h3>
             <AlignmentControls editor={editor} compact />
             <div className="geometry-position">{positionFields}</div>
@@ -1055,9 +1100,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </div>
             </div>
           </>}
-          {showConstraints && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
+          {(showConstraints || (sketchStyles && n.kind !== 'section')) && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
             editor={editor} node={n}
-            disabled={s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
+            disabled={!showConstraints || s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
           : (() => {
             const hAnchor = n.constraints?.horizontal || 'start'
             const vAnchor = n.constraints?.vertical || 'start'
@@ -1123,19 +1168,24 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })())}
         </section>
         <section data-property-section="layout">
-          <h3 className={uiMode === 'figma' ? 'layout-section-heading' : undefined}>
+          <h3 className="layout-section-heading">
             {tr(uiMode === 'figma' && hasAutoLayout ? '自动布局' : '布局')}
-            {uiMode === 'figma' && <span className="layout-heading-actions">
-              {n.kind === 'frame' && <button type="button" aria-label={tr('调整尺寸以适应内容')} title={tr('调整尺寸以适应内容')}
-                disabled={n.locked || !canFitFrameContents(s.doc, n)}
+            <span className="layout-heading-actions">
+              {sketchStyles && framePresetButton}
+              {(n.kind === 'frame' || (sketchStyles && (n.kind === 'text' || n.kind === 'section'))) &&
+                <button type="button" aria-label={tr('调整尺寸以适应内容')}
+                title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() }) : '')}
+                disabled={n.locked || !canFitFrameContents(s.doc, n, sketchStyles)}
                 onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={15} /></button>}
               {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
                 disabled={n.locked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
                 {hasAutoLayout ? <Minus size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
               </button>}
-            </span>}
+            </span>
           </h3>
+          {sketchStyles && dimensions}
+          {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind === 'ellipse' && !n.network && (
@@ -1149,18 +1199,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </div>
           )}
           {uiMode === 'sketch' && primitiveCorner}
-          {uiMode === 'sketch' && n.kind === 'frame' && ids.length === 1 && <button type="button"
-            disabled={!canFitFrameContents(s.doc, n) || !editor.topSelection().length}
-            onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}>
-            {tr('调整尺寸以适应内容')} {shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() })}
-          </button>}
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded geometry={uiMode === 'figma' ? <>
             {dimensions}
             {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
           </> : undefined} />}
         </section>
         {n.kind!=='slice' && <section data-property-section="appearance">
-          <h3>{tr("外观")}</h3>
+          <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
@@ -1244,24 +1289,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </>
             }
             return <>
-              <div className="sketch-appearance-opacity">{opacityControl}</div>
-              {blendControl}
-              {hasCorners && (
-                <>
-                  <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
-                  <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
-                    label={tr("圆角平滑 %")}
-                    value={n.smoothing * 100}
-                    min={0}
-                    max={100}
-                    onChange={(v) =>
-                      update((n) => {
-                        n.smoothing = v / 100
-                      })
-                    }
-                  />
-                </>
-              )}
+              <div className="sketch-style-mix">{blendControl}
+                <div className="sketch-appearance-opacity">{opacityControl}</div>
+              </div>
+              {hasCorners && <SketchCornerControls key={n.id} node={n} update={update}
+                unitDescription={styleDescription} unitScale={units.style} />}
               {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
                 <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                   styleDescription={styleDescription} update={update}/>}
@@ -1345,11 +1377,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </section>
         )}
         {n.kind!=='slice' && <>
-        {uiMode === 'sketch' && extraLayerControls}
         {!n.spatial?.preserve3d && <section data-property-section="fill">
           <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
             if (node.fills.length < 16) {
-              node.fills.push(paint())
+              node.fills.push(paint(sketchStyles && !node.fills.length &&
+                (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
               clearWholeTextRunColor(node)
             }
           }, '添加填充'))}</span></h3>
@@ -1390,7 +1422,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 max={10000}
                 onChange={(v) =>
                   update((n) => {
-                    if (n.strokes[i]) {
+                    if (uiMode === 'sketch') setSketchBorderWidth(n, i, v)
+                    else if (n.strokes[i]) {
                       n.strokes[i].width = v
                       if (i === 0) syncSingleSideStrokeWeight(n, v)
                     }
@@ -1540,10 +1573,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     })
                   }
                 />
-                <div className="field-grid">
-                  {weightField}
-                  {alignSelect}
-                </div>
+                <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
+                  widthField={weightField} positionField={alignSelect} description={styleDescription} />
                 {advancedStrokeBody}
               </StylePropertyRow>
             )
@@ -1801,7 +1832,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'sketch' && n.kind !== 'slice' &&
           <SketchInteractionPanel editor={editor} doc={s.doc} selection={s.selection} armed={false} inline />}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
-        {uiMode === 'figma' && n.kind !== 'slice' && extraLayerControls}
+        {n.kind !== 'slice' && extraLayerControls}
       </div>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>

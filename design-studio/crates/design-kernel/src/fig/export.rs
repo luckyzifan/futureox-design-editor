@@ -1125,6 +1125,9 @@ impl<'a> FigExporter<'a> {
             }
         }
 
+        if n.auto_corners || n.corner_style.is_some() {
+            return Err(Error::Unsupported("FIG export cannot preserve editable cut corner styles".into()));
+        }
         // Fills & Strokes
         let mut fill_paints = Vec::new();
         for (fi, fill) in n.fills.iter().enumerate() {
@@ -1152,7 +1155,9 @@ impl<'a> FigExporter<'a> {
                 stroke_paints.push(self.encode_paint(&sp, bound)?);
             }
             let first = &n.strokes[0];
-            if n.strokes.iter().any(|st| st.width != first.width || st.align != first.align
+            let weights = crate::individual_stroke::weights_for(n, first);
+            if n.strokes.iter().any(|st| crate::individual_stroke::weights_for(n, st) != weights
+                || st.width != first.width || st.align != first.align
                 || st.cap != first.cap || st.join != first.join || st.miter_limit != first.miter_limit
                 || st.end_marker != first.end_marker || st.dash != first.dash || st.dash_offset != 0.
                 || st.center_dashes || !st.width_profile.is_empty() || !st.start_marker.is_none()
@@ -1181,7 +1186,7 @@ impl<'a> FigExporter<'a> {
                     m.insert("dashPattern".into(), json!(dash_vals));
                 }
             }
-            if let Some(weights) = &n.stroke_weights {
+            if let Some(weights) = weights {
                 m.insert("borderStrokeWeightsIndependent".into(), json!(true));
                 m.insert("borderTopWeight".into(), json!(weights[0]));
                 m.insert("borderRightWeight".into(), json!(weights[1]));
@@ -2963,6 +2968,12 @@ pub fn export_fig_page(mut doc: Document, page_id: &str) -> Result<Vec<u8>, Erro
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
     doc.validate().map_err(Error::Unsupported)?;
+    if doc.nodes.values().any(|n|n.sketch_fade.is_some()) {
+        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Fade".into()));
+    }
+    if crate::gradient_color::requires_schema38(doc) {
+        return Err(Error::Unsupported("FIG export cannot preserve editable Oklab and Oklch gradients".into()));
+    }
     if doc.design_system.as_ref().is_some_and(|system| !system.sketch_datasets.is_empty())
         || doc.nodes.values().any(|node| node.sketch_data.is_some()) {
         return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Data bindings or datasets".into()));

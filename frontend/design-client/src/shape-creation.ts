@@ -35,9 +35,9 @@ const armedCreationTools = new Set([
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',
 ])
-const sketchShapeTools = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow'])
+const sketchSingleUse = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'slice'])
 export function creationToolStaysArmed(tool: string, mode: 'figma' | 'sketch' = 'figma') {
-  return armedCreationTools.has(tool) && !(mode === 'sketch' && sketchShapeTools.has(tool))
+  return armedCreationTools.has(tool) && !(mode === 'sketch' && sketchSingleUse.has(tool))
 }
 
 export function creationPointCount(current: number, delta: number) {

@@ -90,8 +90,15 @@ export function selectAllForceCanvasIds(document: DesignDocument, page: string, 
 }
 
 export function selectTopLevelCanvasIds(document: DesignDocument, page: string): string[] {
-  return (document.pages.find(value => value.id === page)?.children ?? []).filter(id => {
-    const node = document.nodes[id]
-    return node && (node.kind === 'frame' || node.graphic) && node.visible && !node.locked
-  })
+  const result: string[] = []
+  const visit = (ids: readonly string[]) => {
+    for (const id of ids) {
+      const node = document.nodes[id]
+      if (!node?.visible || node.locked) continue
+      if (node.kind === 'section') visit(node.children)
+      else if (node.kind === 'frame' || node.graphic) result.push(id)
+    }
+  }
+  visit(document.pages.find(value => value.id === page)?.children ?? [])
+  return result
 }

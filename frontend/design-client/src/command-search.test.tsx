@@ -294,7 +294,7 @@ test('sketch chords open search from the shortcut channel; figma S still selects
   const listener = (event: KeyboardEvent) => { void dispatchEditorShortcut(editor, event, sketch) }
   window.addEventListener('keydown', listener)
   await act(async () => { root.render(<CommandSearch editor={editor} />) })
-  await act(async () => { press(canvas, 's') })
+  await act(async () => { press(canvas, 'k', { metaKey: true }) })
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   expect(document.activeElement?.getAttribute('aria-label')).toBe('搜索命令')
   expect(editor.state.doc).toBe(before)

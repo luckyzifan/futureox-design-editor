@@ -10,10 +10,8 @@ export function UiModeSwitch({ disabled = false }: { disabled?: boolean }) {
   const platform = shortcutPlatform()
   const figmaKeys = formatShortcutCombo(FIGMA_LAYOUT_COMBO, platform)
   const sketchKeys = formatShortcutCombo(SKETCH_LAYOUT_COMBO, platform)
-  // The default Sketch scheme uses this chord to focus layer find.
-  const figmaShortcut = uiMode === 'sketch' ? undefined : FIGMA_LAYOUT_COMBO
   return <div className="ui-mode-switch" role="group" aria-label={label}>
-    <button type="button" disabled={disabled} aria-pressed={uiMode === 'figma'} aria-keyshortcuts={figmaShortcut} title={figmaShortcut ? figmaKeys : undefined} onClick={() => applyInterfaceLayout('figma')}>Figma</button>
+    <button type="button" disabled={disabled} aria-pressed={uiMode === 'figma'} aria-keyshortcuts={FIGMA_LAYOUT_COMBO} title={figmaKeys} onClick={() => applyInterfaceLayout('figma')}>Figma</button>
     <button type="button" disabled={disabled} aria-pressed={uiMode === 'sketch'} aria-keyshortcuts={SKETCH_LAYOUT_COMBO} title={sketchKeys} onClick={() => applyInterfaceLayout('sketch')}>Sketch</button>
   </div>
 }

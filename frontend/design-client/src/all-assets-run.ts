@@ -9,7 +9,7 @@ import {
   type AllAssetTask,
 } from './all-assets-plan'
 import { createExportSession, exportImage, type ExportSession } from './export'
-import { layerExportColorOutput, sliceExportTarget } from './export-metadata'
+import { fitSketchExport, layerExportColorOutput, sliceExportTarget } from './export-metadata'
 import type { DesignDocument } from './model'
 
 export type AllAssetEncoded = { bytes: Uint8Array; width?: number; height?: number }
@@ -91,13 +91,15 @@ export async function encodeAllAssetTask(
   signal: AbortSignal,
   encoding: 'srgb' | 'display-p3' | '',
   session?: ExportSession,
+  remainingPixels = ALL_ASSETS_PIXEL_BUDGET,
 ): Promise<AllAssetEncoded> {
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const node = document.nodes[task.nodeId]
   if (!node) throw new Error('图层不存在')
   if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
-  const target = node.kind === 'slice' ? sliceExportTarget(document, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
+  const target = fitSketchExport(node.kind === 'slice' ? sliceExportTarget(document, node.id)
+    : { kind: 'selection', nodeIds: [node.id] }, task.absoluteSize, remainingPixels)
   const colorOutput = layerExportColorOutput(document, node.id, encoding)
   const asset = session
     ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target)
@@ -165,7 +167,10 @@ export async function runAllAssets(input: {
         try {
           const encoded = customEncode
             ? await customEncode(task, input.document, signal, input.encoding)
-            : await encodeAllAssetTask(task, input.document, signal, input.encoding, session)
+            : await encodeAllAssetTask(task, input.document, signal, input.encoding, session,
+              ALL_ASSETS_PIXEL_BUDGET - pixels + task.pixelCount)
+          if (task.absoluteSize && task.pixelCount && encoded.width && encoded.height)
+            pixels += encoded.width * encoded.height - task.pixelCount
           if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
           if (!encoded.bytes.byteLength) throw new Error('导出结果为空')
           item = { task, status: 'delivered', bytes: encoded.bytes, sha256: await sha256Hex(encoded.bytes), width: encoded.width, height: encoded.height }

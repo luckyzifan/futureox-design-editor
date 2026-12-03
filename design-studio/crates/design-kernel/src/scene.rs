@@ -239,6 +239,11 @@ fn cold_node_vec_is_empty<T>(values:&ColdNodeVec<T>)->bool {values.is_empty()}
 #[serde(rename_all = "camelCase")]
 pub enum MaskChain { Start, Break }
 
+/// Cut corners use the same fitted clockwise radii as rounded rectangles.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CornerStyle { Angled, InsideSquare, InsideArc }
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -297,6 +302,8 @@ pub struct Node {
     pub graphic: bool,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub sketch_template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch_fade: Option<Box<crate::sketch_fade::Fade>>,
     /// Renderer-only glyph outlines; never serialized into authored documents.
     #[serde(skip)]
     pub(crate) derived_path: Option<std::sync::Arc<Path>>,
@@ -348,6 +355,10 @@ pub struct Node {
     pub effects: Vec<Effect>,
     #[serde(default)]
     pub radii: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_style: Option<CornerStyle>,
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
+    pub auto_corners: bool,
     #[serde(default)]
     pub smoothing: f64,
     #[serde(default)]
@@ -406,8 +417,25 @@ impl Node {
         self.paint_projection.as_deref().copied()
     }
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientInterpolation { Oklab, Oklch }
+
+impl GradientInterpolation {
+    pub(crate) fn from_sketch(code: Option<u64>) -> Option<Self> {
+        match code {
+            Some(1) => Some(Self::Oklab),
+            Some(2) => Some(Self::Oklch),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Paint {
+    /// Absence preserves the document's classic gradient blending.
+    #[serde(default, rename = "colorInterpolation", skip_serializing_if = "Option::is_none")]
+    pub color_interpolation: Option<GradientInterpolation>,
     /// Maps unit paint coordinates into normalized node coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Transform>,
@@ -499,6 +527,10 @@ impl Paint {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Stroke {
+    /// Optional per-border [top, right, bottom, left] thicknesses. Sketch can
+    /// give each border its own sides. Figma's layer-wide weights stay on Node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_weights: Option<Box<[f64; 4]>>,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
     pub start_marker: crate::stroke::Marker,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
@@ -980,8 +1012,9 @@ impl Node {
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
         let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
-            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,mesh:None};
+            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,color_interpolation:None,mesh:None};
         let mut node=self.clone();
+        node.sketch_fade=None;
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
         if shape {
             node.strokes.clear();
@@ -1264,6 +1297,8 @@ impl Node {
             && self.arc == other.arc
             && self.corner_radius == other.corner_radius
             && self.radii == other.radii
+            && self.corner_style == other.corner_style
+            && self.auto_corners == other.auto_corners
             && self.stroke_weights == other.stroke_weights
             && self.smoothing == other.smoothing
             && self.points == other.points
@@ -1618,7 +1653,11 @@ impl Node {
         if matches!(self.kind.as_str(), "slice" | "frame" | "section" | "rectangle")
             && (self.radii.iter().any(|radius| *radius != 0.) || self.smoothing != 0.)
         {
-            let path = Path::rectangle(self.width, self.height, self.radii, self.smoothing);
+            let path = if let Some(style) = self.corner_style {
+                crate::individual_stroke::cut_corner_path(self.width, self.height, self.radii, style)
+            } else {
+                Path::rectangle(self.width, self.height, self.radii, self.smoothing)
+            };
             return Ok((path.clone(), path));
         }
         if let Some(g) = &self.network {
@@ -2021,6 +2060,9 @@ impl Document {
                     crate::color::pixel(self.color_management, &stop.color, 1.)?;
                 }
             }
+            if n.sketch_fade.as_ref().is_some_and(|fade| !fade.valid()) {
+                return Err("Invalid Sketch Fade geometry or opacity stops".into());
+            }
             crate::font::validate_node(n)?;
             for font in n
                 .text_style
@@ -2146,8 +2188,14 @@ impl Document {
         }
         Ok(())
     }
+    fn has_cut_corners(&self) -> bool {
+        self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() ||
+            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("autoCorners"))))
+    }
     pub fn requires_schema38(&self) -> bool {
-        crate::individual_stroke::requires_schema38(self)
+        self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
+            || self.nodes.values().any(|n| n.sketch_fade.is_some())
+            || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
     }
@@ -2298,8 +2346,12 @@ impl Document {
     }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
         if self.schema_version<38 && self.requires_schema38() {
+            if self.has_cut_corners() { return Err("Cut corner styles require document schema 38".into()); }
             if crate::individual_stroke::requires_schema38(self) {
                 return Err("Individual stroke weights require document schema 38".into());
+            }
+            if self.nodes.values().any(|n|n.sketch_fade.is_some()) || crate::gradient_color::requires_schema38(self) {
+                return Err("Sketch Fade and gradient interpolation require document schema 38".into());
             }
             return Err("Mesh gradients and compound vector brushes require document schema 38".into());
         }

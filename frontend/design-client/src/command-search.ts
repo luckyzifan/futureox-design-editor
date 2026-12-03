@@ -25,6 +25,8 @@ import { editableFrameCrop } from './selection-properties'
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
 import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
+import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
+import { sketchWireSources } from './sketch-prototype-actions'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
 
 /** Presentation only. Running a row always goes through the existing command routes. */
@@ -100,10 +102,12 @@ const catalog: readonly Spec[] = [
   { command: 'join-paths', layout: 'sketch', zh: '连接路径', en: 'Join', group: 'path', aliases: ['join paths'] },
   { command: 'reverse-order', layout: 'sketch', zh: '倒序', en: 'Reverse Order', group: 'path', aliases: ['reverse path', '反转路径'] },
   { command: 'rotate-copies', layout: 'sketch', zh: '旋转副本', en: 'Rotate Copies', group: 'path', aliases: ['rotate copies', '旋转复制'] },
+  { command: 'sketch-create-interaction', layout: 'sketch', zh: '创建交互', en: 'Create Interaction', group: 'prototype' },
+  { command: 'sketch-link-back', layout: 'sketch', zh: '链接到上一个画框', en: 'Link to Previous Frame', group: 'prototype' },
   { command: 'set-prototype-start', layout: 'sketch', zh: '将画框设为起点', en: 'Use Frame as Start Point', group: 'prototype', aliases: ['start point', '原型起点'] },
   { command: 'convert-to-hotspot', layout: 'sketch', zh: '转换为热区', en: 'Convert to Hotspot Layer', group: 'prototype', aliases: ['hotspot', '热区'] },
   { command: 'remove-prototype-links', layout: 'sketch', zh: '移除链接', en: 'Remove Links', group: 'prototype', aliases: ['remove links', '移除原型链接'] },
-  { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的控件', en: 'Select Containing Symbol', group: 'selection' },
+  { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的组件', en: 'Select Containing Component', group: 'selection' },
   { command: 'fit-pixel-bounds', layout: 'sketch', zh: '使边界贴合像素', en: 'Fit to pixel bounds', group: 'transform' },
   { command: 'round-to-pixel', layout: 'sketch', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
   { command: 'swap-fills-and-strokes', layout: 'sketch', zh: '交换填充和边框', en: 'Swap fills and borders', group: 'geometry' },
@@ -119,9 +123,13 @@ const catalog: readonly Spec[] = [
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
   { command: 'send-to-back', zh: '置于底层', en: 'Send to back', group: 'order' },
+  { command: 'sketch-move-to-frame', layout: 'sketch', zh: '移到画框', en: 'Move to Frame', group: 'order' },
   { command: 'sketch-move-up', layout: 'sketch', zh: '上移', en: 'Move Up', group: 'order', aliases: ['move up', '上移一级'] },
   { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至顶部', en: 'Move to Top', group: 'order', aliases: ['move to top'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
+  { command: 'fit-frame-content', layout: 'sketch', zh: '调整尺寸以适应内容', en: 'Size to Fit', group: 'structure' },
+  { command: 'section-selection', layout: 'sketch', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
+  { command: 'sketch-container-section', layout: 'sketch', zh: '转换为分区', en: 'Change to Section', group: 'structure' },
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },
   { command: 'flatten', zh: '展平', en: 'Flatten', group: 'structure' },
@@ -341,6 +349,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return navigateSelection(doc, editor.state.page, editor.state.selection, 'parent', editor.parentMap(), context.uiMode === 'sketch')
       ? undefined : phrase(locale, '所选图层没有父容器', 'The selected layers have no parent container')
   }
+  if (command === 'sketch-move-to-frame') return mutable() ??
+    phrase(locale, '请选择顶层画框内可自由移动的嵌套图层', 'Select nested layers that can be freely positioned in their top-level frame')
   if (command === 'sketch-move-up' || command === 'sketch-move-to-top') {
     const owned = mutable()
     if (owned) return owned
@@ -421,6 +431,15 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, '此快捷键方案的覆盖粘贴需要一个目标', 'Paste over selection needs one target in this shortcut profile')
     return undefined
   }
+  if (command === 'sketch-create-interaction' || command === 'sketch-link-back')
+    return !editor.state.selection.length && command === 'sketch-create-interaction' || sketchWireSources(editor).length
+      ? undefined : phrase(locale, '请选择可创建链接的图层', 'Select an editable layer for navigation')
+  if (command === 'fit-frame-content') return mutable() ??
+    phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
+  if (command === 'section-selection') return mutable() ?? sameParent() ??
+    phrase(locale, '请在页面或自由布局分区中选择图层', 'Select layers on the page or in a freeform section')
+  if (command === 'sketch-container-section') return mutable() ??
+    phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
   if (command === 'mask-selection') return mutable() ?? sameParent() ?? (editor.topSelection().length < 2 ? 'Mask grouping requires at least two nodes' : undefined)
   if (command === 'ignore-underlying-mask') return mutable() ??
     phrase(locale, '请选择可忽略底层蒙版的普通图层', 'Select a non-mask layer outside instance content')
@@ -465,6 +484,11 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
   for (const spec of catalog) {
     if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile)) continue
     const presented = forms(spec, locale, mode, multiple, lockedParent)
+    if (spec.command === 'create-component' && mode === 'sketch') {
+      const action = sketchComponentAction(editor.state.doc, editor.topSelection(), editor.parentMap())
+      presented.label = sketchComponentActionLabel(action, locale)
+      presented.aliases = [sketchComponentActionLabel(action, locale === 'en' ? 'zh-CN' : 'en')]
+    }
     const keys = presentedShortcut(spec.command, layoutContext)
     push({
       id: spec.command, label: presented.label, aliases: presented.aliases, group: spec.group, ...keys,
@@ -507,12 +531,14 @@ export function quickInsertEntries(editor: Editor, locale: InterfaceLocale): Com
   for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
     for (const id of [...library.componentIds, ...Object.values(library.nodeMap)]) libraries.set(id, library.name)
   }
-  return componentSources(doc).map((node, order) => {
+  const candidates = interfacePreference.getSnapshot().uiMode === 'sketch' ? sketchComponentEntries(doc) : componentSources(doc)
+  return candidates.map(({ id, name }, order) => {
+    const node = doc.nodes[id]
     const parent = doc.nodes[parents.get(node.id) ?? '']
     const source = libraries.get(node.id) || phrase(locale, '本地组件', 'Local component')
     const variant = Object.values(node.component!.variants).join(' / ')
     return {
-      id: `insert-${node.id}`, label: node.name, aliases: [source, parent?.componentSet ? parent.name : '', variant],
+      id: `insert-${node.id}`, label: name, aliases: [source, parent?.componentSet ? parent.name : '', variant],
       detail: variant ? `${source} · ${variant}` : source, group: 'component', order,
       disabled: busy || editor.interactionActive,
       action: { kind: 'insert-component', id: node.id, session: editor.sessionGeneration, page },

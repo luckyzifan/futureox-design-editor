@@ -405,7 +405,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let mut strokes = Vec::new();
     let mut stroke_program_bounds=Vec::new();
     for s in &n.strokes {
-        if !s.visible || s.width <= 0. {
+        if !crate::individual_stroke::stroke_has_ink(n, s) {
             strokes.push(Arc::new(Vec::new()));
             stroke_program_bounds.push(Rect::default());
             continue;
@@ -415,14 +415,12 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         } else {
             0.125 / scale
         };
-        let local = local_strokes.get_with_network(
-            &paths[id],
-            n.network.as_deref(),
-            s,
-            stroke_tol.min(1.),
-            stroke_tol,
-        )?;
-        let outline = {
+        let outline = if let Some(weights) = crate::individual_stroke::weights_for(n, s) {
+            crate::individual_stroke::device_outline(n, s, matrix, scale, compatible, weights)?
+        } else {
+            let local = local_strokes.get_with_network(
+                &paths[id], n.network.as_deref(), s, stroke_tol.min(1.), stroke_tol,
+            )?;
             let _span = crate::drag_profile::Span::stroke_transform();
             let mut outline = (*local).clone();
             for c in &mut outline {
@@ -438,18 +436,6 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         );
         bound=bound.union(stroke_bounds);stroke_program_bounds.push(stroke_bounds.expand(1));
         strokes.push(Arc::new(outline));
-    }
-    if crate::individual_stroke::active_weights(n).is_some() && !n.strokes.is_empty() {
-        crate::individual_stroke::prepare_device_strokes(
-            n,
-            matrix,
-            scale,
-            compatible,
-            &fill,
-            &mut bound,
-            &mut strokes,
-            &mut stroke_program_bounds,
-        )?;
     }
     let fill_bounds = crate::bounds::path_bounds(fill_path, matrix);
     let own = bound;

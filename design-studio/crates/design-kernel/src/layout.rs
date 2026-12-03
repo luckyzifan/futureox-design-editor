@@ -1804,6 +1804,48 @@ pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String], fonts: 
     }
     Ok(())
 }
+/// Sketch concentric corners use the nearest enclosing Frame/Graphic. Run
+/// top-down after constraint and stack placement settles. The original
+/// resolved values remain the fallback outside translated, contained boxes.
+pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::collections::BTreeSet<String>>) {
+    if doc.schema_version < 38 || !doc.nodes.values().any(|n| n.auto_corners) { return; }
+    #[derive(Clone, Copy)]
+    struct Container {
+        width: f64, height: f64, radius: f64, smoothing: f64,
+        style: Option<crate::scene::CornerStyle>, x: f64, y: f64,
+    }
+    let mut stack: Vec<(String, Option<Container>)> = doc.pages.iter().flat_map(|p| &p.children)
+        .filter(|id| roots.is_none_or(|r| r.contains(*id)))
+        .map(|id| (id.clone(), None)).collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some((id, inherited)) = stack.pop() {
+        if !seen.insert(id.clone()) { continue; }
+        let Some(n) = doc.nodes.get(&id) else { continue; };
+        let t = n.transform.0;
+        let mut parent = inherited.filter(|_| t[..4] == [1.,0.,0.,1.]);
+        if let Some(p) = &mut parent {
+            p.x += t[4]; p.y += t[5];
+            let inset = p.x.min(p.y).min(p.width-p.x-n.width).min(p.height-p.y-n.height);
+            if n.auto_corners && matches!(n.kind.as_str(), "rectangle" | "frame") && inset >= 0. {
+                let radius = (p.radius - inset).max(0.);
+                if n.radii != [radius; 4] || n.corner_style != p.style || n.smoothing != p.smoothing {
+                    let node = doc.nodes.get_mut(&id).expect("concentric child");
+                    node.radii = [radius; 4];
+                    node.corner_style = p.style;
+                    node.smoothing = p.smoothing;
+                }
+            }
+        }
+        let n = &doc.nodes[&id];
+        if n.kind == "frame" {
+            let radius = crate::rounded::fitted_radii(n.width, n.height, n.radii).into_iter().fold(0., f64::max);
+            parent = Some(Container { width:n.width, height:n.height, radius, smoothing:n.smoothing,
+                style:n.corner_style, x:0., y:0. });
+        }
+        stack.extend(n.children.iter().map(|child| (child.clone(), parent)));
+    }
+}
+
 pub fn resolve(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
     resolve_roots(doc,fonts,None)
 }
@@ -1821,6 +1863,7 @@ pub(crate) fn resolve_with_smart_layout(
         .any(|n| n.graphic || n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some()
             || crate::sketch_smart_layout::has_model(doc, n))
     {
+        resolve_auto_corners(doc, roots);
         return if roots.is_none(){crate::connectors::resolve(doc)}else{Ok(())};
     }
     fn order(doc: &Document, id: &str, out: &mut Vec<String>) {
@@ -1930,6 +1973,7 @@ pub(crate) fn resolve_with_smart_layout(
                 && (w - x).abs() < 1e-7
                 && (h - y).abs() < 1e-7
         }) {
+            resolve_auto_corners(doc, roots);
             return if roots.is_none() { crate::connectors::resolve(doc) } else { Ok(()) };
         }
         before = after;

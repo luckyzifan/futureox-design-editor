@@ -2,6 +2,7 @@
 use crate::{fidelity::RasterProfile, math::Rect, measurement, renderer::Stats, Engine, RenderOptions};
 use std::io::Write;
 mod backdrop_demand;
+mod trim;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ExportPadding {
@@ -140,7 +141,33 @@ fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionReques
     }
 }
 
+// Encoding options are orthogonal to raster planning and scene projection.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImageRegion {
+    #[serde(default)]
+    trim_transparent_pixels: bool,
+    #[serde(default)]
+    fit_trimmed: Option<trim::Fit>,
+    #[serde(flatten)]
+    region: RegionRequest,
+}
+
 impl Engine {
+    /// Shared wire entry point for the browser and native preparation worker.
+    pub(crate) fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
+        let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
+            return trim::fit(self, request.region, fit);
+        }
+        let bytes = self.render_region_png(&request.region)?;
+        if request.trim_transparent_pixels {
+            trim::transparent_edges(bytes)
+        } else {
+            Ok(bytes)
+        }
+    }
+
     /// Standalone CPU PNG export, without editor, browser or platform state.
     /// Selection changes are temporary and restored even on a rendering error.
     pub fn render_region_png(&mut self, request: &RegionRequest) -> Result<Vec<u8>, String> {
@@ -247,14 +274,15 @@ impl Engine {
             let ids = doc.pages[page_index]
                 .children
                 .iter()
-                .filter(|id| {
-                    let node = &doc.nodes[*id];
-                    node.kind == "frame"
-                        && !node.fills.is_empty()
+                .filter_map(|id| {
+                    let root = &doc.nodes[id];
+                    let node = if root.kind == "group" && root.children.len() == 2
+                        && root.children[1] == crate::sketch_fade::content_id(id)
+                    { &doc.nodes[&root.children[1]] } else { root };
+                    (node.kind == "frame" && !node.fills.is_empty()
                         && crate::interop::sketch_binding(doc, node, "sketchOmitFrameFillInExport")
-                            == Some("true")
+                            == Some("true")).then(||node.id.clone())
                 })
-                .cloned()
                 .collect::<Vec<_>>();
             ids.into_iter()
                 .map(|id| {

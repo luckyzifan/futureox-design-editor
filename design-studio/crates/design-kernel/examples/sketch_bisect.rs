@@ -71,6 +71,7 @@ fn main() {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            color_interpolation: None,
             mesh: None,
         });
     }

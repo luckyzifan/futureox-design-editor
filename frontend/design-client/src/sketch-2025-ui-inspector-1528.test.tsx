@@ -124,7 +124,7 @@ afterEach(async () => {
 })
 
 describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View & Inspector Parity', () => {
-  test('Toolbar keeps core insert tools visible with selected layers, omits Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
+  test('Toolbar swaps core insert tools for selection actions, includes Ghent Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
     const doc = blank('Toolbar 1528')
     const box = node('rectangle', 40, 40, 120, 80)
     doc.nodes = { [box.id]: box }
@@ -151,16 +151,19 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     }
     await renderToolbar()
 
-    // Core insert buttons stay visible even when a layer is selected!
+    expect(mount.querySelector('.sketch-edit-tool')).not.toBeNull()
+    expect(mount.querySelector('.sketch-main-tool')).toBeNull()
+    await act(async () => { editor.select([]) })
     for (const label of ['画框', '图形', '字符', '形状', '矢量']) {
       expect(mount.querySelector(`button[aria-label="${label}"]`), label).not.toBeNull()
     }
 
-    // Open + Insert popover: Section ('分区') is absent; Rounded Rectangle ('圆角矩形') and Triangle ('三角形') are present.
+    await act(async () => { editor.select([box.id]) })
+    // The Ghent insert popover includes Section and retains both shape presets.
     await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
     const insertMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!
     const items = [...insertMenu.querySelectorAll('button')].map(btn => btn.textContent)
-    expect(items).not.toContain('分区')
+    expect(items).toContain('分区')
     expect(items).toContain('圆角矩形')
     expect(items).toContain('三角形')
 
@@ -395,8 +398,6 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
             label="属性工作区"
             resize={null}
             agent={null}
-            tab="design"
-            onTab={() => {}}
             titles={{ design: '设计', prototype: '原型' }}
           >
             <PendingEditContext.Provider value={editor}>
@@ -567,4 +568,74 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     expect(createdSlice.height).toBe(40)
     expect(validateDocument(roundtripFd(editor.state.doc))).toBeTruthy()
   })
+})
+
+test('Sketch 2026 gradient interpolation edits survive undo and FD and Sketch saves', async () => {
+  const doc = blank('Ghent gradients')
+  const rect = node('rectangle', 0, 0, 48, 48)
+  rect.fills = [{ ...paint('#ff0000'), kind: 'linear',
+    stops: [{ color: '#ff0000', offset: 0 }, { color: '#0000ff', offset: 1 }] }]
+  doc.pages[0].children = [rect.id]
+  doc.nodes = { [rect.id]: rect }
+  const editor = makeEditor(doc)
+  editor.select([rect.id])
+  const render = async (mode: 'figma' | 'sketch' = 'sketch') => act(async () => {
+    interfacePreference.set({ uiMode: mode, locale: 'en' })
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>)
+  })
+  const field = () => document.querySelector<HTMLSelectElement>('select[aria-label="Gradient interpolation"]')!
+  await render()
+  expect(field().value).toBe('classic')
+  await setSelect(field(), 'oklab')
+  await setSelect(field(), 'oklch')
+  await render()
+  expect(field().value).toBe('oklch')
+  expect(roundtripSketch(roundtripFd(editor.state.doc)).nodes[rect.id].fills[0].colorInterpolation).toBe('oklch')
+  await act(async () => editor.undo())
+  await render()
+  expect(field().value).toBe('oklab')
+  await render('figma')
+  expect(field()).toBeNull()
+  await render()
+  await setSelect(field(), 'classic')
+  expect(editor.state.doc.nodes[rect.id].fills[0].colorInterpolation).toBeUndefined()
+})
+
+test('Sketch Fade is an undoable layer effect that never adds authored mask layers', async () => {
+  const doc = blank('Ghent Fade')
+  const rect = node('rectangle', 0, 0, 48, 48)
+  rect.fills = [paint('#ff0000')]
+  doc.pages[0].children = [rect.id]
+  doc.nodes = { [rect.id]: rect }
+  const editor = makeEditor(doc)
+  editor.select([rect.id])
+  const render = async (mode: 'figma' | 'sketch' = 'sketch') => act(async () => {
+    interfacePreference.set({ uiMode: mode, locale: 'zh-CN' })
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>)
+  })
+  const click = async (label: string) => act(async () => {
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click()
+  })
+  const layer = () => editor.state.doc.nodes[rect.id]
+  await render()
+  await setSelect(document.querySelector<HTMLSelectElement>('select[aria-label="添加效果"]')!, 'fade')
+  expect(layer().sketchFade?.enabled).toBe(true)
+  await click('反转淡化')
+  expect(layer().sketchFade?.stops[0].alpha).toBe(0)
+  await click('添加淡化色标')
+  await commitInput(document.querySelector<HTMLInputElement>('input[aria-label="色标不透明度"]')!, '75')
+  expect(layer().sketchFade?.stops[1].alpha).toBe(.75)
+  await setSelect(document.querySelector<HTMLSelectElement>('select[aria-label="淡化类型"]')!, 'radial')
+  expect(roundtripSketch(roundtripFd(editor.state.doc)).nodes[rect.id].sketchFade).toEqual(layer().sketchFade)
+  expect(Object.keys(editor.state.doc.nodes)).toEqual([rect.id])
+  expect(layer().children).toHaveLength(0)
+  await act(async () => editor.undo())
+  expect(layer().sketchFade?.radial).toBe(false)
+  await render('figma')
+  expect(document.querySelector('[data-property-section="fade"]')).toBeNull()
+  await render()
+  await click('移除淡化')
+  expect(layer().sketchFade).toBeUndefined()
+  await act(async () => editor.undo())
+  expect(layer().sketchFade?.enabled).toBe(true)
 })

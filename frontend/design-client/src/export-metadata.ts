@@ -1,13 +1,17 @@
 import { emptySystem } from './design-system'
-import { scene, worldMatrix } from './geometry'
+import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
 
-export type ExportTarget =
+export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
+export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
+
+export type ExportTarget = (
   | { kind: 'page'; padding?: number }
   | { kind: 'selection'; nodeIds: string[] }
-  | { kind: 'slice'; bounds: Bounds; transform?: Matrix }
+  | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
+) & { fitTrimmed?: FitTrimmed }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
 export type SketchExportPresetId = 'ios' | 'android' | 'web'
@@ -93,6 +97,46 @@ function commitSketchExportFormatEntries(doc: DesignDocument, node: DesignNode, 
   writeNodeMetadataBinding(doc, node, 'sketchExportFormatFields', cleaned.length > 0 ? JSON.stringify(cleaned) : undefined)
 }
 
+export function readSketchExportSize(doc: DesignDocument, node: DesignNode, index: number): SketchExportSize {
+  const scale = node.exportSettings?.[index]?.scale ?? 1
+  if (scale === 0) {
+    const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
+    const unit = fields?.visibleScaleType === 1 ? 'w' : fields?.visibleScaleType === 2 ? 'h' : undefined
+    const value = fields?.absoluteSize
+    if (unit && typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 16384)
+      return { unit, value }
+  }
+  return { unit: 'x', value: scale }
+}
+
+export function setSketchExportSize(doc: DesignDocument, node: DesignNode, index: number, size: SketchExportSize) {
+  const setting = node.exportSettings?.[index]
+  if (!setting) return
+  if (size.unit === 'x' && setting.scale > 0) {
+    setting.scale = size.value
+    return
+  }
+  const entries = parseSketchExportFormatEntries(doc, node)
+  let entry = entries.find(item => item.index === index)
+  if (!entry) {
+    entry = { index, fields: {} }
+    entries.push(entry)
+  }
+  entry.fields.absoluteSize = size.unit === 'x' ? 0 : size.value
+  entry.fields.visibleScaleType = size.unit === 'x' ? 0 : size.unit === 'w' ? 1 : 2
+  setting.scale = size.unit === 'x' ? size.value : 0
+  commitSketchExportFormatEntries(doc, node, entries)
+}
+
+export function sketchExportScale(size: SketchExportSize, box: Bounds): number {
+  return size.unit === 'x' ? size.value : size.value / (size.unit === 'w' ? box.width : box.height)
+}
+
+export function fitSketchExport(target: ExportTarget, size: SketchExportSize | undefined, remainingPixels: number): ExportTarget {
+  return !size || size.unit === 'x' ? target
+    : { ...target, fitTrimmed: { axis: size.unit === 'w' ? 'width' : 'height', remainingPixels } }
+}
+
 export function readSketchExportAffixMode(doc: DesignDocument, node: DesignNode, index: number): ExportAffixMode {
   const entry = parseSketchExportFormatEntries(doc, node).find(item => item.index === index)
   return entry?.fields.namingScheme === 1 ? 'prefix' : 'suffix'
@@ -159,6 +203,23 @@ export function defaultLayerExportSetting(): ExportSetting {
 
 const DOCUMENT_POINT_SLOP = 1e-8
 
+/** Sketch flags off-grid exportable layers, including fractional positions
+ * inherited from the layer's ancestors. Use the PNG edge tolerance below. */
+export function hasSubpixelExportBounds(doc: DesignDocument, node: DesignNode): boolean {
+  const matrix = worldMatrix(doc, node.id)
+  const points = boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
+  const b = bounds(points.map(point => apply(matrix, point)))
+  return [b.x, b.y, b.width, b.height].some(n => Math.abs(n - Math.round(n)) > DOCUMENT_POINT_SLOP)
+}
+
+export function sketchTrimsExport(doc: DesignDocument, node: DesignNode): boolean {
+  return (node.bindings?.sketchTrimTransparentPixels ?? readNodeMetadataBindings(doc, node.id)?.sketchTrimTransparentPixels) === 'true'
+}
+
+export function setSketchExportTrim(doc: DesignDocument, node: DesignNode, trim: boolean) {
+  writeNodeMetadataBinding(doc, node, 'sketchTrimTransparentPixels', trim ? 'true' : undefined)
+}
+
 /** Pull a document edge out to an integer point. A value already within
  * 1e-8 of an integer is that integer: real Sketch frames carry binary dust
  * such as 819.9999999999999, and flooring the dust adds a full empty point. */
@@ -194,9 +255,10 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
   if(!n||n.kind!=='slice')throw new Error('切片不存在')
   const m=worldMatrix(doc,id),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
   if(!sx||!sy)throw new Error('切片变换不可逆')
+  const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
   if(m[1]===0&&m[2]===0&&m[0]>0&&m[3]>0)
-    return {kind:'slice',bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
-  return {kind:'slice',bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
+    return {kind:'slice', ...trim, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
+  return {kind:'slice', ...trim, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
 }
 /** Content the true-vector PDF writer cannot preserve (its v1 scope ignores
  * effects and masks and approximates angular/diamond gradients as solid
@@ -208,8 +270,12 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
     if (!n.visible || n.opacity <= 0) return
+    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
+    if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
+      (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
+      issues.add('Oklab / Oklch')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }

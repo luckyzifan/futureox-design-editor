@@ -78,7 +78,7 @@ test('Sketch inspector reads and writes 117 image.png artboard edges, and one un
     expect(Number(field('H').value)).toBe(762.82)
     expect(field('X').closest('.geometry-position')).not.toBeNull()
     expect(field('距画框右边').closest('.geometry-frame-edges')).not.toBeNull()
-    expect(field('W').closest('.geometry-position-section')).not.toBeNull()
+    expect(field('W').closest('[data-property-section="layout"]')).not.toBeNull()
     const pins = document.querySelector('[aria-label="父画板尺寸约束"]')
     expect(pins).not.toBeNull()
     expect(pins?.querySelector('[aria-label="左侧"]')?.getAttribute('aria-pressed')).toBe('false')

@@ -87,17 +87,17 @@ test('Figma docks view controls in the inspector, keeps a canvas fallback, and S
   expect(document.querySelector('.editor-shell')?.getAttribute('data-ui-mode')).toBe('sketch')
   expect(group()).toBeNull()
   expect(readout()?.closest('.sketch-window-zoom')).not.toBeNull()
-  const title = document.querySelector('.document-title')!, tools = document.querySelector('.sketch-window-tools')!
+  const title = document.querySelector('.sketch-workspace-switch')!, tools = document.querySelector('.sketch-window-tools')!
   expect(title.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   const insert = tools.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!
-  const preview = tools.querySelector<HTMLButtonElement>('button[aria-label="预览"]')
+  const preview = document.querySelector<HTMLButtonElement>('.sketch-prototype-actions button[aria-label="预览"]')
   expect(preview).not.toBeNull()
   expect(preview?.classList.contains('prototype-preview-button')).toBe(false)
   expect(preview?.classList.contains('sketch-preview-tool')).toBe(true)
   expect(document.querySelector('.prototype-preview-button')).toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-inspector"]')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-inspector"]')).not.toBeNull()
-  expect(tools.querySelector('button[aria-label="编辑"]')?.classList.contains('sketch-edit-tool')).toBe(true)
+  expect(tools.querySelector('button[aria-label="编辑"]')).toBeNull()
   expect(insert.classList.contains('sketch-insert-tool')).toBe(true)
   expect(tools.querySelector('button[aria-label="画框"]')?.classList.contains('sketch-main-tool')).toBe(true)
   await act(async () => insert.click())

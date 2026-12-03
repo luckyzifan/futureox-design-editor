@@ -1609,6 +1609,14 @@ async function buildWindow() {
       ] : []),
       { label: 'Center Selection', click: () => sendCommand('center-selection') },
       ...(sketchMenu ? [
+        { label: 'Sidebar', submenu: [
+          { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
+          { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
+          { label: 'Find Layer', accelerator: 'Alt+Command+F', registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
+          { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
+        ] },
+        { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
+        { label: 'Show/Hide UI', accelerator: 'Command+.', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
         { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
         // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
@@ -1732,7 +1740,8 @@ async function buildWindow() {
       ...(sketchMenu ? [{
         label: 'Insert',
         submenu: [
-          { label: 'Artboard', click: () => sendCommand('set-tool-frame') },
+          { label: 'Frame', accelerator: 'F', registerAccelerator: false, click: () => sendCommand('set-tool-frame') },
+          { label: 'Section', accelerator: 'S', registerAccelerator: false, click: () => sendCommand('set-tool-section') },
           { label: 'Graphic', click: () => sendCommand('set-tool-graphic') },
           { type: 'separator' },
           { label: 'Rectangle', click: () => sendCommand('set-tool-rectangle') },
@@ -1757,8 +1766,9 @@ async function buildWindow() {
         label: 'Layer',
         submenu: [
           { label: 'Edit', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
-          { label: 'Create Symbol', accelerator: 'CmdOrCtrl+Y', click: () => sendCommand('create-component') },
-          { label: 'Detach Symbol', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendCommand('detach-instance') },
+          { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
+          { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
+          { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendCommand('detach-instance') },
           { type: 'separator' },
           { label: 'Transform', submenu: [
             { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
@@ -1794,7 +1804,7 @@ async function buildWindow() {
           { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
           { type: 'separator' },
-          { label: 'Select Containing Symbol', click: () => sendCommand('select-containing-symbol') },
+          { label: 'Select Containing Component', click: () => sendCommand('select-containing-symbol') },
         ],
       }, {
         label: 'Text',
@@ -1806,7 +1816,11 @@ async function buildWindow() {
       }, {
         label: 'Prototype',
         submenu: [
-          { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', click: () => sendCommand('preview-prototype') },
+          { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', registerAccelerator: false, click: () => sendCommand('preview-prototype') },
+          { label: 'Interaction', submenu: [
+            { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
+            { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
+          ] },
           { type: 'separator' },
           { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },
           { label: 'Convert to Hotspot Layer', click: () => sendCommand('convert-to-hotspot') },
@@ -1820,6 +1834,7 @@ async function buildWindow() {
           { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
           { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
           { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
+          { id: 'sketch-move-to-frame', label: 'Move to Frame', click: () => sendCommand('sketch-move-to-frame') },
           { label: 'Move to Top', click: () => sendCommand('sketch-move-to-top') },
           { type: 'separator' },
           { label: 'Stack', submenu: [
@@ -1885,6 +1900,7 @@ async function buildWindow() {
             { label: 'Frame', click: () => sendCommand('sketch-container-frame') },
             { label: 'Graphic', click: () => sendCommand('sketch-container-graphic') },
             { label: 'Group', click: () => sendCommand('sketch-container-group') },
+            { label: 'Section', click: () => sendCommand('sketch-container-section') },
             { type: 'separator' },
             { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
           ] },
@@ -1892,6 +1908,7 @@ async function buildWindow() {
           { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
           { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },
           { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
+          { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
           { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
         ],
       }] : figmaMenu ? [{

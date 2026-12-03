@@ -70,6 +70,7 @@ impl RenderIndex {
             document.nodes.get(id).zip(next.as_ref()).is_some_and(|(old,next)|
                 old.id==next.id&&old.children==next.children&&old.connector.is_some()==next.connector.is_some()
                 && crate::sketch_masks::starts(old)==crate::sketch_masks::starts(next)
+                && crate::sketch_fade::active(old)==crate::sketch_fade::active(next)
                 && old.boolean_operation.is_some()==next.boolean_operation.is_some()
                 && old.repeat.is_some()==next.repeat.is_some()
                 && old.spatial.is_some()==next.spatial.is_some()

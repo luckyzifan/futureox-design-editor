@@ -5,6 +5,9 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
 import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { selectionLocalBounds } from './canvas-view'
+import { sketchComponentAction } from './sketch-variants'
+import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
@@ -256,6 +259,7 @@ export type EditorState = {
   selection: string[]
   alignmentReference?: string
   hover: string | null
+  sketchColorHover?: readonly string[]
   hoverSource: 'canvas' | 'layers' | null
   tool: Tool
   view: View
@@ -269,6 +273,7 @@ export type EditorState = {
   outlines?: boolean
   outlineHiddenLayers?: boolean
   outlineObjectBounds?: boolean
+  sketchWire?: boolean
   frameCrop?: string | null
   sketchSmartLayoutPaused?: boolean
   showAuthoredLayout?: boolean
@@ -721,6 +726,10 @@ export class Editor {
           next.selection.some((id, index) => id !== this.state.selection[index]))))) {
       next.alignmentReference = undefined
     }
+    if (next.sketchColorHover && (navigationChanged || next.doc !== this.state.doc || patch.selection))
+      next.sketchColorHover = undefined
+    if (next.sketchWire && (navigationChanged || next.doc !== this.state.doc || next.tool !== 'select' ||
+        !next.selection.length || !patch.sketchWire && patch.selection)) next.sketchWire = false
     if (next.frameCrop && (navigationChanged || next.tool !== 'select' ||
         next.selection.length !== 1 || next.selection[0] !== next.frameCrop ||
         next.doc.nodes[next.frameCrop]?.kind !== 'frame'))
@@ -2106,6 +2115,9 @@ export class Editor {
     const assertOwner = (doc: DesignDocument) => {
       if (doc.id !== documentId || this.sessionGeneration !== session || this.state.version !== revision) throw new Error('Layout command owner was superseded')
     }
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
+      throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
     if (requestedMode === undefined) {
       // Infer the layout from authored geometry. A new Figma wrapper has no
       // outset, so an aligned selection starts with zero inferred padding.
@@ -2116,8 +2128,9 @@ export class Editor {
           assertOwner(doc); layoutCommandAdmission(doc, ids)
           const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), roots[0]))
           const target = doc.nodes[roots[0]]
-          target.kind = 'frame'; target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal' }
-          if (!applyInferredFrame(doc, target.id, inferred) && target.children.length >= 2) {
+          if (!sketch || target.kind !== 'section') target.kind = 'frame'
+          target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal' }
+          if (!applyInferredFrame(doc, target.id, inferred) && target.kind !== 'section' && target.children.length >= 2) {
             const tree = JSON.parse(
               inferred_hierarchy_json(
                 JSON.stringify(doc),
@@ -2170,17 +2183,17 @@ export class Editor {
       return result
     }
     if (requestedMode === 'none') {
-      prepareLayoutRemove(this.state.doc, ids, state)
-      const result = this.change('移除自动布局', doc => { assertOwner(doc); applyLayoutRemove(doc, prepareLayoutRemove(doc, ids, state)) }, ids)
+      prepareLayoutRemove(this.state.doc, ids, state, sketch)
+      const result = this.change('移除自动布局', doc => { assertOwner(doc); applyLayoutRemove(doc, prepareLayoutRemove(doc, ids, state, sketch)) }, ids)
       if (result.status === 'rejected') throw new Error(result.message)
       return result
     }
     const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
-    const initial = prepareLayoutAdd(this.state.doc, ids, options, state)
+    const initial = prepareLayoutAdd(this.state.doc, ids, options, state, sketch)
     const wrapperId = initial.wrapper?.id
     const result = this.change('设置自动布局', doc => {
       assertOwner(doc)
-      const plan = prepareLayoutAdd(doc, ids, { ...options, ...(wrapperId ? { id: wrapperId } : {}) }, state)
+      const plan = prepareLayoutAdd(doc, ids, { ...options, ...(wrapperId ? { id: wrapperId } : {}) }, state, sketch)
       applyLayoutAdd(doc, plan)
       if (requestedMode === 'grid') doc.nodes[plan.target].layout!.mode = 'grid'
     }, [initial.target])
@@ -2258,6 +2271,10 @@ export class Editor {
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
       id = Components.insertInstance(d, componentId, this.state.page, p, parent)
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        const set = Components.family(d, componentId)
+        if (set) d.nodes[id].name = set.name
+      }
     })
     if (this.state.doc.nodes[id]?.instance) this.select([id])
     return id
@@ -2288,17 +2305,28 @@ export class Editor {
     this.change('定义组件属性', (d) => Components.defineProperty(d, target, kind, name))
   }
   addVariant(id = this.state.selection[0]) {
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    if (sketch) {
+      const { doc, page } = this.state, parents = this.parentMap(doc)
+      if (!doc.nodes[id]?.component || !interactivePath(doc, page, id, false, parents).length ||
+          !sketchComponentAction(doc, [id], parents).enabled) return ''
+    }
+    const first = sketch && !Components.family(this.state.doc, id)
     let created = ''
-    this.change('添加组件变体', (d) => {
-      created = Components.addVariant(d, id, this.state.page)
+    this.change('添加组件变体', d => {
+      created = Components.addVariant(d, id, this.state.page, sketch ? interfacePreference.getSnapshot().locale : undefined)
     })
-    if (this.state.doc.nodes[created]?.component) this.select([created])
+    if (this.state.doc.nodes[created]?.component)
+      this.select([first ? this.parentMap().get(created)! : created])
     return created
   }
   combineVariants() {
+    const ids = this.topSelection(), sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    if (sketch && (ids.length < 2 || ids.length !== this.topSelection(true).length ||
+        !sketchComponentAction(this.state.doc, ids, this.parentMap()).enabled)) return
     let id = ''
-    this.change('创建组件集', (d) => {
-      id = Components.variantSet(d, this.topSelection(), this.state.page)
+    this.change('创建组件集', d => {
+      id = Components.variantSet(d, ids, this.state.page, sketch ? interfacePreference.getSnapshot().locale : undefined)
     })
     if (this.state.doc.nodes[id]?.componentSet) this.select([id])
   }
@@ -2317,7 +2345,9 @@ export class Editor {
       for (const id of set.children) {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
-        variants[name] = '默认'
+        const { uiMode, locale } = interfacePreference.getSnapshot()
+        variants[name] = uiMode === 'sketch' ? (locale === 'en' ? 'Value 1' : '值 1') : '默认'
+        if (uiMode === 'sketch') d.nodes[id].name = Object.values(variants).join('/')
       }
     })
   }
@@ -2480,7 +2510,7 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  group(mask = false, booleanOperation?: DesignNode['booleanOperation'], kind: 'group' | 'frame' | 'graphic' = 'group',
+  group(mask = false, booleanOperation?: DesignNode['booleanOperation'], kind: 'group' | 'frame' | 'graphic' | 'section' = 'group',
     options: { stack?: 'back' | 'front'; clipFrame?: boolean } = {}) {
     const action = beginEditorAction(this, CanvasAction.group, ActionSource.unknown, 220)
     try {
@@ -2503,7 +2533,19 @@ export class Editor {
           applyBooleanCreate(draft, plan)
         }, [plan.wrapper.id])
       }
-      const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack })
+      const { uiMode, locale } = interfacePreference.getSnapshot()
+      const section = kind === 'section'
+      if (section && uiMode !== 'sketch') return
+      const plan = prepareSelectionWrap(base, this.state.selection, { fresh: true }, undefined, { stack: options.stack, section })
+      if (!section && uiMode === 'sketch' && plan.ids.some(id => base.nodes[id].kind === 'section'))
+        throw new SelectionCommandError('invalid_parent', 'Sections must be on a page or inside another section')
+      if (section) {
+        const padding = SKETCH_SECTION_PADDING
+        plan.transform = multiply(plan.transform, translate(-padding, -padding))
+        plan.width += 2 * padding
+        plan.height += 2 * padding
+        for (const child of plan.transforms) child.transform = multiply(translate(padding, padding), child.transform)
+      }
       if (mask && plan.ids.length < 2) throw new SelectionCommandError('invalid_params', 'Mask grouping requires at least two nodes')
       const group = node(kind === 'graphic' ? 'frame' : kind, 0, 0, plan.width, plan.height)
       configureSelectionWrapper(group, plan)
@@ -2512,8 +2554,8 @@ export class Editor {
         group.graphic = true
         group.clip = true
       }
-      group.name = mask ? '蒙版组' : kind === 'graphic' ? '图形' : kind === 'frame' ? '画板' : '编组'
-      return this.change(mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
+      group.name = section ? (locale === 'en' ? 'Section' : '分区') : mask ? '蒙版组' : kind === 'graphic' ? '图形' : kind === 'frame' ? '画板' : '编组'
+      return this.change(section ? '编组为分区' : mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
         if (mask) {
@@ -2579,6 +2621,7 @@ export class Editor {
       return true
     })
     if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || d.nodes[parent].locked : !d.pages.some(p => p.id === parent))) return
+    if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canNestSketchRoots(d.nodes[parent], roots.map(id => d.nodes[id]))) return
     let ancestor: string | undefined = parent
     while (ancestor) {
       if (roots.includes(ancestor)) { this.notify('不能将图层放入自身的后代'); return }
@@ -2775,7 +2818,13 @@ export class Editor {
       if(this.pasteUnderSourceParents(content, before))return
       this.paste(false);return
     }
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     for(const target of targets) {
+      const parent = before.nodes[replace ? parents.get(target)! : target]
+      if (sketch && !canNestSketchRoots(parent, content.roots.map(id => content.nodes[id]))) {
+        this.notify(interfacePreference.getSnapshot().locale === 'en' ? 'These layers cannot be nested here.' : '此处无法嵌套这些图层。')
+        return
+      }
       for(let id:string|undefined=target;id && before.nodes[id];id=parents.get(id)) {
         const n=before.nodes[id]
         if(n.locked || n.instanceOrigin || (n.instance && (!replace || id!==target))){this.notify('不能向锁定图层或组件实例内部粘贴新结构');return}
@@ -2792,10 +2841,10 @@ export class Editor {
     // Mac Figma steps the inspector X/Y by 10, then 20, then 30 from the
     // copied local position. Restoring the placement alone leaves that delta
     // at (0, 0). Paste in place first, then add the step in parent space.
-    // Sketch ordinary paste centers in each selected frame. In-place
+    // Sketch ordinary paste centers in each selected frame or group. In-place
     // paste keeps the copied container-local position and does not step it.
     const step = replace || inPlace ? 0 : this.duplicateOffset
-    const centerSelectedFrames = !replace && !inPlace && selectedContainers && interfacePreference.getSnapshot().uiMode === 'sketch'
+    const centerContainers = sketch && !replace && !inPlace && selectedContainers
     try {
       for(const target of targets) {
         const page=this.state.doc.pages.find(p=>p.id===this.state.page)!,existing=new Set(page.children)
@@ -2811,13 +2860,14 @@ export class Editor {
           const at=replace?list.indexOf(target):anchor?list.indexOf(anchor)+1:list.length
           list.splice(at<0?list.length:at,0,...roots)
           const parentWorld=d.nodes[destination]?worldMatrix(d,destination):[1,0,0,1,0,0] as Matrix
-          const centerFrame = centerSelectedFrames && box.kind === 'frame'
+          const centerBox = centerContainers && (box.kind === 'group' || box.kind === 'frame')
+            ? selectionLocalBounds(before, box.id) : undefined
           for(const [i,id] of roots.entries()) {
             const source=content.roots[i],placement=content.placements?.[source]
             const placed = placement ? cloneValue(placement.transform)
               : d.nodes[destination] ? multiply(inverse(parentWorld), d.nodes[id].transform) : d.nodes[id].transform
             d.nodes[id].transform = replace && placement ? cloneValue(placement.transform)
-              : multiply(translate(centerFrame ? 0 : step, centerFrame ? 0 : step), placed)
+              : multiply(translate(centerBox ? 0 : step, centerBox ? 0 : step), placed)
           }
           const measure=(id:string,parent:Matrix): import('./model').Bounds => {
             const n=d.nodes[id],matrix=multiply(parent,n.transform)
@@ -2827,15 +2877,16 @@ export class Editor {
           const localBounds=unionBounds(roots.map(id=>measure(id,identity())))
           const targetBounds=replace?bounds(boxPoints({x:0,y:0,width:box.width,height:box.height}).map(p=>apply(box.transform,p))):null
           const outsideX=content.roots.some(id=>content.placements?.[id]?.outsideX),outsideY=content.roots.some(id=>content.placements?.[id]?.outsideY)
-          const dx=centerFrame ? (box.width - localBounds.width) / 2 - localBounds.x
+          const dx=centerBox ? centerBox.x + (centerBox.width - localBounds.width) / 2 - localBounds.x
             : replace?(targetBounds?targetBounds.x-localBounds.x:!outsideX&&(localBounds.x<0||localBounds.x+localBounds.width>box.width)?(box.width-localBounds.width)/2-localBounds.x:0):0
-          const dy=centerFrame ? (box.height - localBounds.height) / 2 - localBounds.y
+          const dy=centerBox ? centerBox.y + (centerBox.height - localBounds.height) / 2 - localBounds.y
             : replace?(targetBounds?targetBounds.y-localBounds.y:!outsideY&&(localBounds.y<0||localBounds.y+localBounds.height>box.height)?(box.height-localBounds.height)/2-localBounds.y:0):0
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
             if(replace){n.constraints=cloneValue(box.constraints);n.sizing=cloneValue(box.sizing)}
           }
-          if (!replace && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
+          if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
+          if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
         if(!roots.every(id=>allParents(this.state.doc).get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
@@ -3411,6 +3462,17 @@ export class Editor {
           throw new SelectionCommandError('superseded', 'Duplicate owner changed before commit')
         const created = applyDuplication(draft, plan, behindSource)
         for (const id of created.roots) selected.push(id)
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+          const bySection = new Map<string, string[]>()
+          const parents = allParents(draft)
+          for (const id of created.roots) {
+            const parent = parents.get(id)!
+            if (draft.nodes[parent]?.kind !== 'section') continue
+            if (!bySection.has(parent)) bySection.set(parent, [])
+            bySection.get(parent)!.push(id)
+          }
+          for (const [id, roots] of bySection) tileSketchSection(draft, id, roots, parents)
+        }
         reference = created.reference
       }, selected)
       this.rememberDuplication(result, selected, reference)

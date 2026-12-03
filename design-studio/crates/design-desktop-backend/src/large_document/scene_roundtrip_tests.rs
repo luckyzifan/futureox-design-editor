@@ -949,7 +949,6 @@ fn new_source_nodes_reject_all_six_omissions_atomically_without_schema_edits() {
     let (key, baseline) = project_new_node_fixture(&f, &status);
     for (case, (kind, field, value)) in [
         ("rectangle", "smoothing", json!(0.4)),
-        ("frame", "smoothing", json!(0.6)),
         ("section", "smoothing", json!(0.6)),
         ("slice", "smoothing", json!(0.6)),
         ("group", "clip", json!(true)),
@@ -958,7 +957,6 @@ fn new_source_nodes_reject_all_six_omissions_atomically_without_schema_edits() {
         ("ellipse", "arc", json!({"startAngle":0.,"sweepAngle":0.,"innerRadius":0.})),
         ("polygon", "cornerRadius", json!(4.)),
         ("star", "cornerRadius", json!(4.)),
-        ("frame", "radii", json!([1.,2.,3.,4.])),
         ("section", "radii", json!([1.,2.,3.,4.])),
         ("slice", "radii", json!([1.,2.,3.,4.])),
         ("rectangle", "exportSettings", json!([{"id":"export","format":"png","scale":2.,"suffix":"@2x"}])),
@@ -1030,12 +1028,13 @@ fn new_source_clipped_ui_frames_reject_even_when_empty_or_invisible() {
 
 #[test]
 fn new_source_supported_ui_insertions_export_and_reopen() {
-    for (case, kind) in ["rectangle", "ellipse", "slice", "frame", "rectangle", "rectangle", "rectangle"].into_iter().enumerate() {
+    for (case, kind) in ["rectangle", "ellipse", "slice", "frame", "rectangle", "rectangle", "rectangle", "frame"].into_iter().enumerate() {
         let (f, status) = Fixture::new(NEW_NODE_SOURCE);
         let (key, mut document) = project_new_node_fixture(&f, &status);
         let mut node = ui_new_source_node(NEW_NODE, kind);
         if kind == "frame" { node.clip = false; } // explicitly unclipped, not the UI default
-        if case == 4 { node.radii = [1.,2.,3.,4.]; }
+        if case == 4 || case == 7 { node.radii = [1.,2.,3.,4.]; }
+        if case == 7 { node.smoothing = 0.45; }
         if case == 6 {
             node.radii = [8., 8., 8., 8.];
             node.smoothing = 0.6;

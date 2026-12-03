@@ -238,7 +238,7 @@ test('sketch sibling paste inside a frame still steps by 10', () => {
   expect(editor.state.doc.nodes[child.id].transform.slice(4)).toEqual([30, 15])
 })
 
-test('sketch paste into selected groups and sections keeps the local step', () => {
+test('Sketch multi-paste centers on live group bounds and tiles inside a section', () => {
   const source = node('rectangle', 30, 15, 39, 23)
   const group = node('group', 10, 10, 170, 102)
   const section = node('section', 400, 10, 200, 80)
@@ -251,12 +251,14 @@ test('sketch paste into selected groups and sections keeps the local step', () =
   editor.copy()
   editor.select([group.id, section.id])
   editor.pasteToSelection()
-  for (const parent of [group, section]) {
-    const [copy] = copiesIn(editor, parent.id, 39)
-    expect(allParents(editor.state.doc).get(copy.id)).toBe(parent.id)
-    expect(copy.transform[4]).toBeCloseTo(40, 6)
-    expect(copy.transform[5]).toBeCloseTo(25, 6)
-  }
+  const [centered] = copiesIn(editor, group.id, 39)
+  expect(centered.transform.slice(4)).toEqual([3 - 39 / 2, 3 - 23 / 2])
+  const [tiled] = copiesIn(editor, section.id, 39)
+  expect(tiled.transform.slice(4)).toEqual([6 + 50, 2])
+  editor.undo()
+  expect(editor.state.doc.nodes[group.id].children).toEqual([markGroup.id])
+  expect(editor.state.doc.nodes[section.id].children).toEqual([markSection.id])
+  expect(editor.canUndo).toBe(false)
 })
 
 test('sketch paste-replace keeps the replaced layer position', () => {

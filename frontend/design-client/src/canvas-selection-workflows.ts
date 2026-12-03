@@ -9,6 +9,7 @@ export type MarqueeSelectionOptions = {
   additive: boolean
   toggle: boolean
   ignoreId?: string | null
+  sketch?: boolean
   /** Figma Shift: add or remove only layers matching the nested selection. */
   matching?: boolean
 }
@@ -72,8 +73,21 @@ export function canvasMarqueeSelection(document: DesignDocument, page: string,
   // Forced X starts inside an occupied hierarchy. Removing only its leaf
   // would accidentally promote its container when no other child intersects.
   const ignored = new Set(options.ignoreId ? interactivePath(document, page, options.ignoreId, false, parents) : [])
-  const candidates = entries.filter(entry => !ignored.has(entry.id) && !entry.locked &&
-    (options.deep || parents.get(entry.id) === scope) &&
+  // A partial section intersection exposes its children. A marquee
+  // enclosing the whole section selects that container once.
+  const openSections = new Set<string>()
+  if (options.sketch) {
+    for (const entry of entries) {
+      if (document.nodes[entry.id]?.kind === 'section' && !boundsInside(entry.bounds, area)) openSections.add(entry.id)
+    }
+  }
+  const inScope = (id: string) => {
+    let parent = parents.get(id)
+    while (parent && parent !== scope && openSections.has(parent)) parent = parents.get(parent)
+    return parent === scope
+  }
+  const candidates = entries.filter(entry => !ignored.has(entry.id) && !entry.locked && !openSections.has(entry.id) &&
+    (options.deep || inScope(entry.id)) &&
     (options.contained
       ? entry.bounds.x >= area.x && entry.bounds.y >= area.y &&
         entry.bounds.x + entry.bounds.width <= area.x + area.width &&

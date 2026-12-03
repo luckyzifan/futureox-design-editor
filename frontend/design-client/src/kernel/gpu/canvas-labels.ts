@@ -13,12 +13,13 @@ export type CanvasLabel = {
   kind?: 'frame-title' | 'section-title' | 'selection-name' | 'selection-size' | 'measurement'
   /** Section title chip. Absent for ordinary frame names. */
   chip?: string
+  bold?: true
 }
 type Entry = { texture: GPUTexture; bind: GPUBindGroup; width: number; height: number; left: number; top: number; advance: number; bytes: number }
 
 function measureLabel(label:CanvasLabel,density:number,measure:OffscreenCanvasRenderingContext2D) {
   if(!Number.isFinite(density)||density<=0)throw Error('Invalid chrome text density')
-  const font=`${label.size}px ${CANVAS_CHROME_FONT}`
+  const font=`${label.bold ? 'bold ' : ''}${label.size}px ${CANVAS_CHROME_FONT}`
   measure.font=font
   const metrics=measure.measureText(label.text)
   const measureFrame=label.frame==='measure'
@@ -107,7 +108,7 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
         color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }] } })
   }
   private entry(label: CanvasLabel, density: number, protectedKeys: Set<string>) {
-    const key = JSON.stringify([label.text,label.size,label.color,!!label.halo,label.chip||'',label.frame||'',density])
+    const key = JSON.stringify([label.text,label.size,label.color,!!label.halo,label.chip||'',label.frame||'',density,!!label.bold])
     const existing = this.entries.get(key)
     if (existing) { this.entries.delete(key); this.entries.set(key,existing); protectedKeys.add(key); return existing }
     const metrics=measureLabel(label,density,this.measure),{width,height,left,top,advance}=metrics,bytes=width*height*4

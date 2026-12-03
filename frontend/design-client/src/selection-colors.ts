@@ -1,7 +1,7 @@
 import type { DesignDocument, DesignNode } from './model'
 
 export type ColorUse = { id: string; path: string; field: string; linked: boolean }
-export type SelectionColor = { color: string; uses: ColorUse[] }
+export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string }
 
 /** Layers that contribute to one existing color entry, first reference first.
  * The entry is the authored color string already shown in the row: the same
@@ -19,7 +19,7 @@ export function selectionColorLayerIds(group: SelectionColor): string[] {
   return ids
 }
 
-export function selectionColors(document: DesignDocument, selection: readonly string[]): SelectionColor[] {
+export function selectionColors(document: DesignDocument, selection: readonly string[], separateVariables = false): SelectionColor[] {
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
   const visit = (id: string) => {
     const n = document.nodes[id]
@@ -27,8 +27,11 @@ export function selectionColors(document: DesignDocument, selection: readonly st
     seen.add(id)
     const add = (color: string | undefined, path: string, field: string) => {
       if (!color) return
-      const key = /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color
-      const group = colors.get(key) || { color, uses: [] }
+      const normalized = /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : color
+      const binding = n.bindings?.[path]
+      const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
+      const key = variable ? JSON.stringify([normalized, variable]) : normalized
+      const group: SelectionColor = colors.get(key) || { color, uses: [], ...(variable ? { variable } : {}) }
       group.uses.push({ id, path, field, linked: !!n.bindings?.[path] || !!n.styleRefs?.[field] })
       colors.set(key, group)
     }

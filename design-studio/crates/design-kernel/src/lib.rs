@@ -40,6 +40,8 @@ mod zoom_support;
 pub mod noise_fill;
 pub mod export;
 pub mod export_formats;
+mod gradient_color;
+pub mod sketch_fade;
 pub mod heic_export;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffmpeg_encode;
@@ -2360,10 +2362,8 @@ mod wasm {
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn render_region_png(&mut self, request: &str) -> Result<Vec<u8>, JsValue> {
-            let request =
-                serde_json::from_str(request).map_err(|e| JsValue::from_str(&format!("{e}")))?;
             self.inner
-                .render_region_png(&request)
+                .render_region_png_json(request)
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn export_pdf_vector(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {

@@ -265,6 +265,9 @@ impl Writer {
         if !paint.visible {
             return Ok(None);
         }
+        if paint.color_interpolation.is_some() && matches!(paint.kind.as_str(), "linear"|"radial"|"angular"|"diamond") {
+            return Err("Use PNG to preserve Oklab and Oklch gradients".into());
+        }
         if paint.kind == "solid" {
             return Ok(color_attr(&paint.color).map(|(color, alpha)| (color, alpha * paint.opacity)));
         }
@@ -331,7 +334,7 @@ impl Writer {
     }
 
     fn write_shape(&mut self, node: &Node, path: &Path, emit_opacity: bool) -> Result<(), String> {
-        let has_individual = crate::individual_stroke::active_weights(node).is_some();
+        let has_individual = node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node,s).is_some());
         let d = path_data(path);
         if d.is_empty() {
             return Ok(());
@@ -377,9 +380,9 @@ impl Writer {
     }
 
     fn write_individual_strokes(&mut self, node: &Node, emit_opacity: bool) -> Result<(), String> {
-        let Some(weights) = crate::individual_stroke::active_weights(node) else {
+        if !node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node, s).is_some()) {
             return Ok(());
-        };
+        }
         for stroke in node
             .strokes
             .iter()
@@ -388,8 +391,9 @@ impl Writer {
             let Some((fill, opacity)) = self.paint_fill(&stroke.paint)? else {
                 continue;
             };
+            let weights = crate::individual_stroke::weights_for(node, stroke).unwrap_or([stroke.width; 4]);
             let d = if stroke.dash.trim().is_empty() {
-                let band = crate::individual_stroke::band_path(
+                let band = crate::individual_stroke::styled_band_path(
                     node.width,
                     node.height,
                     node.radii,
@@ -397,19 +401,19 @@ impl Writer {
                     weights,
                     &stroke.align,
                     &stroke.join,
-                    0.,
+                    0., node.corner_style,
                 );
                 path_data(&band)
-            } else if let Ok(Some(contours)) =
-                crate::individual_stroke::expand_node_stroke(node, stroke, 0.01, 0.)
-            {
+            } else {
+                let mut projected = stroke.clone();
+                projected.side_weights = Some(Box::new(weights));
+                let contours = crate::individual_stroke::expand_node_stroke(node, &projected, 0.01, 0.)?
+                    .ok_or("Invalid per-side stroke geometry")?;
                 let mut p = Path::default();
                 for c in contours {
                     p.commands.extend(Path::polygon(&c.points, c.closed).commands);
                 }
                 path_data(&p)
-            } else {
-                String::new()
             };
             if d.is_empty() {
                 continue;
@@ -483,6 +487,9 @@ impl Writer {
         }
         // SVG group opacity multiplies the subtree once. Putting the same
         // value on the parent shape as well would apply it twice.
+        if node.sketch_fade.as_ref().is_some_and(|fade|fade.enabled) {
+            return Err("Use PNG to preserve Sketch Fade".into());
+        }
         let group = node.opacity < 1. && !node.children.is_empty();
         if group {
             let _ = writeln!(self.body, "  <g opacity=\"{}\">", g6(node.opacity));
@@ -536,21 +543,21 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
             max.0 = max.0.max(b.x + b.width);
             max.1 = max.1.max(b.y + b.height);
         }
-        if let Some(weights) = crate::individual_stroke::active_weights(node) {
+        if node.strokes.iter().any(|s| crate::individual_stroke::weights_for(node, s).is_some()) {
             for s in node
                 .strokes
                 .iter()
                 .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
             {
-                let band = crate::individual_stroke::band_path(
+                let band = crate::individual_stroke::styled_band_path(
                     node.width,
                     node.height,
                     node.radii,
                     node.smoothing,
-                    weights,
+                    crate::individual_stroke::weights_for(node, s).unwrap_or([s.width; 4]),
                     &s.align,
                     &s.join,
-                    0.,
+                    0., node.corner_style,
                 );
                 if let Some(b) = bounds::path_bounds(&band, node.transform) {
                     min.0 = min.0.min(b.x);

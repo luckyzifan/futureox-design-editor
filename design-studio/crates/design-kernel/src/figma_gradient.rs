@@ -42,6 +42,7 @@ pub(crate) fn canonical_angle(paint: &Paint) -> Option<f64> {
 /// Other paint transforms retain their existing coordinate implementation.
 pub fn supported(paint: &Paint, matrix: Transform) -> bool {
     paint.kind == "linear"
+        && paint.color_interpolation.is_none()
         && paint.blend == "normal"
         && canonical_angle(paint).is_some()
         && paint.constant_color().is_none()

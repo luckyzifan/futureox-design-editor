@@ -157,6 +157,7 @@ fn solid(id: String, value: String) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
         transform: None,
     }
@@ -192,6 +193,7 @@ impl Projection<'_> {
             0 => {}
             1 => {
                 let g = &v["gradient"];
+                p.color_interpolation = crate::scene::GradientInterpolation::from_sketch(g["colorInterpolation"].as_u64());
                 let a = point(&g["from"])?;
                 let b = point(&g["to"])?;
                 let delta = b - a;
@@ -287,9 +289,26 @@ impl Projection<'_> {
         }
         Ok(p)
     }
-    fn geometry(&self, v: &Value, n: &mut Node) -> Result<()> {
+    fn geometry(&mut self, v: &Value, n: &mut Node) -> Result<()> {
         let path_field = |key| v.as_object().and_then(|fields| crate::sketch::path_field(fields, key));
         let raw = path_field("points").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if v["_class"] == "rectangle" && (raw.is_empty() || (raw.len() == 4
+            && raw.iter().zip([(0.,0.), (1.,0.), (1.,1.), (0.,1.)]).all(|(p,(x,y))|
+                point(&p["point"]).is_ok_and(|v| v.x == x && v.y == y)
+                    && !yes(p, "hasCurveFrom", false) && !yes(p, "hasCurveTo", false))))
+        {
+            // A native rectangle remains rectangular even when Sketch also
+            // writes the four canonical points. Vectorizing it here would
+            // disable individual border geometry in the detached display.
+            n.radii = [number(v, "fixedRadius", 0.)?; 4];
+            for (radius, p) in n.radii.iter_mut().zip(raw) {
+                *radius = number(p, "cornerRadius", *radius)?;
+            }
+            let mut notes = Vec::new();
+            crate::interop::sketch_rectangle_style(n, v, &v["style"], &mut notes);
+            self.warnings.extend(notes);
+            return Ok(());
+        }
         if raw.is_empty() {
             return Ok(());
         }
@@ -366,6 +385,7 @@ impl Projection<'_> {
         let id = layer.id().to_string();
         let kind = match class {
             "artboard" | "frame" | "canvasFrame" | "symbolMaster" => "frame",
+            "group" if matches!(v["groupBehavior"].as_i64(), Some(1 | 2)) => "frame",
             "group" | "shapeGroup" => "group",
             "shapePath" => "vector",
             "rectangle" => "rectangle",
@@ -403,6 +423,9 @@ impl Projection<'_> {
             ],
         );
         let style = &v["style"];
+        if style.pointer("/contextSettings/isProgressive").and_then(Value::as_bool) == Some(true) {
+            self.warnings.insert(crate::interop::FADE_WARNING.into());
+        }
         n.opacity = number(&style["contextSettings"], "opacity", 1.)?;
         n.blend = blend(&style["contextSettings"])?;
         for (i, p) in array(style, "fills")
@@ -433,6 +456,7 @@ impl Projection<'_> {
         {
             let paint = self.paint(p, format!("{id}:border-paint{i}"), [n.width, n.height], true)?;
             n.strokes.push(Stroke {
+                side_weights: crate::interop::sketch_border_weights(p).map_err(|note| Error::Invalid(note.into()))?,
                 id: format!("{id}:border{i}"),
                 paint,
                 width: number(p, "thickness", 1.)?,
@@ -576,8 +600,17 @@ impl Projection<'_> {
         {
             n.fills.clear();
         }
+        if kind == "frame" {
+            n.clip = match v["clippingBehavior"].as_i64() {
+                Some(1) => true,
+                Some(2) => false,
+                _ => class != "symbolMaster",
+            };
+            let mut notes = Vec::new();
+            crate::interop::sketch_container_corners(&mut n, style, &mut notes);
+            self.warnings.extend(notes);
+        }
         if class == "artboard" {
-            n.clip = true;
             if yes(&v, "hasBackgroundColor", false) {
                 n.fills.insert(
                     0,
@@ -881,7 +914,8 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
             matches!(
                 l.fields().get("_class").and_then(Value::as_str),
                 Some("artboard" | "frame" | "canvasFrame")
-            )
+            ) || (l.fields().get("_class").and_then(Value::as_str) == Some("group")
+                && l.fields().get("groupBehavior").and_then(Value::as_i64) == Some(1))
         })
         .map(|l| l.id().to_string())
         .collect();
@@ -909,7 +943,10 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         pages: vec![Page {
             id: page_id.into(),
             name: "Sketch".into(),
-            background: "#f5f5f5".into(),
+            background: page.root().fields().get("style")
+                .and_then(|style| crate::interop::sketch_page_color(style, crate::color::ColorSpace::Srgb))
+                .filter(|(enabled, _)| *enabled)
+                .map_or_else(|| "#f5f5f5".to_owned(), |(_, color)| color),
             children: roots,
             guides: vec![],
         }],
@@ -950,6 +987,9 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
                 ]
             }
         }
+    }
+    if document.requires_schema38() {
+        document.schema_version = 38;
     }
     if document.requires_schema20() {
         document.schema_version = document.schema_version.max(20);

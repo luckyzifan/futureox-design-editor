@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, Plus, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, MoreHorizontal, Plus, Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
@@ -19,7 +19,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const listId = useId()
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
-  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 85 }))
+  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 42 }))
   const open = !collapsed[uiMode]
   const pane = useRef<HTMLElement>(null), list = useRef<HTMLElement>(null)
   const drag = useRef<{ mode: UiMode; pointer: number; y: number; height: number } | null>(null)
@@ -61,9 +61,10 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const current = state.doc.pages.find(page => page.id === state.page)
   const query = uiMode === 'figma' && filterOpen ? search.trim().toLocaleLowerCase() : ''
   const pages = userPages(state.doc).filter(page => page.name.toLocaleLowerCase().includes(query))
-  const maximum = () => Math.max(60, Math.floor((pane.current?.parentElement?.clientHeight || 600) * 0.55))
+  const minimum = uiMode === 'sketch' ? 42 : 60
+  const maximum = () => Math.max(minimum, Math.floor((pane.current?.parentElement?.clientHeight || 600) * 0.55))
   const resize = (height: number) => setPaneHeight(old => ({
-    ...old, [uiMode]: Math.max(60, Math.min(maximum(), height)),
+    ...old, [uiMode]: Math.max(minimum, Math.min(maximum(), height)),
   }))
   return <section ref={pane} className="layers-pages" data-pages-expanded={open} hidden={hidden}
     onKeyDown={event => {
@@ -87,13 +88,13 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, figma: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>}
-      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}><Plus size={15} /></button>
+      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
         aria-expanded={open} aria-controls={listId}
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
-        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        {open ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
       </button>}
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: paneHeight[uiMode] }}>
@@ -146,7 +147,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     </div>
     {open && <div className="page-list-divider" role="separator" aria-orientation="horizontal" aria-controls={listId} tabIndex={0}
       aria-label={locale === 'en' ? 'Resize page list' : '调整页面列表高度'}
-      aria-valuemin={60} aria-valuemax={maximum()} aria-valuenow={Math.min(paneHeight[uiMode], maximum())}
+      aria-valuemin={minimum} aria-valuemax={maximum()} aria-valuenow={Math.min(paneHeight[uiMode], maximum())}
       onPointerDown={event => {
         if (event.button !== 0 || !canMutatePages() || !commitPendingEdits(editor)) return
         drag.current = { mode: uiMode, pointer: event.pointerId, y: event.clientY, height: list.current?.parentElement?.clientHeight || paneHeight[uiMode] }
@@ -163,7 +164,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || !canMutatePages() || !commitPendingEdits(editor)) return
         event.preventDefault(); event.stopPropagation()
         const height = list.current?.parentElement?.clientHeight || paneHeight[uiMode]
-        resize(event.key === 'Home' ? 60 : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
+        resize(event.key === 'Home' ? minimum : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
       }} />}
     {menu && createPortal(<div ref={menuRef} className="page-menu" role="menu" aria-label={text.pageActions} tabIndex={-1}
       style={{ position: 'fixed', left: menu.x, top: menu.y }} onKeyDown={event => {

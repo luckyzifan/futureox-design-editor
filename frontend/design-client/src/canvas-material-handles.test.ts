@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { effect, node, paint } from './model'
 import {
-  cornerHandlePoint, cornerRadiiAfterDrag, editableGradient, firstGlass, fittedCornerRadii,
+  toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, editableGradient, firstGlass, fittedCornerRadii,
   glassHandleLocal, glassLightAngle, glassLightDirection, gradientAngleFromLocal, gradientAngleHandle,
   gradientEndpoints, gradientStopOffset, rectangleCornerTarget,
 } from './canvas-material-handles'
@@ -61,4 +61,21 @@ test('gradient handles follow the kernel angle and keep stops on the segment', (
   expect(editableGradient(shape)?.index).toBe(1)
   shape.fills.push(paint('#445566'))
   expect(editableGradient(shape)).toBeNull()
+})
+
+test('Sketch corner drag matches equal corners, Command isolates one and Option moves all', () => {
+  const box = node('rectangle', 0, 0, 100, 64)
+  box.radii = [6, 0, 6, 0]
+  const drag = (single: boolean, all: boolean) =>
+    sketchRadiiAfterDrag(box, 0, { x: 16, y: 10 }, { x: 10, y: 10 }, single, all)
+  expect(drag(false, false)).toEqual([12, 0, 12, 0])
+  expect(drag(true, false)).toEqual([12, 0, 6, 0])
+  expect(drag(false, true)).toEqual([12, 12, 12, 12])
+  toggleSketchMaxRadius(box)
+  expect(fittedCornerRadii(100, 64, box.radii)).toEqual([32, 32, 32, 32])
+  expect(fittedCornerRadii(320, 240, box.radii)).toEqual([120, 120, 120, 120])
+  expect(sketchRadiiAfterDrag(box, 0, { x: 26, y: 32 }, { x: 32, y: 32 }, false, false))
+    .toEqual([26, 26, 26, 26])
+  toggleSketchMaxRadius(box)
+  expect(box.radii).toEqual([0, 0, 0, 0])
 })

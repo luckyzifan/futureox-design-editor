@@ -12,9 +12,8 @@ use crate::{
     boolean::{self, Operation},
     math::{Point, Rect, Transform},
     path::{Command, Contour, Path, SmoothCoverageBias},
-    scene::{Document, Node, Stroke},
+    scene::{CornerStyle, Document, Node, Stroke},
 };
-use std::sync::Arc;
 
 pub const INDIVIDUAL_STROKE_SCHEMA: u32 = 38;
 
@@ -27,6 +26,9 @@ pub fn supports_node(node: &Node) -> bool {
 }
 
 pub fn validate_node(node: &Node, schema_version: u32) -> Result<(), String> {
+    if schema_version < INDIVIDUAL_STROKE_SCHEMA && node.strokes.iter().any(|s| s.side_weights.is_some()) {
+        return Err("Individual stroke weights require document schema 38".into());
+    }
     let Some(weights) = node.stroke_weights.as_deref() else {
         return Ok(());
     };
@@ -50,12 +52,19 @@ pub fn validate_node(node: &Node, schema_version: u32) -> Result<(), String> {
 
 pub fn requires_schema38(doc: &Document) -> bool {
     let has_binding = |key: &str| key.starts_with("strokeWeights.");
-    doc.nodes.values().any(|node| {
-        node.stroke_weights.is_some()
+    let has_sides = |stroke: &Stroke| stroke.side_weights.is_some();
+    doc.design_system.as_ref().is_some_and(|system| {
+        system.styles.values().any(|style| style.strokes.iter().any(has_sides))
+    }) || doc.animations.iter().flat_map(|clip| &clip.tracks)
+        .flat_map(|track| &track.keyframes).any(|frame| frame.value.strokes.iter().any(has_sides))
+    || doc.nodes.values().any(|node| {
+        node.stroke_weights.is_some() || node.strokes.iter().any(has_sides)
             || node.bindings.keys().any(|k| has_binding(k))
             || node.instance.as_ref().is_some_and(|instance| {
                 instance.overrides.values().any(|ov| {
                     ov.contains_key("strokeWeights")
+                        || ov.get("strokes").and_then(|v| v.as_array())
+                            .is_some_and(|items| items.iter().any(|s| s.get("sideWeights").is_some()))
                         || ov
                             .get("bindings")
                             .and_then(|b| b.as_object())
@@ -71,11 +80,20 @@ pub fn active_weights(node: &Node) -> Option<[f64; 4]> {
         .flatten()
 }
 
+/// A per-border setting takes precedence on rectangular shapes. If a path
+/// is edited into a non-rectangle Sketch reverts to the uniform width.
+pub fn weights_for(node: &Node, stroke: &Stroke) -> Option<[f64; 4]> {
+    if !supports_node(node) {
+        return None;
+    }
+    stroke.side_weights.as_deref().or(node.stroke_weights.as_deref()).copied()
+}
+
 pub fn stroke_has_ink(node: &Node, stroke: &Stroke) -> bool {
     if !stroke.visible {
         return false;
     }
-    match active_weights(node) {
+    match weights_for(node, stroke) {
         Some(ws) => ws.iter().any(|w| *w > 0.),
         None => stroke.width > 0.,
     }
@@ -86,7 +104,7 @@ pub fn node_has_visible_stroke(node: &Node) -> bool {
 }
 
 pub fn node_max_stroke_width(node: &Node, stroke: &Stroke) -> f64 {
-    match active_weights(node) {
+    match weights_for(node, stroke) {
         Some(ws) => ws.into_iter().fold(0., f64::max),
         None => crate::stroke::maximum_width(stroke),
     }
@@ -201,6 +219,7 @@ fn build_box_corners(
     corner_radii: [(f64, f64); 4],
     smoothing: f64,
     bevel_sharp: [Option<(Point, Point)>; 4],
+    style: Option<CornerStyle>,
 ) -> [CornerPiece; 4] {
     let [x0, y0, x1, y1] = box_rect;
     let bw = (x1 - x0).max(0.);
@@ -253,7 +272,7 @@ fn build_box_corners(
             return CornerPiece::sharp(sharp_pt);
         }
 
-        if smoothing <= 0. {
+        if smoothing <= 0. || style.is_some() {
             let (entry, exit, center) = match i {
                 0 => (
                     Point::new(x0, y0 + ry),
@@ -278,16 +297,18 @@ fn build_box_corners(
             };
             let start = std::f64::consts::PI + i as f64 * std::f64::consts::FRAC_PI_2;
             let sweep = std::f64::consts::FRAC_PI_2;
-            return CornerPiece {
-                entry,
-                exit,
-                segs: vec![CornerSeg::Arc {
-                    center,
-                    radius: Point::new(rx, ry),
-                    start,
-                    sweep,
+            let radius = Point::new(rx, ry);
+            let segs = match style {
+                Some(CornerStyle::Angled) => vec![CornerSeg::Line(entry, exit)],
+                Some(CornerStyle::InsideSquare) => vec![
+                    CornerSeg::Line(entry, center), CornerSeg::Line(center, exit),
+                ],
+                Some(CornerStyle::InsideArc) => vec![CornerSeg::Arc {
+                    center: sharp_pt, radius, start: start - sweep, sweep: -sweep,
                 }],
+                None => vec![CornerSeg::Arc { center, radius, start, sweep }],
             };
+            return CornerPiece { entry, exit, segs };
         }
 
         // Smooth corner construction matching `crate::rounded::rectangle`
@@ -371,6 +392,19 @@ fn build_box_corners(
     })
 }
 
+pub(crate) fn cut_corner_path(w: f64, h: f64, radii: [f64; 4], style: CornerStyle) -> Path {
+    let corners = build_box_corners([0., 0., w, h], radii.map(|r| (r,r)), 0., [None; 4], Some(style));
+    let mut path = Path::default();
+    let mut bias = Vec::new();
+    path.commands.push(Command::Move(corners[0].entry));
+    for (i, corner) in corners.iter().enumerate() {
+        if i != 0 { push_line_if_distinct(&mut path, &mut bias, corners[i-1].exit, corner.entry); }
+        corner.emit_forward(&mut path, &mut bias, false);
+    }
+    path.commands.push(Command::Close);
+    path
+}
+
 fn push_line_if_distinct(
     path: &mut Path,
     biases: &mut Vec<Option<SmoothCoverageBias>>,
@@ -395,6 +429,13 @@ pub fn band_path(
     align: &str,
     join: &str,
     dilation: f64,
+) -> Path {
+    styled_band_path(width, height, radii, smoothing, weights, align, join, dilation, None)
+}
+
+pub(crate) fn styled_band_path(
+    width: f64, height: f64, radii: [f64;4], smoothing: f64, weights: [f64;4],
+    align: &str, join: &str, dilation: f64, style: Option<CornerStyle>,
 ) -> Path {
     if width <= 0. || height <= 0. {
         return Path::default();
@@ -477,7 +518,7 @@ pub fn band_path(
         }
     }
 
-    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp);
+    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp, style);
     let outer_matches_fill = align == "inside" && dil == 0. && smoothing > 0.;
 
     // When the inner opening collapses along either axis, the entire outer
@@ -513,7 +554,7 @@ pub fn band_path(
             (rx, ry)
         }
     });
-    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4]);
+    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4], style);
 
     let mut path = Path::default();
     let mut biases = Vec::new();
@@ -621,6 +662,7 @@ fn dashed_band_contours(
     tolerance: f64,
     dilation: f64,
     band: Vec<Contour>,
+    style: Option<CornerStyle>,
 ) -> Result<Vec<Contour>, String> {
     if band.is_empty() {
         return Ok(Vec::new());
@@ -650,7 +692,7 @@ fn dashed_band_contours(
             (base_r[c] + mid_shift[h_side]).max(0.),
         )
     });
-    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4]);
+    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4], style);
 
     let mut guide = Path::default();
     let mut dummy = Vec::new();
@@ -720,7 +762,7 @@ pub fn expand_node_stroke(
     tolerance: f64,
     dilation: f64,
 ) -> Result<Option<Vec<Contour>>, String> {
-    let Some(weights) = active_weights(node) else {
+    let Some(weights) = weights_for(node, stroke) else {
         return Ok(None);
     };
     crate::stroke::validate(stroke)?;
@@ -731,7 +773,7 @@ pub fn expand_node_stroke(
     {
         return Err("Invalid stroke expansion tolerance".into());
     }
-    let path = band_path(
+    let path = styled_band_path(
         node.width,
         node.height,
         node.radii,
@@ -740,6 +782,7 @@ pub fn expand_node_stroke(
         &stroke.align,
         &stroke.join,
         dilation,
+        node.corner_style,
     );
     if path.commands.is_empty() {
         return Ok(Some(Vec::new()));
@@ -758,67 +801,31 @@ pub fn expand_node_stroke(
         stroke,
         tolerance,
         dilation,
-        contours,
+        contours, node.corner_style,
     )?))
 }
 
 /// Device-space contour preparation for `geometry_snapshot::prepare_node_geometry_supported`.
-pub(crate) fn prepare_device_strokes(
-    node: &Node,
-    matrix: Transform,
-    scale: f64,
-    compatible: bool,
-    fill: &[Contour],
-    bound: &mut Rect,
-    strokes: &mut Vec<Arc<Vec<Contour>>>,
-    stroke_program_bounds: &mut Vec<Rect>,
-) -> Result<(), String> {
-    let Some(weights) = active_weights(node) else {
-        return Ok(());
-    };
-    strokes.clear();
-    stroke_program_bounds.clear();
-    *bound = Rect::from_points(fill.iter().flat_map(|p| p.points.iter().copied()));
-    let full_guard = Rect::new(-16_000_000, -16_000_000, 32_000_000, 32_000_000);
-    let fill_tol = if compatible { 0.0001220703125 } else { 0.015625 };
-    let local_tol = (0.0625 / scale.max(1e-6)).clamp(1e-4, 1.);
-
-    for s in &node.strokes {
-        if !stroke_has_ink(node, s) {
-            strokes.push(Arc::new(Vec::new()));
-            stroke_program_bounds.push(Rect::default());
-            continue;
-        }
-        let pattern = crate::stroke::pattern(&s.dash)?;
-        let outline = if pattern.is_empty() {
-            let path = band_path(
-                node.width,
-                node.height,
-                node.radii,
-                node.smoothing,
-                weights,
-                &s.align,
-                &s.join,
-                0.,
-            );
-            path.flatten_for_fill(matrix, fill_tol, full_guard, compatible)?
-        } else {
-            let mut local = expand_node_stroke(node, s, local_tol, 0.)?.unwrap_or_default();
-            for c in &mut local {
-                for p in &mut c.points {
-                    *p = matrix.point(*p);
-                }
-            }
-            local
-        };
-        crate::drag_profile::add_stroke_points(outline.iter().map(|c| c.points.len()).sum());
-        let stroke_bounds =
-            Rect::from_points(outline.iter().flat_map(|c| c.points.iter().copied()));
-        *bound = bound.union(stroke_bounds);
-        stroke_program_bounds.push(stroke_bounds.expand(1));
-        strokes.push(Arc::new(outline));
+pub(crate) fn device_outline(
+    node: &Node, s: &Stroke, matrix: Transform, scale: f64, compatible: bool,
+    weights: [f64; 4],
+) -> Result<Vec<Contour>, String> {
+    if crate::stroke::pattern(&s.dash)?.is_empty() {
+        let path = styled_band_path(
+            node.width, node.height, node.radii, node.smoothing, weights, &s.align, &s.join, 0., node.corner_style,
+        );
+        let guard = Rect::new(-16_000_000, -16_000_000, 32_000_000, 32_000_000);
+        let tolerance = if compatible { 0.0001220703125 } else { 0.015625 };
+        return path.flatten_for_fill(matrix, tolerance, guard, compatible);
     }
-    Ok(())
+    let local_tol = (0.0625 / scale.max(1e-6)).clamp(1e-4, 1.);
+    let mut local = expand_node_stroke(node, s, local_tol, 0.)?.unwrap_or_default();
+    for c in &mut local {
+        for p in &mut c.points {
+            *p = matrix.point(*p);
+        }
+    }
+    Ok(local)
 }
 
 #[cfg(test)]

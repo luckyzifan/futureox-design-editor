@@ -202,11 +202,15 @@ export type Interaction = {
 export type PrototypeOverflow = 'none' | 'horizontal' | 'vertical' | 'both'
 export type Prototype = { startNode?: string; interactions: Record<string, Interaction[]>; flows?: PrototypeFlow[] }
 /** Remove only references invalidated by this edit; reject newly invalid input normally. */
-export function prunePrototypeReferences(before: DesignDocument, after: DesignDocument) {
+export function prunePrototypeReferences(before: DesignDocument, after: DesignDocument, unlink: readonly string[] = []) {
   const p = after.prototype
   if (!p) return
   const removed = new Set(Object.keys(before.nodes).filter((id) => !after.nodes[id]))
   const invalidated = new Set(invalidatedFlowStarts(before, after))
+  for (const id of unlink) {
+    removed.add(id)
+    invalidated.add(id)
+  }
   if (p.flows?.some(flow => invalidated.has(flow.startNode))) {
     p.flows = p.flows.filter(flow => !invalidated.has(flow.startNode))
     if (!p.flows.length) delete p.flows

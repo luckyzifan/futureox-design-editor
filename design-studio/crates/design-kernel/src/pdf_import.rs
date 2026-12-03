@@ -1174,6 +1174,7 @@ fn solid_paint(color: [f64; 3], opacity: f64) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }
 }
@@ -2060,6 +2061,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 1.
             };
             node.strokes.push(Stroke {
+                side_weights: None,
                 start_marker: Default::default(),
                 end_marker: Default::default(),
                 id: String::new(),
@@ -2184,6 +2186,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            color_interpolation: None,
             mesh: None,
         });
         self.builder.nodes.insert(id.clone(), node);

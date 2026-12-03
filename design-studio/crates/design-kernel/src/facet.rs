@@ -577,6 +577,7 @@ fn solid_default() -> crate::scene::Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }
 }
@@ -606,6 +607,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         constrain_proportions: false,
         graphic: false,
         sketch_template: false,
+        sketch_fade: None,
         boolean_operation: None,
         bindings: BTreeMap::new(),
         variable_modes: BTreeMap::new(),
@@ -629,6 +631,8 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         stroke_weights: None,
         effects: Vec::new(),
         radii: [0.; 4],
+        corner_style: None,
+        auto_corners: false,
         smoothing: 0.,
         clip: false,
         mask: false,

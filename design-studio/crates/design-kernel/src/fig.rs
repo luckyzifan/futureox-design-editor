@@ -1190,6 +1190,7 @@ fn blank_paint(kind: &str) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }
 }
@@ -1939,6 +1940,7 @@ impl FigImporter {
             for p in paints {
                 if let Some(paint) = self.paint(p, untranslated) {
                     node.strokes.push(Stroke {
+                        side_weights: None,
                         start_marker: Default::default(),
                         end_marker: cap.1,
                         id: String::new(),

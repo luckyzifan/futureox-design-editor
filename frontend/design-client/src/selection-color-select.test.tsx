@@ -321,3 +321,25 @@ test('imported 117 artboard selects each #2B74FF entry without a history entry',
     await act(async () => { editor.select([artboard!.id]) })
   }
 })
+
+test('Sketch colors rank by frequency, preview all matches, and leave selection and history unchanged', async () => {
+  const { frame, solid, faded, outside } = fixture()
+  await render()
+  const first = () => mount.querySelector<HTMLElement>('.selection-color-row')!
+  expect(first().dataset.selectionColor).toBe(BLUE)
+  const before = editor.state.doc, history = editor.canUndo
+  await act(async () => first().dispatchEvent(new Event('pointerover', { bubbles: true })))
+  expect(editor.state.sketchColorHover).toContain(solid.id)
+  expect(editor.state.sketchColorHover).toContain(faded.id)
+  expect(editor.state.sketchColorHover).not.toContain(outside.id)
+  expect(editor.state.selection).toEqual([frame.id])
+  const sort = mount.querySelector<HTMLSelectElement>('.sketch-selection-sort select')!
+  await act(async () => { sort.value = 'hue'; sort.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(first().dataset.selectionColor).not.toBe(BLUE)
+  expect(editor.state.sketchColorHover).toBeUndefined()
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+  expect(mount.querySelector('.sketch-selection-sort')).toBeNull()
+  expect(first().dataset.selectionColor).toBe('#ffffff')
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(history)
+})

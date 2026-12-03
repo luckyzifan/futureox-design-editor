@@ -86,7 +86,11 @@ pub(crate) fn stable_bitmap_pose(
 pub(crate) fn owners(d: &Document, parents: &crate::render_index::Parents) -> HashSet<String> {
     let mut owners = HashSet::new();
     let mut page_masks = HashSet::new();
-    for mask in d.nodes.values().filter(|n| starts(n)) {
+    for mask in d.nodes.values() {
+        if crate::sketch_fade::active(mask) {
+            owners.insert(mask.id.clone());
+        }
+        if !starts(mask) { continue; }
         if let Some(parent) = parents.ancestors(&mask.id).next() {
             if d.nodes[parent].boolean_operation.is_none() {
                 owners.insert(parent.to_owned());
@@ -222,7 +226,45 @@ fn siblings(
 }
 
 pub(crate) fn resolve(d: &mut Document) -> Result<(), String> {
-    resolve_with(d, &mut |_| {})
+    // Reuse the compositor's ordinary alpha masks for the complete layer,
+    // including its interior strokes and clipped children. Only the private
+    // render graph gains IDs. The user's layer remains the selection root.
+    let ids: Vec<_> = d.nodes.values().filter(|n|crate::sketch_fade::active(n))
+        .map(|n|n.id.clone()).collect();
+    let limit = d.nodes.len().saturating_add((crate::capacity::memory_budget_bytes()/4096) as usize);
+    resolve_with(d, &mut |_| {})?;
+    for id in ids {
+        let mut content = d.nodes[&id].clone();
+        let fade = content.sketch_fade.take().unwrap();
+        let mask_id = crate::repeat::derived_id(&format!("sketch-fade-mask/{id}"));
+        let mut mask = crate::facet::sample_node(&mask_id, "rectangle");
+        mask.width = content.width;
+        mask.height = content.height;
+        mask.mask = true;
+        mask.mask_type = Some("alpha".into());
+        mask.fills.push(fade.paint(&content));
+        let mut group = crate::facet::sample_node(&id, "group");
+        group.name = content.name.clone();
+        group.locked = content.locked;
+        group.width = content.width;
+        group.height = content.height;
+        group.visible = content.visible;
+        group.opacity = content.opacity;
+        group.transform = content.transform;
+        content.transform = Default::default();
+        content.opacity = 1.;
+        content.id = crate::sketch_fade::content_id(&id);
+        if let Some(metadata) = d.design_system.as_mut().and_then(|s|s.sketch_containers.get_mut("nodeMetadata"))
+            .and_then(serde_json::Value::as_object_mut)
+            && let Some(source) = metadata.get(&id).cloned()
+        {
+            metadata.insert(content.id.clone(),source);
+        }
+        group.children.push(insert(d, mask, limit)?);
+        group.children.push(insert(d, content, limit)?);
+        d.nodes.insert(id, group);
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_with(

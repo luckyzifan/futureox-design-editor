@@ -207,8 +207,8 @@ export function LayoutPanel({
       </div>
   const sizingControls = !parent?.graphic && <>
       {(n.kind !== 'text' || (!!geometry && flow)) && <>
-      {uiMode !== 'figma' && <h4>{tr("响应式尺寸")}</h4>}
-      <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : undefined}>
+      {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
+      <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : 'sketch-sizing-modes'}>
       {(['width', 'height'] as const).map(axis => {
         const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
         const modeLabel = axis === 'width' ? '宽度模式' : '高度模式'
@@ -275,7 +275,7 @@ export function LayoutPanel({
   const Heading = embedded ? 'h4' : 'h3'
   return (
     <Tag className="layout-panel">
-      {!(embedded && uiMode === 'figma') && !compact && !n.graphic && <Heading>{tr(legacySmartLayout ? "智能布局（旧版）" : "自动布局")}{' '}
+      {!embedded && !compact && !n.graphic && <Heading>{tr(legacySmartLayout ? "智能布局（旧版）" : "自动布局")}{' '}
         {!active && (
           <button title={tr("添加自动布局 Shift+A")} onClick={() => setLayoutMode()}>
             ＋
@@ -619,8 +619,8 @@ export function LayoutPanel({
         </>
       )}
       {!(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
-        <>
-          <h4>{tr("父画板尺寸约束")}</h4>
+        (() => {
+          const controls = <>
           {(['horizontal', 'vertical'] as const).map((axis, i) => (
             <label className="labeled-select" key={axis}>
               {i ? tr("垂直约束") : tr("水平约束")}
@@ -637,7 +637,11 @@ export function LayoutPanel({
               </select>
             </label>
           ))}
-        </>
+          </>
+          return sketchMode && embedded
+            ? <details className="layout-options"><summary>{tr("父画板尺寸约束")}</summary>{controls}</details>
+            : <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
+        })()
       )}
       {n.kind === 'frame' && !(uiMode === 'figma' && embedded) &&
         <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}

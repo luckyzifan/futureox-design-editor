@@ -18,7 +18,7 @@ export function layoutGapMinimum(mode: AutoLayout['mode'], field: 'gap' | 'lineG
 /** On desktop, Mod+F frames the Sketch selection or opens Figma Find.
  * The Sketch layout and shortcut profile together assign Mod+Alt+F to
  * the layer search field. The layout buttons remain available in either mode. */
-export const FIGMA_LAYOUT_COMBO = 'Mod+Alt+F'
+export const FIGMA_LAYOUT_COMBO = 'Mod+Alt+Shift+F'
 export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+S'
 
 export function applyInterfaceLayout(mode: UiMode) {
@@ -37,7 +37,7 @@ export function interfaceLayoutFromShortcut(event: {
   shiftKey: boolean
   repeat?: boolean
 }): UiMode | null {
-  if (event.repeat || event.shiftKey || !event.altKey) return null
+  if (event.repeat || !event.altKey) return null
   if (!(event.metaKey || event.ctrlKey) || (event.metaKey && event.ctrlKey)) return null
   // Accept the physical F/S keys, and the plain letters tests and other platforms produce.
   // Do not map other Option symbols; an unknown character without KeyF/KeyS is not this chord.
@@ -46,7 +46,7 @@ export function interfaceLayoutFromShortcut(event: {
     ? (event.code === 'KeyF' ? 'f' : 's')
     : key === 'f' || key === 's' ? key : ''
   if (letter === 'f') return 'figma'
-  if (letter === 's') return 'sketch'
+  if (letter === 's' && !event.shiftKey) return 'sketch'
   return null
 }
 
@@ -63,5 +63,5 @@ export function sketchLayerFindOwnsChord(event: {
   shiftKey: boolean
   repeat?: boolean
 }, profile: ShortcutProfile, uiMode: UiMode): boolean {
-  return profile === 'sketch-like' && uiMode === 'sketch' && interfaceLayoutFromShortcut(event) === 'figma'
+  return !event.shiftKey && profile === 'sketch-like' && uiMode === 'sketch' && interfaceLayoutFromShortcut(event) === 'figma'
 }

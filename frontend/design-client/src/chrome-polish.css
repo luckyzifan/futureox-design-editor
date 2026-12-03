@@ -330,7 +330,7 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   box-shadow: inset 2px 0 0 var(--workspace-accent);
 }
 .editor-shell[data-ui-mode="sketch"] .layers-panel .layer-row.selected {
-  background: #ff5b00;
+  background: #595bff;
   color: white;
   box-shadow: none;
 }

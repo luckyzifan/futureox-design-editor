@@ -320,6 +320,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
     comp.bindings.insert("fills.0.color".into(), "var-brand".into());
@@ -372,6 +373,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
     hero.clip = true;
     hero.stroke_weights = Some(Box::new([2.0, 0.0, 4.0, 0.0]));
     hero.strokes = vec![Stroke {
+        side_weights: None,
         start_marker: Default::default(),
         end_marker: Default::default(),
         id: "s1".into(),
@@ -390,6 +392,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            color_interpolation: None,
             mesh: None,
         },
         width: 2.0,
@@ -468,6 +471,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
     avatar.sizing = Some(Sizing {
@@ -500,6 +504,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
     grad_card.sizing = Some(Sizing {
@@ -548,6 +553,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
 

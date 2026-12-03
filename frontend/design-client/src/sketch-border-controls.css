@@ -1,0 +1,54 @@
+.sketch-border-main {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.sketch-border-main > :not(.sketch-border-picker) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.sketch-border-controls .sketch-border-picker {
+  position: relative;
+  display: flex;
+  flex: 0 0 40px;
+  align-items: center;
+}
+.sketch-border-picker select {
+  width: 100%;
+  text-indent: -999px;
+}
+.sketch-border-picker option { text-indent: 0; }
+.sketch-border-picker span {
+  position: absolute;
+  inset-inline-start: 7px;
+  pointer-events: none;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 2px;
+}
+.sketch-border-picker [data-side="all"] { border: 2px solid currentColor; }
+.sketch-border-picker [data-side="top"] { border-top: 2px solid currentColor; }
+.sketch-border-picker [data-side="right"] { border-right: 2px solid currentColor; }
+.sketch-border-picker [data-side="bottom"] { border-bottom: 2px solid currentColor; }
+.sketch-border-picker [data-side="left"] { border-left: 2px solid currentColor; }
+.sketch-border-picker [data-side="custom"] { border: solid currentColor; border-width: 1px 3px 2px 1px; }
+.sketch-border-picker [data-side="mixed"] { border: 1px dashed currentColor; }
+.sketch-border-weights {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 4px;
+}
+.sketch-border-controls .sketch-border-weights .number-field {
+  display: flex;
+  flex-direction: column-reverse;
+  min-width: 0;
+  height: auto;
+  gap: 2px;
+  padding: 2px;
+  text-align: center;
+}
+.sketch-border-controls .sketch-border-weights .number-field > span { min-width: 0; }
+.sketch-border-controls .sketch-border-weights input { width: 100%; min-width: 0; text-align: center; }

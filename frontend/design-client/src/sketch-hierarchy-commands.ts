@@ -3,6 +3,7 @@ import { CORE_SELECTION_PROFILE } from './commands/profiles'
 import { planChildReparent } from './commands/structure-plan'
 import type { Editor } from './engine'
 import { multiply } from './geometry'
+import { interactivePath } from './selection-hierarchy'
 import { pageMoveRoots } from './layer-drop'
 
 export function promoteSketchLayers(editor: Editor, toPage: boolean) {
@@ -44,4 +45,47 @@ export function promoteSketchLayers(editor: Editor, toPage: boolean) {
       }
     }
   }, ids)
+}
+
+/** Unlike Move Up or Move to Top, each layer goes to its own outer frame. */
+export function sketchFrameMovePlan(editor: Editor, ordered = false) {
+  const { doc, page, selection } = editor.state, parents = editor.parentMap(doc)
+  const roots = pageMoveRoots(doc, page, selection, parents, ordered)
+  if (!roots?.length) return
+  const destinations = new Map<string, string[]>()
+  for (const id of roots) {
+    const path = interactivePath(doc, page, id, false, parents)
+    const frame = path.slice(0, -1).find(at => doc.nodes[at].kind === 'frame')
+    if (!frame || doc.nodes[id].kind === 'section') return
+    if (parents.get(id) === frame) continue
+    const target = doc.nodes[frame]
+    // A flow would reposition the layer immediately. Do not silently change
+    // its sizing policy or discard the authored position to make it fit.
+    if (target.layout && target.layout.mode !== 'none' && !doc.nodes[id].sizing?.absolute) return
+    const siblings = destinations.get(frame) ?? []
+    siblings.push(id)
+    destinations.set(frame, siblings)
+  }
+  return destinations.size ? { roots, destinations } : undefined
+}
+
+export function moveSketchLayersToFrame(editor: Editor) {
+  if (editor.interactionActive || editor.state.busy) return
+  const plan = sketchFrameMovePlan(editor, true)
+  if (!plan) return
+  editor.begin('移到画框')
+  if (!editor.interactionActive) return
+  try {
+    for (const [frame, ids] of plan.destinations) {
+      if (editor.reparentMany(ids, frame)?.status !== 'preview') {
+        editor.cancel()
+        return
+      }
+    }
+    editor.select(plan.roots)
+    editor.commit()
+  } catch (error) {
+    editor.cancel()
+    throw error
+  }
 }

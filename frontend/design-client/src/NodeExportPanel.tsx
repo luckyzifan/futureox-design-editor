@@ -1,9 +1,18 @@
+import { TriangleAlert } from 'lucide-react'
 import { selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import {
   applySketchExportPreset,
   defaultLayerExportSetting,
   formatLayerExportStem,
+  fitSketchExport,
+  readSketchExportSize,
+  setSketchExportSize,
+  sketchExportScale,
+  type SketchExportSize,
+  hasSubpixelExportBounds,
+  sketchTrimsExport,
+  setSketchExportTrim,
   isSketchFrameFillIncludedInExport,
   layerExportColorOutput,
   pdfVectorIssues,
@@ -28,6 +37,7 @@ import {
   type DesignNode,
   type ExportSetting,
 } from './model'
+import { propertyExpression } from './numeric-expression'
 import { NumberField } from './fields'
 import { DraftInput } from './DraftInput'
 import { validColor } from './color'
@@ -107,6 +117,12 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         ? current.exportSettings.map(item => ({ ...item, id: uid() }))
         : [defaultLayerExportSetting()]
       draft.nodes[slice.id] = slice
+      if (sketchTrimsExport(draft, current)) setSketchExportTrim(draft, slice, true)
+      slice.exportSettings.forEach((_, i) => {
+        const size = readSketchExportSize(draft, current, i)
+        if (size.unit !== 'x') setSketchExportSize(draft, slice, i, size)
+        if (readSketchExportAffixMode(draft, current, i) === 'prefix') setSketchExportAffixMode(draft, slice, i, 'prefix')
+      })
       if (draft.schemaVersion < 10) draft.schemaVersion = 10
       sliceId = slice.id
     })
@@ -124,18 +140,23 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
       const colorOutput=layerExportColorOutput(request.document,node.id,selected)
-      if(settings.some(s=>s.format==='eps'||s.scale===0))throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
       const {exportImage,targetBounds,filename}=await import('./export')
       const bounds=targetBounds(request.document,request.page,target)
       const pngBounds=sketchGroupPngBounds(request.document,target,bounds)
-      const pixels=settings.filter(s=>s.format!=='svg'&&s.format!=='pdf-vector').reduce((n,s)=>{
-        const box=s.format==='png'?pngBounds:bounds
-        return n+Math.ceil(box.width*s.scale)*Math.ceil(box.height*s.scale)
-      },0)
-      if(pixels>64_000_000)throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
+      const batch = settings.map((setting, i) => {
+        const box = setting.format === 'png' ? pngBounds : bounds
+        const size = readSketchExportSize(request.document, request.document.nodes[node.id], i)
+        if (setting.format === 'eps' || size.value === 0)
+          throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
+        const scale = sketchExportScale(size, box)
+        const pixels = setting.format === 'svg' || setting.format === 'pdf-vector'
+          ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
+        return { setting, size, scale, pixels }
+      })
+      let remaining = 64_000_000 - batch.reduce((total, item) => total + item.pixels, 0)
+      if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
-      for(let settingIndex = 0; settingIndex < settings.length; settingIndex++) {
-        const setting = settings[settingIndex]
+      for (const [settingIndex, {setting, size, scale, pixels}] of batch.entries()) {
         const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
         const layer = source.nodes[node.id]
@@ -143,10 +164,10 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         if (format === 'png' && selectedSampling === 'figma' && !source.colorManagement) {
           if (layer.vectorGeometry?.cornerSource) document = { ...source, rasterProfile: 'figma' }
           else if (supportsFigmaRoundedPng(source, layer, figmaMode)) {
-            const width = Math.ceil(pngBounds.width * setting.scale)
-            const height = Math.ceil(pngBounds.height * setting.scale)
+            const width = Math.ceil(pngBounds.width * scale)
+            const height = Math.ceil(pngBounds.height * scale)
             // Larger exports retain the document's sampler and its full size range.
-            if (setting.scale <= 64 && width <= 8192 && height <= 8192 && width * height <= 8_388_608)
+            if (scale <= 64 && width <= 8192 && height <= 8192 && width * height <= 8_388_608)
               document = { ...source, rasterProfile: 'figmaSoftware' }
           }
         } else if (format === 'png' && selectedSampling === 'document' && !source.colorManagement &&
@@ -155,10 +176,13 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           const { figDocument: _, ...rest } = source.designSystem.sketchContainers
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
-        const asset=await exportImage(document,request.page,format,setting.scale,colorOutput,request.signal,target)
+        const fitted = fitSketchExport(target, size, remaining + pixels)
+        const asset = await exportImage(document, request.page, format, scale, colorOutput, request.signal, fitted)
+        if (pixels && asset.width && asset.height) remaining += pixels - asset.width * asset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
-        const name=filename(formatLayerExportStem(layer.name,setting,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
+        const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
+        const name=filename(formatLayerExportStem(layer.name,naming,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
         if(save){
           download(name,asset.blob)
           desktopPet.event('export')
@@ -231,8 +255,27 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     )}
     {(node.exportSettings||[]).map((setting,i)=>{
       const affixMode = readSketchExportAffixMode(editor.state.doc, node, i)
+      const size = readSketchExportSize(editor.state.doc, node, i)
+      const changeSize = (next: SketchExportSize) => update((settings, target, doc) => {
+        const index = settings.findIndex(item => item.id === setting.id)
+        if (index >= 0) setSketchExportSize(doc, target, index, next)
+      })
       return <div className="node-export-setting" key={setting.id}>
-        <NumberField label={indexed('导出倍率', 'Export scale', i)} value={setting.scale} min={.001} max={128} onChange={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.scale=value})} />
+        {figmaMode ? <NumberField label={indexed('导出倍率', 'Export scale', i)}
+          value={setting.scale} min={.001} max={128} onChange={value => changeSize({value, unit:'x'})}/>
+          : <NumberField key={size.unit} label={indexed('导出倍率', 'Export scale', i)}
+            caption={en ? 'Size' : '尺寸'} unitDescription="2x, 100w, 300h"
+            value={size.value} min={.001} max={16384} formatValue={value => value + size.unit}
+            onChange={value => changeSize({ ...size, value: size.unit === 'x' ? Math.min(value, 128) : Math.max(1, Math.round(value)) })}
+            resolveInput={(text, original) => {
+              const normalized = text.trim().toLowerCase()
+              const suffix = normalized.match(/(width|height|px|x|×|w|h)$/)?.[0]
+              const unit = !suffix ? size.unit : suffix === 'x' || suffix === '×' ? 'x'
+                : suffix.startsWith('h') ? 'h' : 'w'
+              const value = propertyExpression(suffix ? normalized.slice(0, -suffix.length) : normalized, original)
+              if (unit === 'x' ? value > 128 : !Number.isInteger(value)) return { value: NaN }
+              return { value, unitChanged: unit !== size.unit, commit: value => changeSize({unit, value}) }
+            }}/>}
         <select
           aria-label={indexed('前后缀模式', 'Affix mode', i)}
           value={affixMode}
@@ -268,6 +311,30 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         }}>−</button>
       </div>
     })}
+    {!figmaMode && hasSettings && (
+      <label className="check-row sketch-export-trim">
+        <input
+          type="checkbox"
+          aria-label={en ? 'Trim transparent pixels' : '修剪透明像素'}
+          checked={sketchTrimsExport(editor.state.doc, node)}
+          disabled={busy || node.locked}
+          onChange={event => {
+            const trim = event.currentTarget.checked
+            if (commitPendingEdits(editor)) editor.updateProperties([node.id], (target, doc) => {
+              setSketchExportTrim(doc, target, trim)
+            }, '修剪透明像素')
+          }}
+        />
+        {en ? 'Trim transparent pixels' : '修剪透明像素'}
+      </label>
+    )}
+    {!figmaMode && hasSettings && hasSubpixelExportBounds(editor.state.doc, node) && (
+      <p className="sketch-export-warning muted" role="note" style={{ display: 'flex', alignItems: 'start', gap: 6 }}>
+        <TriangleAlert size={14} aria-hidden style={{ flexShrink: 0, color: '#bf7800' }} />
+        {en ? 'Set size or position to whole pixels for exact-size, sharp exports'
+            : '将尺寸或位置设为全像素，以获得尺寸准确、清晰的导出项'}
+      </p>
+    )}
     {supportsNativePng && node.exportSettings?.some(setting => setting.format === 'png') &&
       <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
         value={selectedSampling} disabled={busy}

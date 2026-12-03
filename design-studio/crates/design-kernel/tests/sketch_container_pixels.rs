@@ -1,0 +1,486 @@
+//! Synthetic Sketch 2026.4.1 archives. The optional macOS checks export the
+//! input and the rewritten file independently with the same sketchtool.
+use futureox_design_kernel::{
+    Engine, RenderOptions, binfmt,
+    editing::{DocumentEditor, DocumentPatch},
+    interop::{export_sketch, import_sketch_report},
+    scene::Document,
+};
+use serde_json::{Value, json};
+use std::io::{Cursor, Write};
+
+fn id(n: u32) -> String {
+    format!("10000000-0000-4000-8000-{n:012X}")
+}
+
+fn archive(layers: Vec<Value>) -> Vec<u8> {
+    let page_id = id(2);
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, val) in [
+        (
+            "meta.json",
+            json!({"version":197, "compatibilityVersion":99, "appVersion":"2026.4.1","build":238420}),
+        ),
+        (
+            "document.json",
+            json!({"_class":"document","do_objectID":id(1),"colorSpace":1,"pages":[
+            {"_class":"MSJSONFileReference","_ref":format!("pages/{page_id}"),"_ref_class":"MSImmutablePage"}]}),
+        ),
+        ("user.json", json!({})),
+        (
+            &format!("pages/{page_id}.json"),
+            json!({"_class":"page","do_objectID":page_id,"name":"Control","layers":layers}),
+        ),
+    ] {
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&serde_json::to_vec(&val).unwrap()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn black() -> Value {
+    json!({"_class":"color","red":0,"green":0,"blue":0,"alpha":1})
+}
+fn rectangle(index: u32, x: i32, y: i32) -> Value {
+    json!({"_class":"rectangle","do_objectID":id(index),"name":format!("Rectangle{index}"),
+    "frame":{"_class":"rect","x":x,"y":y,"width":48,"height":48},
+    "style":{"_class":"style","fills":[{"_class":"fill","isEnabled":true,"fillType":0,"color":black()}]},
+    "points":(["{0, 0}","{1, 0}","{1, 1}","{0, 1}"].map(|p|json!({
+        "_class":"curvePoint","point":p,"curveMode":1,"cornerRadius":0
+    })))})
+}
+fn rounded_frames() -> Vec<u8> {
+    let layers = [vec![16, 0, 12, 6], vec![12], vec![16, 0], vec![16, 0, 0]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, radii)| {
+            let mut layer = rectangle(i as u32 + 10, 8 + i as i32 * 64, 8);
+            layer.as_object_mut().unwrap().remove("points");
+            layer["_class"] = json!("group");
+            layer["groupBehavior"] = json!(if i % 2 == 0 { 1 } else { 2 });
+            layer["clippingBehavior"] = json!(1);
+            layer["layers"] = json!([]);
+            if i == 0 {
+                // The silhouette here comes exclusively from clipping an
+                // overflowing child, not from the parent's own fill.
+                let mut child = rectangle(20, -4, -4);
+                child["frame"]["width"] = json!(56);
+                child["frame"]["height"] = json!(56);
+                layer["layers"] = json!([child]);
+                layer["style"]["fills"] = json!([]);
+            }
+            layer["style"]["corners"] = json!({"_class":"MSImmutableStyleCorners",
+                "style":0,"radii":radii,"smoothing":0.6,"prefersConcentric":false});
+            layer
+        })
+        .collect();
+    archive(layers)
+}
+
+fn pixels(doc: &Document, scale: u32) -> Vec<u8> {
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    let opts: RenderOptions = serde_json::from_value(json!({"pageId":doc.pages[0].id,
+        "width":256*scale,"height":64*scale,"view":{"x":0,"y":0,"zoom":scale},
+        "transparent":true,"rasterProfile":"analytic"}))
+    .unwrap();
+    engine.render(&opts).unwrap()
+}
+fn projected(bytes: &[u8]) -> Document {
+    use futureox_design_kernel::sketch::{
+        Document as NativeDocument, Session, preview::display_snapshot,
+    };
+    let session = Session::new(NativeDocument::from_sketch(bytes).unwrap(), id(1), 1).unwrap();
+    display_snapshot(&session, &id(2)).unwrap().document
+}
+fn compare_bytes(expected: &[u8], actual: &[u8]) {
+    assert_eq!(expected.len(), actual.len());
+    assert_eq!(
+        expected.iter().zip(actual).position(|(a, b)| a != b),
+        None,
+        "first differing RGBA byte"
+    );
+}
+fn editing_roundtrip(doc: Document, change: impl FnOnce(&mut Document)) {
+    let mut edited = doc.clone();
+    change(&mut edited);
+    let mut editor = DocumentEditor::new(doc.clone()).unwrap();
+    editor
+        .apply(0, DocumentPatch::between(&doc, &edited).unwrap())
+        .unwrap();
+    let new = pixels(editor.document(), 1);
+    let old = pixels(&doc, 1);
+    assert!(new != old, "edit must change pixels");
+    editor.undo().unwrap();
+    compare_bytes(&old, &pixels(editor.document(), 1));
+    editor.redo().unwrap();
+    compare_bytes(&new, &pixels(editor.document(), 1));
+    for d in [&doc, editor.document()] {
+        let fd = binfmt::decode(&binfmt::encode(d)).unwrap();
+        let sketch = import_sketch_report(&export_sketch(&fd).unwrap())
+            .unwrap()
+            .document;
+        compare_bytes(&pixels(d, 1), &pixels(&fd, 1));
+        compare_bytes(&pixels(d, 1), &pixels(&sketch, 1));
+    }
+}
+
+#[test]
+fn frame_and_graphic_corner_radii_repeat_and_clip_children() {
+    let doc = import_sketch_report(&rounded_frames()).unwrap().document;
+    for (index, radii) in [
+        [16., 0., 12., 6.],
+        [12.; 4],
+        [16., 0., 16., 0.],
+        [16., 0., 0., 16.],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = &doc.nodes[&id(10 + index as u32)];
+        assert_eq!(n.kind, "frame");
+        assert_eq!(n.graphic, index % 2 == 1);
+        assert_eq!(n.radii, radii);
+        assert_eq!(n.smoothing, 0., "dormant smoothing on rounded corners");
+    }
+    let rgba = pixels(&doc, 1);
+    compare_bytes(&rgba, &pixels(&projected(&rounded_frames()), 1));
+    for (x, y, alpha) in [
+        (5, 32, 0),
+        (8, 8, 0),
+        (55, 8, 255),
+        (55, 55, 0),
+        (8, 55, 0),
+        (32, 32, 255),
+    ] {
+        assert_eq!(rgba[(y * 256 + x) * 4 + 3], alpha, "at ({x},{y})");
+    }
+    editing_roundtrip(doc, |d| {
+        let n = d.nodes.get_mut(&id(10)).unwrap();
+        n.radii = [2., 14., 8., 0.];
+        n.smoothing = 0.6;
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn native_pixels(case: &str, bytes: &[u8], straight_edges: bool) {
+    use std::{fs, path::PathBuf, process::Command};
+    let tool =
+        std::env::var_os("SKETCHTOOL").expect("set SKETCHTOOL to the Sketch 2026.4.1 executable");
+    let version = Command::new(&tool).arg("--version").output().unwrap();
+    assert!(
+        version.status.success()
+            && String::from_utf8_lossy(&version.stdout).contains("2026.4.1 (238420)")
+    );
+    struct Owned(PathBuf);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("futureox-sketch-{case}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let owned = Owned(dir);
+    let doc = import_sketch_report(bytes).unwrap().document;
+    let rewritten = export_sketch(&doc).unwrap();
+    let render = |archive: &[u8], label: &str| {
+        let folder = owned.0.join(label);
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("input.sketch");
+        fs::write(&file, archive).unwrap();
+        let out = Command::new(&tool)
+            .args(["export", "pages"])
+            .arg(file)
+            .args(["--bounds=0,0,256,64", "--scales=1,2", "--formats=png"])
+            .arg(format!("--output={}", folder.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        ["Control.png", "Control@2x.png"].map(|f| image::open(folder.join(f)).unwrap().to_rgba8())
+    };
+    let original = render(bytes, "source");
+    let reopened = render(&rewritten, "reopened");
+    for (i, (expected, restored)) in original.iter().zip(reopened.iter()).enumerate() {
+        let scale = i as u32 + 1;
+        assert_eq!(expected.dimensions(), (256 * scale, 64 * scale));
+        let actual = pixels(&doc, scale);
+        assert_eq!(expected.len(), actual.len());
+        let mut gt16 = 0;
+        let mut max = 0;
+        let mut sum = 0usize;
+        for (a, b) in actual
+            .chunks_exact(4)
+            .zip(expected.as_raw().chunks_exact(4))
+        {
+            let delta = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap();
+            max = max.max(delta);
+            gt16 += usize::from(delta > 16);
+            sum += usize::from(delta);
+        }
+        let count = actual.len() / 4;
+        eprintln!("{case} {scale}x CPU vs Sketch gt16={gt16}/{count} max={max} sum={sum}");
+        if straight_edges {
+            assert_eq!(max, 0);
+        } else {
+            assert!(gt16 * 100 < count && sum < count);
+        }
+        assert_eq!(expected.dimensions(), restored.dimensions());
+        compare_bytes(expected.as_raw(), restored.as_raw());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_frame_pixels() {
+    native_pixels("frames", &rounded_frames(), false);
+}
+
+fn border(position: u32, thickness: u32, insets: Option<[u32; 4]>) -> Value {
+    let mut part = json!({"_class":"border","isEnabled":true,"fillType":0,"position":position,"thickness":thickness,"color":black()});
+    if let Some([top, right, bottom, left]) = insets {
+        part["sides"] = json!({"_class":"MSImmutableStyleBorderSides",
+            "topInset":top,"rightInset":right,"bottomInset":bottom,"leftInset":left});
+    }
+    part
+}
+fn individual_borders() -> Vec<u8> {
+    // Include two differently sized stacked borders as well as a regular
+    // uniform stroke next to a per-side stroke. Each row owns its geometry.
+    let layers = [
+        vec![border(1, 8, Some([0, 2, 4, 6]))],
+        vec![border(0, 6, Some([6, 6, 0, 6]))],
+        vec![
+            border(2, 6, Some([6, 0, 6, 6])),
+            border(1, 4, Some([0, 4, 4, 4])),
+        ],
+        vec![border(1, 6, Some([6, 6, 6, 0])), border(2, 2, None)],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, borders)| {
+        let mut n = rectangle(i as u32 + 10, 8 + i as i32 * 64, 8);
+        n["style"]["fills"] = json!([]);
+        n["style"]["borders"] = json!(borders);
+        n
+    })
+    .collect();
+    archive(layers)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_individual_border_pixels() {
+    native_pixels("borders", &individual_borders(), true);
+}
+
+#[test]
+fn each_sketch_border_owns_its_sides_and_edits_independently() {
+    let bytes = individual_borders();
+    let doc = import_sketch_report(&bytes).unwrap().document;
+    assert_eq!(doc.schema_version, 38);
+    let weights = |index, row: usize| {
+        doc.nodes[&id(index)].strokes[row]
+            .side_weights
+            .as_deref()
+            .copied()
+    };
+    assert_eq!(weights(10, 0), Some([8., 6., 4., 2.]));
+    assert_eq!(weights(11, 0), Some([0., 0., 6., 0.]));
+    assert_eq!(weights(12, 0), Some([0., 6., 0., 0.]));
+    assert_eq!(weights(12, 1), Some([4., 0., 0., 0.]));
+    assert_eq!(weights(13, 1), None);
+    let baseline = pixels(&doc, 1);
+    compare_bytes(&baseline, &pixels(&projected(&bytes), 1));
+    for (x, y, a) in [
+        (8, 32, 255),
+        (10, 32, 0),
+        (32, 15, 255),
+        (32, 16, 0),
+        (49, 32, 0),
+        (50, 32, 255),
+        (96, 8, 0),
+        (96, 55, 255),
+        (185, 32, 255),
+        (159, 9, 255),
+        (159, 55, 0),
+    ] {
+        assert_eq!(baseline[(256 * y + x) * 4 + 3], a, "at ({x},{y})");
+    }
+    let mut bad = doc.clone();
+    bad.schema_version = 37;
+    assert!(bad.validate().is_err());
+    bad.schema_version = 38;
+    for bad_weight in [f64::NAN, -1., 10001.] {
+        bad.nodes.get_mut(&id(12)).unwrap().strokes[0]
+            .side_weights
+            .as_mut()
+            .unwrap()[0] = bad_weight;
+        assert!(bad.validate().is_err());
+    }
+    editing_roundtrip(doc, |d| {
+        d.nodes.get_mut(&id(12)).unwrap().strokes[1].side_weights =
+            Some(Box::new([0., 0., 0., 4.]));
+    });
+}
+
+fn cut_corners(frames: bool) -> Vec<u8> {
+    let layers = [2, 3, 4, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, style)| {
+            let mut n = rectangle(i as u32 + 10, i as i32 * 64 + 8, 8);
+            n["style"]["corners"] =
+                json!({"_class":"MSImmutableStyleCorners","radii":[16],"style":style});
+            if frames {
+                n["_class"] = json!("group");
+                n["groupBehavior"] = json!(2);
+                n["layers"] = json!([]);
+                n.as_object_mut().unwrap().remove("points");
+            } else {
+                for p in n["points"].as_array_mut().unwrap() {
+                    p["cornerRadius"] = json!(16);
+                    p["cornerStyle"] = json!(if style == 4 { 1 } else { style });
+                }
+            }
+            n
+        })
+        .collect();
+    archive(layers)
+}
+#[test]
+fn rectangle_and_container_corner_shape_codes_differ_for_inside_arc() {
+    use futureox_design_kernel::scene::CornerStyle::*;
+    for frames in [false, true] {
+        let bytes = cut_corners(frames);
+        let doc = import_sketch_report(&bytes).unwrap().document;
+        let px = pixels(&doc, 1);
+        compare_bytes(&px, &pixels(&projected(&bytes), 1));
+        for (i, (mode, expected)) in [
+            (Some(Angled), [0, 255, 255]),
+            (Some(InsideSquare), [0, 0, 0]),
+            (Some(InsideArc), [0, 0, 255]),
+            (None, [255, 255, 255]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(doc.nodes[&id(i as u32 + 10)].corner_style, mode);
+            assert_eq!(
+                [6, 9, 12].map(|d| px[((d + 8) * 256 + 64 * i + d + 8) * 4 + 3]),
+                expected
+            );
+        }
+        editing_roundtrip(doc, |d| {
+            d.nodes.get_mut(&id(10)).unwrap().corner_style = Some(InsideArc)
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_cut_corner_pixels() {
+    native_pixels("cut-rectangle", &cut_corners(false), false);
+    native_pixels("cut-graphic", &cut_corners(true), false);
+}
+
+fn auto_corners() -> Vec<u8> {
+    let mut child = rectangle(20, 4, 4);
+    child["frame"]["width"] = json!(40);
+    child["frame"]["height"] = json!(40);
+    for point in child["points"].as_array_mut().unwrap() {
+        point["cornerRadius"] = json!(12);
+    }
+    child["style"]["corners"] = json!({"_class":"MSImmutableStyleCorners",
+        "style":0,"radii":[12],"prefersConcentric":true});
+    archive(vec![
+        json!({"_class":"group","name":"Parent","do_objectID":id(10),"groupBehavior":1,
+        "frame":{"_class":"rect","x":8,"y":8,"width":48,"height":48},
+        "style":{"_class":"style","corners":{"_class":"MSImmutableStyleCorners","style":0,"radii":[16]}},
+        "clippingBehavior":2,"layers":[child]}),
+    ])
+}
+
+#[test]
+fn concentric_reflows_after_placement_and_exports_the_resolved_corner() {
+    let doc = import_sketch_report(&auto_corners()).unwrap().document;
+    assert!(doc.nodes[&id(20)].auto_corners);
+    editing_roundtrip(doc.clone(), |d| {
+        d.nodes.get_mut(&id(10)).unwrap().radii = [20.; 4];
+    });
+    let mut moved = doc;
+    moved.nodes.get_mut(&id(20)).unwrap().transform.0[4] = 2.;
+    moved.nodes.get_mut(&id(10)).unwrap().corner_style =
+        Some(futureox_design_kernel::scene::CornerStyle::Angled);
+    let export = export_sketch(&moved).unwrap();
+    assert_eq!(
+        moved.nodes[&id(20)].radii,
+        [12.; 4],
+        "export must not mutate source"
+    );
+    let reopened = import_sketch_report(&export).unwrap().document;
+    assert!(reopened.nodes[&id(20)].auto_corners);
+    assert_eq!(reopened.nodes[&id(20)].radii, [14.; 4]);
+    assert_eq!(
+        reopened.nodes[&id(20)].corner_style,
+        reopened.nodes[&id(10)].corner_style
+    );
+    compare_bytes(&pixels(&moved, 1), &pixels(&reopened, 1));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_auto_corner_pixels() {
+    native_pixels("concentric", &auto_corners(), false);
+}
+
+fn rounded_individual_borders() -> Vec<u8> {
+    // The last rectangle is a uniform control in the same Ghent archive.
+    let layers = [(0, true), (1, true), (2, true), (1, false)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (position, individual))| {
+            let mut n = rectangle(10 + index as u32, 8 + index as i32 * 64, 8);
+            n["style"]["fills"] = json!([]);
+            n["style"]["borders"] =
+                json!([border(position, 8, individual.then_some([0, 2, 4, 6]))]);
+            n["style"]["corners"] =
+                json!({"_class":"MSImmutableStyleCorners","radii":[16],"style":0});
+            for p in n["points"].as_array_mut().unwrap() {
+                p["cornerRadius"] = json!(16);
+            }
+            n
+        })
+        .collect();
+    archive(layers)
+}
+
+#[test]
+fn rounded_individual_borders_export_both_point_and_style_radii() {
+    use futureox_design_kernel::interop::read_zip_public;
+    let doc = import_sketch_report(&rounded_individual_borders())
+        .unwrap()
+        .document;
+    let files = read_zip_public(&export_sketch(&doc).unwrap()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    for i in 0..3 {
+        let n = &page["layers"][i];
+        assert_eq!(n["points"][0]["cornerRadius"].as_f64(), Some(16.));
+        assert_eq!(n["style"]["corners"]["_class"], "MSImmutableStyleCorners");
+        assert_eq!(n["style"]["corners"]["style"], 0);
+        assert_eq!(n["style"]["corners"]["radii"][0].as_f64(), Some(16.));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_rounded_individual_border_pixels() {
+    native_pixels("rounded-borders", &rounded_individual_borders(), false);
+}

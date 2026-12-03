@@ -3,7 +3,7 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
@@ -23,7 +23,7 @@ vi.mock('./kernel/Surface', async () => {
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
-beforeEach(() => {
+beforeEach(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -47,7 +47,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })
   localStorage.clear(); applyInterfaceLayout('sketch')
   editor = new Editor(blank()); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
-  mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
+  mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close()
@@ -56,6 +56,7 @@ afterEach(async () => {
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRoots: string[] = []) {
   const doc = blank('Selection workflows'); doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = roots
+  if (nodes.some(n => n.graphic)) doc.schemaVersion = 23
   if (otherRoots.length) doc.pages.push({ ...doc.pages[0], id: uid(), name: 'Other page', children: otherRoots })
   editor.load(doc); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
   await act(async () => { root.render(<Canvas editor={editor} />); for (let i = 0; i < 6; i++) await Promise.resolve() })
@@ -815,4 +816,136 @@ test('Sketch Shift marquee does not adopt a nested match from another frame', as
   await marquee([400, 20], [680, 220], { shiftKey: true })
   expect(editor.state.selection).not.toContain(rightIcon.id)
   unchanged(doc)
+})
+
+test('Sketch Ghent draws sections around complete siblings, remembers size, and shows an outline only for unstyled sections', async () => {
+  const frame = node('frame', 190, 180, 220, 130)
+  const outside = node('rectangle', 490, 300, 40, 40)
+  const original = await render([frame, outside])
+  await act(async () => { key('s') })
+  expect(editor.state.tool).toBe('section')
+  await marquee([100, 100], [500, 400])
+  const id = editor.state.selection[0]
+  expect(editor.state.doc.nodes[id]).toMatchObject({ kind: 'section', fills: [], children: [frame.id], width: 400, height: 300 })
+  expect(editor.state.doc.nodes[frame.id].transform.slice(4)).toEqual([90, 80])
+  expect(host().querySelector(`[data-section-outline="${id}"]`)?.getAttribute('vector-effect')).toBe('non-scaling-stroke')
+  expect(host().querySelector(`[data-frame-title="${id}"]`)?.getAttribute('font-weight')).toBe('bold')
+  await act(async () => editor.select([]))
+  expect(host().querySelector(`[data-frame-title="${frame.id}"]`)).not.toBeNull()
+  await act(async () => { key('s') })
+  await act(async () => pointer('pointerdown', 560, 120))
+  await act(async () => pointer('pointerup', 560, 120))
+  expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({ width: 400, height: 300 })
+  await act(async () => editor.undo())
+  await act(async () => editor.update([id], { fills: frame.fills }))
+  expect(host().querySelector(`[data-section-outline="${id}"]`)).toBeNull()
+  await act(async () => editor.undo())
+  await act(async () => applyInterfaceLayout('figma'))
+  expect(host().querySelector(`[data-section-outline="${id}"]`)).toBeNull()
+  expect(host().querySelector(`[data-section-chip="${id}"]`)).not.toBeNull()
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(original)
+})
+
+test('Sketch section empty area, Command-click and marquee follow viewport coverage', async () => {
+  const section = node('section', 80, 70, 500, 400), child = node('rectangle', 120, 100, 90, 80)
+  section.fills = []
+  section.children = [child.id]
+  const before = await render([section, child], [section.id])
+  const click = async (x: number, y: number, metaKey = false) => {
+    await act(async () => pointer('pointerdown', x, y, { metaKey }))
+    await act(async () => pointer('pointerup', x, y, { metaKey }))
+  }
+  await click(130, 120, true)
+  expect(editor.state.selection).toEqual([section.id])
+  await click(130, 120)
+  expect(editor.state.selection).toEqual([])
+  await marquee([130, 120], [360, 280])
+  expect(editor.state.selection).toEqual([child.id])
+  await click(130, 120)
+  expect(editor.state.selection).toEqual([])
+  await act(async () => { editor.select([section.id]); editor.set({ view: { x: -300, y: -300, zoom: 3 } }) })
+  await click(120, 120, true)
+  expect(editor.state.selection).toEqual([])
+  await act(async () => editor.select([section.id]))
+  await marquee([100, 120], [640, 520])
+  expect(editor.state.selection).toEqual([child.id])
+  unchanged(before)
+})
+
+test('Sketch frame and graphic click sizes follow independent top-level selections', async () => {
+  const frame = node('frame', 0, 0, 200, 230), graphic = node('frame', 280, 0, 180, 90)
+  graphic.graphic = true
+  await render([frame, graphic])
+  await act(async () => editor.select([frame.id]))
+  await act(async () => editor.select([graphic.id]))
+  await act(async () => editor.select([]))
+  for (const [tool, expected] of [['f', frame], ['g', graphic]] as const) {
+    await act(async () => key(tool))
+    await act(async () => pointer('pointerdown', 510, 180))
+    await act(async () => pointer('pointerup', 510, 180))
+    expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({ width: expected.width, height: expected.height })
+    await act(async () => editor.undo())
+  }
+})
+
+test('Sketch Add Variant on the canvas and editing a property pill are reversible and hidden in Figma', async () => {
+  const frame = node('frame', 200, 200, 90, 60)
+  frame.name = 'Button'
+  frame.component = { properties: {}, variants: {} }
+  const before = await render([frame])
+  await act(async () => editor.select([frame.id]))
+  const add = () => host().querySelector<HTMLButtonElement>('[data-sketch-add-variant]')!
+  expect(add()).not.toBeNull()
+  await act(async () => add().click())
+  const set = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(set.componentSet).toBe(true)
+  expect(host().querySelectorAll('[data-variant-owner]')).toHaveLength(2)
+  expect(add()?.dataset.sketchAddVariant).toBe(set.id)
+  await act(async () => editor.select([frame.id]))
+  const pill = () => host().querySelector<HTMLButtonElement>('[data-variant-owner] button')!
+  await act(async () => pill().click())
+  const input = host().querySelector<HTMLInputElement>('[data-variant-owner] input')!
+  input.value = 'Pressed'
+  await act(async () => key('Enter', {}, 'keydown', input))
+  expect(pill().textContent).toBe('Pressed')
+  expect(editor.state.doc.nodes[frame.id].name).toBe('Pressed')
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[frame.id].name).toBe('值 1')
+  await act(async () => applyInterfaceLayout('figma'))
+  expect(add()).toBeNull()
+  expect(host().querySelector('[data-variant-owner]')).toBeNull()
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('Sketch I arms a wire from the selected layer, links the clicked frame and does not create a hotspot', async () => {
+  const home = node('frame', 80, 70, 160, 140), button = node('rectangle', 40, 60, 40, 20)
+  const detail = node('frame', 340, 70, 160, 140)
+  home.children = [button.id]
+  const original = await render([home, button, detail], [home.id, detail.id])
+  await act(async () => editor.select([button.id]))
+  await act(async () => key('i'))
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.doc).toBe(original)
+  const overlay = host().querySelector<HTMLElement>('[data-testid="sketch-wire-target"]')!
+  expect(overlay).not.toBeNull()
+  await act(async () => pointer('pointermove', 380, 150, {}, overlay))
+  expect(host().querySelector('.prototype-wire-preview rect')).not.toBeNull()
+  await act(async () => pointer('pointerdown', 380, 150, {}, overlay))
+  await act(async () => pointer('pointerup', 380, 150, {}, overlay))
+  expect(editor.state.selection).toEqual([button.id])
+  expect(editor.state.doc.prototype?.startNode).toBe(home.id)
+  expect(editor.state.doc.prototype?.interactions[button.id]).toEqual([
+    { trigger: 'click', actions: [{ kind: 'navigate', target: detail.id, transitionStyle: 'none' }] },
+  ])
+  expect(editor.state.sketchWire).toBeFalsy()
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(original)
+  await act(async () => { key('i'); editor.select([detail.id]) })
+  expect(editor.state.sketchWire).toBeFalsy()
+  await act(async () => applyInterfaceLayout('figma'))
+  await act(async () => key('i'))
+  expect(editor.state.tool).toBe('eyedropper')
+  expect(editor.state.doc).toEqual(original)
 })

@@ -49,11 +49,13 @@ export function useAdaptivePanels() {
     return () => { if (previous === null) root.removeAttribute('lang'); else root.setAttribute('lang', previous) }
   }, [preferences.locale])
   // Compact screens start with panels closed; opening one never hides the other's pending fields.
-  const [compactLeft, setCompactLeft] = useState(false), [compactRight, setCompactRight] = useState(false)
+  const mode = preferences.uiMode
+  const [compact, setCompact] = useState({ figma: { left: false, right: false }, sketch: { left: false, right: false } })
+  const { left: compactLeft, right: compactRight } = compact[mode]
   const leftOpen = narrow ? compactLeft : preferences.leftOpen, rightOpen = narrow ? compactRight : preferences.rightOpen
   const setter = (side: 'left' | 'right', value: boolean | ((current: boolean) => boolean)) => {
     const current = side === 'left' ? leftOpen : rightOpen, next = typeof value === 'function' ? value(current) : value
-    if (narrow) (side === 'left' ? setCompactLeft : setCompactRight)(next)
+    if (narrow) setCompact(old => ({ ...old, [mode]: { ...old[mode], [side]: next } }))
     else interfacePreference.set(side === 'left' ? { leftOpen: next } : { rightOpen: next })
   }
   return { preferences, density, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),

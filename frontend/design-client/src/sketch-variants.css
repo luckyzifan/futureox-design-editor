@@ -1,0 +1,41 @@
+.sketch-variant-pills {
+  display: flex;
+  gap: 4px;
+  width: max-content;
+  color: #76767b;
+  font: 500 12px/17px -apple-system, BlinkMacSystemFont, sans-serif;
+  pointer-events: auto;
+}
+.sketch-variant-pills :is(span, button, input) {
+  height: 17px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 3px;
+  font: inherit;
+  white-space: nowrap;
+  color: inherit;
+  background: #e8e8eb;
+}
+.sketch-variant-pills button { background: #f2dffa; color: #a612c5; }
+.sketch-variant-pills input { width: 132px; background: #fff; color: #252529; }
+.sketch-add-variant {
+  position: absolute;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  color: white;
+  background: #bd00dd;
+  border: 0;
+  border-radius: 4px;
+}
+.sketch-add-variant:hover { background: #9d00b9; }
+.sketch-variant-axis {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin: 4px 0;
+}
+.sketch-variant-axis > * { min-width: 0; }

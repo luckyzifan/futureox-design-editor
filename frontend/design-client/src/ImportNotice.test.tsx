@@ -70,3 +70,14 @@ test('ImportNotice exposes Sketch stale override warnings clearly with instance 
   expect(host.textContent).toContain('Historical stale override did not take effect')
   expect(host.textContent).not.toMatch(/[\u4e00-\u9fff]/)
 })
+
+test('a missing nested replacement retains its identifier and shows the fallback in each language', () => {
+  const id = '334AB8D7-4536-479D-A3F4-64376E65BC45'
+  const notice = `Sketch nested replacement ${id} is missing. The original symbol is used and the override retained for export.`
+  expect(isStaleOverrideWarning(notice)).toBe(true)
+  expect(importWarningText(notice, 'en')).toBe(notice)
+  const translated = importWarningText(notice, 'zh-CN')
+  expect(translated).toContain(id)
+  expect(translated).toContain('原组件')
+  expect(translated).toContain('保留')
+})

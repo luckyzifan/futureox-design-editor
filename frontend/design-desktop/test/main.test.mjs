@@ -1650,7 +1650,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     state.sent = []
     const layer = top('Layer').submenu.find(item => item.label === 'Path').submenu
     const prototype = top('Prototype').submenu
-    top('Layer').submenu.find(item => item.label === 'Select Containing Symbol').click()
+    top('Layer').submenu.find(item => item.label === 'Select Containing Component').click()
     top('Layer').submenu.find(item => item.label === 'Edit').click()
     top('Text').submenu.find(item => item.label === 'Insert Text').click()
     layer.find(item => item.label === 'Close Path').click()

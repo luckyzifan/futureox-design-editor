@@ -9,9 +9,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
-import { maskChild, container, supportsIndividualStrokes, type DesignDocument, type Bounds } from './model'
+import { individualStrokeWeights } from './stroke-profile'
+import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { pdfVectorIssues, sketchGroupPngBounds, type ExportTarget } from './export-metadata'
+import { isSketchFrameFillIncludedInExport, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -305,9 +306,8 @@ function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache
   if (cached) return cached
   const n = doc.nodes[entry.id]
   let value: Bounds
-  const hasStrokeInk = Array.isArray(n.strokeWeights) && supportsIndividualStrokes(n)
-    ? n.strokeWeights.some((w) => w > 0) && n.strokes.some((s) => s.visible && s.paint.visible)
-    : n.strokes.some((s) => s.visible && s.paint.visible && s.width > 0)
+  const hasStrokeInk = n.strokes.some(s => s.visible && s.paint.visible &&
+    (individualStrokeWeights(n, s)?.some(w => w > 0) ?? s.width > 0))
   if (container(n) || !hasStrokeInk) {
     value = entry.bounds
   } else {
@@ -426,10 +426,11 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
     if (n.opacity <= 0) continue
+    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
-        (p) => p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
+        (p) => p.kind === 'angular' || p.kind === 'diamond' || ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation) || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
       )
     )
       issues.add('扩展渐变或图片裁切')
@@ -716,6 +717,15 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     })
     if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > 64e6)
       throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
+    // Read the authored policy before repeat or material projection can
+    // remove the selected ID. Composite selections keep their full bounds.
+    const layer = target.kind === 'selection' && target.nodeIds.length === 1 ? authored.nodes[target.nodeIds[0]] : undefined
+    const trim = target.kind === 'slice' ? target.trimTransparentPixels : layer && sketchTrimsExport(authored, layer)
+    // Sketch calculates absolute size from the full frame when its visible
+    // background is explicitly omitted. Trim that raster after scaling.
+    const omittedFrameFill = layer?.kind === 'frame' && !isSketchFrameFillIncludedInExport(authored, layer)
+      && layer.fills.some(paint => paint.visible)
+    const fitTrimmed = omittedFrameFill ? undefined : target.fitTrimmed
     const client = ensureKernel()
     const assets: RasterExportAsset[] = []
     for (const [index, scale] of scales.entries()) {
@@ -729,6 +739,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           exportRegion: {
             bounds: box,
             scale,
+            ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
           },
           transparent: true,
@@ -746,8 +757,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${format === 'jpeg' ? 'jpg' : format}`,
         blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` }),
         backend: 'cpu',
-        width: plan.width,
-        height: plan.height,
+        width: result.exportSize?.width ?? plan.width,
+        height: result.exportSize?.height ?? plan.height,
         scale,
       })
     }

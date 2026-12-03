@@ -76,7 +76,7 @@ export function generateMaterialFingerprint(paint: GpuPaint): MaterialFingerprin
   } else if (paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular') {
     // 渐变：stops + angle
     const stopsHash = paint.stops?.map(s => `${s.offset}:${s.color}`).join('|') ?? ''
-    hash = `${paint.kind}-${paint.angle}-${stopsHash}`
+    hash = `${paint.kind}-${paint.angle}-${stopsHash}${paint.colorInterpolation ? `-${paint.colorInterpolation}` : ''}`
   } else if (paint.kind === 'image') {
     hash = `image-${paint.id}-${paint.fit}`
   }

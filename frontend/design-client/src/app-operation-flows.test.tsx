@@ -133,14 +133,14 @@ test('Sketch component shortcuts use six local categories and preserve the canva
   await act(async () => { editor!.set({ view }); canvas().focus() })
   const original = editor!.authoredDocument
   await key('2', { code: 'Digit2', ctrlKey: true })
-  const region = document.querySelector<HTMLElement>('section[aria-label="组件视图"]')!
+  const region = document.querySelector<HTMLElement>('section[aria-label="资源视图"]')!
   const search = region.querySelector<HTMLInputElement>('input[aria-label="搜索组件"]')!
   expect(document.activeElement).toBe(search)
   expect(document.querySelector('[data-testid="canvas"]')).toBeNull()
   const press = (target: EventTarget, key: string, options: KeyboardEventInit) => act(async () =>
     target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })))
   for (const [i, [label, resource]] of [
-    ['符号', 'Local Symbol'], ['文本样式', 'Paragraph Style'], ['图层样式', 'Surface Style'],
+    ['组件', 'Local Symbol'], ['文本样式', 'Paragraph Style'], ['图层样式', 'Surface Style'],
     ['颜色变量', 'Brand Blue'], ['画框模板', 'Wide Template'], ['图形模板', 'Icon Template'],
   ].entries()) {
     await press(search, String(i + 1), { code: `Digit${i + 1}`, metaKey: true })
@@ -254,7 +254,7 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => { instance.undo(); instance.undo() })
   expect(instance.authoredDocument.colorManagement).toBeUndefined()
 
-  const canvasColor = inspector().querySelector<HTMLInputElement>('input[type=color][aria-label="画布颜色"]')!
+  const canvasColor = inspector().querySelector<HTMLInputElement>('input[type=color][aria-label="画布颜色 色板"]')!
   const originalColor = instance.authoredDocument.pages[0].background
   await act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(canvasColor, '#224466')
@@ -262,6 +262,13 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
     canvasColor.dispatchEvent(new Event('change', { bubbles: true }))
   })
   expect(instance.authoredDocument.pages.map(page => page.background)).toEqual(['#224466', '#789abc'])
+  const toggleColor = () => inspector().querySelector<HTMLInputElement>('.sketch-canvas-switch input')!
+  expect(toggleColor().checked).toBe(true)
+  await act(async () => toggleColor().click())
+  expect(instance.authoredDocument.pages[0].background).toBe('#f5f5f5')
+  expect(canvasColor.value).toBe('#224466')
+  await act(async () => instance.undo())
+  expect(toggleColor().checked).toBe(true)
   await act(async () => instance.undo())
   expect(instance.authoredDocument.pages[0].background).toBe(originalColor)
   const views = inspector().querySelector('details')!
@@ -274,15 +281,15 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => instance.switchPage(doc.pages[0].id))
   await act(async () => instance.select([frame.id]))
   expect(profile()).toBeNull()
-  const prototype = () => inspector().querySelector<HTMLButtonElement>('#prototype-properties-tab')
-  expect(inspector().querySelector('#design-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+  const prototype = () => document.querySelector<HTMLButtonElement>('#sketch-show-prototype')
+  expect(prototype()?.getAttribute('aria-pressed')).toBe('false')
   await act(async () => prototype()!.click())
   await act(async () => instance.select([]))
   expect(inspector().querySelector('[role=tabpanel]')).toBeNull()
   expect(profile()?.textContent).toContain('sRGB')
   await act(async () => instance.select([frame.id]))
-  expect(prototype()?.getAttribute('aria-selected')).toBe('true')
-  expect(inspector().querySelector('.sketch-interaction-panel')).not.toBeNull()
+  expect(prototype()?.getAttribute('aria-pressed')).toBe('true')
+  expect(document.querySelector('.sketch-prototype-popup .sketch-interaction-panel')).not.toBeNull()
 })
 
 test('Sketch Interaction arms the prototype tool and preserves an invisible hotspot in both file formats', async () => {
@@ -298,7 +305,7 @@ test('Sketch Interaction arms the prototype tool and preserves an invisible hots
     expect(document.querySelector('.sketch-interaction-panel')).toBeNull()
     await key('i', { code: 'KeyI' })
     expect(editor!.state.tool).toBe('hotspot')
-    expect(document.querySelector('#prototype-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#sketch-show-prototype')?.getAttribute('aria-pressed')).toBe('true')
     expect(document.querySelector('.sketch-interaction-panel')).not.toBeNull()
     const authored = editor!.authoredDocument
     const hotspot = node('rectangle', 20, 30, 80, 55)
@@ -1414,7 +1421,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
   await act(async () => { editor!.load(doc); editor!.select([selected.id]); canvas().focus() })
   const initial = editor!.authoredDocument
   const open = () => key('y', { code: 'KeyY', metaKey: true })
-  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="创建控件"]')!
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="创建组件"]')!
   await open()
   expect(dialog()).toBeTruthy()
   expect(editor!.authoredDocument).toBe(initial)
@@ -1423,7 +1430,11 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
   for (const send of [false, true]) {
     await act(async () => { editor!.select([selected.id]); canvas().focus() })
     await open()
-    if (send) await act(async () => dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    if (!send) await act(async () => {
+      const destination = dialog().querySelector('select')!
+      destination.value = editor!.state.page
+      destination.dispatchEvent(new Event('change', { bubbles: true }))
+    })
     const version = editor!.state.version
     await act(async () => dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     expect(dialog()).toBeNull()
@@ -1434,7 +1445,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
     expect(result.nodes[parent.id].children).toEqual([beforeSibling.id, instance.id, afterSibling.id])
     expect(result.nodes[selected.id].component).toBeDefined()
     expect(result.nodes[selected.id].children).toEqual([child.id])
-    expect(result.pages.find(page => page.children.includes(selected.id))?.name).toBe(send ? 'Symbols' : initial.pages[0].name)
+    expect(result.pages.find(page => page.children.includes(selected.id))?.name).toBe(send ? '组件' : initial.pages[0].name)
     const displayed = editor!.state.doc
     const instanceChild = displayed.nodes[instance.id].children[0]
     expect(worldMatrix(displayed, instanceChild)).toEqual(worldMatrix(initial, child.id))
@@ -1447,7 +1458,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
 test('Sketch Y opens the symbol picker and inserts an existing source only after confirmation', async () => {
   applyInterfaceLayout('sketch')
   await render()
-  const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="置入控件"]')!
+  const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="置入组件"]')!
   const open = () => key('y', { code: 'KeyY' })
   const cancel = () => act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {
     key: 'Escape', bubbles: true, cancelable: true,
@@ -1455,7 +1466,7 @@ test('Sketch Y opens the symbol picker and inserts an existing source only after
   const empty = editor!.authoredDocument
   await act(async () => canvas().focus())
   await open()
-  expect(picker().textContent).toContain('没有可置入的控件')
+  expect(picker().textContent).toContain('没有可置入的组件')
   expect(picker().querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
   await cancel()
   expect(picker()).toBeNull()
@@ -1609,7 +1620,7 @@ test('Sketch Control-Option-S restores the linked appearance and leaves a single
   expect(editor!.canUndo).toBe(false)
 })
 
-test('Sketch Control-S and Inspector Update sync the selected style without relinking other styles', async () => {
+test('Sketch Control-S groups a styled layer as a section while Inspector Update still syncs shared styles', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')
   await render()
@@ -1623,18 +1634,23 @@ test('Sketch Control-S and Inspector Update sync the selected style without reli
     doc.nodes[layer.id] = layer
     doc.pages[0].children.push(layer.id)
   }
-  const sync = () => key('s', { code: 'KeyS', ctrlKey: true })
+  const groupSection = () => key('s', { code: 'KeyS', ctrlKey: true })
   await act(async () => { editor!.load(doc); editor!.select([unlinked.id]); canvas().focus() })
   const original = editor!.authoredDocument
-  await sync()
-  expect(editor!.authoredDocument).toBe(original)
+  await groupSection()
+  expect(editor!.authoredDocument.nodes[editor!.state.selection[0]].kind).toBe('section')
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(original)
   await act(async () => {
     editor!.select([source.id])
     editor!.updateProperties([source.id], { fills: [newFill], strokes: [] })
   })
   const beforeSync = editor!.authoredDocument
+  await groupSection()
+  expect(editor!.authoredDocument.designSystem?.styles).toEqual(beforeSync.designSystem?.styles)
+  await act(async () => editor!.undo())
   const revision = editor!.state.version
-  await sync()
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="更新图层样式"]')!.click())
   const afterSync = editor!.authoredDocument
   expect(editor!.state.version).toBe(revision + 1)
   expect(afterSync.designSystem?.styles.calendar).toMatchObject({ value: [newFill], strokes: [] })
@@ -2060,8 +2076,12 @@ test('Sketch Command-period, the canvas menu and the header toggle the same inte
   expect(minimized()).toBe(true)
   await act(async () => applyInterfaceLayout('figma'))
   await toggle()
-  expect(minimized()).toBe(true)
+  expect(minimized()).toBe(false)
   await key('\\', { code: 'Backslash', metaKey: true, shiftKey: true })
+  expect(minimized()).toBe(true)
+  await act(async () => applyInterfaceLayout('sketch'))
+  expect(minimized()).toBe(true)
+  await toggle()
   expect(minimized()).toBe(false)
   expect(editor!.authoredDocument).toBe(before)
 })
@@ -2387,13 +2407,14 @@ test('Sketch keeps a separate prototype inspector and restores Figma controls on
   expect(preview()).not.toBeNull()
 
   await act(async () => applyInterfaceLayout('sketch'))
-  expect(document.querySelector('#design-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+  const sketchPrototype = () => document.querySelector<HTMLButtonElement>('#sketch-show-prototype')!
+  expect(sketchPrototype().getAttribute('aria-pressed')).toBe('false')
   expect(document.querySelector('.embedded-design-tools')).toBeNull()
   expect(document.querySelector('[data-testid="prototype-link"]')).toBeNull()
   expect(document.querySelector('.properties-content .inspector')).not.toBeNull()
   expect(preview()).toBeNull()
-  await act(async () => prototype()!.click())
-  expect(prototype()?.getAttribute('aria-selected')).toBe('true')
+  await act(async () => sketchPrototype().click())
+  expect(sketchPrototype().getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('.sketch-prototype-inspector .sketch-interaction-panel')).not.toBeNull()
   expect(document.querySelector('.embedded-design-tools')).toBeNull()
   await act(async () => shortcutPreference.set('figma-like'))
@@ -2480,6 +2501,9 @@ test('a mismatched saved shortcut profile cannot override the active layout keyb
   expect(await press('π','KeyP',{ altKey: true })).toBe(false)
   expect(document.querySelector('.embedded-design-tools')).toBeNull()
   expect(await press('s','KeyS')).toBe(true)
+  expect(current.state.tool).toBe('section')
+  expect(document.querySelector('.command-search-dialog')).toBeNull()
+  expect(await press('k','KeyK',{ metaKey: true })).toBe(true)
   expect(document.querySelector('.command-search-dialog')).not.toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('.command-search-dialog button[aria-label="关闭命令搜索"]')!.click())
   expect(await press('p','KeyP')).toBe(true)
@@ -2861,4 +2885,34 @@ test('the displayed canvas receives pointer and keyboard input while the adopted
   } finally {
     await act(async () => { finishWrite(); await opening })
   }
+})
+
+test('Sketch preview opens the selected frame, supports viewport shortcuts and returns without editing', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  applyInterfaceLayout('sketch')
+  await render()
+  const first = node('frame', 100, 100, 220, 240), second = node('frame', 400, 100, 220, 240)
+  const doc = blank('Frames')
+  doc.nodes = { [first.id]: first, [second.id]: second }; doc.pages[0].children = [first.id, second.id]
+  await act(async () => { editor!.load(doc); editor!.select([second.id]); canvas().focus() })
+  const before = editor!.authoredDocument
+  await key('i', { code: 'KeyI' })
+  expect(document.querySelector('.sketch-prototype-popup')).not.toBeNull()
+  expect(document.querySelector('.properties-content .inspector')).not.toBeNull()
+  await key('Escape')
+  expect(document.querySelector('.sketch-prototype-popup')).toBeNull()
+  expect(editor!.state.selection).toEqual([second.id])
+  await key('p', { code: 'KeyP', metaKey: true })
+  const player = document.querySelector<HTMLElement>('.prototype-player')!
+  expect(player).not.toBeNull()
+  expect(player.querySelector<HTMLSelectElement>('[aria-label="预览画框"]')?.value).toBe(second.id)
+  const mode = player.querySelector<HTMLSelectElement>('[aria-label="显示模式"]')!
+  for (const [code, expected] of [['Digit1', 'width'], ['KeyZ', 'actual'], ['Digit0', 'fit']]) {
+    await act(async () => player.dispatchEvent(new KeyboardEvent('keydown', { code, key: code.slice(-1), shiftKey: code.startsWith('Digit'), bubbles: true, cancelable: true })))
+    expect(mode.value).toBe(expected)
+  }
+  await act(async () => player.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(document.querySelector('.prototype-player')).toBeNull()
+  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.canUndo).toBe(false)
 })

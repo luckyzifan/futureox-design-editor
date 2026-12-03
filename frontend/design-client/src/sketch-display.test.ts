@@ -1,5 +1,5 @@
 import {expect,test} from 'vitest'
-import {blank,node,paint} from './model'
+import {blank,node,paint,stroke} from './model'
 import {admitSketchDisplay} from '../../design-desktop/src/sketch-display-contract.mjs'
 import {sketchDisplayDocument} from './sketch-display'
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
@@ -26,4 +26,19 @@ test('display refuses stale revision, cross-document owner, ungranted images, cy
   expect(()=>admitSketchDisplay(value,expected,2)).toThrow()
  }
  const {child,value}=fixture();await expect(sketchDisplayDocument(value,child.id)).rejects.toThrow('未知 Sketch 画板')
+})
+
+
+test('detached Sketch borders require schema 38 and bounded clockwise weights', async () => {
+  const { a, child, value } = fixture()
+  child.strokes = [{ ...stroke(), sideWeights: [1, 2, 0, 0] }]
+  const admit = () => admitSketchDisplay(value, value.owner, 2)
+  expect(admit).toThrow()
+  value.document.schemaVersion = 38
+  const doc = await sketchDisplayDocument(admit(), a.id)
+  expect(doc.nodes[child.id].strokes[0].sideWeights).toEqual([1, 2, 0, 0])
+  for (const weights of [[1, -1, 0, 0], [0, 10001, 0, 0], [1, NaN, 1, 1], Array(4), [1, 2, 3], null]) {
+    Object.assign(child.strokes[0], { sideWeights: weights })
+    expect(admit).toThrow()
+  }
 })

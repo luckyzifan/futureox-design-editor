@@ -71,9 +71,13 @@ test.skipIf(!existsSync(sketchtool)).each([false, true])('native Sketch exports 
       execFileSync(sketchtool, ['export', 'slices', document, '--output=' + output])
       expect(readdirSync(output).sort()).toEqual(['Tile-half.png', 'prefix_Tile.png'])
     }
+    // The native 2026.4.1 blur reaches one more pixel on each side.
+    // Keep both frozen source sizes and the decoded-pixel comparison below.
+    const version = execFileSync(sketchtool, ['--version'], { encoding: 'utf8' })
+    const full = version.includes('2026.4.1 (238420)') ? 92 : 90
     for (const [name, width, height] of [
-      ['Tile-half.png', trim ? 45 : 128, trim ? 45 : 96],
-      ['prefix_Tile.png', trim ? 90 : 256, trim ? 90 : 192],
+      ['Tile-half.png', trim ? full / 2 : 128, trim ? full / 2 : 96],
+      ['prefix_Tile.png', trim ? full : 256, trim ? full : 192],
     ] as const) {
       const source = readFileSync(join(temp, 'source', name))
       expect([source.readUInt32BE(16), source.readUInt32BE(20)]).toEqual([width, height])

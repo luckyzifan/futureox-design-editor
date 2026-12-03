@@ -232,23 +232,11 @@ fn own_rectangle_and_oval_export_admits_in_native_display_preview() {
         ],
     );
     assert_eq!(alpha.fills[0].opacity, 1.);
-    let corners = &alpha.network.as_ref().unwrap().vertices;
-    assert_eq!(corners.len(), 4);
-    for (vertex, expected) in corners
-        .iter()
-        .zip([(0., 0.), (160., 0.), (160., 100.), (0., 100.)])
-    {
-        assert!((vertex.x - expected.0).abs() < 1e-9 && (vertex.y - expected.1).abs() < 1e-9);
-    }
-    assert!(
-        alpha
-            .network
-            .as_ref()
-            .unwrap()
-            .edges
-            .iter()
-            .all(|edge| edge.c1.is_none() && edge.c2.is_none())
-    );
+    // A canonical rectangle must retain its primitive geometry. Converting
+    // these points into a network would lose per-side stroke and corner edits.
+    assert_eq!(alpha.kind, "rectangle");
+    assert!(alpha.network.is_none());
+    assert_eq!(alpha.radii, [0.; 4]);
 
     assert_eq!(beta.transform.0, [1., 0., 0., 1., 100., 70.]);
     assert_eq!((beta.width, beta.height), (140., 100.));
@@ -297,7 +285,7 @@ fn own_rectangle_and_oval_export_admits_in_native_display_preview() {
 }
 
 #[test]
-fn non_identity_page_placement_and_rounded_corners_stay_rejected() {
+fn page_transforms_stay_rejected_and_canonical_corner_radii_are_preserved() {
     let bytes = export_sketch(&basic_shapes()).unwrap();
     for (key, value) in [
         ("rotation", json!(30)),
@@ -333,12 +321,9 @@ fn non_identity_page_placement_and_rounded_corners_stay_rejected() {
     let mut rounded = basic_shapes();
     rounded.nodes.get_mut("alpha").unwrap().radii = [8., 8., 8., 8.];
     let session = open_exported(&export_sketch(&rounded).unwrap());
-    let error = match display_snapshot(&session, session.document().pages()[0].root().id()) {
-        Ok(_) => panic!("rounded rectangle corners were admitted"),
-        Err(error) => error,
-    };
-    assert!(
-        matches!(error, Error::Unsupported(ref reason) if reason.contains("corner radius")),
-        "{error}"
-    );
+    let snapshot = display_snapshot(&session, session.document().pages()[0].root().id()).unwrap();
+    let alpha = snapshot.document.nodes.values().find(|node| node.name == "Alpha").unwrap();
+    assert!(alpha.network.is_none());
+    assert_eq!(alpha.radii, [8.; 4]);
+
 }

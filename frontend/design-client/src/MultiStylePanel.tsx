@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useInterfacePreferences } from './interface-preference'
+import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
 import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignNode, type Effect } from './model'
@@ -23,6 +25,7 @@ const paintNames: Record<string, string> = {solid:'纯色',linear:'线性渐变'
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
 export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnitReader(editor.state.doc) }: { editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader }) {
   const { locale, tr } = usePropertyText()
+  const sketch = useInterfacePreferences().uiMode === 'sketch'
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
   const add = (kind: Effect['kind'] = 'shadow') => editor.updateProperties(nodes.map(n => n.id), n => {
     if (n[field].length >= 16) throw new Error(tr('每层最多支持 16 项样式'))
@@ -43,6 +46,10 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       editor.updateProperties(slot.ids, n =>
       editStyleSlot(n, field, slot, item => {
         const nextVal = scaled && typeof value === 'number' ? value / units(n.id).style : value
+        if (sketch && field === 'strokes' && path === 'width' && typeof nextVal === 'number') {
+          setSketchBorderWidth(n, slot.index, nextVal)
+          return
+        }
         const changed = setStyleValue(item, path, nextVal)
         if (changed && field === 'fills') clearWholeTextRunColor(n)
         if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
@@ -97,8 +104,14 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         {slot.kind === 'image' && choice(`${prefix}fit`, `${title}图片适配`, [['cover', '填满'], ['contain', '适应'], ['stretch', '拉伸']])}
       </>}
       {field === 'strokes' && <>
-        {number('width', `${title}粗细`, 0, 10000, true)}
-        {slot.index === 0 && selected.every(supportsIndividualStrokes) && (() => {
+        {sketch ? <SketchBorderControls key={slot.ids.join(',')} nodes={selected} index={slot.index}
+          update={(change, label) => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => change(n)), label)}
+          scale={n => readUnits(n.id).style}
+          description={styleUnitDescription(editor.state.doc, slot.ids, editor.parentMap())}
+          widthField={number('width', `${title}粗细`, 0, 10000, true)}
+          positionField={choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
+        /> : number('width', `${title}粗细`, 0, 10000, true)}
+        {!sketch && slot.index === 0 && selected.every(supportsIndividualStrokes) && (() => {
           const sideModes = selected.map(n => individualStrokeSideOf(n.strokeWeights))
           const sharedSide = customSidesOpen && selected.every(n => n.strokeWeights !== undefined) ? 'custom' : commonValue(sideModes)
           const showCustomInputs = customSidesOpen || sideModes.includes('custom')
@@ -152,7 +165,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
             })}
           </>
         })()}
-        {choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
+        {!sketch && choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         {choice('cap', `${title}端点`, [['butt', '平头'], ['round', '圆头'], ['square', '方头']])}
         {choice('join', `${title}连接`, [['miter', '尖角'], ['round', '圆角'], ['bevel', '斜角']])}
       </>}

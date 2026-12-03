@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, uid } from './model'
 import { scene } from './geometry'
-import { hitPrototypeHead, hitPrototypeLink, jumpFrame, jumpPage, jumpToNode, orderedFrames, pageOfNode, prototypeLinks } from './canvas-navigation'
+import { hitPrototypeHead, hitPrototypeLink, jumpFrame, stepSketchFrame, jumpPage, jumpToNode, orderedFrames, pageOfNode, prototypeLinks } from './canvas-navigation'
 
 const editors: Editor[] = []
 afterEach(() => { editors.splice(0).forEach(editor => editor.dispose()) })
@@ -60,4 +60,28 @@ test('zoom-to follows a prototype target onto another page, and page or frame ju
   editor.select([left.children[0]])
   expect(jumpFrame(editor, 1, size)).toBe(true)
   expect(editor.state.selection).toEqual([right.id])
+})
+
+test('Sketch Fn+Right cycles from a selected child through graphics and section frames without zoom or history changes', () => {
+  const { doc, left, right, child } = document()
+  const section = node('section', 720, 0, 300, 200)
+  const graphic = node('frame', 20, 20, 240, 120)
+  graphic.graphic = true
+  doc.schemaVersion = 38
+  section.children = [graphic.id]
+  doc.pages[0].children.push(section.id)
+  doc.nodes[section.id] = section
+  doc.nodes[graphic.id] = graphic
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([child.id])
+  editor.set({ view: { x: 0, y: 0, zoom: 0.74 } })
+  const size = { width: 786, height: 660 }
+  for (const id of [right.id, graphic.id, left.id]) {
+    expect(stepSketchFrame(editor, 1, size, 52)).toBe(true)
+    expect(editor.state.selection).toEqual([id])
+    expect(editor.state.view.zoom).toBe(0.74)
+  }
+  expect(editor.state.view.y + 50 * 0.74).toBeCloseTo(356)
+  expect(editor.canUndo).toBe(false)
 })

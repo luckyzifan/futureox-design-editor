@@ -115,6 +115,19 @@ impl Engine {
     /// the page background fill. Text exports as outlines via resident fonts.
     pub fn export_pdf_vector(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
+        if let Some(src) = self.authored_document()
+            && let Some(page) = src.pages.iter().find(|p| p.id == options.page_id)
+        {
+            let mut ids: Vec<_> = page.children.iter().collect();
+            while let Some(id) = ids.pop() {
+                let node = &src.nodes[id];
+                if !node.visible { continue; }
+                if node.sketch_fade.as_ref().is_some_and(|f| f.enabled) {
+                    return Err("Use a raster PDF to preserve Sketch Fade".into());
+                }
+                ids.extend(node.render_children());
+            }
+        }
         self.resolve_layout()?;
         let doc = self
             .doc
@@ -157,6 +170,11 @@ fn visit(
     let layer_opacity = (inherited_opacity * node.opacity).clamp(0., 1.);
     if !node.visible || node.mask || layer_opacity <= 0. {
         return Ok(());
+    }
+    if node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
+        .any(|p| p.visible && p.color_interpolation.is_some() && matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond"))
+    {
+        return Err("Use a raster PDF to preserve Oklab and Oklch gradients".into());
     }
     pdf.content.push_str("q\n");
     write_transform(&mut pdf.content, node.transform)?;

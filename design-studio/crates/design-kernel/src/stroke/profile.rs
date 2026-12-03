@@ -15,6 +15,9 @@ pub struct WidthPoint {
 }
 
 pub fn validate(s: &Stroke) -> Result<(), String> {
+    if s.side_weights.as_deref().is_some_and(|ws| ws.iter().any(|w| !(0. ..=10000.).contains(w))) {
+        return Err("Invalid border side weights".into());
+    }
     if !s.width.is_finite()
         || !(0. ..=10000.).contains(&s.width)
         || !["center", "inside", "outside"].contains(&s.align.as_str())

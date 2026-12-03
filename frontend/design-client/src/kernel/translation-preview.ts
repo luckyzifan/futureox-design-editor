@@ -68,6 +68,7 @@ export class PoseTopology implements ReadonlyMap<string, string> {
       }
     }
     for (const node of Object.values(document.nodes)) {
+      if (node.autoCorners) valid = false
       repeats ||= node.repeat !== undefined
       sketchMasks ||= node.mask && (node.maskType === 'shape' || node.maskChain !== undefined)
       // A connector or code block elsewhere does not make every pose depend on
@@ -163,6 +164,7 @@ export function translationOnlyChanges(previous: DesignDocument, next: DesignDoc
   const pages = new Set(next.pages.map(page => page.id))
   for (const id of ids) {
     const node = next.nodes[id], before = previous.nodes[id]
+    if (node.autoCorners) return null
     if (node === before) continue
     const fields = Object.keys(before)
     if (fields.length !== Object.keys(node).length || fields.some(key =>

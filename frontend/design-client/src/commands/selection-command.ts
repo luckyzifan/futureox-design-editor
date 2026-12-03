@@ -69,14 +69,16 @@ function assertPositionable(doc: DesignDocument, index: SelectionIndex) {
       reject('auto_layout_position', 'Auto-layout flow children must be positioned through layout controls')
   }
 }
-function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParent = false) {
+function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParent = false, section = false) {
   const parent = index.parents.get(index.ids[0])!
   if (index.ids.some(id => index.parents.get(id) !== parent)) reject('different_parents', 'Grouping requires the same immediate parent')
   assertStructuralParent(doc, parent, index.parents)
+  if (section && doc.nodes[parent] && (doc.nodes[parent].kind !== 'section' || doc.nodes[parent].componentSet))
+    reject('invalid_parent', 'Sections must be on a page or inside another section')
   if (!allowLayoutParent && activeLayout(doc.nodes[parent])) reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
   for (const id of index.ids) {
     const n = doc.nodes[id]
-    if (n.component || n.componentSet || n.instance || n.instanceOrigin)
+    if (n.instanceOrigin || !section && (n.component || n.componentSet || n.instance))
       reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
   }
 }
@@ -97,10 +99,10 @@ function assertUnwrap(doc: DesignDocument, index: SelectionIndex) {
 }
 /** Cheap toolbar/Inspector availability shares admission, not a second geometry
  * implementation. Exact overlap/bounds checks still run at execution time. */
-export function selectionCommandAdmission(doc: DesignDocument, ids: readonly string[], command: 'align' | 'distribute' | 'tidy' | 'wrap' | 'boolean-wrap' | 'unwrap', parents?: ParentMap) {
+export function selectionCommandAdmission(doc: DesignDocument, ids: readonly string[], command: 'align' | 'distribute' | 'tidy' | 'wrap' | 'section-wrap' | 'boolean-wrap' | 'unwrap', parents?: ParentMap) {
   try {
     const index = indexSelection(doc, ids, false, parents)
-    if (command === 'wrap' || command === 'boolean-wrap') assertWrap(doc, index, command === 'boolean-wrap')
+    if (command === 'wrap' || command === 'boolean-wrap' || command === 'section-wrap') assertWrap(doc, index, command === 'boolean-wrap', command === 'section-wrap')
     else if (command === 'unwrap') assertUnwrap(doc, index)
     else {
       assertPositionable(doc, index)
@@ -207,8 +209,8 @@ export function prepareSelectionArrangement(doc: DesignDocument, selected: reado
 export interface SelectionWrap {
   ids: string[]; parent: string; index: number; transform: Matrix; width: number; height: number; transforms: TransformPatch[]
 }
-export function prepareSelectionWrap(doc: DesignDocument, selected: readonly string[], state: SelectionGeometryState, knownIndex?: ReturnType<typeof indexSelection>, placementMode?: { allowLayoutParent?: boolean; stack?: 'back' | 'front' }): SelectionWrap {
-  const index = knownIndex ?? indexSelection(doc, selected); assertWrap(doc, index, placementMode?.allowLayoutParent)
+export function prepareSelectionWrap(doc: DesignDocument, selected: readonly string[], state: SelectionGeometryState, knownIndex?: ReturnType<typeof indexSelection>, placementMode?: { section?: boolean; allowLayoutParent?: boolean; stack?: 'back' | 'front' }): SelectionWrap {
+  const index = knownIndex ?? indexSelection(doc, selected); assertWrap(doc, index, placementMode?.allowLayoutParent, placementMode?.section)
   const parent = index.parents.get(index.ids[0])!
   const world = (id: string): Matrix => doc.nodes[id] ? multiply(world(index.parents.get(id)!), doc.nodes[id].transform) : identity()
   const parentWorld = world(parent), reader = geometry(doc, index, state, inverse(parentWorld))
