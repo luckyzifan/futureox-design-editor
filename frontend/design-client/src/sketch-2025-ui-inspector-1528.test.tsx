@@ -398,8 +398,6 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
             label="属性工作区"
             resize={null}
             agent={null}
-            tab="design"
-            onTab={() => {}}
             titles={{ design: '设计', prototype: '原型' }}
           >
             <PendingEditContext.Provider value={editor}>

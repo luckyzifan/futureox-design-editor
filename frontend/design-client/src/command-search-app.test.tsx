@@ -82,7 +82,7 @@ async function key(target: EventTarget, value: string, init: KeyboardEventInit =
   })
 }
 
-test('sketch layout opens command search from S without editing, and keeps the static menu and design system', async () => {
+test('sketch layout opens command search from Mod+K without editing, and keeps the static menu and design system', async () => {
   await render()
   expect(editor).toBeDefined()
   const before = editor!.state.doc
@@ -91,7 +91,7 @@ test('sketch layout opens command search from S without editing, and keeps the s
   expect(document.querySelector('[aria-label="搜索图层"]')).not.toBeNull()
   expect(document.querySelector('[aria-label="运行命令"]')).not.toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click())
-  expect(button('运行…').textContent).toContain('S')
+  expect(button('运行…').textContent).toContain('K')
   await act(async () => button('运行…').click())
   expect(document.querySelector('[role="combobox"]')?.getAttribute('placeholder')).toBe('搜索命令…')
   await act(async () => { document.querySelector<HTMLElement>('[aria-label="关闭命令搜索"]')!.click() })
@@ -110,7 +110,7 @@ test('sketch layout opens command search from S without editing, and keeps the s
   expect(document.querySelector('[aria-label="设计系统与交互"]')).toBeNull()
   const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')!
   canvas.focus()
-  await key(canvas, 's')
+  await key(canvas, 'k', /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true })
   const search = document.querySelector<HTMLInputElement>('[role="combobox"]')!
   expect(search.placeholder).toBe('搜索命令…')
   expect(editor!.state.doc).toBe(before)

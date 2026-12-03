@@ -24,6 +24,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
+import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -662,6 +663,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
     const profile = space === 'display-p3' ? 'Display P3' : space === 'srgb' ? 'sRGB' : (space ?? defaultProfile)
     const PageColorRow = onOpenDocumentColors ? 'div' : 'label'
+    const page = s.doc.pages.find(p => p.id === s.page)!
+    const canvasColor = onOpenDocumentColors ? sketchPageColor(s.doc, page) : undefined
     const viewOptions = <>
       <label className="check-row">
         <input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />
@@ -687,13 +690,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
           <PageColorRow className={onOpenDocumentColors ? 'sketch-document-field' : 'paint-row'}>
-            {onOpenDocumentColors && <span>{tr('画布颜色')}</span>}
+            {canvasColor && <label className="sketch-canvas-switch">
+              <input type="checkbox" role="switch" checked={canvasColor.enabled} disabled={s.busy || editor.interactionActive}
+                onChange={event => {
+                  const enabled = event.target.checked
+                  editor.change('页面背景', doc => setSketchPageColor(doc, s.page, { ...canvasColor, enabled }))
+                }} />
+              {locale === 'en' ? 'Canvas color' : '添加画布颜色'}
+            </label>}
             <ColorInput
               label={tr(onOpenDocumentColors ? "画布颜色" : "页面背景")}
-              value={s.doc.pages.find((p) => p.id === s.page)!.background}
+              value={canvasColor?.color ?? page.background}
+              editableHex={!!canvasColor}
               onChange={(color) =>
                 editor.change('页面背景', (d) => {
-                  d.pages.find((p) => p.id === s.page)!.background = color
+                  if (canvasColor) setSketchPageColor(d, s.page, { enabled: true, color })
+                  else d.pages.find(p => p.id === s.page)!.background = color
                 })
               }
             />

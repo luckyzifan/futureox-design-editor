@@ -67,6 +67,7 @@ test('Sketch Fn+Right cycles from a selected child through graphics and section 
   const section = node('section', 720, 0, 300, 200)
   const graphic = node('frame', 20, 20, 240, 120)
   graphic.graphic = true
+  doc.schemaVersion = 38
   section.children = [graphic.id]
   doc.pages[0].children.push(section.id)
   doc.nodes[section.id] = section

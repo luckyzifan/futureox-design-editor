@@ -254,7 +254,7 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   await act(async () => { instance.undo(); instance.undo() })
   expect(instance.authoredDocument.colorManagement).toBeUndefined()
 
-  const canvasColor = inspector().querySelector<HTMLInputElement>('input[type=color][aria-label="画布颜色"]')!
+  const canvasColor = inspector().querySelector<HTMLInputElement>('input[type=color][aria-label="画布颜色 色板"]')!
   const originalColor = instance.authoredDocument.pages[0].background
   await act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(canvasColor, '#224466')
@@ -262,6 +262,13 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
     canvasColor.dispatchEvent(new Event('change', { bubbles: true }))
   })
   expect(instance.authoredDocument.pages.map(page => page.background)).toEqual(['#224466', '#789abc'])
+  const toggleColor = () => inspector().querySelector<HTMLInputElement>('.sketch-canvas-switch input')!
+  expect(toggleColor().checked).toBe(true)
+  await act(async () => toggleColor().click())
+  expect(instance.authoredDocument.pages[0].background).toBe('#f5f5f5')
+  expect(canvasColor.value).toBe('#224466')
+  await act(async () => instance.undo())
+  expect(toggleColor().checked).toBe(true)
   await act(async () => instance.undo())
   expect(instance.authoredDocument.pages[0].background).toBe(originalColor)
   const views = inspector().querySelector('details')!
