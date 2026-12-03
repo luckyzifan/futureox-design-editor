@@ -21,6 +21,7 @@ const executablePath=createRequire(path.join(desktop,'package.json'))('electron'
 const expect=assertions.configure({timeout:30000})
 const tool=process.env.SKETCHTOOL
 const svgMode=process.argv.includes('--svg')
+const svgImport=process.argv.includes('--svg-import')
 const pdfMode=process.argv.includes('--pdf')
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
@@ -79,7 +80,7 @@ try {
     await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
     const notice=page.locator('.import-notice')
     await expect(notice).toBeVisible({timeout:60000})
-    if(!pdfMode && !svgMode){
+    if(!pdfMode && !svgMode && !svgImport){
       await expect(notice).toContainText('扩展 RGB')
       await expect(notice.locator('details')).toHaveAttribute('open')
     }
@@ -149,6 +150,38 @@ try {
     console.log('P3 SVG vs native SVG on the same P3 canvas',n,diff)
     assert.ok(diff.worst<=3)
   }
+  const readSvg=async(name,n)=>{
+    const input=path.join(scratch.root,name+n+'.svg')
+    const previous=await page.locator('[data-layer-id]').first().getAttribute('data-layer-id')
+    await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(input)
+    await expect(page.getByTestId('layer-'+previous)).toHaveCount(0,{timeout:60000})
+    await expect(page.locator('[data-layer-id]').first()).toBeVisible()
+    await expect(shell).toHaveAttribute('aria-busy','false')
+    await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:60000})
+    const notice=page.locator('.import-notice button')
+    if(await notice.isVisible())await notice.click()
+    const saved=path.join(scratch.root,'Read'+name+n+'.sketch')
+    await exportSketch(saved)
+    execFileSync(tool,['migrate',saved],{timeout:60000})
+    const files=unzipSync(await readFile(saved))
+    const doc=JSON.parse(strFromU8(files['document.json']))
+    assert.equal(doc.colorSpace,2)
+    const root=JSON.parse(strFromU8(files[doc.pages[0]._ref+'.json']))
+    const fills=layer=>[...(layer.style?.fills??[]),...(layer.layers??[]).flatMap(fills)]
+    const [p]=root.layers.flatMap(fills)
+    const original=name==='Ours'
+    if(n===3){
+      assert.equal(p.fillType,1)
+      assert.equal(p.gradient.stops[1].color.red,original?0.214123456789:0.214)
+      assert.equal(p.gradient.stops[1].color.alpha,0.7)
+      assert.equal(p.gradient.stops[2].color.blue,1)
+      assert.equal(p.gradient.stops[2].color.alpha,0)
+    }else{
+      assert.equal(p.color.red,original?0.844987654321:0.845)
+      assert.equal(p.color.alpha,0.625)
+    }
+    console.log('PASS open P3 SVG, export to Sketch and reopen natively',name,n)
+  }
   const reader=path.join(scratch.root,'pdf-compare')
   if(pdfMode)execFileSync('/usr/bin/swiftc',[fileURLToPath(new URL('./ghent-pdf-compare.swift',import.meta.url)),'-o',reader],{timeout:90000})
   const pdf=async(source,n,space)=>{
@@ -185,13 +218,22 @@ try {
     console.log('PDF vs Sketch PNG',profile,name,{max,mean,sha256:hash(bytes)})
     assert.ok(max<=8 && mean<=2)
   }
-  for(const space of svgMode?[2]:[1,2]){
+  for(const space of svgMode || svgImport?[2]:[1,2]){
     const source=path.join(scratch.root,'Input'+space+'.sketch')
     await writeFile(source,sketchColors(space))
     execFileSync(tool,['migrate',source],{timeout:60000})
     const before=hash(await readFile(source))
     await color(source,space,.75)
     await open(source)
+    if(svgImport){
+      for(const n of [3,7]){
+        execFileSync(tool,['export','layers',source,'--item='+id(n),'--formats=svg','--output='+scratch.root],{timeout:60000})
+        await readSvg('Paint',n)
+      }
+      assert.equal(hash(await readFile(source)),before)
+      console.log('PASS native P3 SVG imports',hash(manifest))
+      continue
+    }
     if(pdfMode){
       for(const n of [4,5,8,9])await pdf(source,n,space)
       assert.equal(hash(await readFile(source)),before)
@@ -205,6 +247,7 @@ try {
       await encoding.selectOption('display-p3')
       await expect(preview).toBeDisabled()
       await expect(panel).toContainText('HDR')
+      for(const n of [3,7])await readSvg('Ours',n)
       assert.equal(hash(await readFile(source)),before)
       console.log('PASS bounded Display P3 vector SVG and extended-color guard',hash(manifest))
       continue

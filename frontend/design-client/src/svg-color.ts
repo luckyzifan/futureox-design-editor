@@ -1,3 +1,38 @@
+import {defaultColorSettings,validColor} from './color'
+import type { DesignDocument } from './model'
+
+/** SVG #RGB literals always describe sRGB, even beside a P3 shape.
+ * Assign a profile only for explicit colors on actually admitted layers. */
+export function assignSvgProfile(doc:DesignDocument) {
+  const paints=Object.values(doc.nodes).flatMap(n=>[...n.fills,...n.strokes.map(s=>s.paint)])
+  const p3=(color:string)=>color.startsWith('color(display-p3 ')
+  if(!paints.some(p=>p3(p.color)||p.stops.some(s=>p3(s.color))))return
+  const tagged=(color:string)=>/^#[0-9a-f]{6}$/i.test(color)
+    ? 'color(srgb '+[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255).join(' ')+')' : color
+  for(const p of paints){
+    p.color=tagged(p.color)
+    if(p.kind==='linear' || p.kind==='radial'){
+      if(!p.stops.every(s=>p3(s.color)))
+        throw Error('SVG 同时使用 P3 图层和其他色彩空间的渐变。无法无损确定插值方式。')
+      // SVG stop-opacity is independent of straight RGB interpolation.
+      p.colorInterpolation='rgb'
+      doc.schemaVersion=38
+    }
+  }
+  for(const node of Object.values(doc.nodes))
+    for(const run of node.textRuns??[])if(run.color) run.color=tagged(run.color)
+  doc.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+  doc.rasterProfile='figma'
+}
+
+/** Preserve P3 stop coordinates even at alpha zero. */
+export function svgStopOpacity(value:string,opacity:number) {
+  if (opacity===1)return value
+  const match=/^color\(display-p3 ([^/]+?)(?:\s*\/\s*([^)]*))?\)$/.exec(value)
+  if(!match || !(opacity>=0 && opacity<=1)) throw new Error('当前 SVG 导入不支持此色标透明度')
+  return 'color(display-p3 '+match[1].trim()+' / '+(Number(match[2]??1)*opacity)+')'
+}
+
 /** One cache/context per import: no retained document state and no asset loads. */
 export function svgColorParser() {
   const cache = new Map<string, string>()
@@ -9,6 +44,12 @@ export function svgColorParser() {
     let result: string
     if (/^#[0-9a-f]{6}$/i.test(source)) result = source.toLowerCase()
     else if (/^#[0-9a-f]{3}$/i.test(source)) result = '#' + [...source.slice(1)].map(c => c + c).join('').toLowerCase()
+    else if (/^color\(\s*display-p3\b/i.test(source)) {
+      const canonical=source.toLowerCase().replace(/^color\(\s*display-p3\s+/,'color(display-p3 ')
+      if(!validColor(canonical,true) || canonical.slice(17,-1).split('/')[0].trim().split(/\s+/)
+          .some(c=>Number(c)<0 || Number(c)>1)) throw Error('无效的 Display P3 SVG 颜色或超出 SDR 范围')
+      result=canonical
+    }
     else {
       context ??= document.createElement('canvas').getContext('2d')
       if (!context) throw new Error(`当前环境无法解析 SVG 颜色 ${value}`)

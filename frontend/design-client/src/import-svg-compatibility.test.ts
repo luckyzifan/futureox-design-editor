@@ -197,3 +197,22 @@ test('unsupported, nonfinite and negative dash lengths never become invalid nati
   for (const dash of ['1,,2', '1,', ',1', '-1 2', '1e309', '1%', '1em', '1e-7', '10000001'])
     expect(() => importSvg(svg(`<rect width="10" height="20" fill="none" stroke="#000000" stroke-dasharray="${dash}"/>`))).toThrow(/stroke-dasharray/)
 })
+
+test('Sketch CSS P3 paints import without quantization or retagging ordinary hex colors',async()=>{
+  const {validateDocument}=await import('./model')
+  const gradient='<linearGradient id="g"><stop stop-color="color(display-p3 0.123456789 0.6 1 / 0.25)" stop-opacity=".5"/><stop stop-color="color(display-p3 1 0 0)" offset="1" stop-opacity="0"/></linearGradient>'
+  const doc=validateDocument(importSvg(svg('<defs>'+gradient+'</defs>'+rectangle()+'<rect x="40" width="20" height="20" fill="#ff0000"/>')).document)
+  expect(doc.colorManagement?.compositingSpace).toBe('display-p3')
+  expect(doc.schemaVersion).toBe(38)
+  const paints=Object.values(doc.nodes).flatMap(n=>n.fills)
+  const ramp=paints.find(p=>p.kind==='linear')!
+  expect(ramp.colorInterpolation).toBe('rgb')
+  expect(ramp.stops.map(s=>s.color)).toEqual(['color(display-p3 0.123456789 0.6 1 / 0.125)','color(display-p3 1 0 0 / 0)'])
+  expect(paints.some(p=>p.color==='color(srgb 1 0 0)')).toBe(true)
+  const plain=importSvg(svg('<defs>'+gradient+'</defs><rect width="10" height="10" fill="#ff0000"/>')).document
+  expect(plain.colorManagement).toBeUndefined()
+  for(const value of ['color(display-p3 -0.1 0 0)','color(display-p3 1.00001 0 0)','color(display-p3 1 0 0 / 2)','color(display-p3 1 nan 0)'])
+    expect(()=>importSvg(svg('<rect width="10" height="10" fill="'+value+'"/>'))).toThrow(/P3/)
+  const mixed=gradient.replace('color(display-p3 1 0 0)','#000000').replace('stop-opacity="0"','')
+  expect(()=>importSvg(svg('<defs>'+mixed+'</defs>'+rectangle()))).toThrow()
+})
