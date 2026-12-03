@@ -67,9 +67,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
     measurementTarget.bounds.width, measurementTarget.bounds.height] : null
   const sizeLocal = input.orientedFrame?.box ?? localSelection
   const sizeBasis = input.orientedFrame?.basis ?? selected[0]?.matrix
-  const restingSketchRectangle = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
-    single?.kind === 'rectangle' && !single.instance && !single.instanceOrigin && !single.component && !single.mask
-  const sizeText = showSelection && !restingSketchRectangle ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
+  const restingSketchBox = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
+    (single?.kind === 'rectangle' || single?.kind === 'frame' || single?.kind === 'section') && !single.instance && !single.instanceOrigin && !single.component && !single.mask
+  const sizeText = showSelection && !restingSketchBox ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
   // Tenths of a degree. A frozen overlay identity kept the W×H chip on the
   // pre-rotation box while the glyphs turned. Prefix 4 also retires labels
   // from before the warm pill frame.
