@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { variantFixture, matchingVariantFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
+import { variantFixture, matchingVariantFixture, matchingOverrideFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
 import * as builds from '../scripts/build-inputs.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
@@ -23,11 +23,32 @@ const tool=process.env.SKETCHTOOL
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
-const crossSet=process.argv.includes('--cross-set')
+const overrides=process.argv.includes('--overrides')
+const crossSet=overrides || process.argv.includes('--cross-set')
+const expectedOverrides=[
+  {_class:'overrideValue',overrideName:id(72)+'_isVisible',value:false},
+  {_class:'overrideValue',overrideName:id(65)+'_stringValue',value:'Ada'},
+]
 function workspace() {
-  const files=unzipSync(matchingVariantFixture(false))
+  const files=unzipSync(overrides ? matchingOverrideFixture() : matchingVariantFixture(false))
   const member='pages/'+id(2)+'.json'
   const data=JSON.parse(strFromU8(files[member]))
+  if(overrides) {
+    // Synthetic objects in an unattached document. No user document,
+    // active selection or library installation is needed for the control.
+    const script=`var dom=require("sketch/dom"), data=MSDocumentData.alloc().init();
+      var page=dom.fromSketchJSON(${JSON.stringify(data)});
+      data.addPage(page.sketchObject);
+      var use=page.layers[1];
+      use.master=page.layers[2].layers[0];
+      console.log(JSON.stringify(use.overrides
+        .filter(o=>o.property==='stringValue'||(o.property==='isVisible'&&o.value==='0'))
+        .map(o=>[o.path+'_'+o.property,o.property==='isVisible'?false:o.value])));`
+    const reply=execFileSync(tool,['run-script','--without-activating',script],{encoding:'utf8',timeout:60000})
+    const result=JSON.parse(reply.trim().replace(/^'|'$/g,''))
+    assert.deepEqual(result.sort(),expectedOverrides.map(o=>[o.overrideName,o.value]).sort())
+    console.log('PASS native Sketch component replacement maps text and visibility to the new UUIDs')
+  }
   data.layers=[{_class:'group',do_objectID:id(97),groupBehavior:4,name:'Sources',
     frame:{_class:'rect',x:0,y:0,width:864,height:320},groupLayout:{_class:'MSImmutableSectionGroupLayout'},layers:data.layers},
     {_class:'rectangle',do_objectID:id(98),name:'Cold',frame:{_class:'rect',x:880,y:20,width:8,height:8}}]
@@ -192,9 +213,15 @@ try {
     const placement=saved.layers[0].layers[1]
     assert.equal(placement.symbolID,id(91))
     assert.deepEqual(placement.frame,original.layers[0].layers[1].frame)
+    if(overrides) assert.deepEqual(placement.overrideValues,expectedOverrides)
     execFileSync(tool,['migrate',written],{timeout:60000})
     const native=savedPage(await readFile(written))
     assert.equal(native.layers[0].layers[1].symbolID,id(91))
+    if(overrides) {
+      const rows=native.layers[0].layers[1].overrideValues.map(o=>[o.overrideName,o.value])
+      assert.deepEqual(rows.sort(),expectedOverrides.map(o=>[o.overrideName,o.value]).sort())
+      console.log('PASS both native overrides, source order, new target IDs and native reopen')
+    }
     console.log('PASS source cross-set switch, undo, redo, both unchanged sets, cold root and native reopen')
   } else {
     await material(3,true)

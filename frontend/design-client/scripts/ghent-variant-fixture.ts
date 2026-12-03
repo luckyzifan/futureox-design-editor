@@ -101,3 +101,25 @@ export function matchingVariantFixture(withIssues=false) {
   files[page]=strToU8(JSON.stringify(root))
   return zipSync(files,{mtime:new Date(2026,0,1)})
 }
+
+/** The two local families have different symbol, group and child UUIDs. */
+export function matchingOverrideFixture() {
+  const parts=unzipSync(matchingVariantFixture()), page='pages/'+id(2)+'.json'
+  const tree=JSON.parse(strFromU8(parts[page]))
+  const [set,placed,target]=tree.layers
+  const masters=[set.layers[0],set.layers[1].layers[0],target.layers[0]]
+  masters.forEach((master,index)=>{
+    const body=master.layers[0], child=body.layers[0]
+    child._class='text'
+    child.frame=box(2,2,32,20)
+    child.nameIsFixed=true
+    child.attributedString={_class:'attributedString',string:'Text',attributes:[]}
+    body.layers.push({_class:'rectangle',do_objectID:id(70+index),name:'Dot',isVisible:true,frame:box(3,24,4,4)})
+  })
+  placed.overrideValues=[
+    {_class:'overrideValue',overrideName:id(70)+'_isVisible',value:false},
+    {_class:'overrideValue',overrideName:id(61)+'_stringValue',value:'Ada'},
+  ]
+  parts[page]=strToU8(JSON.stringify(tree))
+  return zipSync(parts,{mtime:new Date(2026,0,1)})
+}
