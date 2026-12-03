@@ -3351,7 +3351,8 @@ impl<'a> Importer<'a> {
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
-                    if layer.get("scale").is_none_or(|v| v.as_f64() == Some(1.))
+                    if layer.get("scale").is_none_or(|v| v.as_f64().is_some_and(|scale|
+                            scale == 1. || self.ghent_symbols && scale.is_finite() && scale > 0.))
                         && (self.native_archive || self.futureox_archive && (
                             user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true)
                             // An added native placement may coexist with
@@ -6102,6 +6103,29 @@ fn unpinned_relative_symbol_child(child: &Node, fields: &str) -> bool {
             c.horizontal == Anchor::Scale && c.vertical == Anchor::Scale)
 }
 
+/// Sketch stores a uniform style scale separately from the two frame
+/// dimensions. It must never be inferred from either width or height.
+pub(crate) fn sketch_symbol_scale(doc: &Document, placement: &Node) -> Option<f64> {
+    let flags: Value = serde_json::from_str(sketch_binding(doc, placement, "sketchLayerFlags")?).ok()?;
+    flags.get("scale")?.as_f64().filter(|s| *s != 1. && *s > 0. && s.is_finite())
+}
+
+fn supports_scaled_corners(doc: &Document, master: &Node, scale: f64) -> bool {
+    // Only the root's manual radius needs scaling when all children use
+    // Auto corners and two Relative axes. Type, effects, borders, other
+    // paints and unmodeled resize rules need their own scale semantics.
+    let plain = |n: &Node| n.strokes.is_empty() && n.effects.is_empty()
+        && n.fills.iter().all(|p| p.kind == "solid")
+        && !n.mask && n.corner_style.is_none() && n.corner_styles.is_none()
+        && n.smoothing == 0. && n.radii == [n.radii[0];4];
+    plain(master) && !master.auto_corners && master.radii[0] > 0.
+        && master.radii[0] < MAX_SKETCH_RADIUS && master.radii[0] * scale < MAX_SKETCH_RADIUS
+        && master.children.iter().all(|id| doc.nodes.get(id).is_some_and(|n|
+            matches!(n.kind.as_str(),"rect"|"rectangle") && n.auto_corners && plain(n)
+            && sketch_binding(doc, n, "sketchModernLayout")
+                .is_some_and(|fields| unpinned_relative_symbol_child(n, fields))))
+}
+
 /// Resolve the separate Sketch symbol identity before shared-model admission.
 /// The low-level archival importer intentionally retains native spellings.
 fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
@@ -6137,6 +6161,22 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
         .filter(|node| node.instance.is_some())
         .map(|node| (node.id.clone(), node_location_in(document, &parents, &node.id)))
         .collect::<BTreeMap<_, _>>();
+    // A non-unit placement may use the responsive layout solver only
+    // when all scaled style metrics are modeled. Prune before checking
+    // nested masters so an unsupported child cannot qualify its parent.
+    let unmodeled: Vec<_> = document.nodes.values().filter(|n|
+        n.instance.is_some() && n.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE)
+    ).filter_map(|n| {
+        let scale = sketch_symbol_scale(document, n)?;
+        let spec = n.instance.as_ref()?;
+        let key = spec.component_id.to_ascii_uppercase();
+        let master = document.nodes.get(symbols.get(&key)?)?;
+        (!spec.overrides.is_empty() || !supports_scaled_corners(document, master, scale))
+            .then(|| n.id.clone())
+    }).collect();
+    for id in unmodeled {
+        document.nodes.get_mut(&id).unwrap().bindings.remove(SKETCH_RESPONSIVE_INSTANCE);
+    }
     let responsive_candidates: Vec<String> = document.nodes.values()
         .filter(|master| sketch_binding(document, master, SKETCH_RESPONSIVE_MASTER) == Some("true")
             && !master.graphic && has_standard_sketch_resize_geometry(master)

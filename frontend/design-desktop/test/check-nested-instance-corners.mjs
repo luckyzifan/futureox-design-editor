@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
+const scaled = process.argv.includes('--scaled')
 const tool = process.env.SKETCHTOOL
 assert.ok(tool, 'Set SKETCHTOOL to the signed 2026.4.1 executable')
 const run = (...args) => execFileSync(tool, args, {encoding:'utf8',timeout:60000})
@@ -40,6 +41,11 @@ function fixture() {
   }
   const badge = master(100,rect(0,0,32,32),8,'red',face)
   const outer = master(104,rect(0,96,64,64),20,'green',place(105,100,rect(4,4,44,48),16))
+  if (scaled) {
+    badge.style.corners.prefersConcentric = false
+    outer.layers[0].scale = 1.5
+    delete outer.layers[0].style
+  }
   const panel = {
     _class:'group',do_objectID:id(109),name:'Tile',frame:rect(80,96,104,104),
     groupBehavior:1,clippingBehavior:2,style:style(30,false),
@@ -64,7 +70,8 @@ async function reference(file,dir) {
   run('export','layers',file,'--items='+id(109),'--formats=png,svg','--output='+dir)
   const svg = await readFile(path.join(dir,'Tile.svg'),'utf8')
   const png = await readFile(path.join(dir,'Tile.png'))
-  assert.match(svg,/x="3\.78125" y="3\.5625" width="52\.9375" height="49\.875" rx="16\.6875"/)
+  const radius = scaled ? 8.4375 : 16.6875
+  assert.ok(svg.includes('x="3.78125" y="3.5625" width="52.9375" height="49.875" rx="'+radius+'"'))
   assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[104,104])
   return png
 }
@@ -121,11 +128,12 @@ async function check({row,app,page,expect,file,scratch,shot}) {
   const layers=JSON.parse(Buffer.from(unzipSync(await readFile(dest))[member+'.json'])).layers
   const inner=layers.find(n=>n.do_objectID===id(104)).layers[0]
   const outer=layers.find(n=>n.do_objectID===id(109)).layers[0]
-  for (const [node,source,name,w,h,r] of [[inner,100,'Placed105',44,48,16],[outer,104,'Placed110',88,76,25]]) {
+  for (const [node,source,name,w,h,r] of [[inner,100,'Placed105',44,48,scaled ? undefined : 16],[outer,104,'Placed110',88,76,25]]) {
     assert.equal(node._class,'symbolInstance')
-    assert.deepEqual([node.symbolID,node.name,node.frame.width,node.frame.height,node.style.corners.radii[0]],
+    assert.deepEqual([node.symbolID,node.name,node.frame.width,node.frame.height,node.style.corners?.radii[0]],
       [id(source+1000),name,w,h,r])
   }
+  assert.equal(inner.scale, scaled ? 1.5 : 1)
   assert.deepEqual(await reference(dest,path.join(scratch.root,'copy')),native)
   await shot('nested-instance-corners')
   console.log('PASS nested relative sizes, Auto corners and original symbol links')
