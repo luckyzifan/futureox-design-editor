@@ -147,7 +147,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
       if (input.type === 'keyDown' && !input.isComposing && !input.alt && !input.shift &&
           (process.platform === 'darwin' ? input.meta : input.control) && input.code === 'KeyW') {
         event.preventDefault()
-        child.close()
+        if (active === state) close(state.owner)
       }
     })
     for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview'])

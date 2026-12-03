@@ -74,6 +74,7 @@ try {
     if (!(await p.getByTestId('prototype-follow').isVisible())) await p.locator('.prototype-window-settings summary').click()
   }
   const close = async p => {
+    await p.bringToFront()
     await Promise.all([p.waitForEvent('close'), p.keyboard.press('Meta+w')])
     await page.bringToFront()
   }

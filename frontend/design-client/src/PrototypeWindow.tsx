@@ -15,6 +15,20 @@ declare global {
 type Playback = Omit<PrototypeWindowState, 'snapshot'> & { doc: DesignDocument; initial: string; generation: number }
 
 function Preview({ host }: { host: PrototypeWindowBridge }) {
+  // Browser-initiated key events may skip Electron's native accelerator
+  // route. Closing is available even if no player control owns focus.
+  useEffect(() => {
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || event.shiftKey || event.altKey) return
+      const mod = /Mac/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (!(mod && event.code === 'KeyW') && !(event.key === 'Escape' && !event.ctrlKey && !event.metaKey)) return
+      event.preventDefault()
+      event.stopPropagation()
+      void host.close()
+    }
+    window.addEventListener('keydown', dismiss, true)
+    return () => window.removeEventListener('keydown', dismiss, true)
+  }, [host])
   const current = useRef<string | undefined>(undefined)
   const [playback, setPlayback] = useState<Playback>()
   const [error, setError] = useState('')
