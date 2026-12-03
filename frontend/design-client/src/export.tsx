@@ -12,7 +12,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, vectorFadeIssue, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, vectorFadeIssue, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -524,6 +524,8 @@ function svgSourceFromAuthored(
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
   doc = projectSlice(doc, pageId, target)
   let b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  const clip = sketchSiblingClip(doc, target)
+  if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
   if (target.kind === 'selection') {
     const selected = new Set(target.nodeIds)
@@ -542,6 +544,10 @@ function svgSourceFromAuthored(
       b = paintBounds(doc, pageId, 0, true)
       scale = 1
     }
+    if (clip) {
+      b = clippedSiblingBounds(b, clip)
+      scale = 1
+    }
     // An omitted frame fill still contributes to Sketch's SVG viewport.
     for (const { id } of roots) {
       const n = doc.nodes[id]
@@ -551,17 +557,18 @@ function svgSourceFromAuthored(
   }
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
+  const localOrigin = trim || !!clip
   const source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={b.width * scale}
       height={b.height * scale}
-      viewBox={`${trim ? 0 : b.x} ${trim ? 0 : b.y} ${b.width} ${b.height}`}
+      viewBox={`${localOrigin ? 0 : b.x} ${localOrigin ? 0 : b.y} ${b.width} ${b.height}`}
       colorInterpolation="sRGB"
     >
       <title>{doc.name}</title>
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
-      {trim ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} /></g>
+      {localOrigin ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} /></g>
         : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} />}
     </svg>,
   )
@@ -831,7 +838,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
-    const box = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+    const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+    const clip = sketchSiblingClip(doc, target)
+    const box = clip && clip !== 'complex' ? clippedSiblingBounds(viewport, clip) : viewport
     const width = Math.round(box.width),
       height = Math.round(box.height)
     if (width < 1 || height < 1 || width > 14400 || height > 14400)

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, paint } from './model'
 import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
-import { exportImage, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
+import { exportImage, exportPdfVector, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
 
 function fixture() {
   const doc = blank('Vector trim')
@@ -97,7 +97,7 @@ test('trim isolates its frame even beside an unrelated schema 38 sibling', async
   expect(doc).toEqual(before)
 })
 
-test('a faded shape mask crops a nested sibling PNG without taking over independent or vector exports', () => {
+test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and vector PDF', async () => {
   const { doc, page, frame, ink, target } = fixture()
   doc.schemaVersion = 38
   const mask = node('rectangle', 8, 8, 48, 48)
@@ -118,6 +118,17 @@ test('a faded shape mask crops a nested sibling PNG without taking over independ
   expect(pngBox()).toEqual({x:20,y:28,width:48,height:24})
   expect(pdfVectorIssues(doc,page.id,target)).toContain('Sketch Fade')
   expect(svgExportIssues(doc,page.id)).toContain('Sketch Fade')
+  const svg = await (await exportImage(doc, page.id, 'svg', 2, undefined, undefined, sibling)).blob.text()
+  expect(svg).toContain('width="48" height="24" viewBox="0 0 48 24"')
+  expect(svg).not.toContain('<image')
+  expect(svg).not.toContain('mask="url(#fade-')
+  const pdf = await exportPdfVector(doc, page.id, sibling)
+  expect(pdf.fallback).toBeFalsy()
+  expect(await pdf.blob.text()).toContain('/MediaBox [0 0 48 24]')
+  mask.radii[0] = 8
+  expect(pdfVectorIssues(doc, page.id, sibling)).toContain('蒙版')
+  expect(() => svgSource(structuredClone(doc), page.id, sibling)).toThrow('蒙版')
+  mask.radii[0] = 0
   ink.maskChain = 'break'
   expect(pngBox().width).toBe(64)
   delete ink.maskChain
@@ -130,4 +141,10 @@ test('a faded shape mask crops a nested sibling PNG without taking over independ
   page.children = frame.children
   delete doc.nodes[frame.id]
   expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
+  frame.transform = [1, 0, 0, 1, 0, 0]
+  frame.children = [ink.id]
+  page.children = [mask.id, frame.id]
+  doc.nodes[frame.id] = frame
+  expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
+  expect(svgSource(structuredClone(doc),page.id,sibling).box).toEqual(pngBox())
 })

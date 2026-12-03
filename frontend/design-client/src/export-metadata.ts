@@ -231,32 +231,51 @@ export function outwardDocumentEdge(value: number, direction: 'floor' | 'ceil') 
   return edge === 0 ? 0 : edge
 }
 
-/** A single sibling's PNG preset keeps the geometry clip without the
- * interval's opacity ramp. Restrict the viewport correction to a provable
- * rectangular clip; an arbitrary rotated path needs its full bounds. */
-function fadedSiblingBounds(doc: DesignDocument, id: string, box: Bounds): Bounds | undefined {
+/** Is this layer clipped by a shape whose opacity ramp belongs to the
+ * combined interval? Its own independent preset receives only the clip. */
+function fadedSiblingMask(doc: DesignDocument, id: string): DesignNode | undefined {
   const layer = doc.nodes[id]
-  if (doc.schemaVersion < 38 || !layer || layer.mask || layer.maskChain === 'break') return
+  if (!layer || layer.mask || layer.maskChain === 'break') return
   const parentId = snapshotParent(doc, id)
   const parent = parentId && (doc.nodes[parentId] ?? doc.pages.find(p => p.id === parentId))
   if (!parent) return
   for (let i = parent.children.indexOf(id) - 1; i >= 0; i--) {
     const mask = doc.nodes[parent.children[i]]
     if (!mask) return
-    if (!mask.mask) {
-      if (mask.maskChain === 'break') return
-      continue
-    }
-    if (mask.maskType !== 'shape' || !mask.sketchFade?.enabled || mask.kind !== 'rectangle'
-        || mask.network || mask.vectorGeometry || mask.radii.some(r => r !== 0)) return
-    const matrix = worldMatrix(doc, mask.id, snapshotParents(doc))
-    if (matrix[1] !== 0 || matrix[2] !== 0) return
-    const clip = bounds(boxPoints({x: 0, y: 0, width: mask.width, height: mask.height}).map(p => apply(matrix, p)))
-    const x = Math.max(box.x, clip.x), y = Math.max(box.y, clip.y)
-    const width = Math.min(box.x + box.width, clip.x + clip.width) - x
-    const height = Math.min(box.y + box.height, clip.y + clip.height) - y
-    return width > 0 && height > 0 ? { x, y, width, height } : undefined
+    if (mask.mask) return mask.maskType === 'shape' && mask.sketchFade?.enabled ? mask : undefined
+    if (mask.maskChain === 'break') return
   }
+}
+
+/** A vector viewport can preserve a single axis-aligned rectangular
+ * clip. For other silhouettes or distinct scopes, only the raster
+ * renderer can retain their coverage during selection isolation. */
+export function sketchSiblingClip(doc: DesignDocument, target: ExportTarget): Bounds | 'complex' | undefined {
+  if (doc.schemaVersion < 38 || target.kind !== 'selection') return
+  let clip: Bounds | undefined
+  for (const id of target.nodeIds) {
+    // A child inside a clipped group retains that group's mask, too.
+    let branch: string | undefined = id
+    for (let depth = 0; branch && doc.nodes[branch] && depth <= 64; depth++) {
+      const mask = fadedSiblingMask(doc, branch)
+      branch = snapshotParent(doc, branch)
+      if (!mask) continue
+      if (target.nodeIds.length !== 1 || mask.kind !== 'rectangle' || mask.network ||
+          mask.vectorGeometry || mask.radii.some(r => r !== 0)) return 'complex'
+      const matrix = worldMatrix(doc, mask.id, snapshotParents(doc))
+      if (matrix[1] !== 0 || matrix[2] !== 0) return 'complex'
+      const rect = bounds(boxPoints({x: 0, y: 0, width: mask.width, height: mask.height}).map(p => apply(matrix, p)))
+      clip = clip ? clippedSiblingBounds(clip, rect) : rect
+    }
+  }
+  return clip
+}
+
+export function clippedSiblingBounds(box: Bounds, clip: Bounds): Bounds {
+  const x = Math.max(box.x, clip.x), y = Math.max(box.y, clip.y)
+  const width = Math.max(0, Math.min(box.x + box.width, clip.x + clip.width) - x)
+  const height = Math.max(0, Math.min(box.y + box.height, clip.y + clip.height) - y)
+  return { x, y, width, height }
 }
 
 /** Sketch snaps the document bounds of a group out to whole points before
@@ -265,8 +284,11 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
   if ((doc.rasterProfile ?? 'analytic') !== 'analytic' || doc.colorManagement || target.kind !== 'selection' ||
       target.nodeIds.length !== 1) return bounds
   const id = target.nodeIds[0]
-  const clipped = fadedSiblingBounds(doc, id, bounds)
-  if (clipped) return clipped
+  const clip = sketchSiblingClip(doc, target)
+  if (clip && clip !== 'complex') {
+    const cropped = clippedSiblingBounds(bounds, clip)
+    if (cropped.width && cropped.height) return cropped
+  }
   if (doc.nodes[id]?.kind !== 'group') return bounds
   const sources = doc.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, string> }> | undefined
@@ -304,6 +326,7 @@ export function vectorFadeIssue(n: DesignNode) {
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
+  if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
