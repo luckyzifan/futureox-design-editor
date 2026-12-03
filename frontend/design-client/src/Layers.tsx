@@ -4,7 +4,7 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
 import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
-import { displayedLayerChildren, usesFigmaLayerFlow } from './layer-order'
+import { displayedLayerChildren } from './layer-order'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
@@ -141,7 +141,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)
-  const figmaFlow = usesFigmaLayerFlow(s.doc, uiMode === 'figma')
+  // Both editors display a stack in visual flow order. Storage can be
+  // reversed to represent first-on-top painting.
+  const visualFlow = true
   const renderSession = editor.sessionGeneration
   const [localTab, setLocalTab] = useState<WorkspaceSection>('layers')
   const rawTab = section || localTab, tabId = useId()
@@ -232,7 +234,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     const target = row && host.contains(row) ? row.dataset.layerId! : null
     const rect = row?.getBoundingClientRect(), node = target ? editor.state.doc.nodes[target] : undefined
     const position = node && rect ? layerDropPosition(container(node), (event.clientY - rect.top) / rect.height) : 'below'
-    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), figmaFlow)
+    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
     setDrop(active.plan ? { id: target, position } : null)
   }
   const endLayerPointer = (event: React.PointerEvent) => {
@@ -376,7 +378,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
   const filterRelated = uiMode === 'sketch' && relatedOnly
   const allRows = useMemo(() => {
-    if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, figmaFlow)
+    if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow)
     const needle = layerQuery.trim().toLocaleLowerCase()
     const roots = s.doc.pages.find(page => page.id === s.page)?.children || []
     const matched: { id: string; depth: number; context: boolean }[] = []
@@ -389,11 +391,11 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       const matchesType = [...typeFilters].some(filter => matchesSketchLayerFilter(s.doc, n, filter))
       const matchesText = !needle || n.name.toLocaleLowerCase().includes(needle)
       if (matchesType && matchesText) matched.push({ id, depth: 0, context: false })
-      displayedLayerChildren(n, n.children, figmaFlow).forEach(visit)
+      displayedLayerChildren(n, n.children, visualFlow).forEach(visit)
     }
     displayedLayerChildren(undefined, roots).forEach(visit)
     return matched
-  }, [activeTypeFilters, expansion, figmaFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
+  }, [activeTypeFilters, expansion, visualFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
   const rows = useMemo(() => {
     if (!filterRelated || !s.selection.length) return allRows
     const parents = editor.parentMap(s.doc)
@@ -484,7 +486,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   function dropPlan(id: string | null, position: LayerDropPosition) {
     const payload = dragged.current
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
-    return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), figmaFlow)
+    return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), visualFlow)
   }
   function collapseAllLayers() {
     const parents = editor.parentMap(s.doc), next = new Map<string, boolean>()

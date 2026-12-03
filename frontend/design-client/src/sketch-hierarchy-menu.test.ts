@@ -220,3 +220,29 @@ test('Move to Frame is inert in Figma and rejects a mixed locked selection witho
   await dispatchEditorCommand(editor, 'sketch-move-to-frame')
   expect(editor.authoredDocument).toBe(before)
 })
+
+test('Move to a Sketch Stack inserts at its leading edge and reflows in a single undo step', async () => {
+  const { editor, frame, target, a } = sample()
+  const strip = node('rectangle', 0, 0, 64, 140)
+  const { defaultLayout } = await import('./model')
+  editor.change('Stack', doc => {
+    doc.schemaVersion = 38
+    const outer = doc.nodes[frame.id]
+    outer.children = [a.id, strip.id]
+    doc.nodes[strip.id] = strip
+    outer.layout = { ...defaultLayout(), mode:'horizontal', gap:15, padding:[10,10,10,10], stackingOrder:'last-on-top' }
+    doc.nodes[a.id].kind = 'frame'
+    doc.nodes[a.id].width = 128
+    doc.nodes[target.id].width = 48
+  })
+  editor.select([target.id])
+  const before = editor.authoredDocument
+  await dispatchEditorCommand(editor, 'sketch-move-to-frame')
+  const result = editor.state.doc
+  expect(result.nodes[frame.id].children).toEqual([target.id, a.id, strip.id])
+  expect([target, a, strip].map(n => result.nodes[n.id].transform[4])).toEqual([10,73,216])
+  editor.selectSibling(1)
+  expect(editor.state.selection).toEqual([a.id])
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+})

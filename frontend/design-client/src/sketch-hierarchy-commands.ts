@@ -4,6 +4,7 @@ import { planChildReparent } from './commands/structure-plan'
 import type { Editor } from './engine'
 import { multiply } from './geometry'
 import { interactivePath } from './selection-hierarchy'
+import { stackOrder } from './layer-order'
 import { pageMoveRoots } from './layer-drop'
 
 export function promoteSketchLayers(editor: Editor, toPage: boolean) {
@@ -59,9 +60,9 @@ export function sketchFrameMovePlan(editor: Editor, ordered = false) {
     if (!frame || doc.nodes[id].kind === 'section') return
     if (parents.get(id) === frame) continue
     const target = doc.nodes[frame]
-    // A flow would reposition the layer immediately. Do not silently change
-    // its sizing policy or discard the authored position to make it fit.
-    if (target.layout && target.layout.mode !== 'none' && !doc.nodes[id].sizing?.absolute) return
+    // Ghent inserts participating layers at the beginning of the outer
+    // stack. Grid has no Sketch equivalent for a flowing item.
+    if (target.layout?.mode === 'grid' && !doc.nodes[id].sizing?.absolute) return
     const siblings = destinations.get(frame) ?? []
     siblings.push(id)
     destinations.set(frame, siblings)
@@ -77,7 +78,10 @@ export function moveSketchLayersToFrame(editor: Editor) {
   if (!editor.interactionActive) return
   try {
     for (const [frame, ids] of plan.destinations) {
-      if (editor.reparentMany(ids, frame)?.status !== 'preview') {
+      const target = editor.state.doc.nodes[frame]
+      const stack = target.layout && (target.layout.mode === 'horizontal' || target.layout.mode === 'vertical')
+      const first = stack && stackOrder(target.layout!) === 'last-on-top' ? target.children[0] : undefined
+      if (editor.reparentMany(ids, frame, first)?.status !== 'preview') {
         editor.cancel()
         return
       }
