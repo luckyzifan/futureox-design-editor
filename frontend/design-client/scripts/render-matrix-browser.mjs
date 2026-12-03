@@ -15,7 +15,7 @@ export function matrixBuildIdentity() {
   }
 }
 
-export async function withMatrixPage(action, { headless = true, channel } = {}) {
+export async function withMatrixPage(action, { headless = true, channel = process.env.PLAYWRIGHT_CHROMIUM_CHANNEL } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url))
   const server = await createServer({
     root,
