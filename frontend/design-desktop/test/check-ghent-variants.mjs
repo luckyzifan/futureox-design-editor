@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,7 +34,9 @@ try {
     files[name] = path.join(scratch.root, name+'.sketch')
     await writeFile(files[name],bytes)
   }
-  app = await _electron.launch({executablePath,cwd:desktop,args:[desktop,'--desktop-isolated-profile'],
+  const profile=path.join(scratch.root,'profile')
+  await mkdir(profile,{mode:0o700})
+  app = await _electron.launch({executablePath,cwd:desktop,args:[desktop,'--desktop-acceptance-profile='+profile],
     env:scratch.environment(),chromiumSandbox:true,timeout:60000})
   const page = await app.firstWindow()
   page.setDefaultTimeout(30000)
@@ -45,8 +47,9 @@ try {
     win.webContents.setBackgroundThrottling(false)
     win.showInactive()
   })
-  const shell=page.locator('.app-shell')
-  await expect(shell).toHaveAttribute('data-editor-ready','true',{timeout:60000})
+  await page.getByTestId('home-new-design').click({timeout:90000})
+  const shell=page.locator('.editor-shell')
+  await expect(shell.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready','true',{timeout:90000})
   const layout=async name=>{
     await page.locator('.ui-mode-switch').getByRole('button',{name,exact:true}).click()
     await expect(shell).toHaveAttribute('data-ui-mode',name.toLowerCase())
