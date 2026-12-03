@@ -732,6 +732,11 @@ fn sketch_corner_code(node: &Node, point: bool) -> u8 {
 }
 
 pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
+    if style.pointer("/corners/style").and_then(Value::as_i64) == Some(0)
+        && node.radii.iter().any(|r| *r > 0.)
+    {
+        node.bindings.insert(crate::sketch_round::RECEIPT.into(), "true".into());
+    }
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
@@ -9373,6 +9378,7 @@ fn export_prepared_layer(
         let rounded_border = class == "rectangle" && n.radii != [0.; 4]
             && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
+            || (class == "rectangle" && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
             || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() || n.radii.contains(&MAX_SKETCH_RADIUS)))
         {
@@ -11434,6 +11440,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             || sketch_binding(doc, n, "sketchModernLayout").is_some()
             || sketch_binding(doc, n, "sketchOverlay").is_some()
             || sketch_binding(doc, n, SKETCH_FADE).is_some()
+            || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
             || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
     let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
         doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));

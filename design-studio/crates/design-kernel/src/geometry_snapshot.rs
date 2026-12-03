@@ -392,6 +392,9 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     // Analytic Sketch text uses a FreeType mask. Figma profiles keep the
     // outlines; WASM has no FreeType and also keeps them.
     if !compatible {
+        if let Some(round) = crate::sketch_round::fill(doc, n, matrix) {
+            fill = round;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let span_mask = _span_source.and_then(|source| crate::font_splash::device_mask_from_layout(source, fonts, matrix));
         #[cfg(target_arch = "wasm32")]

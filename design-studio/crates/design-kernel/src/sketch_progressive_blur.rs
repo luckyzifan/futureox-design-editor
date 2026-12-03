@@ -555,7 +555,7 @@ pub(crate) fn capture_rotated_local_scene(
             continue;
         };
         let mut bindings = serde_json::Map::new();
-        for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill"] {
+        for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill", crate::sketch_round::RECEIPT] {
             if crate::interop::sketch_binding(doc, source_node, key) == Some("true") {
                 bindings.insert(key.into(), serde_json::json!("true"));
             }

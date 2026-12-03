@@ -1095,7 +1095,7 @@ impl Engine {
         for node in nodes.values() {
             crate::render_cancellation::checkpoint()?;
             let mut bindings = serde_json::Map::new();
-            for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill"] {
+            for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill", crate::sketch_round::RECEIPT] {
                 if crate::interop::sketch_binding(source, node, key) == Some("true") {
                     bindings.insert(key.into(), serde_json::json!("true"));
                 }

@@ -91,6 +91,7 @@ mod world_support;
 mod margin_index;
 mod render_index;
 mod sketch_masks;
+mod sketch_round;
 mod resident_strokes;
 mod derived_invalidation;
 mod text_case;
