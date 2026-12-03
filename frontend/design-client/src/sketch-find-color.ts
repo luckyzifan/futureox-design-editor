@@ -1,4 +1,5 @@
 import { validColor } from './color'
+import { createSketchSwatch } from './sketch-swatch'
 import { variableValue } from './design-system'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, Paint } from './model'
@@ -7,6 +8,7 @@ import { commitPendingEdits } from './pending-edits'
 
 export type ColorChoice = { color: string; opacity: number; variable?: string }
 export type FindColorOptions = {
+  create?: string
   find: ColorChoice; replace: ColorChoice; allOpacities:boolean; preserveOpacity:boolean
 }
 type Slot = { color?: string; opacity?: number }
@@ -54,6 +56,8 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
     if(item.variable && (!system || system.variables[item.variable]?.kind!=='color' ||
         variableValue(system,item.variable)!==item.color)) return {changes,skipped}
   }
+  if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
+  const makeBinding=!!(replace.variable||options.create)
   const src=rgba(find.color,space), dst=rgba(replace.color,space)
   const libraryPages=new Set(Object.values(system?.libraries??{}).map(l=>l.pageId))
   const visit=(id:string, protectedParent:boolean)=>{
@@ -70,11 +74,11 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
       const shared=n.styleRefs?.[channel] || (channel==='strokes'||channel==='effects') && n.styleRefs?.fills
       const targetOpacity=preserveOpacity ? before : dst.alpha*replace.opacity
       if(locked || shared || n.bindings?.[path.replace(/color$/,'opacity')] ||
-          replace.variable && (!bindable || dst.alpha<targetOpacity)) {skipped++;return}
-      if(find.variable===replace.variable && now.space===dst.space &&
+          makeBinding && (!bindable || dst.alpha<targetOpacity)) {skipped++;return}
+      if(!options.create && find.variable===replace.variable && now.space===dst.space &&
           dst.channels.every((v,i)=>Math.abs(v-now.channels[i])<=1e-8) && Math.abs(targetOpacity-before)<=1e-8) return
       let next:ColorChoice
-      if(replace.variable) next={...replace,opacity:dst.alpha>0 ? targetOpacity/dst.alpha : 1}
+      if(makeBinding) next={...replace,opacity:dst.alpha>0 ? targetOpacity/dst.alpha : 1}
       else if (slot.opacity!==undefined && dst.alpha===1) next={color:replace.color,opacity:targetOpacity}
       else next={opacity:1,color:targetOpacity===dst.alpha ? replace.color :
         `color(${dst.space} ${dst.channels.join(' ')} / ${targetOpacity})`}
@@ -98,6 +102,7 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
     byLayer.set(row.id,fields)
   }
   return editor.change('查找并替换颜色',draft=>{
+    const created=options.create && createSketchSwatch(draft,options.create,options.replace.color)
     for(const [id,fields] of byLayer){
       const n=draft.nodes[id]
       slots(n,(path,slot,bindable)=>{
@@ -105,7 +110,8 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
         if(!next) return
         slot.color=next.color
         if(slot.opacity!==undefined) slot.opacity=next.opacity
-        if(next.variable && bindable) (n.bindings??={})[path]=next.variable
+        const id=created || next.variable
+        if(id && bindable) (n.bindings??={})[path]=id
         else if(n.bindings) delete n.bindings[path]
         fields.delete(path)
       })

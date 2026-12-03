@@ -182,7 +182,7 @@ pub(super) fn admit(doc: &mut Document) {
 
 fn slots(node: &Node) -> Vec<(String, String)> {
     let mut slots = Vec::new();
-    if !node.style_refs.contains_key("fills") {
+    if node.sketch_layer_style_overridden || !node.style_refs.contains_key("fills") {
         for (i, paint) in node.fills.iter().enumerate().take(16) {
             if paint.kind == "solid" {
                 slots.push((format!("fill.{i}"), format!("fills.{i}.color")));
@@ -279,10 +279,33 @@ pub(super) fn export(document: &mut Value, doc: &Document) -> Result<()> {
             swatch["name"] = json!(variable.name);
         }
     }
-    if !by_id.is_empty() {
-        return Err(Error::Unsupported(
-            "Missing native swatch definition".into(),
-        ));
+    // Only local assets created in the Sketch editor may introduce a new
+    // native swatch. A missing foreign definition remains an export error.
+    for (wire, (key, variable)) in by_id {
+        if variable.collection != "SketchColors"
+            || !key.eq_ignore_ascii_case(&wire)
+            || variable.kind != "color"
+        {
+            return Err(Error::Unsupported(
+                "Missing native swatch definition".into(),
+            ));
+        }
+        let value = crate::design_system::value(system, key, &system.active_modes)
+            .map_err(Error::InvalidDocument)?;
+        let raw = value
+            .as_str()
+            .ok_or_else(|| Error::Unsupported("Invalid native color variable".into()))?;
+        if document.get("sharedSwatches").is_none() {
+            document["sharedSwatches"] = json!({"_class":"swatchContainer","objects":[]});
+        }
+        let entries = document
+            .pointer_mut("/sharedSwatches/objects")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| Error::Unsupported("Invalid native color table".into()))?;
+        entries.push(
+            json!({"_class":"swatch","do_objectID":wire,"name":variable.name,
+            "value":hex_to_rgba(raw,1.,settings)?}),
+        );
     }
     Ok(())
 }

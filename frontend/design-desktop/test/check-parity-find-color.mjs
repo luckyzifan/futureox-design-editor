@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import {withGhentWindow} from './ghent-window.mjs'
 
-await withGhentWindow(async ({page,app,inspector,expect,camera,native,press,row,shot})=>{
+await withGhentWindow(async ({page,app,client,scratch,inspector,expect,camera,native,press,row,shot})=>{
   const at=await camera()
   await page.mouse.click(...at(70,80))
   await row(3).click()
@@ -43,6 +46,52 @@ await withGhentWindow(async ({page,app,inspector,expect,camera,native,press,row,
   await screen.getByLabel('包括所有该颜色的不透明度').check()
   await expect(status).toContainText('更改 1 处，跳过 1 处')
   await page.keyboard.press('Escape')
+  await row(3).click()
+  await press('Meta+Shift+l')
+  await activate()
+  await screen.getByLabel('包括所有该颜色的不透明度').check()
+  await screen.getByLabel('保持原来的不透明度').check()
+  await screen.getByLabel('新建颜色变量').check()
+  await screen.getByLabel('颜色变量名称').fill('Brand/Spice')
+  await expect(status).toContainText('更改 2 处')
+  await screen.getByRole('button',{name:'替换',exact:true}).click()
+  await expect(inspector.locator('.linked-color').first()).toContainText('Brand/Spice')
+  await press('Meta+z')
+  await expect(inspector.locator('.paint-inline-color')).toHaveValue('625AFF')
+  await press('Meta+Shift+z')
+  await row(4).click()
+  await page.locator('.sketch-asset-switch').click()
+  const assets=page.locator('.sketch-components-view')
+  await assets.getByRole('tab',{name:/颜色变量/}).click()
+  await assets.getByRole('button',{name:'新建颜色变量'}).click()
+  await assets.getByLabel('颜色变量名称').fill('Brand/Sky')
+  await assets.getByLabel('颜色值').fill('#22ADFF')
+  await assets.locator('form button[type=submit]').click()
+  await assets.getByRole('button',{name:'应用 Brand/Sky'}).click()
+  await expect(inspector.locator('.linked-color').first()).toContainText('Brand/Sky')
+  await camera()
+  const destination=path.join(scratch.root,'Local.sketch')
+  await app.evaluate(({BrowserWindow},dest)=>{
+    globalThis.localSwatchDownload=new Promise((resolve,reject)=>{
+      BrowserWindow.getAllWindows()[0].webContents.session.once('will-download',(_,item)=>{
+        item.setSavePath(dest)
+        item.once('done',(_,status)=>status==='completed'?resolve():reject(Error(status)))
+      })
+    })
+  },destination)
+  await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
+  await page.getByRole('button',{name:/导出 Sketch（兼容格式）/}).click()
+  await app.evaluate(()=>globalThis.localSwatchDownload)
+  execFileSync(process.env.SKETCHTOOL,['migrate',destination],{timeout:60000})
+  const files=client('fflate').unzipSync(await readFile(destination))
+  const get=name=>JSON.parse(Buffer.from(files[name]))
+  const doc=get('document.json')
+  const art=get(doc.pages[0]._ref+'.json').layers.find(layer=>layer.name==='Art')
+  for(const [name,asset] of [['Chip','Brand/Sky'],['Panel','Brand/Spice']]) {
+    const wire=doc.sharedSwatches.objects.find(item=>item.name===asset).do_objectID
+    assert.equal(art.layers.find(layer=>layer.name===name).style.fills[0].color.swatchID,wire)
+  }
+  console.log('PASS create in document and Assets, apply linked colors, undo, redo and native migrate')
   await press('Meta+Alt+Shift+f')
   assert.equal(await app.evaluate(({Menu})=>!!Menu.getApplicationMenu().getMenuItemById('sketch-find-color')),false)
   console.log('PASS find via menu and command bar, separate opacity controls, cancel, undo and locked selection')

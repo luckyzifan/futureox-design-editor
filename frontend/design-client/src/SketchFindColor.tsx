@@ -22,6 +22,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
     return {value:color?.color??'#000000',percent:'100',variable:color?.variable??''}
   })
   const [replace,setReplace]=useState(find)
+  const [create,setCreate]=useState<string>()
   const [all,setAll]=useState(false),[preserve,setPreserve]=useState(false)
   const [error,setError]=useState(false)
   const system=doc.designSystem
@@ -31,8 +32,8 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       return {color:variable?String(variableValue(system!,variable)):/^[0-9a-f]{6}$/i.test(value)?'#'+value:value,
         opacity:/^\d+(\.\d+)?$/.test(percent)?Number(percent)/100:NaN,variable:variable||undefined}
     }
-    return {find:choice(find),replace:choice(replace),allOpacities:all,preserveOpacity:preserve}
-  },[system,find,replace,all,preserve])
+    return {find:choice(find),replace:choice(replace),create,allOpacities:all,preserveOpacity:preserve}
+  },[system,find,replace,all,preserve,create])
   const {changes,skipped}=useMemo(()=>colorPlan(doc,options),[doc,options])
   function fields(search:boolean) {
     const caption=search?label('查找','Find'):label('替换为','Replace with')
@@ -51,11 +52,18 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
         <input aria-label={caption+label('不透明度',' opacity')} value={draft.percent} inputMode="decimal"
           disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.replace(/%$/,'')})}/><span>%</span>
       </div>
-      {!!vars.length && <select aria-label={caption+label('变量',' variable')} value={draft.variable}
+      {!!vars.length && (search || create===undefined) && <select aria-label={caption+label('变量',' variable')} value={draft.variable}
         onChange={e=>patch({variable:e.target.value})}>
         <option value="">{label('自定义颜色','Custom Color')}</option>
         {vars.map(([id,v])=><option key={id} value={id}>{system!.collections[v.collection].name} / {v.name}</option>)}
       </select>}
+      {!search && <label className="check-row"><input type="checkbox" checked={create!==undefined}
+        onChange={e=>{
+          setCreate(e.target.checked?'':undefined)
+          if(e.target.checked) patch({value,variable:''})
+        }}/>{label('新建颜色变量','Create Color Variable')}</label>}
+      {!search && create!==undefined && <input autoFocus aria-label={label('颜色变量名称','Color variable name')}
+        value={create} maxLength={120} onChange={e=>setCreate(e.target.value)}/>}
       <label className="check-row"><input type="checkbox" checked={search?all:preserve}
         onChange={e=>(search?setAll:setPreserve)(e.target.checked)}/>{toggle}</label>
     </fieldset>
