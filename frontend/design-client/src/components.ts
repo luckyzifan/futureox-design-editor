@@ -787,7 +787,8 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
       if (p.kind === 'instance-swap' && typeof p.defaultValue === 'string')
         p.defaultValue = ids.get(p.defaultValue) || p.defaultValue
 }
-export function variantSet(d: DesignDocument, ids: string[], page: string, sketch = false): string {
+export function variantSet(d: DesignDocument, ids: string[], page: string, locale?: 'en' | 'zh-CN'): string {
+  const sketch = !!locale
   if (!ids.length || ids.some((id) => !d.nodes[id].component)) throw new Error('请选择主组件')
   const parents = allParents(d),
     parent = parents.get(ids[0]) || page
@@ -805,7 +806,7 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, sketc
     ),
     left = sketch ? SKETCH_SECTION_PADDING : 24, top = sketch ? SKETCH_SECTION_PADDING : 48,
     set = node('section', 0, 0, b.width + 2 * left, b.height + top + left)
-  const naming = sketch ? sketchVariantNames(ids.map(id => d.nodes[id].name)) : undefined
+  const naming = sketch ? sketchVariantNames(ids.map(id => d.nodes[id].name), locale === 'en') : undefined
   set.name = naming?.name ?? `${d.nodes[ids[0]].name} 组件集`
   set.fills = []
   set.componentSet = true
@@ -830,8 +831,9 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, sketc
   list.splice(at, 0, set.id)
   return set.id
 }
-export function addVariant(d: DesignDocument, id: string, page: string, sketch = false) {
-  const setId = family(d, id)?.id || variantSet(d, [id], page, sketch)
+export function addVariant(d: DesignDocument, id: string, page: string, locale?: 'en' | 'zh-CN') {
+  const sketch = !!locale
+  const setId = family(d, id)?.id || variantSet(d, [id], page, locale)
   stampKeys(d, id)
   const copy = cloneTree(d, id),
     n = d.nodes[copy],

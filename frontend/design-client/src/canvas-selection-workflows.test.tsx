@@ -3,7 +3,7 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
@@ -23,7 +23,7 @@ vi.mock('./kernel/Surface', async () => {
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
-beforeEach(() => {
+beforeEach(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -47,7 +47,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })
   localStorage.clear(); applyInterfaceLayout('sketch')
   editor = new Editor(blank()); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
-  mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
+  mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close()
@@ -56,6 +56,7 @@ afterEach(async () => {
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRoots: string[] = []) {
   const doc = blank('Selection workflows'); doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = roots
+  if (nodes.some(n => n.graphic)) doc.schemaVersion = 23
   if (otherRoots.length) doc.pages.push({ ...doc.pages[0], id: uid(), name: 'Other page', children: otherRoots })
   editor.load(doc); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
   await act(async () => { root.render(<Canvas editor={editor} />); for (let i = 0; i < 6; i++) await Promise.resolve() })
@@ -870,4 +871,50 @@ test('Sketch section empty area, Command-click and marquee follow viewport cover
   await marquee([100, 120], [640, 520])
   expect(editor.state.selection).toEqual([child.id])
   unchanged(before)
+})
+
+test('Sketch frame and graphic click sizes follow independent top-level selections', async () => {
+  const frame = node('frame', 0, 0, 200, 230), graphic = node('frame', 280, 0, 180, 90)
+  graphic.graphic = true
+  await render([frame, graphic])
+  await act(async () => editor.select([frame.id]))
+  await act(async () => editor.select([graphic.id]))
+  await act(async () => editor.select([]))
+  for (const [tool, expected] of [['f', frame], ['g', graphic]] as const) {
+    await act(async () => key(tool))
+    await act(async () => pointer('pointerdown', 510, 180))
+    await act(async () => pointer('pointerup', 510, 180))
+    expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({ width: expected.width, height: expected.height })
+    await act(async () => editor.undo())
+  }
+})
+
+test('Sketch Add Variant on the canvas and editing a property pill are reversible and hidden in Figma', async () => {
+  const frame = node('frame', 200, 200, 90, 60)
+  frame.name = 'Button'
+  frame.component = { properties: {}, variants: {} }
+  const before = await render([frame])
+  await act(async () => editor.select([frame.id]))
+  const add = () => host().querySelector<HTMLButtonElement>('[data-sketch-add-variant]')!
+  expect(add()).not.toBeNull()
+  await act(async () => add().click())
+  const set = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(set.componentSet).toBe(true)
+  expect(host().querySelectorAll('[data-variant-owner]')).toHaveLength(2)
+  expect(add()?.dataset.sketchAddVariant).toBe(set.id)
+  await act(async () => editor.select([frame.id]))
+  const pill = () => host().querySelector<HTMLButtonElement>('[data-variant-owner] button')!
+  await act(async () => pill().click())
+  const input = host().querySelector<HTMLInputElement>('[data-variant-owner] input')!
+  input.value = 'Pressed'
+  await act(async () => key('Enter', {}, 'keydown', input))
+  expect(pill().textContent).toBe('Pressed')
+  expect(editor.state.doc.nodes[frame.id].name).toBe('Pressed')
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[frame.id].name).toBe('值 1')
+  await act(async () => applyInterfaceLayout('figma'))
+  expect(add()).toBeNull()
+  expect(host().querySelector('[data-variant-owner]')).toBeNull()
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
 })

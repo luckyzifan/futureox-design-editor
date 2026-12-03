@@ -1423,7 +1423,11 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
   for (const send of [false, true]) {
     await act(async () => { editor!.select([selected.id]); canvas().focus() })
     await open()
-    if (send) await act(async () => dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    if (!send) await act(async () => {
+      const destination = dialog().querySelector('select')!
+      destination.value = editor!.state.page
+      destination.dispatchEvent(new Event('change', { bubbles: true }))
+    })
     const version = editor!.state.version
     await act(async () => dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     expect(dialog()).toBeNull()
@@ -1434,7 +1438,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
     expect(result.nodes[parent.id].children).toEqual([beforeSibling.id, instance.id, afterSibling.id])
     expect(result.nodes[selected.id].component).toBeDefined()
     expect(result.nodes[selected.id].children).toEqual([child.id])
-    expect(result.pages.find(page => page.children.includes(selected.id))?.name).toBe(send ? 'Components' : initial.pages[0].name)
+    expect(result.pages.find(page => page.children.includes(selected.id))?.name).toBe(send ? '组件' : initial.pages[0].name)
     const displayed = editor!.state.doc
     const instanceChild = displayed.nodes[instance.id].children[0]
     expect(worldMatrix(displayed, instanceChild)).toEqual(worldMatrix(initial, child.id))

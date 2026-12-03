@@ -2305,11 +2305,13 @@ export class Editor {
       if (!doc.nodes[id]?.component || !interactivePath(doc, page, id, false, parents).length ||
           !sketchComponentAction(doc, [id], parents).enabled) return ''
     }
+    const first = sketch && !Components.family(this.state.doc, id)
     let created = ''
     this.change('添加组件变体', d => {
-      created = Components.addVariant(d, id, this.state.page, sketch)
+      created = Components.addVariant(d, id, this.state.page, sketch ? interfacePreference.getSnapshot().locale : undefined)
     })
-    if (this.state.doc.nodes[created]?.component) this.select([created])
+    if (this.state.doc.nodes[created]?.component)
+      this.select([first ? this.parentMap().get(created)! : created])
     return created
   }
   combineVariants() {
@@ -2318,7 +2320,7 @@ export class Editor {
         !sketchComponentAction(this.state.doc, ids, this.parentMap()).enabled)) return
     let id = ''
     this.change('创建组件集', d => {
-      id = Components.variantSet(d, ids, this.state.page, sketch)
+      id = Components.variantSet(d, ids, this.state.page, sketch ? interfacePreference.getSnapshot().locale : undefined)
     })
     if (this.state.doc.nodes[id]?.componentSet) this.select([id])
   }
@@ -2337,7 +2339,9 @@ export class Editor {
       for (const id of set.children) {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
-        variants[name] = '默认'
+        const { uiMode, locale } = interfacePreference.getSnapshot()
+        variants[name] = uiMode === 'sketch' ? (locale === 'en' ? 'Value 1' : '值 1') : '默认'
+        if (uiMode === 'sketch') d.nodes[id].name = Object.values(variants).join('/')
       }
     })
   }

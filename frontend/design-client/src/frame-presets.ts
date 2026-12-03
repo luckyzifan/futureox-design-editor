@@ -1,3 +1,5 @@
+import { interfacePreference } from './interface-preference'
+import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
 import { rememberFigmaFrameSize } from './figma-frame-size'
 import type { Editor } from './engine'
 import { defaultSizing, node, type DesignDocument, type DesignNode, type Matrix } from './model'
@@ -62,7 +64,11 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
     const { doc, page, view } = editor.state, owner = doc.pages.find(p => p.id === page)
     if (!owner) return { ok: false, error: '当前页面不可用' }
     let x = (80 - view.x) / view.zoom, y = (80 - view.y) / view.zoom
-    if (kind === 'graphic') {
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const section = sketch ? sketchTemplateSection(editor) : undefined
+    if (section || sketch && !owner.children.length) {
+      x = y = 0
+    } else if (kind === 'graphic') {
       const frames = owner.children.map(id => doc.nodes[id]).filter(layer => layer?.kind === 'frame' && layer.visible)
       const firstFrame = frames[0]
       const anchor = frames.reverse().find(layer => layer.graphic) ?? firstFrame
@@ -86,7 +92,10 @@ export function createPresetFrame(editor: Editor, size: { name: string; width: n
     const result = editor.change(frame.graphic ? '创建图形模板' : '创建设备画板', draft => {
       if (frame.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
       draft.nodes[frame.id] = frame
-      draft.pages.find(p => p.id === page)!.children.push(frame.id)
+      if (section) {
+        draft.nodes[section].children.push(frame.id)
+        tileSketchSection(draft, section, [frame.id])
+      } else draft.pages.find(p => p.id === page)!.children.push(frame.id)
     },[frame.id])
     if (result.status !== 'committed') return { ok:false,error:'画板未创建，请结束当前编辑后重试' }
     rememberFigmaFrameSize(editor, frame.id)

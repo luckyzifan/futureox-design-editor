@@ -1,3 +1,5 @@
+import type { Editor } from './engine'
+import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument } from './model'
 
@@ -27,7 +29,7 @@ export function sketchComponentActionLabel(action: ReturnType<typeof sketchCompo
 
 /** Use a shared slash prefix for the component and its remaining path parts
  * for property values. Ambiguous or repeated names get unique placeholders. */
-export function sketchVariantNames(names: string[]) {
+export function sketchVariantNames(names: string[], english: boolean) {
   const paths = names.map(name => name.split('/').map(piece => piece.trim()))
   let shared = 0
   while (paths[0][shared] && paths.every(path => path[shared] === paths[0][shared])) shared++
@@ -38,16 +40,17 @@ export function sketchVariantNames(names: string[]) {
   return {
     name: shared ? paths[0].slice(0, shared).join('/') : names[0],
     properties: suffixes.map((path, index) =>
-      Object.fromEntries((usePaths ? path : [`Value ${index + 1}`]).map((value, axis) => [`Property ${axis + 1}`, value]))),
+      Object.fromEntries((usePaths ? path : [`${english ? 'Value' : '值'} ${index + 1}`]).map((value, axis) => [`${english ? 'Property' : '属性'} ${axis + 1}`, value]))),
   }
 }
 
 /** The shared document contract requires unique variant combinations. */
 export function nextSketchVariantValue(value: string, taken: Set<string>) {
-  if (/^Value \d+$/.test(value)) {
+  const placeholder = /^(Value|值) \d+$/.exec(value)
+  if (placeholder) {
     let index = 1
-    while (taken.has(`Value ${index}`)) index++
-    return `Value ${index}`
+    while (taken.has(`${placeholder[1]} ${index}`)) index++
+    return `${placeholder[1]} ${index}`
   }
   let next = `${value} Copy`, index = 2
   while (taken.has(next)) next = `${value} Copy ${index++}`
@@ -64,5 +67,32 @@ export function sketchComponentEntries(doc: DesignDocument, current?: string) {
     if (!family?.componentSet) return [{ id: node.id, name: node.name }]
     const source = current && parents.get(current) === family.id ? current : family.children[0]
     return node.id === source ? [{ id: node.id, name: family.name }] : []
+  })
+}
+
+export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {
+  const { doc, page } = editor.state, parents = editor.parentMap()
+  if (!value.trim() || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||
+      !interactivePath(doc, page, id, false, parents).length) return false
+  const result = editor.change('修改变体值', draft => {
+    const node = draft.nodes[id]
+    node.component!.variants[axis] = value
+    node.name = Object.values(node.component!.variants).join('/')
+  })
+  return result?.status === 'committed' || result?.status === 'unchanged'
+}
+
+/** Rename one axis across all members, keeping order, values and instance IDs. */
+export function renameSketchVariantAxis(editor: Editor, setId: string, axis: string, next: string) {
+  const { doc, page } = editor.state, parents = editor.parentMap(), owner = doc.nodes[setId]
+  if (!owner?.componentSet || !next.trim() || ['__proto__', 'constructor', 'prototype'].includes(next) ||
+      !interactivePath(doc, page, setId, false, parents).length || owner.children.some(id =>
+        doc.nodes[id].locked || Object.hasOwn(doc.nodes[id].component!.variants, next))) return
+  editor.change('重命名变体属性', draft => {
+    for (const id of owner.children) {
+      const component = draft.nodes[id].component!
+      component.variants = Object.fromEntries(Object.entries(component.variants).map(([name, value]) =>
+        [name === axis ? next : name, value]))
+    }
   })
 }

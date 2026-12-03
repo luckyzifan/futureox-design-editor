@@ -18,6 +18,9 @@ import { canvasOverlayCommands, canvasGpuOverlayOwnsUi, selectionChromeChipWidth
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, readoutAtPoint, spacingInteraction, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_PAD_X, DISTANCE_PILL_RADIUS, measurementTicks, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { canvasText } from './canvas-interface-messages'
+import { sketchSectionCoversViewport } from './sketch-sections'
+import { SketchVariantPills } from './SketchVariantPills'
+import { sketchComponentAction } from './sketch-variants'
 import { frameTitleShown } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -1009,7 +1012,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
   const [heldCreation, setHeldCreation] = useState<DesignNode | null>(null)
-  const lastSketchSection = useRef<{ session: number; width: number; height: number } | undefined>(undefined)
+  const sketchSizes = useRef<Partial<Record<'frame' | 'graphic' | 'section', { width: number; height: number }>>>({})
+  useLayoutEffect(() => { sketchSizes.current = {} }, [editor, editor.sessionGeneration])
+  useLayoutEffect(() => {
+    if (uiMode !== 'sketch' || state.selection.length !== 1) return
+    const frame = state.doc.nodes[state.selection[0]]
+    if (frame?.kind !== 'frame' || frame.component || frame.instance || frame.instanceOrigin) return
+    const parent = state.doc.nodes[editor.parentMap(state.doc).get(frame.id)!]
+    if (!parent || parent.kind === 'section')
+      sketchSizes.current[frame.graphic ? 'graphic' : 'frame'] = { width: frame.width, height: frame.height }
+  }, [editor, editor.sessionGeneration, uiMode, state.doc, state.selection])
   const lastPrimitive = useRef<{ session: number; polygon?: Pick<DesignNode, 'id' | 'points' | 'innerRadius'>;
     star?: Pick<DesignNode, 'id' | 'points' | 'innerRadius'> } | null>(null)
   const rememberCreatedPrimitive = (created: DesignNode) => {
@@ -1366,13 +1378,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   // A viewport-filling Sketch section behaves as the page itself. Measure
   // the viewport corners against the presented layer, including nested poses.
   const sectionFillsView = (id: string) => {
-    const doc = displayedSnapshot?.document, section = doc?.nodes[id]
-    if (uiMode !== 'sketch' || !doc || section?.kind !== 'section' || !size.width || !size.height) return false
-    const toLocal = inverse(worldMatrix(doc, id, editor.parentMap(doc)))
-    return boxPoints({ x: 0, y: 0, width: size.width, height: size.height }).every(corner => {
-      const point = apply(toLocal, screenToWorld(displayViewRef.current, corner))
-      return point.x >= 0 && point.y >= 0 && point.x <= section.width && point.y <= section.height
-    })
+    const doc = displayedSnapshot?.document
+    return uiMode === 'sketch' && !!doc && sketchSectionCoversViewport(doc, id, editor.parentMap(doc), displayViewRef.current, size)
   }
   // Same target as the click: group until entered, frame child, or empty frame.
   const displayedHoverHit = (point: Point, deep = measureKeys.deep) => {
@@ -2587,8 +2594,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const result = resolveShapeCreation(d.creationSeed, {
       anchor: d.start, pointer: d.pointer, screenDistance: d.screenDistance || 0,
       ...modifiers, snap: editor.state.snapPixels || ['frame', 'section'].includes(d.creationSeed.kind),
-      clickSize: uiMode === 'sketch' && d.creationTool === 'section' && lastSketchSection.current?.session === d.session
-        ? lastSketchSection.current : d.figmaFrameClick?.size,
+      clickSize: uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'graphic' || d.creationTool === 'section')
+        ? sketchSizes.current[d.creationTool] : d.figmaFrameClick?.size,
     })
     d.creationClick = result.click
     if (uiMode === 'sketch' && d.creationTool === 'frame' && result.click) result.node.clip = false
@@ -3955,7 +3962,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (created.status === 'committed') {
         rememberCreatedPrimitive(n)
         if (uiMode === 'sketch' && d.creationTool === 'section')
-          lastSketchSection.current = { session: d.session, width: n.width, height: n.height }
+          sketchSizes.current.section = { width: n.width, height: n.height }
         if (d.creationTool === 'frame') rememberFigmaFrameSize(editor, n.id)
       }
       if (n.kind === 'text') setTextEdit(n.id)
@@ -4428,6 +4435,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         else if (followUp === 'edit-vector') editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
       }}
     >
+      {uiMode === 'sketch' && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
+        !selected[0].locked && !state.busy && !editor.interactionActive && !hidePanChrome && !activeGesture &&
+        !textEdit && !frameTitleEdit && (() => {
+          const node = state.doc.nodes[selected[0].id]
+          if (!node.component && !node.componentSet) return null
+          const action = sketchComponentAction(state.doc, [node.id], editor.parentMap())
+          if (!action.enabled || action.kind !== 'add') return null
+          const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width, y: 0 }))
+          const label = locale === 'en' ? 'Add Variant' : '添加变体'
+          return <button type="button" aria-label={label} title={label + ' (⌘Y)'} className="sketch-add-variant"
+            data-sketch-add-variant={node.id} style={{ left: corner.x + 10, top: corner.y }}
+            onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+            onClick={() => {
+              if (editor.state.selection.length === 1 && editor.state.selection[0] === node.id)
+                void dispatchEditorCommand(editor, 'create-component')
+              host.current?.focus({ preventScroll: true })
+            }}>
+            <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+              <circle cx="6.5" cy="6.5" r="5.5" strokeDasharray="8 3.5" />
+              <path d="M3.5 6.5h6M6.5 3.5v6" />
+            </svg>
+          </button>
+        })()}
       {ownsFrameTitleEdit(frameTitleEdit) && (() => {
         const entry = currentScene.entry(frameTitleEdit.id)
         const label = frameTitleLabels.get(frameTitleEdit.id)
@@ -4857,7 +4887,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             : frameTitles
           ).map(entry => {
             const label = frameTitleLabels.get(entry.id)
-            if (!label) return null
+            if (!label) {
+              const node = state.doc.nodes[entry.id], owner = state.doc.nodes[entry.parent]
+              if (uiMode !== 'sketch' || !node.component || !owner?.componentSet) return null
+              const pose = chromeScene.entry(entry.id) ?? entry
+              return <g key={entry.id} transform={matrixString(pose.matrix) + ' scale(' + (1 / zoom) + ')'}>
+                <foreignObject x={0} y={-21} width={Math.max(80, node.width * zoom)} height={17} overflow="visible">
+                  <SketchVariantPills editor={editor} node={node} owner={owner} english={locale === 'en'}
+                    selected={selection.has(node.id) && state.selection.length === 1}
+                    editable={state.tool === 'select' && !entry.locked && !state.busy && !editor.interactionActive} />
+                </foreignObject>
+              </g>
+            }
             const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
             const shown = gpuOverlay ? 0 : 1
             const chromeEntry = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)

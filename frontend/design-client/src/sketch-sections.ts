@@ -1,5 +1,8 @@
+import type { Editor } from './engine'
+import { screenToWorld, type CanvasCamera } from './canvas-camera'
+import { interactivePath } from './selection-hierarchy'
 import { selectionParentBounds } from './canvas-view'
-import { allParents, unionBounds, type ParentMap } from './geometry'
+import { allParents, apply, boxPoints, inverse, worldMatrix, unionBounds, type ParentMap } from './geometry'
 import { frameCropPatches } from './selection-properties'
 import type { Bounds, DesignDocument, DesignNode } from './model'
 
@@ -60,4 +63,41 @@ export function tileSketchSection(doc: DesignDocument, id: string, additions: re
     for (const [key, patch] of Object.entries(patches)) Object.assign(doc.nodes[key], patch)
     outer = parent
   }
+}
+
+export function sketchSectionCoversViewport(doc: DesignDocument, id: string, parents: ParentMap,
+  view: CanvasCamera, size: { width: number; height: number }) {
+  const section = doc.nodes[id]
+  if (section?.kind !== 'section' || size.width <= 0 || size.height <= 0) return false
+  const toLocal = inverse(worldMatrix(doc, id, parents))
+  return boxPoints({ x: 0, y: 0, ...size }).every(corner => {
+    const point = apply(toLocal, screenToWorld(view, corner))
+    return point.x >= 0 && point.y >= 0 && point.x <= section.width && point.y <= section.height
+  })
+}
+
+/** Templates use the closest editable section shared by the selection.
+ * Without a selection only a section covering the entire viewport qualifies. */
+export function sketchTemplateSection(editor: Editor): string | undefined {
+  const { doc, page, selection, view } = editor.state, parents = editor.parentMap()
+  const path = (id: string) => interactivePath(doc, page, id, false, parents)
+    .filter(id => doc.nodes[id].kind === 'section' && !doc.nodes[id].componentSet)
+  if (selection.length) {
+    const paths = selection.map(path)
+    return paths[0].reverse().find(id => paths.every(ids => ids.includes(id)))
+  }
+  const host = globalThis.document?.querySelector<HTMLElement>('[data-testid="canvas"]')
+  if (!host) return
+  const size = { width: host.clientWidth, height: host.clientHeight }
+  const roots = doc.pages.find(item => item.id === page)!.children
+  const covering = (ids: string[]): string | undefined => {
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const node = doc.nodes[ids[i]]
+      if (node.kind !== 'section' || node.locked || !node.visible || node.componentSet) continue
+      const inner = covering(node.children)
+      if (inner) return inner
+      if (sketchSectionCoversViewport(doc, node.id, parents, view, size)) return node.id
+    }
+  }
+  return covering(roots)
 }

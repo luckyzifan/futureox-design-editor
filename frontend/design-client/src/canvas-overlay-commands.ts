@@ -47,6 +47,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const zoom = Number.isFinite(input.zoom) && (input.zoom ?? 0) > 0 ? input.zoom! : 1
   const labels: CanvasLabel[] = frameTitles.flatMap(entry => {
     const node = document.nodes[entry.id]
+    // Variant pills are interactive DOM controls in Sketch, not texture text.
+    if (input.uiMode === 'sketch' && node.component && document.nodes[entry.parent]?.componentSet &&
+        Object.keys(node.component.variants).length) return []
     const chrome = frameChromeLabel(node, selectedIds.has(entry.id), input.uiMode)
     const text = input.uiMode === 'figma' && chrome.kind === 'frame-title'
       ? fitFrameTitle(node.name, Math.floor(node.width * zoom) - 4)

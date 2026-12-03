@@ -1,5 +1,6 @@
 import { Component, Frame, LayoutGrid, List, Paintbrush, Plus, Search, SquareDashed, SwatchBook, Type } from 'lucide-react'
 import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
+import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
 import { sketchComponentEntries } from './sketch-variants'
 import { validColor } from './color'
 import { emptySystem, variableValue } from './design-system'
@@ -253,6 +254,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     const source = activeEditor.authoredDocument.nodes[templateId]
     if (!source) return
     let createdId = ''
+    const section = sketchTemplateSection(activeEditor)
     const result = activeEditor.change('置入画框模板', draft => {
       const template = draft.nodes[templateId]
       if (!template) return
@@ -268,7 +270,13 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       const placed = draft.nodes[createdId]
       if (placed) {
         delete placed.sketchTemplate
-        placed.transform = [1, 0, 0, 1, nextX, template.transform[5]]
+        if (section) {
+          const page = draft.pages.find(item => item.id === pageId)!
+          page.children.splice(page.children.indexOf(createdId), 1)
+          draft.nodes[section].children.push(createdId)
+          placed.transform = [1, 0, 0, 1, 0, 0]
+          tileSketchSection(draft, section, [createdId])
+        } else placed.transform = [1, 0, 0, 1, nextX, template.transform[5]]
       }
     })
     if (result.status === 'committed' && createdId) {

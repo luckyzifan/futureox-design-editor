@@ -130,7 +130,9 @@ test('⌘Y adds variants to a main component or set without changing instance li
   const entry = commandSearchEntries(editor, sketch, 'en').find(item => item.id === 'create-component')
   expect(entry?.label).toBe('Add Variant')
   await press('y', '⌘')
-  const doc = editor.state.doc, copy = selected(), set = doc.nodes[allParents(doc).get(main.id)!]
+  const doc = editor.state.doc, set = selected()
+  expect(allParents(doc).get(main.id)).toBe(set.id)
+  const copy = doc.nodes[set.children[1]]
   expect(set).toMatchObject({ kind: 'section', name: 'Button', componentSet: true, children: [main.id, copy.id] })
   expect(doc.nodes[main.id].component?.variants).toEqual({ 'Property 1': 'Value 1' })
   expect(copy.component?.variants).toEqual({ 'Property 1': 'Value 2' })
@@ -177,4 +179,37 @@ test('Stack directions, removing Stack and Size to Fit keep a Sketch section as 
   await press('f', '⇧⌘')
   expect(selected()).toMatchObject({ kind: 'section', width: 186, height: 124 })
   expect(worldMatrix(editor.state.doc, a.id)).toEqual(worldMatrix(before, a.id))
+})
+
+test('Template insertion uses the nearest selected section in Sketch and the page in Figma', async () => {
+  const section = node('section', 0, 0, 180, 200), frame = node('frame', 50, 50, 80, 100)
+  section.children = [frame.id]; open([section, frame], [section])
+  const { createPresetFrame } = await import('./frame-presets')
+  const preset = { name: 'Card', width: 60, height: 80 }
+  const before = editor.authoredDocument
+  editor.select([frame.id])
+  expect(createPresetFrame(editor, preset).ok).toBe(true)
+  expect(allParents(editor.state.doc).get(selected().id)).toBe(section.id)
+  expect(selected().transform.slice(4)).toEqual([180, 50])
+  expect(editor.state.doc.nodes[section.id].width).toBe(290)
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+  interfacePreference.set({ uiMode: 'figma' })
+  editor.select([section.id])
+  expect(createPresetFrame(editor, preset).ok).toBe(true)
+  expect(allParents(editor.state.doc).get(selected().id)).toBe(editor.state.page)
+})
+
+test('A top-level frame converts in place without leaving a redundant instance or moving the source', async () => {
+  const frame = node('frame', 50, 50, 200, 230)
+  open([frame]); editor.select([frame.id])
+  const { createSketchSymbol } = await import('./sketch-symbol')
+  const before = editor.authoredDocument
+  editor.change('Create component', draft => {
+    createSketchSymbol(draft, [frame.id], editor.state.page, 'Buttons/Submit', '', 'Components')
+  })
+  expect(editor.state.doc.pages[0].children).toEqual([frame.id])
+  expect(editor.state.doc.pages).toHaveLength(1)
+  expect(selected()).toMatchObject({ name: 'Buttons/Submit', component: { variants: {} }, transform: frame.transform })
+  editor.undo(); expect(editor.authoredDocument).toEqual(before)
 })

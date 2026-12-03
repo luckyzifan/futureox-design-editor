@@ -1,4 +1,5 @@
 import { createMain, definitionOwner, insertInstance, instanceOwner } from './components'
+import { userPages } from './fig-document'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { framePlacementRight } from './frame-presets'
@@ -14,7 +15,18 @@ export function sketchSymbolSelection(editor: Editor) {
   return ids
 }
 
-export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: string, name: string, sendToSymbols: boolean) {
+export function sketchSourceInPlace(doc: DesignDocument, ids: readonly string[]) {
+  if (ids.length !== 1 || doc.nodes[ids[0]]?.kind !== 'frame') return false
+  const owner = doc.nodes[allParents(doc).get(ids[0])!]
+  return !owner || owner.kind === 'section'
+}
+
+export function componentsPage(doc: DesignDocument) {
+  return userPages(doc).find(page => ['Components', '组件', 'Symbols'].includes(page.name))
+}
+
+export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: string, name: string, destination: string, defaultPageName: string) {
+  const inPlace = sketchSourceInPlace(doc, ids)
   const parents = allParents(doc), parent = parents.get(ids[0]) || pageId
   const page = doc.pages.find(item => item.id === pageId)!
   const siblings = doc.nodes[parent]?.children ?? page.children
@@ -23,9 +35,11 @@ export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: s
   const source = doc.nodes[sourceId]
   source.name = name
 
-  let sourcePage = sendToSymbols ? doc.pages.find(item => item.name === 'Components') ?? doc.pages.find(item => item.name === 'Symbols') : page
+  if (inPlace) return sourceId
+  let sourcePage = destination ? userPages(doc).find(item => item.id === destination) : componentsPage(doc)
+  if (destination && !sourcePage) throw new Error('组件源页面已不存在')
   if (!sourcePage) {
-    sourcePage = { id: uid(), name: 'Components', children: [], background: page.background }
+    sourcePage = { id: uid(), name: defaultPageName, children: [], background: page.background }
     doc.pages.push(sourcePage)
   }
   const matrix = worldMatrix(doc, sourceId)
