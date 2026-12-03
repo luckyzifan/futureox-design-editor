@@ -55,6 +55,7 @@ try {
   const notice=page.getByRole('button',{name:'关闭导入提示'})
   if(await notice.isVisible())await notice.click()
   await layout('Sketch')
+  await expect(page.locator('.save-status-label')).toHaveText(/已自动保存到工作副本|已保存到本机/,{timeout:60000})
   const target=async()=>{
     if(!await row(42).isVisible())await row(40).press('ArrowRight')
     await row(42).click()
@@ -64,7 +65,19 @@ try {
     await target()
     await row(42).click({button:'right'})
     await page.getByRole('menuitem',{name:new RegExp('^'+name)}).click()
-    return page.getByRole('dialog',{name,exact:true})
+    const dialog=page.getByRole('dialog',{name,exact:true})
+    try { await expect(dialog).toBeVisible({timeout:8000}) }
+    catch(error) {
+      console.error('Context action failed',name,await page.evaluate(()=>({
+        focus:document.activeElement?.getAttribute('aria-label'),
+        dialogs:Array.from(document.querySelectorAll('[role=dialog],[role=menu]'),el=>el.getAttribute('aria-label')),
+        status:document.querySelector('.editor-shell footer')?.textContent,
+        saving:document.querySelector('.save-status-label')?.textContent,
+        selected:document.querySelector('[data-layer-id][aria-selected=true]')?.getAttribute('data-layer-id'),
+      })))
+      throw error
+    }
+    return dialog
   }
   const choose=async(name,value)=>{
     const dialog=await context(name)
