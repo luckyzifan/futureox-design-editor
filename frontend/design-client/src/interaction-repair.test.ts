@@ -56,7 +56,11 @@ test('independent drag layers require topmost order and preserve backdrop/clip d
   frame.clip = false; frame.children = [lower.id, upper.id]
   doc.nodes = { [frame.id]: frame, [lower.id]: lower, [upper.id]: upper }; doc.pages[0].children = [frame.id]
   expect(movePreviewPlan(doc, doc.pages[0].id, [lower.id])).toBeNull()
+  doc.reviews = [{ id: 'comment', pageId: doc.pages[0].id, nodeId: lower.id, position: { x: 10, y: 10 },
+    kind: 'comment', resolved: false, messages: [{id: 'm', text: 'Local review', author: 'Local', createdAt: 1}] }]
   const plan = movePreviewPlan(doc, doc.pages[0].id, [upper.id])!
+  expect(plan.foreground.reviews).toBeUndefined()
+  expect(plan.source.reviews?.[0].nodeId).toBe(lower.id)
   expect(plan.background.nodes[upper.id].visible).toBe(false)
   expect(doc.nodes[upper.id].visible).toBe(true)
   const next = { ...doc, nodes: { ...doc.nodes, [upper.id]: { ...upper, transform: [1,0,0,1,90,15] as typeof upper.transform } } }

@@ -34,7 +34,8 @@ try {
   page = await app.firstWindow()
   page.setDefaultTimeout(12000)
   const errors = []
-  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()) })
+  page.on('pageerror', e => { errors.push(e.message); console.error(e) })
   await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1280,660))
   await page.emulateMedia({colorScheme:'light'})
   await expect(page.getByTestId('home-new-design')).toBeEnabled({timeout:90000})
@@ -312,6 +313,7 @@ try {
   assert.deepEqual(await readFile(file), Buffer.from(source))
   assert.deepEqual(errors, [])
 } catch (error) {
+  console.error(error)
   await shot('error')
   throw error
 } finally {
