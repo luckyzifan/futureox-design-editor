@@ -12,13 +12,35 @@ import {
   matrixString,
   worldMatrix,
   inverse,
-  scene,
+  scene, apply, bounds, boxPoints, unionBounds,
   intersects,
   allParents,
 } from './geometry'
 function shapeD(n: DesignNode, fill = false) {
   const paths = kernelSvgPaths(n)
   return paths ? (fill ? paths.fill : paths.stroke) : approximateShapeD(n, fill)
+}
+/** In SVG the white alpha gradient covers the entire export viewport, in
+ * layer coordinates. Its endpoints keep using the original layer size. */
+function FadeMask({ n, box }: { n: DesignNode; box: Bounds }) {
+  const fade = n.sketchFade!
+  const x = fade.from[0] * n.width, y = fade.from[1] * n.height
+  const dx = fade.to[0] * n.width - x, dy = fade.to[1] * n.height - y
+  const ratio = fade.ellipse || 1
+  const id = `fade-stops-${n.id}`
+  const stops = fade.stops.map((stop, i) => (
+    <stop key={i} offset={stop.position} stopColor="#fff" stopOpacity={stop.alpha} />
+  ))
+  return <>
+    {fade.radial
+      ? <radialGradient id={id} gradientUnits="userSpaceOnUse" cx={0} cy={0} r={1}
+          gradientTransform={matrixString([dx, dy, -dy * ratio, dx * ratio, x, y])}>{stops}</radialGradient>
+      : <linearGradient id={id} gradientUnits="userSpaceOnUse" x1={x} y1={y}
+          x2={x + dx} y2={y + dy}>{stops}</linearGradient>}
+    <mask id={`fade-${n.id}`} maskUnits="userSpaceOnUse" {...box} style={{ maskType: 'alpha' }}>
+      <rect {...box} fill={`url(#${id})`} />
+    </mask>
+  </>
 }
 function cssBlend(mode: DesignNode['blend']): React.CSSProperties['mixBlendMode'] {
   if (mode === 'linear-burn' || mode === 'linear-dodge')
@@ -287,8 +309,8 @@ const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignN
     </>
   )
 })
-type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable' }
-export function Scene({ doc, pageId, viewport, exporting = false, retainedNodeId, textMode = 'outlines' }: Props) {
+type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable' }
+export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines' }: Props) {
   doc = useMemo(() => sketchMaskScene(expandRepeats(doc)), [doc])
   const page = doc.pages.find((p) => p.id === pageId)!
   const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; element:React.ReactNode}>())
@@ -324,6 +346,8 @@ export function Scene({ doc, pageId, viewport, exporting = false, retainedNodeId
     [entries, viewport, retainedNodeId],
   )
   const visible = entries.filter((e) => visibleRoots.has(e.id))
+  const fadeViewport = exportViewport ?? viewport ?? (visible.some(e => doc.nodes[e.id].sketchFade?.enabled)
+    ? unionBounds(visible.map(e => e.hitBounds || e.bounds)) : undefined)
   for (const id of definitions.current.keys()) if (!visibleRoots.has(id)) definitions.current.delete(id)
   function prefix(id: string, target: string, ancestors: Set<string>, capture: Bounds): React.ReactNode {
     if (id === target) return null
@@ -381,7 +405,7 @@ export function Scene({ doc, pageId, viewport, exporting = false, retainedNodeId
   return (
     <>
       <defs>
-        {visible.map(({ id, ancestors }) => {
+        {visible.map(({ id, ancestors, matrix }) => {
           const n = outlineMaskForRendering(doc.nodes[id],ancestors.some(id=>doc.nodes[id].mask&&doc.nodes[id].maskType==='outline'))
           const background = n.effects.find(
             (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
@@ -391,9 +415,12 @@ export function Scene({ doc, pageId, viewport, exporting = false, retainedNodeId
           const old = definitions.current.get(id)
           // Ordinary definitions use local geometry and references to child
           // definitions. A parent translation does not change either.
-          if (!background && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          const fadeBox = n.sketchFade?.enabled && !n.mask && fadeViewport
+            ? bounds(boxPoints(fadeViewport).map(p => apply(inverse(matrix), p))) : undefined
+          if (!background && !fadeBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
             <React.Fragment key={id}>
+              {fadeBox && <FadeMask n={n} box={fadeBox} />}
               {n.fills
                 .filter((p) => p.visible)
                 .map((p, i) => (
@@ -481,6 +508,7 @@ export function Scene({ doc, pageId, viewport, exporting = false, retainedNodeId
               <g
                 id={`visual-${id}`}
                 data-edit-node={id}
+                mask={fadeBox ? `url(#fade-${id})` : undefined}
                 transform={matrixString(n.transform)}
                 opacity={n.opacity}
                 style={{

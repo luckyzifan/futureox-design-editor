@@ -38,6 +38,9 @@ use crate::{
 };
 use std::{collections::BTreeMap, fmt::Write as _};
 
+#[path="pdf_fade.rs"]
+mod fade;
+
 /// Acrobat's 14400-unit default user-space bound still applies to pages.
 const MAX_SIDE_POINTS: f64 = 14400.;
 /// Kernel images admit PNG, JPEG, WebP, GIF (first frame) and single-page TIFF.
@@ -115,19 +118,6 @@ impl Engine {
     /// the page background fill. Text exports as outlines via resident fonts.
     pub fn export_pdf_vector(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
-        if let Some(src) = self.authored_document()
-            && let Some(page) = src.pages.iter().find(|p| p.id == options.page_id)
-        {
-            let mut ids: Vec<_> = page.children.iter().collect();
-            while let Some(id) = ids.pop() {
-                let node = &src.nodes[id];
-                if !node.visible { continue; }
-                if node.sketch_fade.as_ref().is_some_and(|f| f.enabled) {
-                    return Err("Use a raster PDF to preserve Sketch Fade".into());
-                }
-                ids.extend(node.render_children());
-            }
-        }
         self.resolve_layout()?;
         let doc = self
             .doc
@@ -171,13 +161,41 @@ fn visit(
     if !node.visible || node.mask || layer_opacity <= 0. {
         return Ok(());
     }
+    // The renderer may already have lowered Fade into its private pair.
+    // Export just that pair as a PDF opacity group, never an authored mask.
+    if let [mask, content] = node.children.as_slice()
+        && node.kind == "group"
+        && *content == crate::sketch_fade::content_id(&node.id)
+        && *mask == crate::sketch_fade::mask_id(&node.id)
+        && let (Some(mask), Some(content)) = (doc.nodes.get(mask), doc.nodes.get(content))
+        && mask.mask
+    {
+        return fade::write(pdf, settings, fonts, doc, node, layer_opacity, mask, content);
+    }
+    if let Some(f) = node.sketch_fade.as_deref().filter(|f| f.enabled) {
+        if !f.valid() || !crate::sketch_fade::supported(node) {
+            return Err("Unsupported PDF Fade geometry".into());
+        }
+        let mut mask = crate::facet::sample_node("mask", "rectangle");
+        let defaults;
+        let metrics = if let Some(fonts) = fonts { fonts } else { defaults = Fonts::default(); &defaults };
+        f.apply_to_mask(doc,node,&mut mask,metrics)?;
+        return fade::write(pdf,settings,fonts,doc,node,layer_opacity,&mask,node);
+    }
+    pdf.content.push_str("q\n");
+    write_transform(&mut pdf.content, node.transform)?;
+    visit_body(pdf, settings, fonts, doc, node, layer_opacity)?;
+    pdf.content.push_str("Q\n");
+    Ok(())
+}
+
+fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fonts>,
+    doc: &Document, node: &Node, layer_opacity: f64) -> Result<(), String> {
     if node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
         .any(|p| p.visible && p.color_interpolation.is_some() && matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond"))
     {
         return Err("Use a raster PDF to preserve Oklab and Oklch gradients".into());
     }
-    pdf.content.push_str("q\n");
-    write_transform(&mut pdf.content, node.transform)?;
     // Plain horizontal text paints through native text operators with an
     // embedded Type0 font; everything else keeps the outline path below.
     let mut text = false;
@@ -228,7 +246,6 @@ fn visit(
             write_stroke(pdf, settings, node, s, &stroke, layer_opacity)?;
         }
     }
-    pdf.content.push_str("Q\n");
     Ok(())
 }
 
@@ -1142,8 +1159,7 @@ impl Pdf {
         Ok(name)
     }
 
-    fn finish(mut self, width: f64, height: f64) -> Result<Vec<u8>, String> {
-        let srgb = self.srgb_color_space()?;
+    fn resource_dictionary(&self, srgb: &str, used: Option<&std::collections::BTreeSet<&str>>) -> String {
         let mut resources = format!("/ColorSpace << /DefaultRGB {srgb} >> ");
         for (tag, list) in [
             ("/ExtGState", &self.gstate_list),
@@ -1156,10 +1172,18 @@ impl Pdf {
             }
             resources.push_str(&format!("{tag} <<"));
             for (name, number) in list {
-                let _ = write!(resources, " {name} {number} 0 R");
+                if used.is_none_or(|used| used.contains(name.as_str())) {
+                    let _ = write!(resources, " {name} {number} 0 R");
+                }
             }
             resources.push_str(" >> ");
         }
+        resources
+    }
+
+    fn finish(mut self, width: f64, height: f64) -> Result<Vec<u8>, String> {
+        let srgb = self.srgb_color_space()?;
+        let resources = self.resource_dictionary(&srgb, None);
         let content = format!("q 1 0 0 -1 0 {} cm\n{}Q\n", num(height)?, self.content);
         let stream = |dictionary: String, data: Vec<u8>| {
             let mut object =

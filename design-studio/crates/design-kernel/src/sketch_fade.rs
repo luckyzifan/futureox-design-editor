@@ -200,3 +200,7 @@ pub(crate) fn active(n: &Node) -> bool {
 pub(crate) fn content_id(id: &str) -> String {
     crate::repeat::derived_id(&format!("sketch-fade-content/{id}"))
 }
+
+pub(crate) fn mask_id(id: &str) -> String {
+    crate::repeat::derived_id(&format!("sketch-fade-mask/{id}"))
+}

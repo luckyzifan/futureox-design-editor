@@ -61,3 +61,24 @@ test('disabled, invisible, clipped and omitted frame fills match Sketch vector e
   setSketchExportTrim(doc, frame, false)
   expect(svg().box).toEqual({ x: 12, y: 16, width: 64, height: 64 })
 })
+
+test('a vector Fade is one user-space opacity mask around the complete isolated layer', async () => {
+  const { doc, frame, page, target } = fixture()
+  doc.schemaVersion = 38
+  frame.sketchFade = { enabled: true, radial: false, from: [0, .5], to: [1, .5], ellipse: 0,
+    stops: [{ position: 0, alpha: 1 }, { position: .4, alpha: .75 }, { position: 1, alpha: 0 }] }
+  const { source, issues } = svgSource(doc, page.id, target)
+  expect(issues).toEqual([])
+  expect(source).toContain('gradientUnits="userSpaceOnUse" x1="0" y1="32" x2="64" y2="32"')
+  expect(source).toContain(`mask="url(#fade-${frame.id})"`)
+  expect(source).toContain('stop-opacity="0.75"')
+  expect(source).not.toContain('<image')
+  const pdf = await exportImage(doc,page.id,'pdf-vector',1,undefined,undefined,target)
+  const tokens = await pdf.blob.text()
+  expect(pdf.fallback).toBeFalsy()
+  expect(tokens).toContain('/SMask << /S /Luminosity')
+  expect(tokens).toContain('/FunctionType 3')
+  expect(tokens).not.toContain('/Subtype /Image')
+  frame.sketchFade.enabled = false
+  expect(svgSource(structuredClone(doc),page.id,target).source).not.toContain(`id="fade-${frame.id}"`)
+})

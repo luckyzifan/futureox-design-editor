@@ -263,6 +263,13 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
 /** Content the true-vector PDF writer cannot preserve (its v1 scope ignores
  * effects and masks and approximates angular/diamond gradients as solid
  * fills). Targets with issues fall back to the bitmap PDF export. */
+/** Vector masks can represent a completed isolated layer. An effect or
+ * dependent blend still needs the existing explicitly rasterized output. */
+export function vectorFadeIssue(n: DesignNode) {
+  return n.sketchFade?.enabled && (n.mask || n.blend !== 'normal' || n.spatial ||
+    n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
+}
+
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
@@ -270,7 +277,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
     if (!n.visible || n.opacity <= 0) return
-    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
+    if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>

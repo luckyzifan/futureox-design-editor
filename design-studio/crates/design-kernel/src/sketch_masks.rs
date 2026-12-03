@@ -236,7 +236,7 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
     for id in ids {
         let mut content = d.nodes[&id].clone();
         let fade = content.sketch_fade.take().unwrap();
-        let mask_id = crate::repeat::derived_id(&format!("sketch-fade-mask/{id}"));
+        let mask_id = crate::sketch_fade::mask_id(&id);
         let mut mask = crate::facet::sample_node(&mask_id, "rectangle");
         mask.mask = true;
         mask.mask_type = Some("alpha".into());

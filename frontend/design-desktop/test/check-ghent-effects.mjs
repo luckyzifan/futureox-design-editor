@@ -42,7 +42,12 @@ function fixture() {
   const layer = rectangle(8, box(8, 8, 48, 36))
   layer.style.contextSettings = fade()
   layer.style.shadows = [{ _class: 'shadow', isEnabled: true, offsetX: -6, offsetY: 8, blurRadius: 0, spread: 0, color: rgb(0, 0, 0) }]
+  const vector = rectangle(9, box(280, 0, 48, 36))
+  vector.style.contextSettings = fade()
+  vector.exportOptions = options('svg', true)
+  vector.name = 'Vector'
   const layers = [
+    vector,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -74,6 +79,9 @@ async function checkNative(file, dir) {
   run('export', 'layers', file, output)
   viewport(await readFile(path.join(dir, 'Trim.svg'), 'utf8'), '48 36')
   viewport(await readFile(path.join(dir, 'Empty.svg'), 'utf8'), '0 0')
+  // The native SVG has no mask for this opacity gradient. Our vector
+  // export keeps the canvas appearance explicitly through an SVG mask.
+  viewport(await readFile(path.join(dir, 'Vector.svg'), 'utf8'), '48 36')
   const faded = await readFile(path.join(dir, 'Fade.png'))
   assert.deepEqual([faded.readUInt32BE(16), faded.readUInt32BE(20)], [64, 64])
   assert.ok(!(await readdir(dir)).includes('Legacy.eps'))
@@ -191,6 +199,23 @@ async function checkElectron(file, scratch) {
   assert.equal(observed[2][0], 0)
   for (const pixel of observed.slice(1)) assert.ok(Math.abs(pixel[3] - 125) <= 5)
   outputs.push({ name: 'Fade.png', observed })
+  await row(9).click()
+  const vector = await svg('Vector.svg', '48 36')
+  assert.ok(vector.includes('mask="url(#fade-'))
+  const alpha = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
+    await img.decode()
+    const ctx = new OffscreenCanvas(48, 36).getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    return [0,24,47].map(x => ctx.getImageData(x, 16, 1, 1).data[3])
+  })
+  assert.ok(alpha[0] >= 248 && Math.abs(alpha[1]-125) <= 5 && alpha[2] <= 8, String(alpha))
+  await format.selectOption('pdf-vector')
+  await generate.click()
+  await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+  const pdf = await download('Vector.pdf')
+  assert.ok(pdf.includes('/SMask << /S /Luminosity'))
+  assert.ok(!pdf.includes('/Subtype /Image'))
+  outputs.push({ name: 'Vector.pdf', sha256: digest(pdf), svgAlpha: alpha })
   assert.deepEqual(errors, [])
   return { manifest: digest(manifest), outputs }
 }

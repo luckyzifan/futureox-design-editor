@@ -444,3 +444,58 @@ fn faded_rich_text_matches_its_own_glyph_alpha_with_no_opaque_backplate() {
     }
     assert!(ink > 40, "test must include glyph outlines");
 }
+
+fn pdf_control() -> (Vec<u8>, Document) {
+    let doc = interop::import_sketch_report(&fade_panel())
+        .unwrap()
+        .document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let options = serde_json::from_value(json!({
+        "pageId":id(2),"width":192,"height":64,"transparent":true,"view":{"x":0,"y":0,"zoom":1}
+    }))
+    .unwrap();
+    (engine.export_pdf_vector(&options).unwrap(), doc)
+}
+
+#[test]
+fn vector_pdf_encodes_a_single_opacity_group_for_each_fade() {
+    let (bytes, _) = pdf_control();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/SMask << /S /Luminosity").count(), 2);
+    assert!(pdf.contains("/ShadingType 2 /ColorSpace /DeviceGray"));
+    assert!(pdf.contains("/ShadingType 3 /ColorSpace /DeviceGray"));
+    assert!(!pdf.contains("/Subtype /Image"));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Requires macOS Quartz and scripts/run-test.mjs"]
+fn quartz_reads_both_pdf_fades_and_the_disabled_control() {
+    let (bytes, doc) = pdf_control();
+    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    let input = dir.join("vectors.pdf");
+    let output = dir.join("vectors.png");
+    fs::write(&input, bytes).unwrap();
+    let status = Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png"])
+        .arg(input)
+        .arg("--out")
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let quartz = image::open(output).unwrap().into_rgba8();
+    let expected = render(&doc, 1);
+    assert_eq!(quartz.dimensions(), expected.dimensions());
+    let max = quartz
+        .pixels()
+        .zip(expected.pixels())
+        .map(|(a, b)| a[3].abs_diff(b[3]))
+        .max()
+        .unwrap();
+    eprintln!("Quartz vector PDF vs CPU PNG max alpha {max}");
+    assert!(max <= 8);
+}

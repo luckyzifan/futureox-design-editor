@@ -12,7 +12,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
+import { isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, vectorFadeIssue, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -456,7 +456,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
     if (n.opacity <= 0) continue
-    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
+    if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
@@ -558,8 +558,8 @@ function svgSourceFromAuthored(
     >
       <title>{doc.name}</title>
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
-      {trim ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} /></g>
-        : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} />}
+      {trim ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} /></g>
+        : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} />}
     </svg>,
   )
   return { source: roundSvgCoordinates(source, precision), box: b, issues: svgExportIssues(doc, pageId) }
