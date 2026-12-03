@@ -264,7 +264,7 @@ function PaintEditor({
         </select></label>
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
-  const inline = figma && !!target && !!editor?.canEditSolidFill(target)
+  const inline = !!target && !!editor?.canEditSolidFill(target)
   const displayInlineColor = (value: string) => {
     const parsed = normalizePaintHex(value.trim())
     return /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(parsed) ? parsed.slice(1).toUpperCase() : parsed
@@ -338,7 +338,7 @@ function PaintEditor({
           </div>
         </details>
       )}
-      {figma ? <details className="paint-options">
+      {figma || inline ? <details className="paint-options">
         <summary>{paintOptionsLabel}</summary>{paintOptions}
       </details> : paintOptions}
       {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (

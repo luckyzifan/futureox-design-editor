@@ -8,6 +8,9 @@ import {renderExecutionPolicy} from './kernel/client'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { selectionSizeLabel } from './selection-size-label'
+import { dragFade, type FadeHandle } from './sketch-fade-geometry'
+import { SketchFadeHandles } from './SketchFadeHandles'
+import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
@@ -279,7 +282,7 @@ type Drag = {
   figmaFrameClick?: { parent?: string; size?: ReturnType<typeof lastFigmaFrameSize> }
   creationTool?: Tool
   hotspotBounds?: Bounds
-  parameter?: 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter'
+  parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter'
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
   materialFill?: number
   materialStop?: number
@@ -456,6 +459,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
+    if (uiMode !== 'sketch' && editor.state.sketchFadeEdit) editor.set({ sketchFadeEdit: undefined })
     if (uiMode !== 'sketch' && editor.state.alignmentReference) editor.set({ alignmentReference: undefined })
   }, [editor, uiMode])
   const outlineAvailable = !nativeSource && !openingSource
@@ -1620,6 +1624,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const canTransform = capturedTransform || (!devInspect && (['select','multiselect','scale'].includes(state.tool) || justCreatedPrimitive) && !spaceHeld && !textEdit &&
     !selectionFeedback.readOnly && state.selection.length > 0)
   const editingBlur = blurEffectIndex !== undefined
+  const editingFade = uiMode === 'sketch' && state.sketchFadeEdit && !editingBlur
   const zoomFocusTarget = focusEffect?.zoomBlur && (zoomFocusCanvas || !editor.interactionActive)
     ? state.selection[0]
     : undefined
@@ -1627,7 +1632,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !hasSpatialSelection
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !hasSpatialSelection
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -1970,6 +1975,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const down = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setPenShift(true)
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) { nudge.finish(); return }
+      if (e.key === 'Escape' && !drag.current && editor.state.sketchFadeEdit &&
+          !shortcutTargetOwnsKeyboard(e.target)) {
+        e.preventDefault()
+        editor.set({ sketchFadeEdit: undefined })
+        return
+      }
       if (e.key === 'Escape' && editor.liveArrangement) {
         if (!shortcutTargetOwnsKeyboard(e.target)) e.preventDefault()
         editor.setLiveArrangement(null)
@@ -3429,6 +3440,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       if (d.parameter === 'cornerRadius') {
         editor.preview({ [d.node.id]: { cornerRadius: Math.max(0, (d.node.cornerRadius ?? 0) + (d.screen.y - pointerScreen.y) / d.view.zoom) } }); return
+      }
+      if (d.node.sketchFade && (d.parameter === 'fade-from' || d.parameter === 'fade-to' ||
+          d.parameter === 'fade-stop' || d.parameter === 'fade-aspect')) {
+        const inv = inverse(d.matrices[d.node.id])
+        const at = apply(inv, p), start = apply(inv, d.start)
+        const sketchFade = dragFade(d.node.sketchFade, d.node, d.parameter, d.handle ?? 0,
+          { x: at.x - start.x, y: at.y - start.y })
+        editor.preview({ [d.node.id]: { sketchFade } })
+        return
       }
       if (d.parameter === 'rectangleCorner' && d.handle !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
@@ -5104,6 +5124,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     editor.begin(history)
                   }
                 }
+                if (editingFade && state.sketchFadeEdit?.id === n.id && n.sketchFade?.enabled && canUseSketchFade(n))
+                  return <SketchFadeHandles editor={editor} matrix={chromeSelected[0].matrix} node={n} zoom={zoom}
+                    selected={state.sketchFadeEdit.stop} world={world}
+                    begin={(event,handle,index) => beginMaterial(event, handle, index, '调整淡化')}/>
                 const activeBlur = blurEffectIndex === undefined ? undefined : n.effects[blurEffectIndex]
                 if (activeBlur?.visible && (activeBlur.gradientBlur || activeBlur.zoomBlur)) {
                   const gradient = activeBlur.gradientBlur

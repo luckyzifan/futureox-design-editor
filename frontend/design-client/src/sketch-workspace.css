@@ -327,7 +327,10 @@
 
 .canvas-context-menu[data-ui-mode="sketch"] {
   --menu-accent: #595bff;
-  min-width: 206px; width: max-content; max-width: min(328px, calc(100vw - 16px));
+  --context-menu-surface: #f9f9faf5;
+  --context-menu-text: #252526;
+  --context-menu-highlight: var(--menu-accent);
+  width: 226px; max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px); overflow: auto; padding: 5px; border: 1px solid #e5e5e6;
   border-radius: 12px; color: #252526; background: #f9f9faf2; backdrop-filter: blur(24px);
   box-shadow: 0 8px 24px #1717202e, 0 1px 4px #17172014;
@@ -345,6 +348,10 @@
 :root[data-sketch-appearance="dark"] {
   color-scheme: dark;
   --sketch-panel: #191919;
+  .canvas-context-menu[data-ui-mode=sketch] {
+    --context-menu-surface: #242424f5;
+    --context-menu-text: #ededee;
+  }
   --sketch-field: #252525;
   --sketch-line: #333337;
   --sketch-ink: #ededee;
@@ -434,4 +441,54 @@
   .canvas-context-menu[data-ui-mode="sketch"] button:not(:disabled):is(:focus-visible,:hover,[aria-expanded=true]) {
     background-color: var(--menu-accent); color: white;
   }
+}
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector {
+  .paint-color-row {
+    color: var(--workspace-text); background: transparent; padding: 0; gap: 8px; border: 0;
+    input { min-width: 0; background: var(--workspace-field); color: inherit; }
+    .paint-hex { color: inherit; }
+    .color-swatch-trigger { width: 21px; height: 21px; border-radius: 50%; }
+    .paint-inline-color { flex: 1; height: 25px; border-radius: 8px; border: 0; padding: 0 6px; }
+    .paint-inline-alpha { display: flex; align-items: center; width: 65px; height: 25px;
+      background: var(--workspace-field); border-radius: 8px; padding: 0 7px; }
+    .paint-inline-alpha input { width: 100%; border: 0; text-align: right; }
+  }
+  .sketch-style-disclosure { color: var(--workspace-muted); font-size: 11px; }
+  .sketch-style-header button { min-height: 19px; }
+  .sketch-style-row:has(.paint-color-row[data-inline-solid]) .sketch-style-header { min-height: 22px; }
+  .sketch-style-check, .sketch-fade-row input[type=checkbox] {
+    appearance: none; width: 19px; height: 12px; border: 0; margin: 0; position: relative;
+    border-radius: 8px; background: #a6a6ac; cursor: pointer;
+    &:checked { background: #595bff; }
+    &::after { content: ""; position: absolute; top: 2px; left: 2px; background: white; width: 8px; height: 8px; border-radius: 50%; }
+    &:checked::after { transform: translateX(7px); }
+  }
+}
+.sketch-fade-row, .sketch-fade-row button, .sketch-fade-strip, .sketch-fade-popup header,
+.sketch-fade-mode { display: flex; align-items: center; gap: 8px; }
+.sketch-fade-row button[aria-expanded] { flex: 1; color: inherit; font-size: 12px; height: 25px; }
+.sketch-fade-row button[aria-expanded] i { width: 18px; height: 18px; border: 1px solid #8884; border-radius: 50%; }
+.sketch-fade-popup {
+  position: fixed; width: 247px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;
+  background: var(--sketch-panel, white); color: var(--sketch-ink, #272727); box-shadow: 0 5px 28px #1112, 0 0 0 1px #7773;
+  border-radius: 16px; padding: 12px 16px; z-index: 808; font-size: 11.5px; display: grid; gap: 9px;
+  --workspace-accent: #595bff;
+  button { padding: 0; border: 0; color: inherit; display: grid; place-items: center; cursor: pointer; }
+  header { justify-content: space-between; }
+  header button { background: var(--sketch-field,#f2f2f4); border-radius: 50%; width: 17px; height: 17px; }
+  .sketch-fade-mode { gap: 0; border-radius: 8px; background: var(--sketch-field,#f1f1f3); }
+  .sketch-fade-mode button { flex: 1; border-radius: 8px; height: 25px; }
+  .sketch-fade-mode button[aria-pressed=true] { background: #595bff; color: white; }
+  .sketch-fade-strip { gap: 13px; }
+  .sketch-fade-strip > button { width: 19px; height: 23px; border-radius: 5px; }
+  .sketch-fade-track { flex: 1; position: relative; height: 12px; background-size: 100% 100%, 10px 10px; cursor: copy; }
+  .gradient-stop-thumb { width: 13px; height: 13px; border-radius: 50%; border: 2px solid white; cursor: grab; }
+  .gradient-stop-thumb[aria-pressed=true] { box-shadow: 0 0 0 2px #595bff; z-index: 1; }
+  .number-field-with-slider { display: grid; align-items: center; grid-template-columns: 1fr 66px; gap: 8px; }
+  .number-field-with-slider input { width: 100%; accent-color: #595bff; }
+  .number-field { min-width: 0; border-radius: 7px; padding-inline: 4px; height: 25px; background: var(--sketch-field,#f2f2f4); }
+  .number-field input { min-width: 0; color: inherit; width: 100%; }
+  details > summary { cursor: pointer; }
+  details > .sketch-fade-strip { margin: 6px 0; }
+  .field-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; }
 }

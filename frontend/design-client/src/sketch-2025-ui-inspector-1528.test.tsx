@@ -625,7 +625,7 @@ test('Sketch Fade is an undoable layer effect that never adds authored mask laye
   await click('添加淡化色标')
   await commitInput(document.querySelector<HTMLInputElement>('input[aria-label="色标不透明度"]')!, '75')
   expect(layer().sketchFade?.stops[1].alpha).toBe(.75)
-  await setSelect(document.querySelector<HTMLSelectElement>('select[aria-label="淡化类型"]')!, 'radial')
+  await act(async () => document.querySelector<HTMLButtonElement>('.sketch-fade-mode button:last-child')!.click())
   expect(roundtripSketch(roundtripFd(editor.state.doc)).nodes[rect.id].sketchFade).toEqual(layer().sketchFade)
   expect(Object.keys(editor.state.doc.nodes)).toEqual([rect.id])
   expect(layer().children).toHaveLength(0)
