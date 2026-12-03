@@ -71,7 +71,7 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
         throw new Error(`${format.toUpperCase()} 文档准备响应无效`)
       checkImportWarnings(result, format === 'fig')
       return result
-    }, signal, diagnostic, format === 'fig' ? 120_000 : 30_000)
+    }, signal, diagnostic, format === 'fig' || format === 'sketch' ? 120_000 : 30_000)
 }
 
 export const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
@@ -100,11 +100,12 @@ export function importSketchWithLibraries(
 
 /** Compatibility export shares the same WASM codec in both application hosts. */
 export function exportSketchInWorker(document: DesignDocument, signal?: AbortSignal): Promise<Uint8Array> {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
   return runFileWorker({ format: 'sketch-export', document }, [], 'Sketch 导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > 32 * 1024 * 1024)
-      throw new Error('Sketch 导出结果无效或超过 32 MB')
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     return new Uint8Array(message.bytes)
-  }, signal)
+  }, signal, undefined, 120_000)
 }
 
 /** Native `.fig` archive export shares the same WASM codec in both application hosts. */

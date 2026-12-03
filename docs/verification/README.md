@@ -12,6 +12,9 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [2026-12-03 连续滚轮缩放可见帧率、焦点清晰垫层、Products 单步编辑收敛与 #131 六宫格 3200% 验证](CONTINUOUS_ZOOM_FPS_CLARITY_AND_SETTLE_20261203.zh-CN.md)
+- [2026-12-03 Figma 官方画板校准残差排查、嵌套混合收口与 Electron WebGPU 导出验证](FIGMA_CALIBRATION_RESIDUALS_1643_20261203.zh-CN.md)
+- [2026-12-03 Sketch 历史悬空覆盖准入、单子编组上移边界与 sketchtool migrate 归档竞态验证](SKETCH_STALE_OVERRIDES_HIERARCHY_MIGRATE_20261203.zh-CN.md)
+- [2026-12-03 macOS Release 安装包组件与 Notice 全量溯源、真实桌面全流程与外部 MCP 客户端闭合验证](MACOS_RELEASE_NOTICE_DESKTOP_MCP_20261203.zh-CN.md)
 - [2026-12-03 Sketch 容器类型转换的布局与归档验证](SKETCH_CONTAINER_LAYOUT_CONVERSIONS_20261203.zh-CN.md)
 - [2026-12-03 Figma 桌面文件往返、自动布局、复杂操作与渲染对照](FIGMA_DESKTOP_FUNCTIONAL_PARITY_20261203.zh-CN.md)
 - [2026-12-02 FIG 重复矢量与连续缩放焦点验证](FIG_GEOMETRY_AND_WHEEL_FOCUS_20261202.zh-CN.md)

@@ -1,0 +1,72 @@
+// @ts-expect-error jsdom is a test-only runtime dependency.
+import { JSDOM } from 'jsdom'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ImportNotice, importWarningText, isStaleOverrideWarning } from './ImportNotice'
+import { interfacePreference } from './interface-preference'
+
+let dom: JSDOM
+let host: HTMLDivElement | null = null
+let root: Root | null = null
+
+beforeEach(() => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Element', 'Node', 'Event', 'MouseEvent', 'localStorage'])
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name as 'document'])
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  interfacePreference.reset()
+})
+
+afterEach(async () => {
+  if (root) await act(async () => { root?.unmount() })
+  root = null
+  host?.remove()
+  host = null
+  interfacePreference.reset()
+  dom.window.close()
+  vi.unstubAllGlobals()
+})
+
+test('ImportNotice exposes Sketch stale override warnings clearly with instance ID, name, and overrideName in zh-CN and en', async () => {
+  const detail = 'Sketch stale override ignored (retained for export): instance "dropdown/secondary" (00EDE996-9837-4974-B8BE-A36FB496496E) -> `A303C6AD-5773-4F42-88D1-87778EF11FBB/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle` (target layer `A303C6AD-5773-4F42-88D1-87778EF11FBB` not in symbol tree).'
+  const summary = 'Sketch stale overrides: 271 additional historical override records across 151 instances did not take effect and remain preserved on their parent instances.'
+  expect(isStaleOverrideWarning(detail)).toBe(true)
+  expect(isStaleOverrideWarning(summary)).toBe(true)
+  expect(isStaleOverrideWarning('Sketch compatibility import: unsupported source fields')).toBe(false)
+
+  const zhDetail = importWarningText(detail, 'zh-CN')
+  expect(zhDetail).toContain('历史悬空覆盖未生效')
+  expect(zhDetail).toContain('dropdown/secondary')
+  expect(zhDetail).toContain('00EDE996-9837-4974-B8BE-A36FB496496E')
+  expect(zhDetail).toContain('A303C6AD-5773-4F42-88D1-87778EF11FBB/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle')
+
+  const enDetail = importWarningText(detail, 'en')
+  expect(enDetail).toContain('Historical stale override did not take effect')
+  expect(enDetail).toContain('dropdown/secondary')
+  expect(enDetail).toContain('00EDE996-9837-4974-B8BE-A36FB496496E')
+  expect(enDetail).toContain('A303C6AD-5773-4F42-88D1-87778EF11FBB/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle')
+  expect(enDetail).not.toMatch(/[\u4e00-\u9fff]/)
+
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+
+  await act(async () => {
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
+    root!.render(<ImportNotice warnings={[detail, summary]} onClose={() => {}} />)
+  })
+
+  const detailsEl = host.querySelector('details')
+  expect(detailsEl?.open).toBe(true)
+  expect(host.textContent).toContain('00EDE996-9837-4974-B8BE-A36FB496496E')
+  expect(host.textContent).toContain('A303C6AD-5773-4F42-88D1-87778EF11FBB')
+  expect(host.textContent).toContain('271')
+
+  await act(async () => {
+    interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
+    root!.render(<ImportNotice warnings={[detail, summary]} onClose={() => {}} />)
+  })
+  expect(host.textContent).toContain('Historical stale override did not take effect')
+  expect(host.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+})

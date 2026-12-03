@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { AlertCircle, CheckCircle2, LoaderCircle, X } from 'lucide-react'
-import { importWarningText } from './ImportNotice'
+import { importWarningText, isStaleOverrideWarning } from './ImportNotice'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 import { focusSmallerSourceEntry, sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -8,7 +8,7 @@ export { sourceErrorSummary }
 
 /** Compact status uses the existing workbench tokens; native details stay available. */
 export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
   const [dismissed,setDismissed]=useState('')
   const rendering=source.nativeCanvas?.status?.phase==='loading'||source.nativeCanvas?.status?.phase==='refining'
   const pending=source.busy||rendering
@@ -46,6 +46,6 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
       {source.error&&<details><summary>{tr('技术详情')}</summary><pre>{source.error}</pre></details>}
       {pending&&<span className="activity-track" aria-hidden="true" data-determinate={ratio!==undefined?'':undefined} style={ratio!==undefined?{ '--activity-progress': `${Math.round(ratio*100)}%` } as CSSProperties:undefined}><i/></span>}
     </section>}
-    {!source.error&&source.warnings.length>0&&<section className="source-compatibility-card" aria-label={tr('导入兼容提示')}><details><summary>{source.warnings.length} {tr('项导入兼容提示')}</summary><ul>{source.warnings.map(warning=><li key={warning}>{tr(importWarningText(warning))}</li>)}</ul></details><button aria-label={tr('关闭导入提示')} onClick={source.dismissWarnings}><X size={14}/></button></section>}
+    {!source.error&&source.warnings.length>0&&<section className="source-compatibility-card" aria-label={tr('导入兼容提示')}><details open={source.warnings.some(isStaleOverrideWarning)||undefined}><summary>{source.warnings.length} {tr('项导入兼容提示')}</summary><ul>{source.warnings.map(warning=><li key={warning}>{isStaleOverrideWarning(warning)?importWarningText(warning,locale):tr(importWarningText(warning,locale))}</li>)}</ul></details><button aria-label={tr('关闭导入提示')} onClick={source.dismissWarnings}><X size={14}/></button></section>}
   </aside>
 }

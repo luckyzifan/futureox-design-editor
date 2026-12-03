@@ -1606,6 +1606,28 @@ impl<'a> Importer<'a> {
         let size = extent.map(|value| value * scale);
         size.iter().all(|v| v.is_finite() && *v > 0. && *v <= 1e7).then_some(size)
     }
+    fn rehydrate_userinfo_archive_images(&self, value: &mut Value) {
+        match value {
+            Value::String(s) if s.starts_with("sketch-archive://") => {
+                let reference = s.trim_start_matches("sketch-archive://");
+                if let Some(uri) = self.image_ref(&json!({ "image": { "_ref": reference } })) {
+                    *s = uri.to_string();
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.rehydrate_userinfo_archive_images(item);
+                }
+            }
+            Value::Object(map) => {
+                for val in map.values_mut() {
+                    self.rehydrate_userinfo_archive_images(val);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn image_ref(&self, layer: &Value) -> Option<std::sync::Arc<str>> {
         let reference = layer.get("image").and_then(|i| i.get("_ref"))?.as_str()?;
         if let Some((uri,_))=self.source_bitmap(reference){return Some(uri.clone());}
@@ -3065,27 +3087,72 @@ impl<'a> Importer<'a> {
                     }
                     // override values: "ancestorID/layerID_field" → Overrides BTreeMap
                     let mut overrides = crate::components::Overrides::new();
-                    if let Some(values) = layer.get("overrideValues").and_then(Value::as_array) {
-                        for ov in values {
-                            let Some(ov_name) = ov.get("overrideName").and_then(Value::as_str)
-                            else {
-                                continue;
-                            };
-                            // split "path/layerID_field" → path key and field name
-                            let (path, field) = match ov_name.rfind('/') {
-                                Some(i) => (&ov_name[..i], &ov_name[i + 1..]),
-                                None => ("self", ov_name),
-                            };
-                            // strip "_xxx" suffix from layerID to get clean path
-                            let clean_path = path.to_string();
-                            let raw = ov.get("value").cloned().unwrap_or(Value::Null);
-                            // P1-12 (22 号字典 §5): image overrides archive as
-                            // MSJSONFileReference dicts; resolve the blob into
-                            // a self-contained data URI so re-export cannot
-                            // dangle. An unresolvable reference keeps the raw
-                            // dict and is reported, never silently dropped.
-                            let value =
-                                match sketch_override_value_from_native(self.files, self.source_bitmaps, field, &raw) {
+                    match layer.get("overrideValues") {
+                        None | Some(Value::Null) => {}
+                        Some(Value::Array(values)) => {
+                            let mut seen_override_names = std::collections::BTreeSet::new();
+                            for ov in values {
+                                let Some(map) = ov.as_object() else {
+                                    node.bindings.insert(
+                                        "sketchMalformedOverrides".into(),
+                                        "overrideValue entry must be an object".into(),
+                                    );
+                                    continue;
+                                };
+                                if let Some(cls) = map.get("_class")
+                                    && !cls.is_null()
+                                    && cls.as_str() != Some("overrideValue")
+                                {
+                                    node.bindings.insert(
+                                        "sketchMalformedOverrides".into(),
+                                        "overrideValue entry has an invalid _class".into(),
+                                    );
+                                    continue;
+                                }
+                                let Some(ov_name) = map
+                                    .get("overrideName")
+                                    .and_then(Value::as_str)
+                                    .filter(|name| !name.is_empty())
+                                else {
+                                    node.bindings.insert(
+                                        "sketchMalformedOverrides".into(),
+                                        "overrideValue entry is missing a non-empty overrideName".into(),
+                                    );
+                                    continue;
+                                };
+                                if !map.contains_key("value") {
+                                    node.bindings.insert(
+                                        "sketchMalformedOverrides".into(),
+                                        format!("overrideValue `{}` is missing value", clip_id(ov_name)),
+                                    );
+                                    continue;
+                                }
+                                if !seen_override_names.insert(ov_name.to_owned()) {
+                                    node.bindings.insert(
+                                        "sketchMalformedOverrides".into(),
+                                        format!("duplicate overrideName `{}`", clip_id(ov_name)),
+                                    );
+                                    continue;
+                                }
+                                // split "path/layerID_field" → path key and field name
+                                let (path, field) = match ov_name.rfind('/') {
+                                    Some(i) => (&ov_name[..i], &ov_name[i + 1..]),
+                                    None => ("self", ov_name),
+                                };
+                                // strip "_xxx" suffix from layerID to get clean path
+                                let clean_path = path.to_string();
+                                let raw = map.get("value").cloned().unwrap_or(Value::Null);
+                                // P1-12 (22 号字典 §5): image overrides archive as
+                                // MSJSONFileReference dicts; resolve the blob into
+                                // a self-contained data URI so re-export cannot
+                                // dangle. An unresolvable reference keeps the raw
+                                // dict and is reported, never silently dropped.
+                                let value = match sketch_override_value_from_native(
+                                    self.files,
+                                    self.source_bitmaps,
+                                    field,
+                                    &raw,
+                                ) {
                                     Some(resolved) => resolved,
                                     None => {
                                         import_lossy.push(format!(
@@ -3094,10 +3161,17 @@ impl<'a> Importer<'a> {
                                         raw
                                     }
                                 };
-                            overrides
-                                .entry(clean_path)
-                                .or_default()
-                                .insert(field.to_string(), value);
+                                overrides
+                                    .entry(clean_path)
+                                    .or_default()
+                                    .insert(field.to_string(), value);
+                            }
+                        }
+                        Some(_) => {
+                            node.bindings.insert(
+                                "sketchMalformedOverrides".into(),
+                                "overrideValues must be an array".into(),
+                            );
                         }
                     }
                     node.instance = Some((crate::components::Instance {
@@ -3212,10 +3286,19 @@ impl<'a> Importer<'a> {
         // overrideName spelling. Keep both representations explicit; native
         // overrides remain the fallback for ordinary external Sketch files.
         if let Some(instance) = user_ns.get("instance") {
+            let mut instance_val = instance.clone();
+            self.rehydrate_userinfo_archive_images(&mut instance_val);
             if let Ok(instance) =
-                serde_json::from_value::<crate::components::Instance>(instance.clone())
+                serde_json::from_value::<crate::components::Instance>(instance_val)
             {
                 node.instance = Some((instance).into());
+            }
+        }
+        if let Some(stale_val) = user_ns.get("staleOverrides").filter(|v| v.is_array()) {
+            let mut stale_rehydrated = stale_val.clone();
+            self.rehydrate_userinfo_archive_images(&mut stale_rehydrated);
+            if let Ok(encoded) = serde_json::to_string(&stale_rehydrated) {
+                node.bindings.insert("sketchStaleOverrides".into(), encoded);
             }
         }
         if let Some(key) = user_ns.get("componentKey").and_then(Value::as_str) {
@@ -5179,19 +5262,191 @@ fn effective_symbol_swap<'a>(
     None
 }
 
+enum OverrideTargetError {
+    MissingLayer(String),
+    CycleOrLimit(String),
+}
+
+impl OverrideTargetError {
+    fn into_part(self) -> String {
+        match self {
+            Self::MissingLayer(part) | Self::CycleOrLimit(part) => part,
+        }
+    }
+}
+
+fn valid_sketch_override_syntax(full_path: &str, native_field: &str) -> bool {
+    !full_path.is_empty()
+        && !native_field.is_empty()
+        && !full_path.starts_with('/')
+        && !full_path.ends_with('/')
+        && full_path.split('/').all(|seg| {
+            !seg.is_empty() && seg.trim() == seg && !seg.chars().any(char::is_control)
+        })
+        && !native_field.contains('/')
+        && native_field.trim() == native_field
+        && !native_field.chars().any(char::is_control)
+}
+
+fn valid_stale_sketch_override_payload(native_field: &str, value: &Value) -> bool {
+    match native_field {
+        "stringValue" | "symbolID" | "textStyle" | "flowDestination" => value.is_string(),
+        "isVisible" | "canOverride" => value.is_boolean(),
+        "layerStyle" => value.is_string() || is_layer_style_dict(value),
+        "image" => {
+            value.as_str().is_some_and(|s| s.starts_with("data:image/"))
+                || value.get("_class").and_then(Value::as_str) == Some("MSJSONFileReference")
+        }
+        field if field == "tintColor" || field.starts_with("color:") => {
+            value.get("_class").and_then(Value::as_str) == Some("color")
+        }
+        _ => false,
+    }
+}
+
+fn clip_override_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(256)
+        .collect()
+}
+
+struct StaleOverrideNotice {
+    instance_id: String,
+    instance_name: String,
+    override_name: String,
+    missing_id: String,
+}
+
+const MAX_DETAILED_STALE_OVERRIDE_WARNINGS: usize = 8;
+
+fn format_stale_override_warnings(notices: &[StaleOverrideNotice]) -> Vec<String> {
+    if notices.is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for notice in notices.iter().take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS) {
+        let label = if notice.instance_name.trim().is_empty() {
+            clip_id(&notice.instance_id)
+        } else {
+            clip_id(&notice.instance_name)
+        };
+        warnings.push(format!(
+            "Sketch stale override ignored (retained for export): instance \"{label}\" ({id}) -> `{ov}` (target layer `{missing}` not in symbol tree).",
+            id = clip_id(&notice.instance_id),
+            ov = clip_override_name(&notice.override_name),
+            missing = clip_id(&notice.missing_id),
+        ));
+    }
+    if notices.len() > MAX_DETAILED_STALE_OVERRIDE_WARNINGS {
+        let rest = &notices[MAX_DETAILED_STALE_OVERRIDE_WARNINGS..];
+        let rest_instances = rest
+            .iter()
+            .map(|n| n.instance_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        warnings.push(format!(
+            "Sketch stale overrides: {} additional historical override records across {} instances did not take effect and remain preserved on their parent instances.",
+            rest.len(),
+            rest_instances,
+        ));
+    }
+    warnings
+}
+
+fn validate_no_symbol_swap_cycles(document: &Document) -> Result<()> {
+    let mut enclosing_master = BTreeMap::<String, String>::new();
+    for master in document.nodes.values().filter(|n| n.component.is_some()) {
+        let mut stack = master.children.clone();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id.clone()) || seen.len() > 20000 {
+                break;
+            }
+            enclosing_master.insert(id.clone(), master.id.clone());
+            if let Some(node) = document.nodes.get(&id) && node.instance.is_none() {
+                stack.extend(node.children.iter().cloned());
+            }
+        }
+    }
+    fn walk_master(
+        document: &Document,
+        owner: &Node,
+        overrides: &crate::components::Overrides,
+        master_id: &str,
+        prefix: &str,
+        active: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > 64 || !active.insert(master_id.to_owned()) {
+            return Err(Error::Unsupported(format!(
+                "Sketch override target on instance `{}` ({}) could not be resolved: cyclic nested symbol replacement `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。不会发明图层。",
+                clip_id(&owner.name),
+                clip_id(&owner.id),
+                clip_id(master_id),
+            )));
+        }
+        let mut pending = vec![master_id.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) || visited.len() > 20000 {
+                active.remove(master_id);
+                return Err(Error::Unsupported(format!(
+                    "Sketch override target on instance `{}` ({}) could not be resolved: cyclic symbol subtree `{}`。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。",
+                    clip_id(&owner.name),
+                    clip_id(&owner.id),
+                    clip_id(&id),
+                )));
+            }
+            let Some(node) = document.nodes.get(&id) else { continue };
+            if id != master_id && let Some(inst) = &node.instance {
+                let key = node.component_key.as_deref().unwrap_or(&node.id);
+                let qual = if prefix.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{prefix}/{key}")
+                };
+                let fields = overrides.get(&qual);
+                if fields.and_then(|f| f.get("visible")).and_then(Value::as_bool) == Some(false) {
+                    continue;
+                }
+                let effective = fields
+                    .and_then(|f| f.get("swapComponent"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(&inst.component_id);
+                walk_master(document, owner, overrides, effective, &qual, active, depth + 1)?;
+            } else {
+                pending.extend(node.children.iter().cloned());
+            }
+        }
+        active.remove(master_id);
+        Ok(())
+    }
+    for node in document.nodes.values() {
+        let Some(inst) = &node.instance else { continue };
+        let mut active = BTreeSet::new();
+        if let Some(enclosing) = enclosing_master.get(&node.id) {
+            active.insert(enclosing.clone());
+        }
+        walk_master(document, node, &inst.overrides, &inst.component_id, "", &mut active, 0)?;
+    }
+    Ok(())
+}
+
 fn native_override_target<'a>(
     document: &'a Document,
     root: &str,
     path: &str,
     owner: Option<&'a Node>,
     swaps: Option<&NativeSymbolSwaps<'a>>,
-) -> std::result::Result<(String, &'a Node), String> {
+) -> std::result::Result<(String, &'a Node), OverrideTargetError> {
     let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = root.to_owned();
     let mut keys = Vec::new();
     let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
-        return Err(path.to_owned());
+        return Err(OverrideTargetError::MissingLayer(path.to_owned()));
     }
     let mut target_node: Option<&'a Node> = None;
     for (index, part) in parts.iter().enumerate() {
@@ -5200,10 +5455,10 @@ fn native_override_target<'a>(
         let mut visited = std::collections::BTreeSet::new();
         while let Some(id) = pending.pop() {
             if !visited.insert(id.clone()) || visited.len() > 20000 {
-                return Err((*part).to_owned());
+                return Err(OverrideTargetError::CycleOrLimit((*part).to_owned()));
             }
             let Some(node) = document.nodes.get(&id) else {
-                return Err((*part).to_owned());
+                return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
             };
             if id.eq_ignore_ascii_case(part) ||
                 sketch_binding(document, node, "sketchLayerFromLibraryObjectID")
@@ -5216,7 +5471,7 @@ fn native_override_target<'a>(
             }
         }
         let Some(node) = found else {
-            return Err((*part).to_owned());
+            return Err(OverrideTargetError::MissingLayer((*part).to_owned()));
         };
         if index + 1 == parts.len() {
             keys.push(if node.id == root {
@@ -5234,12 +5489,14 @@ fn native_override_target<'a>(
             scope = node.id.clone();
         }
     }
-    let target = target_node.ok_or_else(|| path.to_owned())?;
+    let target = target_node.ok_or_else(|| OverrideTargetError::MissingLayer(path.to_owned()))?;
     Ok((keys.join("/"), target))
 }
 
 fn native_override_path(document: &Document, root: &str, path: &str) -> std::result::Result<String, String> {
-    native_override_target(document, root, path, None, None).map(|(key, _)| key)
+    native_override_target(document, root, path, None, None)
+        .map(|(key, _)| key)
+        .map_err(OverrideTargetError::into_part)
 }
 
 fn unresolved_override_message(document: &Document, full_path: &str, missing: &str, instance_name: &str, instance_id: &str, master_id: &str) -> String {
@@ -5318,7 +5575,7 @@ fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: 
 
 /// Resolve the separate Sketch symbol identity before shared-model admission.
 /// The low-level archival importer intentionally retains native spellings.
-fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
+fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     let mut symbols = BTreeMap::<String, String>::new();
     for node in document.nodes.values_mut() {
         if let Some(symbol) = node.bindings.get("symbolID") {
@@ -5447,13 +5704,46 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
     if !symbols.is_empty() {
         document.schema_version = document.schema_version.max(4);
     }
+    for node in document.nodes.values() {
+        if let Some(reason) = node.bindings.get("sketchMalformedOverrides") {
+            return Err(Error::Unsupported(format!(
+                "Sketch override target on instance `{}` ({}) could not be resolved: {}。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。不会发明图层。",
+                clip_id(&node.name),
+                clip_id(&node.id),
+                clip_id(reason),
+            )));
+        }
+    }
     let swaps = native_symbol_swaps(document, &symbols);
     let mut replacements = Vec::new();
+    let mut stale_by_instance: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut stale_notices: Vec<StaleOverrideNotice> = Vec::new();
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
         };
         let mut overrides = crate::components::Overrides::new();
+        if let Some(existing_raw) = node.bindings.get("sketchStaleOverrides")
+            && let Ok(existing_entries) = serde_json::from_str::<Vec<Value>>(existing_raw)
+        {
+            for entry in existing_entries {
+                let Some(ov_name) = entry.get("overrideName").and_then(Value::as_str) else {
+                    continue;
+                };
+                let missing = ov_name
+                    .rsplit_once('_')
+                    .map(|(p, _)| p.split('/').next().unwrap_or(p))
+                    .unwrap_or(ov_name)
+                    .to_owned();
+                stale_by_instance.entry(node.id.clone()).or_default().push(entry.clone());
+                stale_notices.push(StaleOverrideNotice {
+                    instance_id: node.id.clone(),
+                    instance_name: node.name.clone(),
+                    override_name: ov_name.to_owned(),
+                    missing_id: missing,
+                });
+            }
+        }
         for (path, fields) in &instance.overrides {
             for (field, value) in fields {
                 if crate::components::FIELDS.contains(&field.as_str())
@@ -5462,22 +5752,83 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
                     push_override(&mut overrides, path.clone(), field.clone(), value.clone())?;
                     continue;
                 }
+                let raw_override_name = if path == "self" {
+                    field.clone()
+                } else {
+                    format!("{path}/{field}")
+                };
                 let (layer, native_field) = field.rsplit_once('_').ok_or_else(|| {
                     Error::Unsupported(format!(
                         "Sketch override `{field}` has no editable mapping。这是无法映射的字段名，不是缺失的外部库符号。"
                     ))
                 })?;
                 let full_path = if path == "self" { layer.to_owned() } else { format!("{path}/{layer}") };
-                let (key, target_node) = native_override_target(document, &instance.component_id, &full_path, Some(node), Some(&swaps)).map_err(|missing| {
-                    Error::Unsupported(unresolved_override_message(
-                        document, &full_path, &missing, &node.name, &node.id, &instance.component_id,
-                    ))
-                })?;
+                if !valid_sketch_override_syntax(&full_path, native_field) {
+                    return Err(Error::Unsupported(format!(
+                        "Sketch override target `{}` could not be resolved。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。实例「{}」（{}）的覆盖名称语法无效，不会跳过该覆盖，也不会发明图层。",
+                        clip_override_name(&raw_override_name),
+                        clip_id(&node.name),
+                        clip_id(&node.id),
+                    )));
+                }
+                let (key, target_node) = match native_override_target(
+                    document,
+                    &instance.component_id,
+                    &full_path,
+                    Some(node),
+                    Some(&swaps),
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(OverrideTargetError::CycleOrLimit(missing)) => {
+                        return Err(Error::Unsupported(unresolved_override_message(
+                            document,
+                            &full_path,
+                            &missing,
+                            &node.name,
+                            &node.id,
+                            &instance.component_id,
+                        )));
+                    }
+                    Err(OverrideTargetError::MissingLayer(missing)) => {
+                        if !valid_stale_sketch_override_payload(native_field, value) {
+                            return Err(Error::Unsupported(format!(
+                                "Sketch override `{native_field}` has no supported editable mapping; keep the original .sketch file。这是无法映射的字段，不是缺失的外部库符号，也不是损坏的图层引用。实例「{}」（{}）的覆盖 `{}_{native_field}` 不能变成可编辑属性。不会跳过该覆盖，也不会关闭无损保护。",
+                                clip_id(&node.name),
+                                clip_id(&node.id),
+                                clip_id(&full_path),
+                            )));
+                        }
+                        stale_by_instance
+                            .entry(node.id.clone())
+                            .or_default()
+                            .push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": raw_override_name,
+                                "value": value,
+                            }));
+                        stale_notices.push(StaleOverrideNotice {
+                            instance_id: node.id.clone(),
+                            instance_name: node.name.clone(),
+                            override_name: raw_override_name,
+                            missing_id: missing,
+                        });
+                        continue;
+                    }
+                };
                 match native_field {
                     "stringValue" if value.is_string() => {
                         push_override(&mut overrides, key, "text".into(), value.clone())?;
                     }
                     "symbolID" if value.is_string() => {
+                        if target_node.instance.is_none() {
+                            return Err(Error::Unsupported(format!(
+                                "Sketch override target `{}` could not be resolved as a symbol instance。这是损坏的覆盖引用，不是缺失的外部库符号，也不是无法映射的字段。实例「{}」（{}）的目标图层「{}」不是嵌套符号实例，不会发明图层。",
+                                clip_id(&full_path),
+                                clip_id(&node.name),
+                                clip_id(&node.id),
+                                clip_id(&target_node.name),
+                            )));
+                        }
                         let symbol = value.as_str().ok_or_else(|| {
                             Error::Unsupported("invalid Sketch symbol override".into())
                         })?;
@@ -5551,10 +5902,18 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
     for (id, overrides) in replacements {
         document.nodes.get_mut(&id).unwrap().instance.as_mut().unwrap().overrides = overrides;
     }
+    for (id, stale) in stale_by_instance {
+        if let Some(node) = document.nodes.get_mut(&id) {
+            let encoded = serde_json::to_string(&stale)
+                .map_err(|e| Error::MalformedJson(e.to_string()))?;
+            node.bindings.insert("sketchStaleOverrides".into(), encoded);
+        }
+    }
+    validate_no_symbol_swap_cycles(document)?;
     if let Some(system) = document.design_system.as_mut() {
         system.sketch_containers.remove("sketchCheckedLibraries");
     }
-    Ok(())
+    Ok(format_stale_override_warnings(&stale_notices))
 }
 
 pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
@@ -5986,9 +6345,12 @@ fn import_sketch_source_parts_inner(files:&BTreeMap<String,Vec<u8>>,meta:&Value,
 }
 
 fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
-    admit_sketch_symbols(&mut document)?;
+    let stale_override_warnings = admit_sketch_symbols(&mut document)?;
     let mut warnings = std::collections::BTreeSet::new();
     warnings.insert("Sketch compatibility import: unsupported source fields may not be editable or survive export; keep the original .sketch file.".to_owned());
+    for warning in stale_override_warnings {
+        warnings.insert(warning);
+    }
     // A shared document stores pages outside nodes. The low-level codec also
     // exposes native page wrappers for legacy inspection; they are not an
     // additional reachable canvas node in the application model.
@@ -6460,6 +6822,31 @@ fn data_uri_bytes(uri: &str) -> Option<(String, Vec<u8>)> {
     let bytes =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data64.trim()).ok()?;
     Some((mime, bytes))
+}
+
+fn externalize_userinfo_data_images(value: &mut Value, images: &mut ExportedImages) {
+    match value {
+        Value::String(s) if s.starts_with("data:image/") => {
+            if let Some((_, bytes)) = data_uri_bytes(s) {
+                let name = sha1_hex(&bytes);
+                if images.seen.insert(name.clone()) {
+                    images.entries.push((format!("images/{name}"), bytes));
+                }
+                *s = format!("sketch-archive://images/{name}");
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                externalize_userinfo_data_images(item, images);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                externalize_userinfo_data_images(val, images);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
@@ -8749,6 +9136,37 @@ fn export_prepared_layer(
                             note_lossy(&mut lossy, "component-overrides-in-userInfo");
                             continue;
                         }
+                        let has_shared_layer_style = inst
+                            .overrides
+                            .get(&path)
+                            .and_then(|fields| fields.get("styleRefs"))
+                            .and_then(|refs| refs.get("fills"))
+                            .and_then(Value::as_str)
+                            .is_some();
+                        if has_shared_layer_style
+                            && !parts.contains_key("strokes")
+                            && !parts.contains_key("effects")
+                            && let Some(img_uri) = fills
+                                .iter()
+                                .find(|p| p.kind == "image")
+                                .and_then(|p| p.image.as_deref())
+                            && let Some((_, bytes)) = data_uri_bytes(img_uri)
+                        {
+                            let name = sha1_hex(&bytes);
+                            if images.seen.insert(name.clone()) {
+                                images.entries.push((format!("images/{name}"), bytes));
+                            }
+                            values.push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": format!("{native_path}_image"),
+                                "value": {
+                                    "_class": "MSJSONFileReference",
+                                    "_ref_class": "MSImageData",
+                                    "_ref": format!("images/{name}"),
+                                },
+                            }));
+                            continue;
+                        }
                         let SketchStyleParts { borders, shadows, inner_shadows, blur, border_options, .. } = export_style_parts(&strokes, &effects, &mut lossy, images, [1., 1.], false)?;
                         let override_miter = border_options.get("miterLimit").cloned().unwrap_or(json!(10));
                         let override_controls = effects.iter().find(|e| e.kind == "color-controls").and_then(|e| e.color_controls.map(|c| {
@@ -8763,6 +9181,46 @@ fn export_prepared_layer(
                             "overrideName":format!("{native_path}_layerStyle"),
                             "value":{"_class":"style","fills":paints,"borders":borders,"shadows":shadows,"innerShadows":inner_shadows,"blur":blur,"borderOptions":border_options,"miterLimit":override_miter,"colorControls":override_controls}
                         }));
+                    }
+                    if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
+                        && let Ok(stale_entries) = serde_json::from_str::<Vec<Value>>(raw_stale)
+                    {
+                        let mut emitted_names: BTreeSet<String> = values
+                            .iter()
+                            .filter_map(|v| v.get("overrideName").and_then(Value::as_str).map(str::to_owned))
+                            .collect();
+                        for entry in stale_entries {
+                            let Some(ov_name) = entry.get("overrideName").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            if !emitted_names.insert(ov_name.to_owned()) {
+                                continue;
+                            }
+                            let Some(raw_val) = entry.get("value") else {
+                                continue;
+                            };
+                            let exported_val = if ov_name.ends_with("_image")
+                                && let Some(uri) = raw_val.as_str()
+                                && let Some((_, bytes)) = data_uri_bytes(uri)
+                            {
+                                let name = sha1_hex(&bytes);
+                                if images.seen.insert(name.clone()) {
+                                    images.entries.push((format!("images/{name}"), bytes));
+                                }
+                                json!({
+                                    "_class": "MSJSONFileReference",
+                                    "_ref_class": "MSImageData",
+                                    "_ref": format!("images/{name}"),
+                                })
+                            } else {
+                                raw_val.clone()
+                            };
+                            values.push(json!({
+                                "_class": "overrideValue",
+                                "overrideName": ov_name,
+                                "value": exported_val,
+                            }));
+                        }
                     }
                     layer.insert("overrideValues".into(), Value::Array(values));
                 }
@@ -9488,10 +9946,15 @@ fn export_prepared_layer(
             );
         }
         if let Some(instance) = &n.instance {
-            user_info.insert(
-                "instance".into(),
-                serde_json::to_value(instance).unwrap_or(Value::Null),
-            );
+            let mut instance_val = serde_json::to_value(instance).unwrap_or(Value::Null);
+            externalize_userinfo_data_images(&mut instance_val, images);
+            user_info.insert("instance".into(), instance_val);
+            if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
+                && let Ok(mut stale_val) = serde_json::from_str::<Value>(raw_stale)
+            {
+                externalize_userinfo_data_images(&mut stale_val, images);
+                user_info.insert("staleOverrides".into(), stale_val);
+            }
         }
         if let Some(inst) = &n.instance
             && !inst.property_values.is_empty()

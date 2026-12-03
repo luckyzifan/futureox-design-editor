@@ -143,9 +143,14 @@ impl Pixel {
     pub fn interpolate(self, other: Self, amount: f32, rgba8: bool) -> Self {
         Self(std::array::from_fn(|c| {
             if rgba8 {
-                let a = (self.0[c] * 255.).round_ties_even();
-                let b = (other.0[c] * 255.).round_ties_even();
-                (a * (1. - amount) + b * amount).round_ties_even() / 255.
+                let a = (self.0[c] * 255.).round_ties_even() as u32;
+                let b = (other.0[c] * 255.).round_ties_even() as u32;
+                let weight = (amount.clamp(0., 1.) * 65535.).round_ties_even() as u32;
+                const DENOMINATOR: u32 = 65535;
+                let numerator = a * (DENOMINATOR - weight) + b * weight;
+                let q = numerator / DENOMINATOR;
+                let remainder = numerator % DENOMINATOR;
+                (q + u32::from(remainder * 2 > DENOMINATOR)) as f32 / 255.
             } else {
                 self.0[c] * (1. - amount) + other.0[c] * amount
             }
