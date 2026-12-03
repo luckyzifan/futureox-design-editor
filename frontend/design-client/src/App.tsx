@@ -2654,7 +2654,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer hidden={uiMode === 'figma' && !s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
+      <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : 'status'}
+        data-dismiss={uiMode === 'sketch' && !s.busy &&
+          (s.messagePresentation?.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || s.message === '调整淡化')}
+        hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
         <span>
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
           {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}

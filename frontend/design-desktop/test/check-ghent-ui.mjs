@@ -82,6 +82,7 @@ try {
   let at = await camera()
   await page.mouse.click(...at(70,80))
   await sel(4)
+  await expect(page.locator('.canvas-workspace .kernel-status')).toHaveCSS('opacity','0')
   await shot('light')
   await page.keyboard.down('Shift')
   await page.mouse.click(...at(70,80),{button:'right'})
@@ -171,6 +172,20 @@ try {
   }
   await expect.poll(async () => sample(at(430,335))).toEqual([18,18,18])
   await expect.poll(async () => sample(at(244,97))).toEqual([255,255,255])
+  const alpha = inspector.locator('.paint-inline-alpha input').first()
+  await expect(alpha).toHaveValue('100')
+  for (const field of [alpha, inspector.locator('.selection-color-row input.color-readout').first()]) {
+    const dimensions = await field.evaluate(input => {
+      const css = getComputedStyle(input)
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.font = css.fontSize + ' ' + css.fontFamily
+      return { available: input.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+        needed: Math.ceil(ctx.measureText(input.value).width),
+        right: input.getBoundingClientRect().right, panel: input.closest('.inspector').getBoundingClientRect().right }
+    })
+    assert.ok(dimensions.available > dimensions.needed && dimensions.right < dimensions.panel, JSON.stringify(dimensions))
+  }
+  await expect(page.locator('.editor-shell > footer')).toHaveCSS('opacity','0')
   await shot('dark')
   await press('Meta+Alt+Shift+f')
   await expect(page.locator('html')).not.toHaveAttribute('data-sketch-appearance','dark')

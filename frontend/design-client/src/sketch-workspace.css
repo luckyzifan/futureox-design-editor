@@ -449,9 +449,19 @@
     .paint-hex { color: inherit; }
     .color-swatch-trigger { width: 21px; height: 21px; border-radius: 50%; }
     .paint-inline-color { flex: 1; height: 25px; border-radius: 8px; border: 0; padding: 0 6px; }
-    .paint-inline-alpha { display: flex; align-items: center; width: 65px; height: 25px;
+    .paint-inline-alpha { display: flex; align-items: center; flex: 0 0 65px; max-width: none; height: 25px; border: 0;
       background: var(--workspace-field); border-radius: 8px; padding: 0 7px; }
-    .paint-inline-alpha input { width: 100%; border: 0; text-align: right; }
+    .paint-inline-alpha input { flex: 1; padding: 0; height: 25px; border: 0; text-align: right; }
+    .paint-inline-alpha:focus-within { outline: 2px solid var(--workspace-accent); }
+  }
+  .selection-color-row {
+    gap: 6px;
+    .color-input { display: flex; flex: 1; min-width: 0; align-items: center; gap: 4px; }
+    input[type=color] { flex: 0 0 21px; height: 21px; padding: 0; overflow: hidden; border-radius: 50%; }
+    input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+    input.color-readout { flex: 1; width: 0; min-width: 76px; height: 25px; padding: 0 5px;
+      background-color: var(--workspace-field); font-size: 11px; letter-spacing: normal; }
+    .selection-color-count { min-width: 15px; max-width: 46px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
   .sketch-style-disclosure { color: var(--workspace-muted); font-size: 11px; }
   .sketch-style-header button { min-height: 19px; }
@@ -508,4 +518,17 @@
   :is(.settings-header,.settings-footer,.settings-tabs) { color: var(--workspace-text); background: var(--workspace-panel); }
   .settings-tabs button[aria-selected=true] { color: var(--workspace-text); background: var(--workspace-selected); }
   .settings-card button:not(.primary), .settings-footer button:not(.primary) { background-color: var(--workspace-hover); }
+}
+
+/* Keep the resting artwork unobstructed. Progress and failures stay visible. */
+.editor-shell[data-ui-mode=sketch] .canvas-workspace:has([data-detail-ready=true]) .kernel-status:not(.error) {
+  opacity: 0;
+  pointer-events: none !important;
+}
+.editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] {
+  animation: sketch-dismiss-feedback 120ms 2s forwards;
+}
+@keyframes sketch-dismiss-feedback { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] { animation-duration: 1ms; }
 }
