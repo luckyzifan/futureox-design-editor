@@ -351,3 +351,12 @@ export function penAffordance(draft: PenDraft, point: Point, hit: number, alt: b
   if (penSegmentHit(draft.network, point, hit * 0.75)) return 'insert'
   return null
 }
+
+// Ghent 238420 maps 3 to Mirror angle and 4 to Independent.
+export const SKETCH_CURVE_MODES = ['straight','mirrored','asymmetric','independent'] as const
+export const anchorModeLabels: Record<CurveMode, readonly [string, string]> = {
+  straight: ['直线', 'Straight'],
+  mirrored: ['镜像角度和长度', 'Mirror angle and length'],
+  independent: ['独立', 'Independent'],
+  asymmetric: ['镜像角度', 'Mirror angle'],
+}

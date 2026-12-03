@@ -587,3 +587,14 @@
     input { width: 100%; min-width: 0; }
   }
 }
+
+.editor-shell[data-ui-mode=sketch] .inspector .sketch-point-controls {
+  h4 { margin: 12px 0 6px; }
+  h4:first-child { margin-top: 0; }
+  .sketch-point-options {
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    background: var(--workspace-field); border-radius: 8px; gap: 1px; padding: 2px;
+    > button { min-height: 25px; border-radius: 6px; border: 0; display: grid; place-items: center; }
+    > button[aria-pressed=true] { background: var(--workspace-accent); color: white; }
+  }
+}

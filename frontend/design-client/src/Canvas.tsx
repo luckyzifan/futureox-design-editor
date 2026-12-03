@@ -110,7 +110,6 @@ import {
   type DesignNode,
   type Network,
   type CurveMode,
-  CURVE_MODES,
   uid,
   paint,
   node,
@@ -160,7 +159,7 @@ import { isAlignmentCommand } from './alignment-availability'
 import { applyEditableNetwork, editableNetwork } from './editable-network'
 import {
   PEN_BLUE, PEN_HIT_PX, constrainToAngles, penAffordance, penCurvePath, penHandleMove, penHitsNetwork,
-  penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, explicitCurveMode, pruneCurveModes, type PenDraft,
+  penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, explicitCurveMode, pruneCurveModes, anchorModeLabels, SKETCH_CURVE_MODES, type PenDraft,
 } from './pen-geometry'
 import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
@@ -204,12 +203,6 @@ type FrameTitleEditState = {
   page: string
   draft: string
   initial: string
-}
-const anchorModeLabels: Record<CurveMode, readonly [string, string]> = {
-  straight: ['直线', 'Straight'],
-  mirrored: ['镜像角度和长度', 'Mirror angle and length'],
-  independent: ['独立', 'Independent'],
-  asymmetric: ['镜像角度', 'Mirror angle'],
 }
 type CanvasPointerInput = React.PointerEvent | PointerEvent
 type Drag = {
@@ -2078,7 +2071,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (penRef.current || editor.state.tool === 'pen') rememberPenKeys(e.shiftKey, e.altKey)
       if (['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && replayDragModifiers(e)) return
       if(utility.active() && e.key!=='Escape'){e.preventDefault();return}
-      const curveMode = /^[1-4]$/.test(e.key) ? CURVE_MODES[Number(e.key) - 1] : undefined
+      const curveMode = /^[1-4]$/.test(e.key) ? SKETCH_CURVE_MODES[Number(e.key) - 1] : undefined
       if (curveMode && shortcutContext.uiMode === 'sketch' && editor.state.tool === 'vector' &&
           !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault()
@@ -2239,6 +2232,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         marqueeHeld.current = false; setMarqueeKeyHeld(false)
         if (editor.state.frameCrop && !drag.current) {
           editor.set({ frameCrop: null })
+          return
+        }
+        if (mode === 'sketch' && editor.state.tool === 'vector' && !drag.current &&
+            (editor.state.editingVertex || editor.state.editingVertices?.length) &&
+            !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          editor.set({ editingVertex: null, editingVertices: [] })
           return
         }
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
@@ -3658,6 +3657,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (d.kind === 'vertex') {
         const start = apply(localFromWorld, d.start)
         const delta = { x: local.x - start.x, y: local.y - start.y }
+        if (uiMode === 'sketch' && d.vertex) {
+          const anchor = network.vertices.find(v => v.id === d.vertex)
+          if (!anchor) return
+          const origin = apply(matrix, anchor)
+          let dx = p.x - d.start.x, dy = p.y - d.start.y
+          if (e.shiftKey) {
+            if (Math.abs(dx) > Math.abs(dy)) dy = 0
+            else dx = 0
+          }
+          const step = editor.state.sketchPointSnap ?? (editor.state.snapPixels ? 1 : 0)
+          const snap = (n:number) => !step || e.ctrlKey || e.shiftKey ? n : Math.round(n / step) * step
+          const target = apply(localFromWorld, { x:snap(origin.x+dx), y:snap(origin.y+dy) })
+          delta.x = target.x-anchor.x
+          delta.y = target.y-anchor.y
+        }
         if (delta.x === 0 && delta.y === 0) return
         Object.assign(network,translateVertices(network,d.vertices||[d.vertex!],delta))
       } else {
@@ -3666,10 +3680,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const anchor = n.network!.vertices.find(vertex => vertex.id === anchorId)
         let handle = local
         if (e.shiftKey && anchor) handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), p))
-        const edited = dragBezierHandle(n.network!, d.edge!, d.control!, handle, e.altKey)
+        const independent = uiMode === 'sketch' ? e.metaKey : e.altKey
+        const edited = dragBezierHandle(n.network!, d.edge!, d.control!, handle, independent)
         const previous = n.network!.edges.find(edge => edge.id === d.edge)?.[d.control!]
         const current = edited.edges.find(edge => edge.id === d.edge)?.[d.control!]
-        if (previous && current && previous.x === current.x && previous.y === current.y && !e.altKey && !e.shiftKey) return
+        if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !e.shiftKey) return
         Object.assign(network, edited)
       }
       // A real point edit replaces precise render curves, never adds a second
@@ -5347,7 +5362,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   {(['c1', 'c2'] as const).map((control) => {
                     const anchorId = control === 'c1' ? edge.from : edge.to
                     const selectedVertices = state.editingVertices?.length ? state.editingVertices : state.editingVertex ? [state.editingVertex] : null
-                    if (selectedVertices && !selectedVertices.includes(anchorId)) return null
+                    if (selectedVertices && !selectedVertices.includes(anchorId) && !(uiMode === 'sketch' && measureKeys.alt)) return null
                     const p = edge[control],
                       v = vectorNode.network!.vertices.find((v) => v.id === anchorId)!
                     return (
@@ -5362,11 +5377,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                             strokeWidth={1 / zoom}
                           />
                           <circle
+                            data-testid="vector-control"
                             cx={p.x}
                             cy={p.y}
                             r={3.5 / zoom}
                             fill="white"
-                            stroke="#0d99ff"
+                            stroke={uiMode === 'sketch' ? selectionColor : '#0d99ff'}
                             strokeWidth={1 / zoom}
                             onPointerDown={(e) => {
                               e.stopPropagation()

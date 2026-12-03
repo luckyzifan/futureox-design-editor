@@ -71,6 +71,7 @@ import { addSpatialEffect, PreserveDepthControl, SpatialEffectRow, type SpatialK
 import { frameSizePresetGate } from './frame-presets'
 import type { PencilCap } from './freehand'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
+import { SketchPointControls } from './SketchPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
 import React, { memo, useContext, useEffect, useSyncExternalStore, useRef, useState } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, ImagePlus, Link2, Unlink2, Minimize2, RotateCw, Palette } from 'lucide-react'
@@ -839,6 +840,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, units)
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
+  const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && ['vector','rectangle','line','ellipse','star','polygon'].includes(n.kind)
   const positionFixedByStack = sketchStyles && constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
     <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
@@ -1087,10 +1089,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }}>⋯</button>
         </div>
       </div>
-      {sketchStyles && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
+      {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
+        {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
             <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
@@ -1219,6 +1222,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
           </> : undefined} />}
         </section>
+        </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
           <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}

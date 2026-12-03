@@ -1,0 +1,79 @@
+import { useMemo } from 'react'
+import type { Editor } from './engine'
+import type { CurveMode, DesignNode, Network } from './model'
+import { apply, inverse, multiply, worldMatrix } from './geometry'
+import { editableNetwork, applyEditableNetwork } from './editable-network'
+import { changeCurveModes, explicitCurveMode, SKETCH_CURVE_MODES, anchorModeLabels } from './pen-geometry'
+import { NumberField } from './fields'
+import { translateVertices } from './utility-tools'
+import { commitPendingEdits } from './pending-edits'
+import { sketchFrameDistance } from './sketch-frame-distance'
+import { usePropertyText } from './property-interface-messages'
+
+function PointGlyph({ mode }: { mode: CurveMode }) {
+  return <svg width="21" height="19" viewBox="0 0 22 20" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden>
+    {mode === 'straight' ? <path d="M2 16 11 6l9 10"/> : <>
+      <path d={mode === 'independent' ? 'M2 16Q6 5 11 6Q18 10 20 16' : 'M2 16Q3 6 11 6Q19 6 20 16'} />
+      <path d={mode === 'independent' ? 'M3 4 11 6l8 5' : mode === 'asymmetric' ? 'M6 6h14' : 'M2 6h18'} />
+    </>}
+    <rect x="9" y="4" width="4" height="4" fill="currentColor"/>
+  </svg>
+}
+
+export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNode}) {
+  const { locale } = usePropertyText()
+  const en = locale === 'en'
+  const { doc, editingVertex, editingVertices, sketchPointSnap, snapPixels } = editor.state
+  const network = useMemo(() => editableNetwork(node), [node])
+  const ids = new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])
+  const points = network.vertices.filter(point => ids.has(point.id))
+  const frame = sketchFrameDistance(doc,node.id,editor.parentMap())?.frameId
+  const world = worldMatrix(doc,node.id)
+  const basis = frame ? multiply(inverse(worldMatrix(doc,frame)),world) : world
+  const position = points.length === 1 ? apply(basis,points[0]) : null
+  const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive
+  const snap = sketchPointSnap ?? (snapPixels ? 1 : 0)
+  const session = editor.sessionGeneration
+  function edit(label:string, applyEdit:(net:Network) => Network | undefined) {
+    if (!enabled || editor.state.doc !== doc || editor.sessionGeneration !== session ||
+        editor.state.tool !== 'vector' || editor.topSelection()[0] !== node.id) return
+    const next = applyEdit(structuredClone(network))
+    if (next) editor.update([node.id], n => applyEditableNetwork(n,next), label)
+  }
+  return <section className="sketch-point-controls" data-testid="sketch-point-controls">
+    {position && <><h4>{en ? 'Position' : '位置'}</h4>
+      <div className="field-grid">
+        {(['x','y'] as const).map(axis => <NumberField key={axis} historyLabel="微移矢量节点" unit="length"
+          label={axis.toUpperCase()} value={position[axis]} onChange={value => {
+            const local = apply(inverse(basis),{...position,[axis]:value})
+            edit('微移矢量节点', net => translateVertices(net,[points[0].id],{x:local.x-points[0].x,y:local.y-points[0].y}))
+          }}/>)}
+      </div></>}
+    <h4>{en ? 'Snapping' : '吸附'}</h4>
+    <div className="sketch-point-options" role="group" aria-label={en ? 'Snap points' : '点吸附'}>
+      {([0, 1, 0.5, 0.25] as const).map((value, i) => {
+        const label = (en ? ['No snapping','Full pixel','Half pixel','Quarter pixel']
+          : ['没有像素对齐','对齐全像素','对齐半像素','对齐四分之一像素'])[i]
+        return <button type="button" key={value} aria-label={label} title={label} aria-pressed={snap === value}
+          onClick={() => { if (commitPendingEdits(editor)) editor.set({sketchPointSnap:value}) }}>{['–','1','½','¼'][i]}</button>
+      })}
+    </div>
+    <h4>{en ? 'Point type' : '点类型'}</h4>
+    <div className="sketch-point-options" role="group" aria-label={en ? 'Point type' : '点类型'}>
+      {SKETCH_CURVE_MODES.map((mode,i) => {
+        const label = anchorModeLabels[mode][en ? 1 : 0]
+        const active = points.length > 0 && points.every(p => {
+          const inferred = network.edges.some(edge => edge.from === p.id && edge.c1 || edge.to === p.id && edge.c2)
+            ? 'independent' : 'straight'
+          return (explicitCurveMode(network,p.id) ?? inferred) === mode
+        })
+        return <button type="button" key={mode} aria-label={label} title={label+' · '+(i+1)}
+          aria-pressed={active} disabled={!enabled || !points.length}
+          onClick={() => { if (commitPendingEdits(editor)) edit('修改矢量锚点类型',
+            net => changeCurveModes(net,Array.from(ids),mode) ? net : undefined) }}>
+          <PointGlyph mode={mode}/>
+        </button>
+      })}
+    </div>
+  </section>
+}
