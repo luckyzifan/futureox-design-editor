@@ -287,3 +287,38 @@ test('the Sketch window omits loose canvas layers and archive receipts', async (
   expect(sent).not.toContain('Editor only')
   expect(owner.authoredDocument.nodes[loose.id]).toBeDefined()
 })
+
+test.each(['open','update'])('oversized %s does not send a partial or oversized prototype to the host',async when=>{
+  const {SketchDesktopPreview}=await import('./SketchDesktopPreview')
+  const limits=await import('./prototype-snapshot')
+  const fits=vi.spyOn(limits,'fitsPreviewWindow')
+  const doc=blank('Large'),frame=node('frame',0,0,120,120)
+  doc.pages[0].children=[frame.id]
+  doc.nodes[frame.id]=frame
+  const owner=editor=new Editor(doc)
+  owner.select([frame.id])
+  const ok=async()=>({status:'ok'} as const)
+  const host={open:vi.fn(ok),update:vi.fn(ok),close:vi.fn(ok),subscribe:()=>()=>{}}
+  const exit=vi.fn()
+  const present=()=>act(async()=>root.render(
+    <SketchDesktopPreview editor={owner} locale="en" sequence={1} start={frame.id} host={host} close={exit}/>))
+  try {
+    if(when==='update') {
+      await present()
+      expect(host.open).toHaveBeenCalledTimes(1)
+      owner.change('Resize',d=>{d.nodes[frame.id].width=130})
+    }
+    const before=owner.authoredDocument
+    fits.mockReturnValue(false)
+    await present()
+    expect(host.open).toHaveBeenCalledTimes(when==='open'?0:1)
+    expect(host.update).not.toHaveBeenCalled()
+    expect(host.close).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.prototype-local-notice')?.textContent).toContain('64 MiB')
+    const dialog=document.querySelector('.prototype-player')!
+    await act(async()=>dialog.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})))
+    expect(exit).toHaveBeenCalledTimes(1)
+    expect(owner.authoredDocument).toBe(before)
+    expect(owner.state.selection).toEqual([frame.id])
+  }finally{ fits.mockRestore() }
+})

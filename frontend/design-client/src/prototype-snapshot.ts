@@ -9,6 +9,14 @@ function subset<T>(source: Record<string, T> | undefined, ids: Set<string>) {
   return Object.fromEntries(Object.entries(source ?? {}).filter(([id]) => ids.has(id)))
 }
 
+/** The host independently enforces the same UTF-8 ceiling. UTF-16 length
+ * is a lower bound and 3 bytes per code unit an upper bound. Only ambiguous
+ * inputs need an exact byte count. */
+export function fitsPreviewWindow(snapshot:string,limit=64*1024*1024) {
+  if(snapshot.length>limit)return false
+  return snapshot.length*3<=limit || new Blob([snapshot]).size<=limit
+}
+
 /** An independent preview offers every screen in its frame picker. Keep
  * their authored IDs, including dependencies reached through a branch, a
  * component override or a different variable mode. The editor's immutable

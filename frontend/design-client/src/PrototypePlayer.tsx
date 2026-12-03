@@ -76,6 +76,7 @@ export function PrototypePlayer({
   inline = false,
   sketch = false,
   nativePreview,
+  previewNotice,
   startNode,
   pageId: startPage,
   onClose,
@@ -84,6 +85,7 @@ export function PrototypePlayer({
   document: DesignDocument
   inline?: boolean
   sketch?: boolean
+  previewNotice?: string
   nativePreview?: {
     follow: boolean; floating: boolean; page: string
     onFlag: (id: string, enabled: boolean) => void
@@ -689,6 +691,7 @@ export function PrototypePlayer({
           )}
           {videoAsset && <a href={videoAsset.url} download={videoAsset.name}>{downloadAsset(videoAsset.name, locale)}</a>}
         </header>
+        {previewNotice && <div role="note" className="prototype-local-notice">{previewNotice}</div>}
         {error && <p role="alert">{tr(error)}</p>}
         {state.pendingLink && (
           <div
