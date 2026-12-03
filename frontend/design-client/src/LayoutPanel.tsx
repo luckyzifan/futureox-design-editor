@@ -554,7 +554,10 @@ export function LayoutPanel({
             onChange={e=>{const clip=e.currentTarget.checked; editor.updateProperties(ids,node=>{node.clip=clip},'裁剪超出内容')}}/>
           {locale === 'en' ? 'Clip content' : '裁剪内容'}
         </label>
-        <SketchStackControls key={n.id} layout={layout} units={units} suggestions={suggestions}
+        <SketchStackControls key={n.id} layout={layout} units={units} suggestions={<>
+            {suggestions}
+            {n.kind === 'frame' && <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
+          </>}
           update={updateLayout} setOrder={updateStackOrder} remove={()=>setLayoutMode('none')}/>
       </>}
       {flow && (
@@ -680,7 +683,7 @@ export function LayoutPanel({
             : <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
         })()
       )}
-      {n.kind === 'frame' && !(uiMode === 'figma' && embedded) &&
+      {n.kind === 'frame' && !nativeStack && !(uiMode === 'figma' && embedded) &&
         <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
     </Tag>
   )

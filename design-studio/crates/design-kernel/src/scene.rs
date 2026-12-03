@@ -2111,7 +2111,8 @@ impl Document {
             if self.schema_version < 31 && n.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
                 return Err("Stacking order requires schema 31".into());
             }
-            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout| layout.align_content.is_some()) {
+            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout|
+                layout.align_content.is_some() || layout.sketch_wrap_alignment.is_some()) {
                 return Err("Wrapped alignContent requires schema 38".into());
             }
             if self.schema_version < 38
