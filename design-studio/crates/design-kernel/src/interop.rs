@@ -728,11 +728,17 @@ pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Val
         notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
     }
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
-        let shape = |i: usize| cut_corner_style(points[i]["cornerStyle"].as_i64().unwrap_or(0), true);
-        let active = node.radii.iter().position(|r| *r > 0.).unwrap_or(0);
-        node.corner_style = shape(active);
-        if node.radii.iter().enumerate().any(|(i,r)| *r > 0. && shape(i) != node.corner_style) {
-            notes.push("mixed-rectangle-corner-styles-not-modeled".into());
+        // Native point styles address the corner reached by the outgoing
+        // segment. Radii, in contrast, address the current point.
+        let styles = std::array::from_fn(|i| cut_corner_style(
+            points[(i + 3) % 4]["cornerStyle"].as_i64().unwrap_or(0), true));
+        if styles != [styles[0]; 4] {
+            node.corner_styles = Some(Box::new(styles));
+            // Individual borders follow the common style (not the mixed
+            // point silhouette) in a modern Sketch archive.
+            node.corner_style = cut_corner_style(style["corners"]["style"].as_i64().unwrap_or(0), false);
+        } else {
+            node.corner_style = styles[0];
         }
     }
     if node.corner_style.is_some() {
@@ -9221,7 +9227,7 @@ fn export_prepared_layer(
             && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
-            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some()))
+            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some()))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
@@ -9282,9 +9288,16 @@ fn export_prepared_layer(
                         0.
                     }),
                 );
-                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| {
+                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).enumerate().map(|(i,(point, radius))| {
                     let mut entry = json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false});
-                    if n.corner_style.is_some() { entry["cornerStyle"] = json!(sketch_corner_code(n, true)); }
+                    if let Some(styles) = &n.corner_styles {
+                        use crate::scene::CornerStyle::*;
+                        entry["cornerStyle"] = json!(match styles[(i + 1) % 4] {
+                            None => 0, Some(InsideArc) => 1, Some(Angled) => 2, Some(InsideSquare) => 3,
+                        });
+                    } else if n.corner_style.is_some() {
+                        entry["cornerStyle"] = json!(sketch_corner_code(n, true));
+                    }
                     entry
                 }).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));

@@ -26,6 +26,8 @@ const fields = [
       { ...fade, stops: Array(3) }, { ...fade, stops: [...fade.stops].reverse() }]],
   ['side weights', (n, v) => { n.strokes[0].sideWeights = v },
     [[0, 10000, 1.25, 8]], [null, Array(4), [0, 1, 2], [1, 2, 3, 4, 5], [-1, 0, 0, 0], [10001, 0, 0, 0], [0, NaN, 0, 0], [0, 0, Infinity, 0]]],
+  ['mixed corners', (n,v) => { n.cornerStyles = v },
+    [[null, 'angled', 'inside-square', 'inside-arc']], [null,Array(4),['angled'],[0,1,2,3]]],
   ['corner style', (n, v) => { n.cornerStyle = v },
     ['angled', 'inside-square', 'inside-arc'], [null, 2, 'rounded', 'unknown']],
   ['Auto corners', (n, v) => { n.autoCorners = v },

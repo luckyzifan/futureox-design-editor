@@ -46,6 +46,7 @@ export const overrideFields = [
   'effects',
   'radii',
   'cornerStyle',
+  'cornerStyles',
   'autoCorners',
   'smoothing',
   'arc',

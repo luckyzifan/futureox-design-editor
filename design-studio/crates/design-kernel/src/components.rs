@@ -239,6 +239,7 @@ pub const FIELDS: &[&str] = &[
     "effects",
     "radii",
     "cornerStyle",
+    "cornerStyles",
     "autoCorners",
     "smoothing",
     "arc",

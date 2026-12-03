@@ -30,7 +30,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const focused = useRef<number | undefined>(undefined)
   const uniform = radiiAreUniform(node.radii)
   const separate = !node.autoCorners && (showCorners ?? !uniform)
-  const style = node.autoCorners ? 'auto' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
+  const style = node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
   const maxLabel = en ? 'Toggle maximum corner radius' : '切换最大圆角'
   const settingsLabel = en ? 'Corner settings' : '圆角设置'
   const max = node.radii.every(value => value === MAX_SKETCH_RADIUS)
@@ -61,6 +61,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           const next = event.currentTarget.value as Style
           setSettings(false)
           update(target => {
+            delete target.cornerStyles
             if (next === 'auto') {
               target.autoCorners = true
               return
@@ -71,6 +72,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
             target.smoothing = next === 'smooth' ? target.smoothing || 0.6 : 0
           }, '圆角样式')
         }}>
+          {style === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
           {styles.map(([value, english, chinese]) => <option key={value} value={value}>{en ? english : chinese}</option>)}
         </select>
         {node.autoCorners && <UnitNumberField key="auto" label={tr('圆角')} caption="⌜" historyLabel="圆角"

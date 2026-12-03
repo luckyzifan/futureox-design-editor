@@ -54,8 +54,12 @@ function fixture() {
     stops: [rgb(1, 0, 0, 0), rgb(0, 1, 0), rgb(0, 0, 1, 0.5)].map(
       (color,i) => ({ _class:'gradientStop', color, position: i / 2 })),
   }
+  const mixed = rectangle(11, box(420, 0, 48, 48))
+  mixed.name = 'Mixed'
+  mixed.exportOptions = options('png')
+  mixed.points.forEach((point, i) => { point.cornerStyle = i; point.cornerRadius = 16 })
   const layers = [
-    vector, gradient,
+    vector, gradient, mixed,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -237,6 +241,28 @@ async function checkElectron(file, scratch) {
   })
   assert.ok(gradientPixel.every((channel,i) => Math.abs(channel - [125,132,0,131][i]) <= 3), String(gradientPixel))
   outputs.push({ name: 'Gradient.png', gradientPixel })
+  await row(11).click()
+  const cornerStyle = page.getByLabel('圆角样式', { exact: true })
+  await expect(cornerStyle).toHaveValue('mixed')
+  const corners = async expected => {
+    await generate.click()
+    await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+    const alpha = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
+      await img.decode()
+      const ctx = new OffscreenCanvas(48, 48).getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      return [[9, 9], [38, 9], [38, 38], [9, 38]].map(([x, y]) => ctx.getImageData(x, y, 1, 1).data[3])
+    })
+    assert.deepEqual(alpha, expected)
+    outputs.push({ name: 'Mixed.png', alpha })
+  }
+  await corners([0, 255, 0, 255])
+  await cornerStyle.selectOption('rounded')
+  await corners([255, 255, 255, 255])
+  await page.getByTestId('canvas').focus()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(cornerStyle).toHaveValue('mixed')
+  await corners([0, 255, 0, 255])
   assert.deepEqual(errors, [])
   return { manifest: digest(manifest), outputs }
 }

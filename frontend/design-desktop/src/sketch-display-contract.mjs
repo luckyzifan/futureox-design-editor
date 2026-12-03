@@ -37,6 +37,11 @@ export function admitSketchDisplay(value, expectedOwner, revision=0) {
       require(d.schemaVersion === 38 && n.autoCorners === true)
       hasSchema38Feature = true
     }
+    if (Object.hasOwn(n, 'cornerStyles')) {
+      require(d.schemaVersion === 38 && Array.isArray(n.cornerStyles) && n.cornerStyles.length === 4 &&
+        Array.from(n.cornerStyles).every(s => s === null || ['angled','inside-square','inside-arc'].includes(s)))
+      hasSchema38Feature = true
+    }
     if (Object.hasOwn(n, 'cornerStyle')) {
       require(d.schemaVersion === 38 && ['angled','inside-square','inside-arc'].includes(n.cornerStyle))
       hasSchema38Feature = true

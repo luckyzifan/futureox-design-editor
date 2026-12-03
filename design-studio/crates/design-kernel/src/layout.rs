@@ -1828,10 +1828,11 @@ pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::colle
             let inset = p.x.min(p.y).min(p.width-p.x-n.width).min(p.height-p.y-n.height);
             if n.auto_corners && matches!(n.kind.as_str(), "rectangle" | "frame") && inset >= 0. {
                 let radius = (p.radius - inset).max(0.);
-                if n.radii != [radius; 4] || n.corner_style != p.style || n.smoothing != p.smoothing {
+                if n.corner_styles.is_some() || n.radii != [radius; 4] || n.corner_style != p.style || n.smoothing != p.smoothing {
                     let node = doc.nodes.get_mut(&id).expect("concentric child");
                     node.radii = [radius; 4];
                     node.corner_style = p.style;
+                    node.corner_styles = None;
                     node.smoothing = p.smoothing;
                 }
             }

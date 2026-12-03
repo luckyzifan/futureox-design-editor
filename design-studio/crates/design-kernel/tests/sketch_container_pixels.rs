@@ -484,3 +484,65 @@ fn rounded_individual_borders_export_both_point_and_style_radii() {
 fn native_rounded_individual_border_pixels() {
     native_pixels("rounded-borders", &rounded_individual_borders(), false);
 }
+
+fn mixed_corner_layers() -> Vec<u8> {
+    let layers = [[0, 1, 2, 3], [1, 2, 3, 0], [2, 3, 0, 1], [3, 0, 1, 2]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, styles)| {
+            let mut rectangle = rectangle(10 + i as u32, 8 + i as i32 * 64, 8);
+            let radii = if i == 3 { [9, 13, 0, 14] } else { [16; 4] };
+            for ((point, style), radius) in rectangle["points"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(styles)
+                .zip(radii)
+            {
+                point["cornerRadius"] = json!(radius);
+                point["cornerStyle"] = json!(style);
+            }
+            rectangle
+        })
+        .collect();
+    archive(layers)
+}
+
+#[test]
+fn mixed_rectangle_styles_apply_to_the_next_corner_and_radii_to_the_current() {
+    use futureox_design_kernel::scene::CornerStyle::*;
+    let bytes = mixed_corner_layers();
+    let doc = import_sketch_report(&bytes).unwrap().document;
+    assert_eq!(doc.schema_version, 38);
+    assert_eq!(
+        doc.nodes[&id(10)].corner_styles.as_deref().copied(),
+        Some([Some(InsideSquare), None, Some(InsideArc), Some(Angled)])
+    );
+    assert_eq!(doc.nodes[&id(13)].radii, [9., 13., 0., 14.]);
+    let rgba = pixels(&doc, 1);
+    compare_bytes(&rgba, &pixels(&projected(&bytes), 1));
+    for (d, expected) in [
+        (6, [0, 255, 0, 0]),
+        (9, [0, 255, 0, 255]),
+        (12, [0, 255, 255, 255]),
+    ] {
+        let values = [
+            (8 + d, 8 + d),
+            (55 - d, 8 + d),
+            (55 - d, 55 - d),
+            (8 + d, 55 - d),
+        ]
+        .map(|(x, y)| rgba[4 * (256 * y + x) + 3]);
+        assert_eq!(values, expected);
+    }
+    editing_roundtrip(doc, |d| {
+        d.nodes.get_mut(&id(10)).unwrap().radii[3] = 3.;
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_mixed_rectangle_corners() {
+    native_pixels("mixed-corners", &mixed_corner_layers(), false);
+}
