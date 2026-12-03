@@ -1,6 +1,6 @@
 //! Lower Sketch's ordered sibling masks on the private render document. The
 //! authored node keeps its ID, material, placement and history in the editor.
-use crate::scene::{Document, MaskChain, Node};
+use crate::{font::Fonts, scene::{Document, MaskChain, Node}, sketch_fade};
 use std::collections::HashSet;
 
 #[derive(serde::Serialize)]
@@ -164,10 +164,38 @@ fn coverage(
     insert(d, node, limit)
 }
 
+/// Sketch composites the visible mask paint and the geometry-clipped
+/// siblings *before* applying progressive opacity. Keep all three surfaces
+/// in the original parent space so no child placement is rebased or baked.
+fn fade_interval(
+    doc: &mut Document, id: &str, children: Vec<String>, fonts: &Fonts, limit: usize,
+) -> Result<String, String> {
+    let content = &doc.nodes[id];
+    let fade = content.sketch_fade.as_deref().ok_or("Missing shape mask Fade")?;
+    let mut gradient = crate::facet::sample_node(&sketch_fade::mask_id(id), "rectangle");
+    gradient.mask = true;
+    gradient.mask_type = Some("alpha".into());
+    fade.apply_to_mask(doc, content, &mut gradient, fonts)?;
+    gradient.transform = content.transform.concat(gradient.transform);
+
+    let mut scope = crate::facet::sample_node(&sketch_fade::interval_id(id), "group");
+    scope.blend = "pass-through".into();
+    scope.children.push(insert(doc, gradient, limit)?);
+    scope.children.extend(children);
+    let scope_id = insert(doc, scope, limit)?;
+    let paint = doc.nodes.get_mut(id).expect("mask paint");
+    paint.sketch_fade = None;
+    // The file retains the inactive uniform opacity. Native progressive
+    // mode replaces it, even when exporting just the mask's own paint.
+    paint.opacity = 1.;
+    Ok(scope_id)
+}
+
 fn siblings(
     d: &mut Document,
     ids: &[String],
     limit: usize,
+    fonts: Option<&Fonts>,
     emit: &mut impl FnMut(DrawChange),
 ) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(ids.len());
@@ -188,6 +216,8 @@ fn siblings(
             at += 1;
         }
         let shape = d.nodes[id].mask_type.as_deref() == Some("shape");
+        let scope_start = out.len();
+        let faded = shape && d.nodes[id].visible && sketch_fade::active(&d.nodes[id]);
         if shape {
             // The visible paint sits below the clipped interval. Its own
             // opacity, blend, strokes and effects apply only to this draw.
@@ -221,6 +251,10 @@ fn siblings(
             emit(DrawChange::Alpha { id });
             source.visible = true;
         }
+        if faded && let Some(fonts) = fonts {
+            let children = out.split_off(scope_start);
+            out.push(fade_interval(d, id, children, fonts, limit)?);
+        }
     }
     Ok(out)
 }
@@ -229,10 +263,11 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
     // Reuse the compositor's ordinary alpha masks for the complete layer,
     // including its interior strokes and clipped children. Only the private
     // render graph gains IDs. The user's layer remains the selection root.
-    let ids: Vec<_> = d.nodes.values().filter(|n|crate::sketch_fade::active(n))
+    let ids: Vec<_> = d.nodes.values().filter(|n|
+        sketch_fade::active(n) && !(n.mask && n.mask_type.as_deref() == Some("shape")))
         .map(|n|n.id.clone()).collect();
     let limit = d.nodes.len().saturating_add((crate::capacity::memory_budget_bytes()/4096) as usize);
-    resolve_with(d, &mut |_| {})?;
+    resolve_intervals(d, Some(fonts), &mut |_| {})?;
     for id in ids {
         let mut content = d.nodes[&id].clone();
         let fade = content.sketch_fade.take().unwrap();
@@ -275,15 +310,23 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn resolve_with(
     d: &mut Document,
     emit: &mut impl FnMut(DrawChange),
+) -> Result<(), String> {
+    resolve_intervals(d, None, emit)
+}
+
+fn resolve_intervals(
+    d: &mut Document, fonts: Option<&Fonts>, emit: &mut impl FnMut(DrawChange),
 ) -> Result<(), String> {
     // Post-order matters when the silhouette itself is a group with a mask.
     fn visit(
         d: &mut Document,
         ids: &[String],
         limit: usize,
+        fonts: Option<&Fonts>,
         emit: &mut impl FnMut(DrawChange),
     ) -> Result<(), String> {
         for id in ids {
@@ -292,9 +335,9 @@ pub(crate) fn resolve_with(
                 continue;
             }
             let children = n.children.clone();
-            visit(d, &children, limit, emit)?;
+            visit(d, &children, limit, fonts, emit)?;
             if children.iter().any(|id| starts(&d.nodes[id])) {
-                let resolved = siblings(d, &children, limit, emit)?;
+                let resolved = siblings(d, &children, limit, fonts, emit)?;
                 emit(DrawChange::Children {
                     id,
                     children: &resolved,
@@ -310,9 +353,9 @@ pub(crate) fn resolve_with(
         .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
     for i in 0..d.pages.len() {
         let roots = d.pages[i].children.clone();
-        visit(d, &roots, limit, emit)?;
+        visit(d, &roots, limit, fonts, emit)?;
         if roots.iter().any(|id| starts(&d.nodes[id])) {
-            d.pages[i].children = siblings(d, &roots, limit, emit)?;
+            d.pages[i].children = siblings(d, &roots, limit, fonts, emit)?;
             emit(DrawChange::Page {
                 index: i,
                 children: &d.pages[i].children,

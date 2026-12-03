@@ -170,7 +170,7 @@ impl Fade {
 }
 
 pub(crate) fn supported(n: &Node) -> bool {
-    (!n.mask || n.mask_type.as_deref() == Some("alpha"))
+    (!n.mask || matches!(n.mask_type.as_deref(), Some("alpha" | "shape")))
         && n.spatial.is_none()
         && n.repeat.is_none()
         && n.vector_brush.is_none()
@@ -203,4 +203,8 @@ pub(crate) fn content_id(id: &str) -> String {
 
 pub(crate) fn mask_id(id: &str) -> String {
     crate::repeat::derived_id(&format!("sketch-fade-mask/{id}"))
+}
+
+pub(crate) fn interval_id(id: &str) -> String {
+    crate::repeat::derived_id(&format!("sketch-fade-interval/{id}"))
 }

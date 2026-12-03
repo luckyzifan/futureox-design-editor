@@ -178,10 +178,10 @@ async fn managed_multistop_gradients_retain_hdr_and_transparent_color() {
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a GPU host")]
-async fn nested_alpha_mask_fades_match_on_metal() {
+async fn nested_alpha_and_shape_mask_fades_match_on_metal() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let mut engine = Engine::new();
-    let doc = json!({"schemaVersion":38,"id":"d","name":"Alpha",
+    let mut doc = json!({"schemaVersion":38,"id":"d","name":"Alpha",
         "pages":[{"id":"p","name":"P","background":"#ffffff","children":["mask","ink"]}],
         "nodes":{"mask":{"id":"mask","kind":"rectangle","width":48,"height":48,
             "mask":true,"maskType":"alpha","maskChain":"start","fills":[{"kind":"solid","color":"#ff0000"}],
@@ -200,5 +200,21 @@ async fn nested_alpha_mask_fades_match_on_metal() {
         .rgba;
     assert_eq!(rendered[3], 0);
     assert!(rendered[(24 * 48 + 24) * 4 + 3].abs_diff(125) <= 2);
+    assert_eq!(rendered, expected);
+
+    doc["nodes"]["mask"]["maskType"] = json!("shape");
+    doc["nodes"]["mask"]["opacity"] = json!(0.6);
+    doc["nodes"]["ink"]["opacity"] = json!(0.5);
+    engine.load_document(&doc.to_string()).unwrap();
+    let expected = engine.render(&options).unwrap();
+    let rendered = gpu
+        .render(&engine.compile_gpu(&options).unwrap())
+        .unwrap()
+        .rgba;
+    assert!(rendered[3] >= 250, "shape underpaint");
+    assert!(
+        rendered[(24 * 48 + 24) * 4 + 3].abs_diff(125) <= 2,
+        "mask applied once"
+    );
     assert_eq!(rendered, expected);
 }

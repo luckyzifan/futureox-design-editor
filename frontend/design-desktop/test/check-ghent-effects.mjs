@@ -83,8 +83,24 @@ function fixture() {
   const masked = frame(20, 'Alpha', 240, [mask, blue])
   masked.frame.y = 96
   masked.exportOptions = options('png')
+  const silhouette = rectangle(25, box(8, 8, 48, 48))
+  silhouette.hasClippingMask = true
+  silhouette.clippingMaskMode = 0
+  silhouette.style.contextSettings = { ...fade(), opacity: 0.6 }
+  silhouette.exportOptions = options('png')
+  const overlay = rectangle(26, box(0,12,64,24))
+  overlay.style = { ...style(rgb(0, 0, 1)), contextSettings: {
+    _class: 'graphicsContextSettings', blendMode: 0, opacity: 0.5,
+  } }
+  overlay.exportOptions = options('png')
+  const end = rectangle(27, box(0,38,64,2))
+  end.shouldBreakMaskChain = true
+  end.style = style(rgb(0,1,0))
+  const shape = frame(24,'Shape',80,[silhouette,overlay,end])
+  shape.frame.y = 96
+  shape.exportOptions = options('png')
   const layers = [
-    vector, gradient, ...ramps, mixed, parent, masked,
+    vector, gradient, ...ramps, mixed, parent, masked, shape,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -119,6 +135,8 @@ async function checkNative(file, dir) {
   // The native SVG has no mask for this opacity gradient. Our vector
   // export keeps the canvas appearance explicitly through an SVG mask.
   viewport(await readFile(path.join(dir, 'Vector.svg'), 'utf8'), '48 36')
+  const clipped = await readFile(path.join(dir, 'Ink26.png'))
+  assert.deepEqual([clipped.readUInt32BE(16), clipped.readUInt32BE(20)], [48,24])
   const faded = await readFile(path.join(dir, 'Fade.png'))
   assert.deepEqual([faded.readUInt32BE(16), faded.readUInt32BE(20)], [64, 64])
   assert.ok(!(await readdir(dir)).includes('Legacy.eps'))
@@ -255,6 +273,31 @@ async function checkElectron(file, scratch) {
   assert.deepEqual(masked[1].slice(0, 3), [0, 0, 255])
   assert.ok(Math.abs(masked[1][3] - 125) <= 5)
   outputs.push({ name: 'Alpha.png', masked })
+  await row(24).click()
+  async function shapePixels(expected) {
+    await generate.click()
+    await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+    const actual = await panel.getByAltText('图层导出预览 1').evaluate(async (img, expected) => {
+      await img.decode()
+      const ctx = new OffscreenCanvas(img.naturalWidth, img.naturalHeight).getContext('2d')
+      ctx.drawImage(img,0,0)
+      return expected.map(([x,y]) => Array.from(ctx.getImageData(x,y,1,1).data))
+    }, expected)
+    actual.forEach((p,i) => assert.ok(p.every((c,k)=>Math.abs(c-expected[i][2][k])<=3), String(p)))
+    return actual
+  }
+  const together = await shapePixels([
+    [32,10,[255,0,0,125]], [32,20,[126,0,129,125]], [2,20,[0,0,0,0]], [2,38,[0,255,0,255]],
+  ])
+  if (await row(24).getAttribute('aria-expanded') === 'false')
+    await row(24).getByRole('button', { name: /展开.*Shape/ }).click()
+  await row(25).click()
+  const own = await shapePixels([[24,20,[255,0,0,125]]])
+  await row(26).click()
+  const sibling = await shapePixels([[24,8,[0,0,255,128]]])
+  const png = await download('Ink26.png')
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [48,24])
+  outputs.push({ name: 'Shape mask', together, own, sibling })
   await row(9).click()
   const vector = await svg('Vector.svg', '48 36')
   assert.ok(vector.includes('mask="url(#fade-'))
@@ -395,6 +438,11 @@ async function checkElectron(file, scratch) {
   const assertFields = bytes => {
     const zip = unzipSync(bytes)
     const data = JSON.parse(Buffer.from(zip[pagePath]).toString())
+    const shape = data.layers.find(n => n.do_objectID === id(24))
+    assert.equal(shape.layers[0].hasClippingMask, true)
+    assert.equal(shape.layers[0].clippingMaskMode, 0)
+    assert.equal(shape.layers[0].style.contextSettings.isProgressive, true)
+    assert.equal(shape.layers[2].shouldBreakMaskChain, true)
     const mixed = data.layers.find(n => n.do_objectID === id(11))
     assert.deepEqual(mixed.points.map(p => p.cornerStyle ?? 0), [0,1,2,0])
     const rotated = data.layers.find(n => n.do_objectID === id(12)).layers[0]

@@ -744,7 +744,13 @@ impl Projection<'_> {
                 let n = self.nodes.get_mut(&id).unwrap();
                 n.mask = true;
                 n.mask_type = Some("alpha".into());
-                if num(&v, "clippingMaskMode", 0.) == 0. {
+                if num(&v, "clippingMaskMode", 0.) == 0. && n.sketch_fade.is_some() {
+                    // The visible shape and the clipped siblings share the
+                    // ramp. Keep the authored paint for the Rust interval
+                    // projection instead of substituting opaque white.
+                    n.mask_type = Some("shape".into());
+                    group.blend = "pass-through".into();
+                } else if num(&v, "clippingMaskMode", 0.) == 0. {
                     n.fills = vec![solid(format!("{id}:clip"), "#ffffff".into())];
                     n.opacity = 1.;
                     n.strokes.clear();

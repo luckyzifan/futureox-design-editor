@@ -1,4 +1,5 @@
 import { emptySystem } from './design-system'
+import { snapshotParent, snapshotParents } from './page-edit-scope'
 import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
@@ -230,12 +231,42 @@ export function outwardDocumentEdge(value: number, direction: 'floor' | 'ceil') 
   return edge === 0 ? 0 : edge
 }
 
+/** A single sibling's PNG preset keeps the geometry clip without the
+ * interval's opacity ramp. Restrict the viewport correction to a provable
+ * rectangular clip; an arbitrary rotated path needs its full bounds. */
+function fadedSiblingBounds(doc: DesignDocument, id: string, box: Bounds): Bounds | undefined {
+  const layer = doc.nodes[id]
+  if (doc.schemaVersion < 38 || !layer || layer.mask || layer.maskChain === 'break') return
+  const parentId = snapshotParent(doc, id)
+  const parent = parentId && (doc.nodes[parentId] ?? doc.pages.find(p => p.id === parentId))
+  if (!parent) return
+  for (let i = parent.children.indexOf(id) - 1; i >= 0; i--) {
+    const mask = doc.nodes[parent.children[i]]
+    if (!mask) return
+    if (!mask.mask) {
+      if (mask.maskChain === 'break') return
+      continue
+    }
+    if (mask.maskType !== 'shape' || !mask.sketchFade?.enabled || mask.kind !== 'rectangle'
+        || mask.network || mask.vectorGeometry || mask.radii.some(r => r !== 0)) return
+    const matrix = worldMatrix(doc, mask.id, snapshotParents(doc))
+    if (matrix[1] !== 0 || matrix[2] !== 0) return
+    const clip = bounds(boxPoints({x: 0, y: 0, width: mask.width, height: mask.height}).map(p => apply(matrix, p)))
+    const x = Math.max(box.x, clip.x), y = Math.max(box.y, clip.y)
+    const width = Math.min(box.x + box.width, clip.x + clip.width) - x
+    const height = Math.min(box.y + box.height, clip.y + clip.height) - y
+    return width > 0 && height > 0 ? { x, y, width, height } : undefined
+  }
+}
+
 /** Sketch snaps the document bounds of a group out to whole points before
  * applying the PNG scale. Preserve the fractional position of its contents. */
 export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, bounds: Bounds): Bounds {
   if ((doc.rasterProfile ?? 'analytic') !== 'analytic' || doc.colorManagement || target.kind !== 'selection' ||
       target.nodeIds.length !== 1) return bounds
   const id = target.nodeIds[0]
+  const clipped = fadedSiblingBounds(doc, id, bounds)
+  if (clipped) return clipped
   if (doc.nodes[id]?.kind !== 'group') return bounds
   const sources = doc.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, string> }> | undefined
@@ -276,8 +307,9 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
-    if (!n.visible || n.opacity <= 0) return
+    if (!n.visible) return
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
+    if (n.opacity <= 0) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>

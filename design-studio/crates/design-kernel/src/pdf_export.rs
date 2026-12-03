@@ -158,6 +158,14 @@ fn visit(
     // each paint carries the product. Overlapping semi-transparent children
     // still composite one after another; a true group isolation is the raster.
     let layer_opacity = (inherited_opacity * node.opacity).clamp(0., 1.);
+    // This writer has a soft mask for a standalone layer, but cannot yet
+    // combine the geometry clip with a second opacity mask over siblings.
+    if (node.mask && node.sketch_fade.as_ref().is_some_and(|f| f.enabled))
+        || (node.kind == "group" && node.children.get(1).is_some_and(|paint|
+            node.id == crate::sketch_fade::interval_id(paint)))
+    {
+        return Err("Use a raster PDF to preserve Fade on a Sketch mask".into());
+    }
     if !node.visible || node.mask || layer_opacity <= 0. {
         return Ok(());
     }

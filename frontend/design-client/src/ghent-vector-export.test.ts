@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, paint } from './model'
 import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
-import { exportImage, svgSource } from './export'
+import { exportImage, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
 
 function fixture() {
   const doc = blank('Vector trim')
@@ -95,4 +95,39 @@ test('trim isolates its frame even beside an unrelated schema 38 sibling', async
   expect(svg).toContain('viewBox="0 0 48 36"')
   expect(svg).not.toContain(extra.id)
   expect(doc).toEqual(before)
+})
+
+test('a faded shape mask crops a nested sibling PNG without taking over independent or vector exports', () => {
+  const { doc, page, frame, ink, target } = fixture()
+  doc.schemaVersion = 38
+  const mask = node('rectangle', 8, 8, 48, 48)
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.maskChain = 'start'
+  mask.opacity = 0 // The inactive uniform opacity does not disable a progressive ramp.
+  mask.sketchFade = { enabled: true, radial: false, from: [0,.5], to: [1,.5], ellipse: 0,
+    stops: [{position: 0, alpha: 1}, {position: 1, alpha: 0}] }
+  doc.nodes[mask.id] = mask
+  frame.children.unshift(mask.id)
+  ink.transform[4] = 0
+  ink.transform[5] = 12
+  ink.width = 64
+  ink.height = 24
+  const sibling = {kind:'selection' as const, nodeIds:[ink.id]}
+  const pngBox = () => rasterExportBounds(structuredClone(doc), page.id, sibling)
+  expect(pngBox()).toEqual({x:20,y:28,width:48,height:24})
+  expect(pdfVectorIssues(doc,page.id,target)).toContain('Sketch Fade')
+  expect(svgExportIssues(doc,page.id)).toContain('Sketch Fade')
+  ink.maskChain = 'break'
+  expect(pngBox().width).toBe(64)
+  delete ink.maskChain
+  mask.maskType = 'outline'
+  expect(pngBox().width).toBe(64)
+  mask.maskType = 'shape'
+  mask.sketchFade.enabled = false
+  expect(pngBox().width).toBe(64)
+  mask.sketchFade.enabled = true
+  page.children = frame.children
+  delete doc.nodes[frame.id]
+  expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
 })

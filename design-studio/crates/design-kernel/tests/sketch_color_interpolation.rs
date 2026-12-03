@@ -683,3 +683,175 @@ fn native_alpha_mask_fade() {
         assert!(max <= 5);
     }
 }
+
+fn shape_mask_fade() -> Vec<u8> {
+    let files = interop::read_zip_public(&alpha_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let panels = (0..3).map(|i| {
+        let mut mask=page["layers"][0].clone();
+        mask["clippingMaskMode"]=json!(0);
+        mask["do_objectID"]=json!(id(10+4*i));
+        mask["name"]=json!(format!("Shape{i}"));
+        mask["isVisible"]=json!(i!=2);
+        mask["style"]["contextSettings"]["opacity"]=json!(0.6);
+        let mut blue=page["layers"][1].clone();
+        blue["do_objectID"]=json!(id(11+4*i));
+        blue["name"]=json!(format!("Blue{i}"));
+        blue["frame"]=json!({"_class":"rect","x":0,"y":12,"width":64,"height":24});
+        blue["style"]["contextSettings"]["opacity"]=json!(if i==1{0.5}else{1.});
+        let mut tail=blue.clone();
+        tail["do_objectID"]=json!(id(12+4*i));
+        tail["name"]=json!(format!("Break{i}"));
+        tail["shouldBreakMaskChain"]=json!(true);
+        tail["frame"]=json!({"_class":"rect","x":0,"y":38,"width":64,"height":2});
+        tail["style"].as_object_mut().unwrap().remove("contextSettings");
+        json!({"_class":"group","name":format!("Frame{i}"),"do_objectID":id(13+4*i),
+            "groupBehavior":1,"clippingBehavior":1,"frame":{"_class":"rect","x":64*i,"y":0,"width":64,"height":64},
+            "style":{"_class":"style","fills":[]},"layers":[mask,blue,tail]})
+    }).collect();
+    archive(panels)
+}
+
+fn isolated_fade_layer(engine: &mut Engine, ids: &[String]) -> image::RgbaImage {
+    let args = serde_json::from_value(json!({"pageId":id(2),"scale":1,"nodeIds":ids,
+        "bounds":{"x":0,"y":0,"width":64,"height":64}}))
+    .unwrap();
+    image::load_from_memory(&engine.render_region_png(&args).unwrap())
+        .unwrap()
+        .into_rgba8()
+}
+
+#[test]
+fn shape_mask_fades_one_completed_interval_but_not_independent_sibling_exports() {
+    let report = interop::import_sketch_report(&shape_mask_fade()).unwrap();
+    assert!(!report.warnings.iter().any(|s| s.contains("Sketch Fade")));
+    let doc = report.document;
+    let all = render(&doc, 1);
+    use futureox_design_kernel::sketch::{Document as Native, Session, preview::display_snapshot};
+    let source = Session::new(Native::from_sketch(&shape_mask_fade()).unwrap(), id(1), 1).unwrap();
+    let preview = display_snapshot(&source, &id(2)).unwrap().document;
+    assert_eq!(render(&preview, 1), all);
+    for i in 0..3 {
+        assert_eq!(all.get_pixel(i * 64 + 2, 38).0, [0, 0, 255, 255]);
+    }
+    assert!(
+        all.get_pixel(32, 10)[3].abs_diff(125) <= 2,
+        "mask underpaint"
+    );
+    assert!(
+        all.get_pixel(32, 32)[3].abs_diff(125) <= 2,
+        "clipped opaque sibling"
+    );
+    let mixed = all.get_pixel(96, 32).0;
+    assert!(
+        mixed[0].abs_diff(126) <= 3 && mixed[2].abs_diff(129) <= 3 && mixed[3].abs_diff(125) <= 2,
+        "{mixed:?}"
+    );
+    assert_eq!(all.get_pixel(160, 10)[3], 0, "hidden underpaint");
+    assert_eq!(
+        all.get_pixel(160, 32).0,
+        [0, 0, 255, 255],
+        "hidden shape still clips, but does not fade"
+    );
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let vector_options = serde_json::from_value(json!({
+        "pageId": id(2), "width": 192, "height": 64, "view":{"x":0,"y":0,"zoom":1}
+    }))
+    .unwrap();
+    assert!(
+        engine
+            .export_pdf_vector(&vector_options)
+            .unwrap_err()
+            .contains("raster PDF")
+    );
+    let alone = isolated_fade_layer(&mut engine, &[id(10)]);
+    assert_eq!(&alone.get_pixel(32, 16).0[..3], &[255, 0, 0]);
+    assert!(alone.get_pixel(32, 16)[3].abs_diff(125) <= 2);
+    let sibling = isolated_fade_layer(&mut engine, &[id(11)]);
+    assert_eq!(sibling.get_pixel(32, 16).0, [0, 0, 255, 255]);
+    assert_eq!(sibling.get_pixel(2, 16)[3], 0);
+    let both = isolated_fade_layer(&mut engine, &[id(10), id(11)]);
+    assert!(both.get_pixel(32, 16)[3].abs_diff(125) <= 2);
+    assert_eq!(both.get_pixel(2, 16)[3], 0);
+    assert_eq!(
+        &both.get_pixel(32, 38).0[..3],
+        &[255, 0, 0],
+        "unselected chain break stays excluded"
+    );
+    use futureox_design_kernel::editing::DocumentPatch;
+    let mut hidden = doc.clone();
+    hidden.nodes.get_mut(&id(10)).unwrap().visible = false;
+    engine
+        .apply_document_patch(&DocumentPatch::between(&doc, &hidden).unwrap())
+        .unwrap();
+    assert_eq!(
+        isolated_fade_layer(&mut engine, &[id(13)]).get_pixel(32, 16)[3],
+        255
+    );
+    engine
+        .apply_document_patch(&DocumentPatch::between(&hidden, &doc).unwrap())
+        .unwrap();
+    assert_eq!(isolated_fade_layer(&mut engine, &[id(10)]), alone);
+    let mut root = doc;
+    let frame = root.nodes.remove(&id(13)).unwrap();
+    root.pages[0].children.splice(..1, frame.children);
+    engine.load_document(&serde_json::to_string(&root).unwrap()).unwrap();
+    assert_eq!(isolated_fade_layer(&mut engine, &[id(10)]), alone);
+    assert_eq!(isolated_fade_layer(&mut engine, &[id(11)]), sibling);
+    assert_eq!(isolated_fade_layer(&mut engine, &[id(10), id(11)]), both);
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn native_shape_mask_and_fade_match_page_and_layer_exports() {
+    let source = shape_mask_fade();
+    let doc = interop::import_sketch_report(&source).unwrap().document;
+    let saved = interop::export_sketch(&doc).unwrap();
+    for scale in [1, 2] {
+        let original = native("shape-fade", &source, scale);
+        assert_eq!(original, native("shape-fade-reopened", &saved, scale));
+        let cpu = render(&doc, scale);
+        assert_eq!(original.dimensions(), cpu.dimensions());
+        let mut max = 0;
+        for (a, b) in original.pixels().zip(cpu.pixels()) {
+            max = max.max(a[3].abs_diff(b[3]));
+            for k in 0..3 {
+                let premul =
+                    |p: &image::Rgba<u8>| ((u32::from(p[k]) * u32::from(p[3]) + 127) / 255) as u8;
+                max = max.max(premul(a).abs_diff(premul(b)));
+            }
+        }
+        eprintln!("Shape Fade {scale}x maximum premultiplied RGBA difference: {max}");
+        assert!(max <= 5);
+    }
+    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    let run = Command::new(env::var_os("SKETCHTOOL").unwrap())
+        .args(["export", "layers"])
+        .arg(dir.join("shape-fade.sketch"))
+        .arg(format!("--items={},{}", id(10), id(11)))
+        .arg(format!("--output={}", dir.display()))
+        .arg("--formats=png")
+        .status()
+        .unwrap();
+    assert!(run.success());
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    for (name, n, x, y, w, h) in [
+        ("Shape0.png", 10, 8, 8, 48, 48),
+        ("Blue0.png", 11, 8, 12, 48, 24),
+    ] {
+        let native = image::open(dir.join(name)).unwrap().into_rgba8();
+        assert_eq!(native.dimensions(), (w, h));
+        let actual = isolated_fade_layer(&mut engine, &[id(n)]);
+        for (dx, dy, p) in native.enumerate_pixels() {
+            let q = actual.get_pixel(x + dx, y + dy);
+            assert!(p[3].abs_diff(q[3]) <= 2);
+            assert_eq!(&p.0[..3], &q.0[..3]);
+        }
+    }
+}

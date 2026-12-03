@@ -14,7 +14,7 @@ type Update = (edit: (node: DesignNode, doc: DesignDocument) => void, label?: st
 /** Component sources own the effect. Instances render their inherited
  * Fade after resolution but do not expose editable stops in Sketch. */
 export function canUseSketchFade(n: DesignNode) {
-  return (!n.mask || n.maskType === 'alpha') && !n.instance && !n.instanceOrigin && !n.spatial && !n.repeat && !n.vectorBrush &&
+  return (!n.mask || n.maskType === 'alpha' || n.maskType === 'shape') && !n.instance && !n.instanceOrigin && !n.spatial && !n.repeat && !n.vectorBrush &&
     n.width > 0 && n.height > 0 &&
     ['rectangle', 'ellipse', 'polygon', 'star', 'text', 'vector', 'group', 'frame', 'line'].includes(n.kind)
 }

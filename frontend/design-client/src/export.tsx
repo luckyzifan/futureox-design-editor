@@ -455,8 +455,8 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
     issues.add('软件渲染的精确像素取整')
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
-    if (n.opacity <= 0) continue
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
+    if (n.opacity <= 0) continue
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
