@@ -70,6 +70,17 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   const vectorIssues=useMemo(
     ()=>hasSettings ? pdfVectorIssues(editor.state.doc,editor.state.page,{kind:'selection',nodeIds:[node.id]},figmaMode) : [],
     [editor.state.doc,editor.state.page,node.id,hasSettings,figmaMode])
+  const hasVectorPreset = !!node.exportSettings?.some(s => s.format === 'pdf-vector')
+  const colorNotice = !figmaMode && hasSettings && (
+    vectorIssues.includes('线性光广色域/HDR 合成')
+      ? (en ? 'For HDR or linear-light compositing, choose an output encoding and export PNG or bitmap PDF.'
+        : 'HDR 或线性光合成需要选择输出编码，再导出 PNG 或位图 PDF。')
+      : editor.state.doc.colorManagement?.compositingSpace === 'display-p3' && selected === 'srgb'
+        ? (en ? 'Select Display P3 to export a vector PDF in the document profile.'
+          : '矢量 PDF 保留文档色彩配置，请选择 Display P3。')
+        : undefined
+  )
+  const blocked = busy || (explicit && !selected) || (hasVectorPreset && !!colorNotice)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
@@ -301,7 +312,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option>{(figmaMode || setting.format === 'eps') && <option value="eps">{tr('EPS（仅 Sketch 往返）')}</option>}</select>
+        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0 || !!colorNotice}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option>{(figmaMode || setting.format === 'eps') && <option value="eps">{tr('EPS（仅 Sketch 往返）')}</option>}</select>
         <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)
@@ -347,13 +358,14 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {managed && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
     {explicit && !selected && <p className="muted">{tr('此图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码；未选择时不会导出，也不会把高光静默压成 8 位。')}</p>}
     {managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
-    {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={busy || (explicit && !selected)} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
-    {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={busy || (explicit && !selected)} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
+    {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
+    {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}
     {!figmaMode && node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
     {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
     {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
-    {node.exportSettings?.some(s=>s.format==='pdf-vector')&&<p className="muted">{locale === 'en'
+    {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
+    {hasVectorPreset && !colorNotice && <p className="muted">{locale === 'en'
       ? `Vector PDF writes paths, gradients and text outlines as native PDF objects, independent of scale${vectorIssues.length ? `; this layer includes ${vectorIssues.map(issue => tr(issue)).join(', ')}, and falls back to a bitmap PDF` : ''}.`
       : `矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，与倍率无关${vectorIssues.length?`；当前图层包含${vectorIssues.join('、')}，将回退为位图 PDF`:''}。`}</p>}
     {message&&<p role="status">{present(message)}</p>}

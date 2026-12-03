@@ -206,6 +206,9 @@ async function checkHost(file, scratch) {
       // Do not bypass the user's encoding choice or rely on sRGB display
       // conversion. Saturated P3 green detects erroneous cinema P3 tags.
       const encoding = panel.getByLabel('图层导出输出编码',{ exact:true })
+      await encoding.selectOption('srgb')
+      await expect(format.locator('option[value=pdf-vector]')).toBeDisabled()
+      await expect(panel.getByText('矢量 PDF 保留文档色彩配置，请选择 Display P3。')).toBeVisible()
       await encoding.selectOption('display-p3')
       await format.selectOption('png')
       comparisons.push(['png', await download(name+'.png')])

@@ -147,3 +147,31 @@ test('ordinary sRGB layer presets use the top bar sRGB encoding and HDR still re
   expect(blocked).toContain('disabled')
   expect(metadata.layerExportColorOutput(blank(), shape.id, '')).toBeUndefined()
 })
+
+test('Sketch offers vector PDF for Classic RGB ramps and blocks perceptual and HDR compositions', () => {
+  const doc = blank()
+  const shape = node('rectangle')
+  doc.schemaVersion = 38
+  doc.pages[0].children.push(shape.id)
+  doc.nodes[shape.id] = shape
+  shape.exportSettings = [{id:uid(),format:'pdf-vector',scale:1,suffix:''}]
+  shape.fills[0] = {...shape.fills[0],kind:'linear', colorInterpolation:'rgb',
+    stops:[{offset:0,color:'color(srgb 1 0 0 / 0)'},{offset:1,color:'#0000ff'}]}
+  const draw = () => {
+    const editor = new Editor(structuredClone(doc))
+    editors.push(editor)
+    return renderToStaticMarkup(createElement(NodeExportPanel, {editor,node:editor.state.doc.nodes[shape.id]}))
+  }
+  const disabled = /<option[^>]*value="pdf-vector"[^>]*disabled/
+  expect(draw()).not.toMatch(disabled)
+  shape.fills[0].colorInterpolation = 'oklab'
+  expect(draw()).toMatch(disabled)
+  shape.fills[0].colorInterpolation = 'rgb'
+  doc.rasterProfile = 'figma'
+  doc.colorManagement = {...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+  shape.fills[0].stops[0].color = 'color(display-p3 1.4 0 0 / 0)'
+  const hdr = draw()
+  expect(hdr).toMatch(disabled)
+  expect(hdr).toContain('HDR')
+  expect(hdr).not.toContain('将回退为位图 PDF')
+})
