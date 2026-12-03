@@ -5,7 +5,8 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { shortcutPlatform } from './shortcut-profiles'
-import { ConfirmSwatchRemoval, duplicateSwatches, localSwatches, removeSwatches } from './SketchSwatchActions'
+import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
+import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
 import type { SketchComponentCategory } from './SketchComponentsView'
@@ -92,7 +93,7 @@ export function SketchAssetBrowser({
   const canEdit = (rows: Asset[]) =>
     !!editor && rows.length > 0 && rows.every(a => editableAsset(doc, category, a.id)?.name === a.name)
   const editable = canEdit(targets)
-  const local = category === 'color' && editable && localSwatches(doc, targets)
+  const local = editable && canManageAssets(doc, category, targets)
   const focusList = () => list.current?.focus({ preventScroll: true })
   const clear = () => {
     setSelected([])
@@ -150,7 +151,7 @@ export function SketchAssetBrowser({
     if (action === 'select-all') setSelected(visible.map(a => a.id))
     else if (action === 'sketch-deselect') clear()
     else if (action === 'duplicate') {
-      if (local && duplicateSwatches(editor, doc, targets)) {
+      if (local && copyAssets(editor, doc, category, targets)) {
         clear()
         focusList()
       }
@@ -460,12 +461,14 @@ export function SketchAssetBrowser({
         }
       />
       {removal && editor && (
-        <ConfirmSwatchRemoval
+        <ConfirmAssetRemoval
+          category={category}
+          count={removal.items.length}
           en={en}
           close={() => setRemoval(undefined)}
           focus={list.current}
           remove={() => {
-            if (!removeSwatches(editor, removal.doc, removal.items)) return false
+            if (!removeAssets(editor, removal.doc, category, removal.items)) return false
             clear()
             return true
           }}
@@ -499,18 +502,14 @@ export function SketchAssetBrowser({
               <kbd>{key}</kbd>
             </button>
           ))}
-          {category === 'color' && (
-            <>
-              <button type="button" role="menuitem" disabled={!local} onClick={() => command('duplicate')}>
-                {t('创建副本', 'Duplicate')}
-                <kbd>⌘D</kbd>
-              </button>
-              <button type="button" role="menuitem" disabled={!local} onClick={() => command('delete')}>
-                {t('删除', 'Delete')}
-                <kbd>⌫</kbd>
-              </button>
-            </>
-          )}
+          <button type="button" role="menuitem" disabled={!local} onClick={() => command('duplicate')}>
+            {t('创建副本', 'Duplicate')}
+            <kbd>⌘D</kbd>
+          </button>
+          <button type="button" role="menuitem" disabled={!local} onClick={() => command('delete')}>
+            {t('删除', 'Delete')}
+            <kbd>⌫</kbd>
+          </button>
         </ActionContextMenu>
       )}
     </div>

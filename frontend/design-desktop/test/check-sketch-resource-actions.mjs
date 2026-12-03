@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { ghentUIFixture, layerId as id } from './ghent-ui-fixture.mjs'
+import { withGhentWindow } from './ghent-window.mjs'
+
+const { zipSync, unzipSync, strToU8 } = createRequire(
+  new URL('../../design-client/package.json', import.meta.url),
+)('fflate')
+const json = (entries, file) => JSON.parse(Buffer.from(entries[file]))
+async function fixture() {
+  const entries = unzipSync(await ghentUIFixture()),
+    doc = json(entries, 'document.json')
+  const key = doc.pages[0]._ref + '.json',
+    page = json(entries, key)
+  const [art, stack, wash] = page.layers
+  Object.assign(art, {
+    _class: 'symbolMaster',
+    symbolID: id(20),
+    name: 'Icons/Art',
+    userDescription: 'Winter tile',
+  })
+  const frame = (x, y, width, height) => ({ _class: 'rect', x, y, width, height })
+  stack.isTemplate = true
+  const color = art.layers[1].style.fills[0].color
+  const style = { _class: 'style', fills: [{ _class: 'fill', fillType: 0, isEnabled: true, color }] }
+  doc.layerStyles.objects = [
+    { _class: 'sharedStyle', name: 'Finish', do_objectID: id(30), userDescription: 'Finish paint', value: style },
+  ]
+  wash.sharedStyleID = id(30)
+  wash.style = style
+  doc.layerTextStyles.objects = [
+    {
+      _class: 'sharedStyle',
+      name: 'Caption',
+      do_objectID: id(31),
+      value: {
+        _class: 'style',
+        textStyle: {
+          _class: 'textStyle',
+          encodedAttributes: {
+            MSAttributedStringFontAttribute: {
+              _class: 'fontDescriptor',
+              attributes: { name: 'Helvetica', size: 16 },
+            },
+            kerning: 0,
+            paragraphStyle: { _class: 'paragraphStyle', alignment: 0 },
+          },
+        },
+      },
+    },
+  ]
+  page.layers.push({
+    _class: 'symbolInstance',
+    name: 'Placed',
+    do_objectID: id(21),
+    symbolID: id(20),
+    frame: frame(330, 272, 180, 220),
+    overrideValues: [],
+  })
+  page.layers.push({
+    _class: 'group',
+    groupBehavior: 2,
+    name: 'Mark',
+    do_objectID: id(22),
+    frame: frame(520, 284, 40, 48),
+    isTemplate: true,
+    layers: [],
+    style,
+  })
+  entries[key] = strToU8(JSON.stringify(page))
+  entries['document.json'] = strToU8(JSON.stringify(doc))
+  return zipSync(entries)
+}
+
+await withGhentWindow(
+  async ({ page, app, scratch, expect, press, sel, row, camera, shot }) => {
+    const assets = page.locator('.sketch-components-view')
+    const card = name => assets.locator('.asset-select').and(assets.getByRole('button', { name, exact: true }))
+    const key = k => page.keyboard.press(k)
+    await row(10).click()
+    await press('Control+2')
+    for (const [digit, source] of [
+      [1, 'Icons/Art'],
+      [2, 'Caption'],
+      [3, 'Finish'],
+      [5, 'Stack'],
+      [6, 'Mark'],
+    ]) {
+      await key('Meta+' + digit)
+      await card(source).click()
+      const buttons = assets.locator('.asset-select')
+      await key('Meta+d')
+      await expect(buttons).toHaveCount(2)
+      await expect(assets.locator('.asset-select[aria-pressed=true]')).toHaveCount(0)
+      await expect(card(source + ' 2')).toBeVisible()
+      await card(source + ' 2').click()
+      if (digit === 1 || digit === 3)
+        await expect(assets.getByLabel('资源关键词')).toHaveValue(digit === 1 ? 'Winter tile' : 'Finish paint')
+      await card(source).click({ button: 'right' })
+      await page.getByRole('menuitem', { name: /删除/ }).click()
+      const prompt = page.getByRole('dialog', { name: /删除/ })
+      await expect(prompt).toBeVisible()
+      await key('Escape')
+      await expect(buttons).toHaveCount(2)
+      await card(source).click()
+      await key('Backspace')
+      if (digit === 1) await shot('asset-delete')
+      await prompt.getByRole('button', { name: '删除', exact: true }).click()
+      await expect(prompt).toBeHidden()
+      await expect(buttons).toHaveCount(1)
+      await key('Meta+z')
+      await expect(buttons).toHaveCount(2)
+      await key('Meta+Shift+z')
+      await expect(buttons).toHaveCount(1)
+      console.log('PASS duplicate, confirmation, Escape, undo and redo', source)
+    }
+    await key('Control+1')
+    await sel(10)
+    await camera()
+    const file = path.join(scratch.root, 'Resources.sketch')
+    await app.evaluate(({ BrowserWindow }, filename) => {
+      globalThis.saved = new Promise((resolve, reject) => {
+        BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
+          item.setSavePath(filename)
+          item.once('done', (_, status) => (status === 'completed' ? resolve() : reject(Error(status))))
+        })
+      })
+    }, file)
+    await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
+    await page.getByRole('button', { name: /导出 Sketch（兼容格式）/ }).click()
+    await app.evaluate(() => globalThis.saved)
+    const output = path.join(scratch.root, 'Reopened.sketch')
+    execFileSync(process.env.SKETCHTOOL, ['migrate', file, '--output=' + output], { timeout: 60000 })
+    const entries = unzipSync(await readFile(output)),
+      doc = json(entries, 'document.json')
+    const layers = json(entries, doc.pages[0]._ref + '.json').layers
+    const find = name => layers.find(l => l.name === name)
+    const symbol = find('Icons/Art 2')
+    assert.notEqual(symbol.symbolID, id(20))
+    assert.equal(symbol.userDescription, 'Winter tile')
+    assert.equal(symbol.frame.x, 695)
+    assert.equal(find('Stack 2').frame.x, 1025)
+    assert.equal(find('Stack 2').isTemplate, true)
+    assert.equal(find('Mark 2').isTemplate, true)
+    assert.equal(find('Placed').symbolID, undefined)
+    assert.equal(find('Placed').layers.length, 2)
+    assert.equal(find('Placed').frame.x, 330)
+    assert.ok(!find('Wash').sharedStyleID)
+    const [style] = doc.layerStyles.objects
+    assert.equal(style.name, 'Finish 2')
+    assert.notEqual(style.do_objectID, id(30))
+    assert.equal(style.userDescription, 'Finish paint')
+    assert.deepEqual(style.value.fills[0].color, find('Wash').style.fills[0].color)
+    assert.equal(doc.layerTextStyles.objects[0].name, 'Caption 2')
+    console.log('PASS native reopen IDs, positions, detached instances, style and template definitions')
+  },
+  { fixture },
+)

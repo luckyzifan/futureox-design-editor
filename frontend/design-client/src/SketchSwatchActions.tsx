@@ -1,7 +1,4 @@
-import { useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import type { DesignDocument } from './model'
 import { swatchMode, type Asset } from './sketch-assets'
 import { createSketchSwatch } from './sketch-swatch'
@@ -91,66 +88,5 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
         delete ids[id]
       }
     }).status === 'committed'
-  )
-}
-
-export function ConfirmSwatchRemoval({
-  en,
-  remove,
-  close,
-  focus,
-}: {
-  en: boolean
-  remove: () => boolean
-  close: () => void
-  focus: HTMLElement | null
-}) {
-  const modal = useRef<HTMLElement>(null),
-    cancel = useRef<HTMLButtonElement>(null)
-  const [failed, setFailed] = useState(false)
-  useModalOwnership(modal, cancel, focus)
-  const title = en ? 'Delete Color Variables?' : '您确定要删除该颜色变量吗？'
-  return createPortal(
-    <div className="modal-backdrop sketch-library-backdrop">
-      <section
-        className="remote-modal sketch-library-preview"
-        ref={modal}
-        role="dialog"
-        aria-modal="true"
-        tabIndex={-1}
-        aria-label={title}
-        onKeyDown={e => modalKeyDown(e, close)}
-      >
-        <h2>{title}</h2>
-        <p>
-          {en
-            ? 'Layers using these variables keep their current colors.'
-            : '应用了该颜色变量的图层将保持现有的颜色。'}
-        </p>
-        {failed && (
-          <p role="alert">
-            {en
-              ? 'The document changed or a dependent resource still needs this color.'
-              : '文档已更改或其他资源仍引用该颜色，未删除。'}
-          </p>
-        )}
-        <div className="remote-actions">
-          <button type="button" ref={cancel} onClick={close}>
-            {en ? 'Cancel' : '取消'}
-          </button>
-          <button
-            type="button"
-            disabled={failed}
-            onClick={() => {
-              if (remove()) close()
-              else setFailed(true)
-            }}
-          >
-            {en ? 'Delete' : '删除'}
-          </button>
-        </div>
-      </section>
-    </div>,
-    document.body,
   )
 }

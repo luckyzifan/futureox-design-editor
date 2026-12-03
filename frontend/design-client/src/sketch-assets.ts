@@ -53,7 +53,8 @@ export function editableAsset(doc: DesignDocument, category: SketchComponentCate
   const parents = allParents(doc)
   let current = node
   while (current) {
-    if (current.locked || current.instanceOrigin) return
+    if (current.locked || current.instanceOrigin || readSketchNodeBinding(doc,current,'sketchForeignLibraryID') ||
+        Object.values(system?.libraries ?? {}).some(lib=>lib.componentIds.includes(current.id))) return
     current = doc.nodes[parents.get(current.id)!]
   }
   return node
