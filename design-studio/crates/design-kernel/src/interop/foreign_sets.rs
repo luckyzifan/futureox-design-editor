@@ -5,6 +5,50 @@ use super::*;
 
 pub(super) const RAW: &str = "sketchForeignVariantSetRaw";
 pub(super) const UNRESOLVED: &str = "foreignVariantSetsUnresolved";
+pub(super) const AUXILIARY_PAGES: &str = "sketchAuxiliaryPages";
+
+/// The editor needs page owners for every imported library resource.
+/// Sketch stores these resources outside its pages. Suppress only registered
+/// auxiliary pages that would be empty and still have their initial state.
+pub(super) fn export_pages(doc: &Document) -> (Vec<&Page>, usize) {
+    let current = sketch_current_page_index(doc);
+    let metadata = doc.design_system.as_ref().map(|s| &s.sketch_containers);
+    let auxiliary = metadata.and_then(|s| s.get(AUXILIARY_PAGES));
+    let page_fields = metadata.and_then(|s| s.get("sketchPageMetadata"));
+    let active = metadata
+        .and_then(|s| s.get("sketchCurrentPageId"))
+        .and_then(Value::as_str);
+    let mut pages = Vec::new();
+    let mut index = 0;
+    for (i, page) in doc.pages.iter().enumerate() {
+        if auxiliary
+            .and_then(|m| m.get(&page.id))
+            .and_then(Value::as_str)
+            == Some(page.name.as_str())
+            && page.background.eq_ignore_ascii_case("#ffffff")
+            && page.guides.is_empty()
+            && page_fields.and_then(|m| m.get(&page.id)).is_none()
+            && active != Some(page.id.as_str())
+            && page.children.iter().all(|id| {
+                doc.nodes.get(id).is_some_and(|node| {
+                    sketch_binding(doc, node, "sketchForeignLibraryID").is_some()
+                })
+            })
+        {
+            continue;
+        }
+        if i == current {
+            index = pages.len();
+        }
+        pages.push(page);
+    }
+    if pages.is_empty()
+        && let Some(page) = doc.pages.get(current)
+    {
+        pages.push(page);
+    }
+    (pages, index)
+}
 
 /// Called only when explicitly installing a native library. Retain the
 /// actual source definition without increasing ordinary document imports.
@@ -74,7 +118,7 @@ pub(super) fn export(
         if let Some(map) = entry["remoteToLocalIDMap"].as_object_mut() {
             for local in map.values_mut() {
                 if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
-                    *local = json!(exported_layer_id(doc,&n.id));
+                    *local = json!(exported_layer_id(doc, &n.id));
                 }
             }
         }

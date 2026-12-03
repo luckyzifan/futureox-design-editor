@@ -21,7 +21,7 @@ export function localLibraries() {
     document.do_objectID=uuid
     document.foreignSymbols=foreign
     return zipSync({...parts,'document.json':strToU8(JSON.stringify(document)),
-      [pageKey]:strToU8(JSON.stringify({...source,layers}))},{mtime:new Date(2026,0,1)})
+      [pageKey]:strToU8(JSON.stringify({...source,name:uuid===id(350)?'Library Symbols':source.name,layers}))},{mtime:new Date(2026,0,1)})
   }
   const foreign=[set.layers[0],badge,legacy].map((master,index)=>({
     _class:'MSImmutableForeignSymbol',do_objectID:id(500+index),libraryID:libraryA,

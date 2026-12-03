@@ -5158,7 +5158,14 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         .chain(importer.nodes.values().flat_map(|n|n.children.iter().map(String::as_str))).collect();
     let foreign_roots: Vec<String> = importer.nodes.values().filter(|n|n.bindings.contains_key("sketchForeignLibraryID") && !owned.contains(n.id.as_str())).map(|n|n.id.clone()).collect();
     if !foreign_roots.is_empty() {
-        doc.pages.push(Page{id:sketch_id(&format!("{}-foreign-symbols",doc.id)),name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![]});
+        let mut id=sketch_id(&format!("{}-foreign-symbols",doc.id));
+        let mut suffix=0usize;
+        while doc.pages.iter().any(|p|p.id.eq_ignore_ascii_case(&id)) || importer.nodes.contains_key(&id) {
+            suffix+=1;
+            id=sketch_id(&format!("{}-foreign-symbols-{suffix}",doc.id));
+        }
+        sketch_containers.insert(foreign_sets::AUXILIARY_PAGES.into(),json!({&id:"Library Symbols"}));
+        doc.pages.push(Page{id,name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![]});
     }
 
     if let Some(font_metadata)=doc.design_system.take() {
@@ -11460,7 +11467,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     let mut pages_and_artboards = Map::new();
     let mut page_entries: Vec<(String, Vec<u8>)> = Vec::new();
 
-    for page in &doc.pages {
+    let (native_pages,current_index)=foreign_sets::export_pages(doc);
+    for page in native_pages {
         let page_json = {
             let mut page_layer = export_layer(doc, &page.id, &mut images)?;
             if let Value::Object(map) = &mut page_layer {
@@ -11696,7 +11704,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         "do_objectID": format!("doc-{}", doc.id),
         "assets": {"_class": "assetCollection", "colors": [], "gradients": [], "images": [], "colorAssets": []},
         "colorSpace": color_space,
-        "currentPageIndex": sketch_current_page_index(doc),
+        "currentPageIndex": current_index,
         "pages": page_refs,
         "layerStyles": {"_class": "sharedStyleContainer", "objects": layer_styles},
         "layerTextStyles": {"_class": "sharedTextStyleContainer", "objects": layer_text_styles}
@@ -11749,6 +11757,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     | "sharedStyleIds"
                     | "foreignSymbolsUnresolved"
                     | "foreignVariantSetsUnresolved"
+                    | "sketchAuxiliaryPages"
                     | "nonEmbeddedFontReferences"
                     | "nodeMetadata"
                     | "textSourceLayouts"

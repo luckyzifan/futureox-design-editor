@@ -170,6 +170,9 @@ try {
   const check=async()=>{
     const files=unzipSync(await readFile(native))
     const document=JSON.parse(strFromU8(files['document.json']))
+    assert.deepEqual(document.pages.map(p=>p._ref),['pages/'+id(2)])
+    assert.equal(document.currentPageIndex,0)
+    assert.equal(JSON.parse(strFromU8(files[pageKey])).name,'Library Symbols')
     assert.deepEqual(document.foreignVariantSets.map(f=>f.libraryID).sort(),[libraryA,libraryB])
     assert.ok(document.foreignSymbols.every(entry=>![id(14),remoteId(14)].includes(entry.symbolMaster.symbolID)))
     const link=document.foreignVariantSets.find(f=>f.libraryID===libraryB)

@@ -310,6 +310,8 @@ fn foreign_variant_sets_are_resolved_once_and_preserve_the_native_library_record
     let bytes=export_sketch(&imported).unwrap();
     let files=read_zip_public(&bytes).unwrap();
     let doc:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+    assert_eq!(doc["pages"].as_array().unwrap().len(),1);
+    assert!(doc.get("sketchAuxiliaryPages").is_none());
     let item=&doc["foreignVariantSets"][0];
     assert_eq!(item["libraryID"],foreign["libraryID"]);
     assert_eq!(item["custom"],42);
@@ -319,6 +321,31 @@ fn foreign_variant_sets_are_resolved_once_and_preserve_the_native_library_record
     assert!(doc["foreignSymbols"].is_null() || doc["foreignSymbols"].as_array().unwrap().is_empty());
     let again=import_sketch_report(&bytes).unwrap().document;
     assert_eq!(again.nodes["use"].instance.as_ref().unwrap().component_id,"b");
+    let mut ordered=imported.clone();
+    let mut user=ordered.pages[1].clone();
+    user.id="user-page".into();
+    user.children.clear();
+    ordered.pages.swap(0,1);
+    ordered.pages.insert(0,user);
+    let active=ordered.pages[2].id.clone();
+    ordered.design_system.as_mut().unwrap().sketch_containers.insert("sketchCurrentPageId".into(),json!(active));
+    let inspect=|d:&futureox_design_kernel::scene::Document|{
+        let files=read_zip_public(&export_sketch(d).unwrap()).unwrap();
+        let meta:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+        let pages:Vec<Value>=meta["pages"].as_array().unwrap().iter().map(|p|
+            serde_json::from_slice(&files[&format!("{}.json",p["_ref"].as_str().unwrap())]).unwrap()).collect();
+        (meta,pages)
+    };
+    let (meta,pages)=inspect(&ordered);
+    assert_eq!(pages.len(),2);
+    assert_eq!(pages[0]["name"],"Library Symbols");
+    assert_eq!(pages[0]["userInfo"]["com.futureox.design-kernel"]["originalId"],"user-page");
+    assert_eq!(pages[1]["userInfo"]["com.futureox.design-kernel"]["originalId"],active);
+    assert_eq!(meta["currentPageIndex"],1);
+    ordered.pages[1].background="#123456".into();
+    let (meta,pages)=inspect(&ordered);
+    assert_eq!(pages.len(),3,"an edited auxiliary page must be retained");
+    assert_eq!(meta["currentPageIndex"],2);
     foreign.as_object_mut().unwrap().remove("variantSet");
     assert!(import_sketch_report(&package(&foreign)).is_err(),"original-only snapshots must not supply instances");
 }

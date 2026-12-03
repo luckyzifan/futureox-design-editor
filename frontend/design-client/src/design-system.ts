@@ -577,6 +577,10 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
   if (!page) {
     page = { id: uid(), name: `组件库 · ${p.name}`, background: '#ffffff', children: [] }
     doc.pages.push(page)
+    if (roots.some(id=>sketchMetadata(doc)[id]?.bindings?.sketchForeignLibraryID)) {
+      const fields=s.sketchContainers ??= {}
+      fields.sketchAuxiliaryPages={...fields.sketchAuxiliaryPages as Record<string,string>,[page.id]:page.name}
+    }
   }
   page.children.push(...roots)
   if (hasLocalVariableModes(p.document)) doc.schemaVersion = Math.max(doc.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
