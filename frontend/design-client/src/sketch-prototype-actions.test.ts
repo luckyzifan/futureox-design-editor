@@ -151,3 +151,35 @@ test('Ghent automatic links follow reordered frames and fall back below, even af
     expect(editor.authoredDocument).toBe(current)
   } finally { interfacePreference.reset(); editor.dispose() }
 })
+
+test('Ghent visibility keeps the same hotspot live when hidden, restores on release, and remains independent of navigation', async () => {
+  const { editor, frame, button, other } = fixture()
+  const { setSketchVisibility, sketchVisibility } = await import('./sketch-visibility')
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { initialPrototype, prototypeDocument, prototypeEvent, endPrototypeMaintainedTrigger } = await import('./prototype')
+  const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  try {
+    editor.reparent(button.id, frame.id)
+    const original = editor.authoredDocument
+    editor.change('Interaction', doc => {
+      setSketchVisibility(doc, button.id, { mode: 'show', trigger: 'both' })
+      setSketchNavigation(doc, [button.id], other.id)
+    })
+    const back = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    expect(sketchVisibility(back, button.id)).toEqual({mode:'show', trigger:'both'})
+    const initial = initialPrototype(back, frame.id, undefined, true)
+    const hidden = prototypeDocument(back, initial).nodes[button.id]
+    expect(hidden.visible).toBe(true)
+    expect(hidden.opacity).toBe(0)
+    for (const trigger of ['while-hovering','while-pressing'] as const) {
+      const shown = prototypeEvent(back, initial, button.id, trigger)
+      expect(prototypeDocument(back, shown).nodes[button.id].opacity).toBe(1)
+      const ended = endPrototypeMaintainedTrigger(back, shown, button.id, trigger)
+      expect(prototypeDocument(back, ended).nodes[button.id].opacity).toBe(0)
+    }
+    expect(prototypeEvent(back, initial, button.id, 'click').current).toBe(other.id)
+    expect(initialPrototype(back, frame.id).sketchSelfVisibility).toBeUndefined()
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(original)
+  } finally { editor.dispose() }
+})

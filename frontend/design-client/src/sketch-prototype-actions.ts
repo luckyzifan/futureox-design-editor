@@ -1,3 +1,4 @@
+import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { userPages } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
@@ -112,7 +113,8 @@ export function sketchWireSources(editor: Editor) {
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
   event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
 
-export function sketchPrimaryInteraction(events: Interaction[] | undefined) {
+export function sketchPrimaryInteraction(all: Interaction[] | undefined, id: string) {
+  const events = all?.filter(event => !isSketchVisibility(id, event))
   return events?.find(event => !event.condition && sketchNavigationIndex(event) >= 0) ??
     events?.find(event => !event.condition && event.trigger === 'click') ??
     events?.find(event => !event.condition)
@@ -151,7 +153,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
   if (target && doc.nodes[target]?.kind !== 'frame') throw new Error('无效的目标画框')
   for (const id of ids) {
     const events = prototype.interactions[id] ??= []
-    let event = sketchPrimaryInteraction(events)
+    let event = sketchPrimaryInteraction(events, id)
     if (!event) {
       event = { trigger: 'click', actions: [] }
       events.push(event)

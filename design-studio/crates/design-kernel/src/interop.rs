@@ -1734,6 +1734,8 @@ struct Importer<'a> {
     uuids: BTreeMap<String, String>,
     /// (kernel id, raw flow payload) for layers carrying prototype flows.
     flows: Vec<(String, Value)>,
+    /// Visibility uses its own trigger mask, independent of the navigation flow.
+    visibility: Vec<(String, u8, u8)>,
     /// Node ids whose interactions came from the userInfo payload verbatim
     /// (they must not be double-mapped from a native flow dict).
     has_user_prototype: std::collections::HashSet<String>,
@@ -3528,6 +3530,14 @@ impl<'a> Importer<'a> {
         {
             self.flows.push((id.clone(), flow.clone()));
         }
+        if !self.has_user_prototype.contains(&id) && bool_at(layer, "hasCustomPrototypeVisibility") {
+            match (layer["prototypeVisibility"].as_u64(), layer["prototypeVisibilityTrigger"].as_u64()) {
+                (Some(mode @ (1 | 2)), Some(trigger @ (2 | 4 | 6))) =>
+                    self.visibility.push((id.clone(), mode as u8, trigger as u8)),
+                (Some(4), Some(1)) => self.visibility.push((id.clone(), 4, 1)),
+                _ => import_lossy.push("unsupported-prototype-visibility".into()),
+            }
+        }
         if bool_at(layer, "isFlowHome") && self.flow_home.is_none() {
             self.flow_home = Some(id.clone());
         }
@@ -4664,6 +4674,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
+        visibility: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
         flow_home: None,
     };
@@ -5171,6 +5182,21 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             );
         }
     }
+    for (id, mode, mask) in &importer.visibility {
+        if !doc.nodes.contains_key(id) { continue }
+        let value = match mode { 1 => "show", 2 => "hide", _ => "toggle" };
+        for (bit, trigger) in [(1, "click"), (2, "while-hovering"), (4, "while-pressing")] {
+            if mask & bit == 0 { continue }
+            interactions.entry(id.clone()).or_default().push(crate::prototype::Interaction {
+                trigger: trigger.into(),
+                actions: vec![crate::prototype::Action {
+                    kind: "set-visibility".into(), target: Some(id.clone()), value: Some(json!(value)),
+                    ..Default::default()
+                }],
+                delay_ms: 0, condition: None, key: None, end_actions: None,
+            });
+        }
+    }
     let start = importer
         .flow_home
         .clone()
@@ -5281,7 +5307,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) || doc.requires_schema37() {
         version = version.max(37);
     }
-    if doc.requires_schema38() || doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|l| l.align_content.is_some())) {
+    if doc.requires_schema38() || doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|l| l.align_content.is_some()))
+        || doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
+            .flat_map(|e| &e.actions).any(|a| a.kind == "set-visibility"))
+    {
         version = version.max(38);
     }
     doc.schema_version = version;
@@ -5443,6 +5472,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
+        visibility: Vec::new(),
         has_user_prototype: Default::default(),
         flow_home: None,
     };
@@ -10103,6 +10133,33 @@ fn export_prepared_layer(
         // (multiple interactions, non-click triggers, easing curves, overlay
         // positions, conditions) rides userInfo verbatim.
         if let Some(events) = doc.prototype.as_ref().and_then(|p| p.interactions.get(id)) {
+            let mut visibility = None;
+            let mut triggers = 0;
+            for event in events {
+                if event.condition.is_some() || event.delay_ms != 0 || event.end_actions.is_some() ||
+                    event.actions.len() != 1 { continue }
+                let action = &event.actions[0];
+                if action.kind != "set-visibility" || action.target.as_deref() != Some(id) { continue }
+                let (mode, bit) = match (action.value.as_ref().and_then(Value::as_str), event.trigger.as_str()) {
+                    (Some("show"), "while-hovering") => (1, 2),
+                    (Some("show"), "while-pressing") => (1, 4),
+                    (Some("hide"), "while-hovering") => (2, 2),
+                    (Some("hide"), "while-pressing") => (2, 4),
+                    (Some("toggle"), "click") => (4, 1),
+                    _ => continue,
+                };
+                if visibility.is_some_and(|v| v != mode) {
+                    visibility = None;
+                    break;
+                }
+                visibility = Some(mode);
+                triggers |= bit;
+            }
+            if let Some(mode) = visibility {
+                layer.insert("hasCustomPrototypeVisibility".into(), json!(true));
+                layer.insert("prototypeVisibility".into(), json!(mode));
+                layer.insert("prototypeVisibilityTrigger".into(), json!(triggers));
+            }
             let mut exported_flow = false;
             let auto = |a: &crate::prototype::Action| a.kind == "navigate" &&
                 a.target.as_deref() == Some(id) && a.value.as_ref().and_then(Value::as_str) == Some("sketch-auto-link-right");
@@ -14091,6 +14148,34 @@ mod tests {
             ),
         ]);
         write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn ghent_native_visibility_stays_independent_of_navigation() {
+        for (mode, trigger, expected) in [(1, 4, vec!["while-pressing"]), (2, 6, vec!["while-hovering", "while-pressing"]), (4, 1, vec!["click"])] {
+            let layers = json!([{
+                "_class":"rectangle","do_objectID":"chip","name":"Chip",
+                "frame":{"_class":"rect","x":0,"y":0,"width":100,"height":40},
+                "hasCustomPrototypeVisibility":true,"prototypeVisibility":mode,"prototypeVisibilityTrigger":trigger,
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"back",
+                    "interactionTrigger":4,"interactionAction":1,"animationType":0,"duration":0.3}
+            }]);
+            let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+            let id = &doc.pages[0].children[0];
+            let events = &doc.prototype.as_ref().unwrap().interactions[id];
+            assert_eq!(events[0].actions[0].kind, "back");
+            assert_eq!(events.iter().skip(1).map(|e| &*e.trigger).collect::<Vec<_>>(), expected);
+            let archive = export_sketch(&doc).unwrap();
+            let files = read_zip(&archive).unwrap();
+            let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+            let node = &page["layers"][0];
+            assert_eq!(node["hasCustomPrototypeVisibility"], true);
+            assert_eq!(node["prototypeVisibility"], mode);
+            assert_eq!(node["prototypeVisibilityTrigger"], trigger);
+            assert_eq!(node["flow"]["interactionTrigger"], 4);
+            let back = import_sketch(&archive).unwrap();
+            assert_eq!(back.prototype.as_ref().unwrap().interactions[id], *events);
+        }
     }
 
     #[test]

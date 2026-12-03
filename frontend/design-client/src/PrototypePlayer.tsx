@@ -108,7 +108,7 @@ export function PrototypePlayer({
     return () => window.removeEventListener('resize', update)
   }, [sketch, native])
   const source = inline || sketch ? openingDocument : liveDocument
-  const [state, setState] = useState(() => initialPrototype(source, startNode, startPage)),
+  const [state, setState] = useState(() => initialPrototype(source, startNode, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
@@ -368,6 +368,7 @@ export function PrototypePlayer({
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => runPointer({ type: 'move', id, x: event.clientX, y: event.clientY }),
     onPointerUp: () => runPointer({ type: 'up', id }),
+    onPointerCancel: () => runPointer({ type: 'up', id }),
     onClick: () => runPointer({ type: 'click', id }),
   })
   const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
@@ -531,7 +532,7 @@ export function PrototypePlayer({
                 onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
             </div>
           </details>}
-          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
+          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage, sketch)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
             {native ? <RotateCcw size={15} /> : tr('重新开始')}
           </button>
           {!native && <button
@@ -665,6 +666,7 @@ export function PrototypePlayer({
                       key={e.id}
                       aria-label={doc.nodes[e.id].name || tr('交互区域')}
                       className="prototype-hotspot"
+                      data-prototype-owner={e.id} data-visible={state.layerVisibility?.[e.id]}
                       style={{
                         position: 'absolute',
                         left: (e.bounds.x - frame.x) * zoom,

@@ -1,3 +1,4 @@
+import { sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
@@ -250,6 +251,8 @@ export type PrototypePendingLink = {
   serial: number
 }
 export type PrototypeState = {
+  /** Self-visibility must preserve a hit region in the Sketch player. */
+  sketchSelfVisibility?: Record<string, boolean>
   /** Preview-session circuit breaker for timer/navigation cycles. Restart preview to reset. */
   eventCount?: number
   current: string
@@ -790,10 +793,19 @@ export function endPrototypeMaintainedTrigger(
   return current
 }
 
-export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string): PrototypeState {
+export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string, sketch = false): PrototypeState {
   const current = defaultPrototypeStart(doc, preferred, pageId)
   if (!current || !doc.nodes[current]) throw new Error('请先创建画板并设置原型起点')
-  return { current, history: [], overlays: [], values: {}, transitionMs: 0 }
+  const state: PrototypeState = { current, history: [], overlays: [], values: {}, transitionMs: 0 }
+  if (sketch) {
+    for (const id of Object.keys(doc.prototype?.interactions ?? {})) {
+      const rule = sketchVisibility(doc, id)
+      if (!rule || !doc.nodes[id]) continue
+      ;(state.sketchSelfVisibility ??= {})[id] = true
+      ;(state.layerVisibility ??= {})[id] = rule.mode === 'show' ? false : doc.nodes[id].visible
+    }
+  }
+  return state
 }
 export function prototypeEvent(
   doc: DesignDocument,
@@ -1221,7 +1233,9 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   if (visibilityEntries.length) {
     if (nodes === doc.nodes) nodes = { ...doc.nodes }
     for (const [nodeId, visible] of visibilityEntries) {
-      if (nodes[nodeId]) nodes[nodeId] = { ...nodes[nodeId], visible }
+      if (nodes[nodeId]) nodes[nodeId] = state.sketchSelfVisibility?.[nodeId]
+        ? { ...nodes[nodeId], visible: true, opacity: visible ? nodes[nodeId].opacity : 0 }
+        : { ...nodes[nodeId], visible }
     }
   }
   return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }

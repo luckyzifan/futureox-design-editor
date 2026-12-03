@@ -1,6 +1,6 @@
 import { SketchScrollControls } from './SketchScrollControls'
 import { isSketchAutoLink } from './sketch-auto-link'
-import { useState } from 'react'
+import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
 import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
 import './sketch-prototyping.css'
@@ -68,7 +68,6 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   inline?: boolean
 }) {
   const { locale } = usePropertyText()
-  const [showVisibility, setShowVisibility] = useState(false)
   const english = locale === 'en'
   const layer = selection.length === 1 ? doc.nodes[selection[0]] : undefined
   if (floating && (!layer || layer.kind === 'section' || layer.kind === 'slice')) {
@@ -114,8 +113,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const fixedLabel = english ? 'Fix position when scrolling' : '滚动时保持固定'
   const addLabel = english ? 'Add interaction' : '新增交互'
   const removeLabel = english ? 'Remove interaction' : '移除交互'
-  const event = primaryInteraction(doc.prototype?.interactions[layer.id])
+  const event = primaryInteraction(doc.prototype?.interactions[layer.id], layer.id)
   const action = navigationAction(event)
+  const visibility = sketchVisibility(doc, layer.id)
+  const setVisibility = (rule?: SketchVisibility) =>
+    update('修改图层可见性', draft => setSketchVisibility(draft, layer.id, rule))
   const visIdx = visibilityIndex(event)
   const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
   const target = isSketchAutoLink(action, layer.id) ? automatic : action?.kind === 'back' ? previous : action?.target ?? ''
@@ -128,7 +130,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const update = (label: string, change: (draft: DesignDocument, event: Interaction | undefined) => void) =>
     editor.change(label, draft => {
       if (!draft.nodes[layer.id] || floating && !sketchWireSources(editor).includes(layer.id)) return
-      change(draft, primaryInteraction(draft.prototype?.interactions[layer.id]))
+      change(draft, primaryInteraction(draft.prototype?.interactions[layer.id], layer.id))
     })
 
   return <>
@@ -341,17 +343,34 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </>}
     {floating && <header className="sketch-interaction-header">
       <h3>{english ? 'Visibility' : '可见性'}</h3>
-      <button type="button" disabled={layer.locked}
-        aria-label={english ? 'Layer visibility' : '图层可见性'}
-        onClick={() => {
-          if (visAction) update('移除显隐动作', (_, current) => {
-            const index = visibilityIndex(current)
-            if (index >= 0) current!.actions.splice(index, 1)
-          })
-          setShowVisibility(!visAction && !showVisibility)
-        }}>{showVisibility || visAction ? '−' : '+'}</button>
+      <button type="button" disabled={layer.locked || canSetPrototypeStart(editor)}
+        aria-label={visibility ? (english ? 'Remove Visibility' : '移除可见性') : (english ? 'Add Visibility' : '添加可见性')}
+        onClick={() => setVisibility(visibility ? undefined : { mode: 'show', trigger: 'hover' })}>
+        {visibility ? '−' : '+'}
+      </button>
     </header>}
-    {(floating ? showVisibility || !!visAction : expanded) && <>
+    {floating && visibility && <>
+      <label>{english ? 'Action' : '操作'}
+        <select aria-label={english ? 'Visibility action' : '可见性操作'} value={visibility.mode}
+          onChange={e => setVisibility({ ...visibility, mode: e.currentTarget.value as SketchVisibility['mode'] })}>
+          <option value="show">{english ? 'Show' : '显示'}</option>
+          <option value="hide">{english ? 'Hide' : '隐藏'}</option>
+          <option value="toggle">{english ? 'Toggle' : '切换可见性'}</option>
+        </select>
+      </label>
+      <label>{english ? 'Trigger' : '触发方式'}
+        <select aria-label={english ? 'Visibility trigger' : '可见性触发方式'}
+          value={visibility.mode === 'toggle' ? 'tap' : visibility.trigger} disabled={visibility.mode === 'toggle'}
+          onChange={e => setVisibility({ ...visibility, trigger: e.currentTarget.value as SketchVisibility['trigger'] })}>
+          {visibility.mode === 'toggle' ? <option value="tap">{english ? 'Tap' : '轻触'}</option> : <>
+            <option value="hover">{english ? 'Hover' : '悬停'}</option>
+            <option value="press">{english ? 'Press' : '按下'}</option>
+            <option value="both">{english ? 'Hover and press' : '悬停和按下'}</option>
+          </>}
+        </select>
+      </label>
+    </>}
+    {(floating ? !!visAction : expanded) && <>
     <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<select aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
       value={visAction?.target ?? ''}
       onChange={change => {
