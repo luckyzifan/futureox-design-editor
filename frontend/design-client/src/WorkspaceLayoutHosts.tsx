@@ -69,12 +69,12 @@ export function FigmaPropertiesWorkspace({ panelRef, label, resize, children, ag
   </div>
 }
 
-export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, tab, titles, documentView }:
-  RightPanel & InspectorTabs & { documentView: boolean }) {
+export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, titles, documentView }:
+  RightPanel & Pick<InspectorTabs, 'titles'> & { documentView: boolean }) {
   return <div ref={panelRef} className="properties-workspace" data-workspace-host="sketch-inspector">
     {resize}
-    <div className="properties-content" role="region" id={documentView ? undefined : tab + '-properties'}
-      aria-label={documentView ? label : titles[tab]}>{children}</div>
+    <div className="properties-content" role="region" id={documentView ? undefined : 'design-properties'}
+      aria-label={documentView ? label : titles.design}>{children}</div>
     {agent}
   </div>
 }

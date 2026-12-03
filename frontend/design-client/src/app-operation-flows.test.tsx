@@ -282,7 +282,7 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   expect(profile()?.textContent).toContain('sRGB')
   await act(async () => instance.select([frame.id]))
   expect(prototype()?.getAttribute('aria-pressed')).toBe('true')
-  expect(inspector().querySelector('.sketch-interaction-panel')).not.toBeNull()
+  expect(document.querySelector('.sketch-prototype-popup .sketch-interaction-panel')).not.toBeNull()
 })
 
 test('Sketch Interaction arms the prototype tool and preserves an invisible hotspot in both file formats', async () => {

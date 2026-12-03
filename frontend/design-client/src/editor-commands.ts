@@ -198,12 +198,24 @@ export function selectionCameraBox(editor: Editor): Bounds | undefined {
   }
   return finiteBox(direct) ? direct : finiteBox(sceneBox) ? sceneBox : undefined
 }
+// The Ghent toolbar floats over the canvas. Center in the unobscured area.
+function sketchToolbarInset(mode: UiMode) {
+  if (mode !== 'sketch' || typeof document === 'undefined') return 0
+  const canvas = document.querySelector('[data-testid="canvas"]')
+  const header = canvas?.closest('.editor-shell:not(.chrome-minimized)')?.querySelector('.sketch-window-toolbar')
+  if (!canvas || !header) return 0
+  return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
+}
+
 export function fitEditorCamera(editor: Editor, size: { width: number; height: number }, onlySelection: boolean, uiMode: UiMode) {
   const selected = onlySelection ? new Set(editor.state.selection) : undefined
   const entries = editor.entries().filter(entry => selected ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
   const box = unionBounds(entries.map(entry => entry.bounds))
-  editor.setViewFromCommand(onlySelection ? fitSelectedBounds(box, size, uiMode) : fitBounds(box, size))
+  const inset = sketchToolbarInset(uiMode)
+  const available = { ...size, height: size.height - inset }
+  const view = onlySelection ? fitSelectedBounds(box, available, uiMode) : fitBounds(box, available)
+  editor.setViewFromCommand({ ...view, y: view.y + inset })
 }
 
 type PaintStack = 'fills' | 'strokes'
@@ -462,8 +474,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         else if (['vector', 'pen', 'pencil', 'brush', 'marker'].includes(tool)) await activateTool(editor, 'eraser')
         else if (interfacePreference.getSnapshot().uiMode === 'figma') togglePrototypeTab()
       } else if (command === 'zoom-next-frame' || command === 'zoom-previous-frame') {
-        const move = interfacePreference.getSnapshot().uiMode === 'sketch' ? stepSketchFrame : jumpFrame
-        move(editor, command === 'zoom-next-frame' ? 1 : -1, size)
+        const direction = command === 'zoom-next-frame' ? 1 : -1
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') stepSketchFrame(editor, direction, size, sketchToolbarInset('sketch'))
+        else jumpFrame(editor, direction, size)
       } else if (command === 'next-page' || command === 'previous-page') jumpPage(editor, command === 'next-page' ? 1 : -1)
       else if (options.nodeId) jumpToNode(editor, options.nodeId, size)
       return
@@ -474,9 +487,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
       const width = host?.clientWidth || 800, height = host?.clientHeight || 600
       const view = editor.flushPendingView()
-      editor.set({ view: command === 'zoom-top-level-frame'
-        ? fitSelectedBounds(box, { width, height }, 'sketch')
-        : { ...view, x: width / 2 - (box.x + box.width / 2) * view.zoom, y: height / 2 - (box.y + box.height / 2) * view.zoom } })
+      const inset = sketchToolbarInset(interfacePreference.getSnapshot().uiMode)
+      const zoom = command === 'zoom-top-level-frame'
+        ? fitSelectedBounds(box, { width, height: height - inset }, 'sketch').zoom : view.zoom
+      editor.set({ view: { ...view, zoom, x: width / 2 - (box.x + box.width / 2) * zoom,
+        y: (inset + height) / 2 - (box.y + box.height / 2) * zoom } })
       return
     }
     if (command.startsWith('zoom-')) {

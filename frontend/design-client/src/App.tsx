@@ -1886,6 +1886,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockOpen && !selectionShowsInspector)
+  const workspaceStatus = <>
+    <span
+      className={`save-status ${saveStatusDetail ? 'error' : ''}`}
+      title={saveStatusTitle}
+      role="status"
+    >
+      {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : <Check size={13} />}
+      <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
+    </span>
+    {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
+    {!source&&!desktopSession&&<button type="button" disabled={!ready} onClick={() => void openLocalFiles()}>
+      <FolderOpen size={16} />{panelText.localFiles}
+    </button>}
+  </>
   return (
     <div
       ref={panelHost}
@@ -2046,7 +2060,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
               title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}
-              disabled={toolbarDisabled || !s.doc.pages.some(page => page.children.length)}
+              disabled={toolbarDisabled || !sketchStart}
               onClick={() => setShowSketchPreview(true)}><Play size={18} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
               aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
@@ -2068,18 +2082,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {uiMode === 'sketch' && <>
             {documentNameField}
             {uiCollapseButton}
-          <span
-            className={`save-status ${saveStatusDetail ? 'error' : ''}`}
-            title={saveStatusTitle}
-            role="status"
-          >
-            {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : <Check size={13} />}
-            <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
-          </span>
-          {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
-          {!source&&!desktopSession&&<button type="button" disabled={!ready} onClick={() => void openLocalFiles()}>
-            <FolderOpen size={16} />{panelText.localFiles}
-          </button>}
+            {workspaceStatus}
           </>}
           <button type="button" aria-pressed={showColor} onClick={() => setShowColor((v) => !v)}>
             {menuText.colorHdr}
@@ -2103,18 +2106,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </div>
           </details>
           {uiMode === 'figma' && <>
-          <span
-            className={`save-status ${saveStatusDetail ? 'error' : ''}`}
-            title={saveStatusTitle}
-            role="status"
-          >
-            {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : <Check size={13} />}
-            <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
-          </span>
-          {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
-          {!source&&!desktopSession&&<button type="button" disabled={!ready} onClick={() => void openLocalFiles()}>
-            <FolderOpen size={16} />{panelText.localFiles}
-          </button>}
+            {workspaceStatus}
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
           </>}
           <label className="locale-switch" data-locale-switch>
@@ -2483,7 +2475,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               actions={figmaInspectorDocked && <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</>}>
               {inspectorContent}
             </FigmaPropertiesWorkspace>
-          : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} tab={activeProperties} onTab={switchSketchProperties} titles={panelText}>
+          : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} titles={panelText}>
               {inspectorContent}
             </SketchPropertiesWorkspace>}
         {variablesVisible && <VariablesWorkspace editor={editor} floating={!variablesExpanded}
