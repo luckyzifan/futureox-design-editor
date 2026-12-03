@@ -12,11 +12,12 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { isSketchFrameFillIncludedInExport, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
+import { isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
 import {
+  kernelBounds,
   kernelLayout,
   initializePicking,
   pickingGeometryEpoch,
@@ -184,6 +185,12 @@ function projectSlice(doc: DesignDocument, pageId: string, target: ExportTarget)
 
 /** Page presentation retains its explicit historical 40-unit margin. */
 export function exportBounds(doc: DesignDocument, pageId: string, padding = 40) {
+  return paintBounds(doc, pageId, padding, false)
+}
+
+/** For trimmed vector exports Sketch measures enabled geometry, including a
+ * fill with zero alpha. Unpainted frames only contribute their clipping box. */
+function paintBounds(doc: DesignDocument, pageId: string, padding: number, vectorTrim: boolean) {
   doc = sketchMaskScene(kernelSpatialDocument(expandRepeats(doc)))
   if (!Number.isFinite(padding) || padding < 0 || padding > 1e6)
     throw new Error('页面留白必须为 0–1000000')
@@ -235,15 +242,31 @@ export function exportBounds(doc: DesignDocument, pageId: string, padding = 40) 
   for (const e of entries) {
     const n = doc.nodes[e.id]
     if (
-      n.opacity <= 0 ||
+      (!vectorTrim && n.opacity <= 0) ||
       masks.has(e.id) ||
-      e.ancestors.some((id) => masks.has(id) || doc.nodes[id].opacity <= 0)
+      e.ancestors.some((id) => masks.has(id) || (!vectorTrim && doc.nodes[id].opacity <= 0))
     )
       continue
     if (n.kind === 'group' && !n.fills.some((p) => p.visible) && !n.strokes.some((s) => s.visible))
       continue
     let geometry = e.hitBounds || e.bounds
-    if (n.kind === 'text') {
+    if (vectorTrim) {
+      const fill = kernelBounds(n, e.matrix) || e.bounds
+      const parts: Bounds[] = []
+      if (n.fills.some(p => p.visible)) parts.push(fill)
+      if (n.strokes.some(s => s.visible && s.paint.visible)) {
+        kernelStrokeContours(n).forEach((contours, i) => {
+          const stroke = n.strokes[i]
+          if (!stroke.visible || !stroke.paint.visible) return
+          const points = contours.flatMap(contour => contour.map(p => apply(e.matrix, p)))
+          if (!points.length) return
+          const band = pointBounds(points)
+          parts.push(stroke.align === 'inside' ? intersect(band, fill) : band)
+        })
+      }
+      if (!parts.length) continue
+      geometry = unionBounds(parts)
+    } else if (n.kind === 'text') {
       const ink = kernelTextLayout(n).bounds
       if (ink) {
         const padding = Math.max(0, ((e.hitBounds?.width || e.bounds.width) - e.bounds.width) / 2)
@@ -271,6 +294,13 @@ export function exportBounds(doc: DesignDocument, pageId: string, padding = 40) 
     if (b.width > 0 && b.height > 0) visible.push(b)
   }
   const box = unionBounds(visible)
+  if (vectorTrim) {
+    const x = outwardDocumentEdge(box.x, 'floor'), y = outwardDocumentEdge(box.y, 'floor')
+    return { x, y,
+      width: outwardDocumentEdge(box.x + box.width, 'ceil') - x,
+      height: outwardDocumentEdge(box.y + box.height, 'ceil') - y,
+    }
+  }
   return {
     x: box.x - padding,
     y: box.y - padding,
@@ -487,10 +517,13 @@ function svgSourceFromAuthored(
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : []))
     throw new Error('3D 混色和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
+  // Slices always keep their explicit viewport in a Sketch SVG.
+  const trim = target.kind === 'selection' && target.nodeIds.length === 1 &&
+    !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])
   let doc: DesignDocument
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
   doc = projectSlice(doc, pageId, target)
-  const b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  let b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
   if (target.kind === 'selection') {
     const selected = new Set(target.nodeIds)
@@ -500,6 +533,18 @@ function svgSourceFromAuthored(
     // instance overrides. Native selection PNG export uses this same isolation.
     doc = { ...doc, pages: [{ ...page, children: roots.map((entry) => entry.id) }], nodes: { ...doc.nodes } }
     for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
+    if (trim) {
+      // The native vector viewport is expressed at logical 1x even when
+      // the retained export preset uses 2x, a fixed width or a fixed height.
+      b = paintBounds(doc, pageId, 0, true)
+      scale = 1
+    }
+    // An omitted frame fill still contributes to Sketch's SVG viewport.
+    for (const { id } of roots) {
+      const n = doc.nodes[id]
+      if (n.kind === 'frame' && !isSketchFrameFillIncludedInExport(doc, n))
+        doc.nodes[id] = { ...n, fills: [] }
+    }
   }
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
@@ -508,12 +553,13 @@ function svgSourceFromAuthored(
       xmlns="http://www.w3.org/2000/svg"
       width={b.width * scale}
       height={b.height * scale}
-      viewBox={`${b.x} ${b.y} ${b.width} ${b.height}`}
+      viewBox={`${trim ? 0 : b.x} ${trim ? 0 : b.y} ${b.width} ${b.height}`}
       colorInterpolation="sRGB"
     >
       <title>{doc.name}</title>
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
-      <Scene doc={doc} pageId={pageId} exporting textMode={textMode} />
+      {trim ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} /></g>
+        : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} />}
     </svg>,
   )
   return { source: roundSvgCoordinates(source, precision), box: b, issues: svgExportIssues(doc, pageId) }

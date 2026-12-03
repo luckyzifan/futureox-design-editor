@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { ALL_ASSETS_HIDDEN_REASON, ALL_ASSETS_ROUND_TRIP_REASON, allAssetPath, planAllAssets } from './all-assets-plan'
+import { SKETCH_EPS_REASON } from './export-metadata'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { fileMenuText } from './file-menu-messages'
 import { blank, node, paint, uid, type DesignDocument } from './model'
@@ -79,7 +80,7 @@ test('document scope includes another page and hidden or round-trip presets stay
   const childTask = page.tasks.find(task => task.settingId === 'child-png')
   expect(hiddenTask).toMatchObject({ hidden: true, executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, path: 'Hidden@two.png' })
   expect(childTask).toMatchObject({ hidden: true, executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON })
-  expect(page.tasks.filter(task => task.nodeId === roundTrip.id).every(task => !task.executable && task.blockReason === ALL_ASSETS_ROUND_TRIP_REASON)).toBe(true)
+  expect(page.tasks.filter(task => task.nodeId === roundTrip.id).every(task => !task.executable && task.blockReason === (task.format === 'eps' ? SKETCH_EPS_REASON : ALL_ASSETS_ROUND_TRIP_REASON))).toBe(true)
   expect(page.tasks.find(task => task.settingId === 'slice-png')).toMatchObject({ executable: true, path: '切片@two.png', pixelCount: 15 * 2 * 9 * 2 })
   const whole = planAllAssets(doc, { scope: 'document', pageId, revision: 1 })
   expect(whole.tasks.find(task => task.settingId === 'other-svg')).toMatchObject({ pageId: second.id, pageName: '页面 2', path: 'Other page@vector.svg', executable: true })

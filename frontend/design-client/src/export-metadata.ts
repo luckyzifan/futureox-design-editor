@@ -223,7 +223,7 @@ export function setSketchExportTrim(doc: DesignDocument, node: DesignNode, trim:
 /** Pull a document edge out to an integer point. A value already within
  * 1e-8 of an integer is that integer: real Sketch frames carry binary dust
  * such as 819.9999999999999, and flooring the dust adds a full empty point. */
-function outwardDocumentEdge(value: number, direction: 'floor' | 'ceil') {
+export function outwardDocumentEdge(value: number, direction: 'floor' | 'ceil') {
   const nearest = Math.round(value)
   const aligned = Math.abs(value - nearest) <= DOCUMENT_POINT_SLOP ? nearest : value
   const edge = direction === 'floor' ? Math.floor(aligned) : Math.ceil(aligned)
@@ -352,3 +352,6 @@ export function layerExportColorOutput(
   }
   return { space: encoding === 'display-p3' ? 'display-p3' : 'srgb', toneMap: 'clip' }
 }
+
+/** Sketch 238420 preserves EPS presets but exports PNG for that format. */
+export const SKETCH_EPS_REASON = 'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。'
