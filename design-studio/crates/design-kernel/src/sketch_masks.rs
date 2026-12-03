@@ -20,6 +20,11 @@ pub(crate) enum DrawChange<'a> {
     Paint {
         id: &'a str,
     },
+    FadeScope {
+        id: &'a str,
+        paint: &'a str,
+        children: &'a [String],
+    },
     Alpha {
         id: &'a str,
     },
@@ -251,9 +256,23 @@ fn siblings(
             emit(DrawChange::Alpha { id });
             source.visible = true;
         }
-        if faded && let Some(fonts) = fonts {
+        if faded {
             let children = out.split_off(scope_start);
-            out.push(fade_interval(d, id, children, fonts, limit)?);
+            let scope = if let Some(fonts) = fonts {
+                fade_interval(d, id, children, fonts, limit)?
+            } else {
+                // The SVG adapter owns the original paint and geometry.
+                // Send it the same interval, without duplicating that data.
+                let mut scope = crate::facet::sample_node(&sketch_fade::interval_id(id), "group");
+                scope.children = children;
+                emit(DrawChange::FadeScope {
+                    id: &scope.id,
+                    paint: id,
+                    children: &scope.children,
+                });
+                insert(d, scope, limit)?
+            };
+            out.push(scope);
         }
     }
     Ok(out)
@@ -287,7 +306,9 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         group.width = content.width;
         group.height = content.height;
         group.visible = content.visible;
-        group.opacity = content.opacity;
+        // An enabled opacity ramp replaces the inactive uniform value,
+        // including on an alpha mask. Preserve the latter in the archive.
+        group.opacity = 1.;
         // A backdrop effect must read the actual preceding siblings. The
         // passthrough mask interpolates the result with the original target.
         if content.backdrop_effect().is_some() || content.blend != "normal" {

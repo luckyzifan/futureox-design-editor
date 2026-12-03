@@ -1,4 +1,5 @@
-import {node, type DesignDocument, type DesignNode, type Paint} from './model'
+import { inverse } from './geometry'
+import {identity, node, type DesignDocument, type DesignNode, type Paint} from './model'
 import {sketch_mask_draw_plan} from './generated/design-kernel/design_kernel'
 const derived=new WeakMap<DesignNode,DesignNode>()
 /** SVG view adapter for the Rust-authored outline-mask contract. */
@@ -9,13 +10,14 @@ export function outlineMaskForRendering(node:DesignNode,inherited=false):DesignN
  const white:Paint={id:'outline',kind:'solid',color:'#ffffff',opacity:1,visible:true,blend:'normal',angle:0,stops:[],fit:'cover'}
  const result:DesignNode={...node,fills:shape||node.fills.some(p=>p.visible&&p.opacity>0)?[white]:[],
   strokes:shape?[]:node.strokes.map(s=>({...s,visible:s.visible&&s.paint.visible&&s.paint.opacity>0,paint:white})),
-  effects:[],opacity:shape||node.opacity>0?1:0,blend:'normal',textRuns:node.textRuns?.map(r=>({...r,color:undefined}))}
+  effects:[],sketchFade:undefined,opacity:shape||node.opacity>0?1:0,blend:'normal',textRuns:node.textRuns?.map(r=>({...r,color:undefined}))}
  derived.set(node,result);return result
 }
 
 type DrawChange =
   | {op:'coverage'; id:string; source:string; children:string[]; mask:boolean; visible:boolean}
   | {op:'group'|'children'; id:string; children:string[]}
+  | {op:'fadeScope'; id:string; paint:string; children:string[]}
   | {op:'paint'|'alpha'; id:string}
   | {op:'page'; index:number; children:string[]}
 
@@ -33,13 +35,14 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
     for (const child of doc.nodes[id].children) pending.push(child)
   }
   const topology = {
-    schemaVersion: 16, id: doc.id, name: doc.name, pages: doc.pages.map(p => ({
+    schemaVersion: doc.schemaVersion >= 38 ? 38 : 16, id: doc.id, name: doc.name, pages: doc.pages.map(p => ({
       id: p.id, name: '', background:'#ffffff', children:p.children,
     })),
     nodes: Object.fromEntries(values.filter(n => reachable.has(n.id)).map(n => [n.id, {
       id:n.id, kind:n.booleanOperation ? 'vector' : 'group', width:1, height:1,
       children:n.children, booleanOperation:n.booleanOperation, visible:n.visible,
       mask:n.mask, maskType:n.maskType, maskChain:n.maskChain,
+      sketchFade:n.mask && n.maskType==='shape' && n.sketchFade?.enabled ? n.sketchFade : undefined,
     }])),
   }
   const changes: DrawChange[] = JSON.parse(sketch_mask_draw_plan(JSON.stringify(topology)))
@@ -51,12 +54,23 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       nodes[op.id] = {...shape, id:op.id, visible:op.visible, children:op.children, booleanOperation:undefined, component:undefined, componentSet:undefined, componentKey:undefined, instance:undefined, instanceOrigin:undefined, mask:op.mask, maskType:undefined, maskChain:undefined}
     } else if (op.op === 'group') {
       nodes[op.id] = {...node('group', 0, 0, 100, 60), id:op.id, children:op.children, blend:'pass-through'}
+    } else if (op.op === 'fadeScope') {
+      // Apply the ramp in the shape's own coordinates. The clipped siblings
+      // and their silhouette stay in their original parent space.
+      const paint = nodes[op.paint]
+      nodes[op.id] = {...node('group', 0, 0, paint.width, paint.height), id:op.id,
+        transform:paint.transform, sketchFade:paint.sketchFade, children:op.children}
+      nodes[op.paint] = {...paint, transform:identity(), sketchFade:undefined, opacity:1}
+      const siblings = op.children[1]
+      if (siblings) nodes[siblings] = {...nodes[siblings], transform:inverse(paint.transform)}
     } else if (op.op === 'children') {
       nodes[op.id] = {...nodes[op.id], children:op.children}
     } else if (op.op === 'paint') {
       nodes[op.id] = {...nodes[op.id], mask:false, maskType:undefined, maskChain:undefined}
     } else {
-      nodes[op.id] = {...nodes[op.id], visible:true, maskChain:undefined}
+      const alpha = nodes[op.id]
+      nodes[op.id] = {...alpha, visible:true, maskChain:undefined,
+        opacity:alpha.sketchFade?.enabled ? 1 : alpha.opacity}
     }
   }
   return {...doc, nodes, pages}

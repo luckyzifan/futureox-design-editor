@@ -12,7 +12,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, vectorFadeIssue, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -242,9 +242,9 @@ function paintBounds(doc: DesignDocument, pageId: string, padding: number, vecto
   for (const e of entries) {
     const n = doc.nodes[e.id]
     if (
-      (!vectorTrim && n.opacity <= 0) ||
+      (!vectorTrim && n.opacity <= 0 && !n.sketchFade?.enabled) ||
       masks.has(e.id) ||
-      e.ancestors.some((id) => masks.has(id) || (!vectorTrim && doc.nodes[id].opacity <= 0))
+      e.ancestors.some((id) => masks.has(id) || (!vectorTrim && doc.nodes[id].opacity <= 0 && !doc.nodes[id].sketchFade?.enabled))
     )
       continue
     if (n.kind === 'group' && !n.fills.some((p) => p.visible) && !n.strokes.some((s) => s.visible))
@@ -449,6 +449,7 @@ export function filename(name: string) {
   )
 }
 export function svgExportIssues(doc: DesignDocument, pageId: string) {
+  doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   if (doc.colorManagement) issues.add('线性光广色域/HDR 合成')
   if (doc.rasterProfile === 'figmaSoftware' && !doc.colorManagement)
@@ -456,7 +457,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
-    if (n.opacity <= 0) continue
+    if (n.opacity <= 0 && !n.sketchFade?.enabled) continue
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
@@ -464,7 +465,8 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
       )
     )
       issues.add('扩展渐变或图片裁切')
-    if (n.blend === 'pass-through' && (n.opacity < 1 || maskChild(doc, n)))
+    const mask = maskChild(doc, n)
+    if (n.blend === 'pass-through' && (n.opacity < 1 || mask && !orderedSketchMask(mask)))
       issues.add('带透明度或蒙版的穿透组')
   }
   return [...issues]

@@ -206,7 +206,9 @@ fn native_fade_survives_an_unrelated_opacity_edit() {
     let report = interop::import_sketch_report(&fade_panel()).unwrap();
     assert!(!report.warnings.iter().any(|w| w.contains("Sketch Fade")));
     let mut doc = report.document;
+    let before = render(&doc, 1);
     doc.nodes.get_mut(&id(10)).unwrap().opacity = 0.75;
+    assert_eq!(render(&doc, 1), before);
     let files = interop::read_zip_public(&interop::export_sketch(&doc).unwrap()).unwrap();
     let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
     for i in 0..3 {
@@ -645,6 +647,8 @@ fn alpha_mask_fade() -> Vec<u8> {
     let mut mask = page["layers"][0].clone();
     mask["hasClippingMask"] = json!(true);
     mask["clippingMaskMode"] = json!(1);
+    // Native progressive opacity replaces even an inactive zero opacity.
+    mask["style"]["contextSettings"]["opacity"] = json!(0.);
     let mut ink = page["layers"][2].clone();
     ink["frame"] = json!({"_class":"rect","x":12,"y":12,"width":40,"height":40});
     ink["style"]["fills"][0]["color"] =

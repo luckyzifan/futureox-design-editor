@@ -88,7 +88,19 @@ function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode })
     )
   return null
 }
-const color = (p: Paint, id: string) => (p.kind === 'solid' ? p.color : `url(#${id})`)
+// Sketch keeps fractional sRGB components in color(srgb ...). Older
+// SVG readers treat that CSS Color 4 spelling as black. Percentage RGB
+// carries the same precision without quantizing the channels to hex.
+function svgColor(value: string) {
+  const match = /^color\(srgb\s+(\S+)\s+(\S+)\s+([^\s/)]+)(?:\s*\/\s*([^)]*))?\)$/.exec(value)
+  if (!match) return value
+  const rgb = match.slice(1,4).map(Number)
+  const alpha = Number(match[4] ?? 1)
+  if (![...rgb,alpha].every(c => c >= 0 && c <= 1)) return value
+  const components = rgb.map(c => (100 * c) + '%').join(',')
+  return alpha === 1 ? `rgb(${components})` : `rgba(${components},${alpha})`
+}
+const color = (p: Paint, id: string) => (p.kind === 'solid' ? svgColor(p.color) : `url(#${id})`)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
   const m = color_controls_matrix(JSON.stringify(controls))
   return [m[0],m[1],m[2],0,m[3],m[4],m[5],m[6],0,m[7],m[8],m[9],m[10],0,m[11],0,0,0,1,0].join(' ')
@@ -415,7 +427,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           const old = definitions.current.get(id)
           // Ordinary definitions use local geometry and references to child
           // definitions. A parent translation does not change either.
-          const fadeBox = n.sketchFade?.enabled && !n.mask && fadeViewport
+          const fadeBox = n.sketchFade?.enabled && (!n.mask || n.maskType === 'alpha') && fadeViewport
             ? bounds(boxPoints(fadeViewport).map(p => apply(inverse(matrix), p))) : undefined
           if (!background && !fadeBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
@@ -510,7 +522,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 data-edit-node={id}
                 mask={fadeBox ? `url(#fade-${id})` : undefined}
                 transform={matrixString(n.transform)}
-                opacity={n.opacity}
+                opacity={fadeBox ? 1 : n.opacity}
                 style={{
                   mixBlendMode: cssBlend(n.blend),
                   isolation: n.blend === 'pass-through' ? 'auto' : 'isolate',

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint } from './model'
+import { blank, effect, node, paint } from './model'
 import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
 import { exportImage, exportPdfVector, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
 
@@ -117,7 +117,15 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   const pngBox = () => rasterExportBounds(structuredClone(doc), page.id, sibling)
   expect(pngBox()).toEqual({x:20,y:28,width:48,height:24})
   expect(pdfVectorIssues(doc,page.id,target)).toContain('Sketch Fade')
-  expect(svgExportIssues(doc,page.id)).toContain('Sketch Fade')
+  expect(svgExportIssues(doc,page.id)).toEqual([])
+  const composite = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
+  expect(composite).not.toContain('<image')
+  expect(composite.match(/<linearGradient id="fade-stops-/g)).toHaveLength(1)
+  expect(composite.match(/mask="url\(#fade-/g)).toHaveLength(1)
+  expect(composite).toContain('mask="url(#mask-')
+  const dependent = structuredClone(doc)
+  dependent.nodes[mask.id].blend = 'multiply'
+  expect(svgExportIssues(dependent,page.id)).toContain('Sketch Fade')
   const svg = await (await exportImage(doc, page.id, 'svg', 2, undefined, undefined, sibling)).blob.text()
   expect(svg).toContain('width="48" height="24" viewBox="0 0 48 24"')
   expect(svg).not.toContain('<image')
@@ -147,4 +155,29 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   doc.nodes[frame.id] = frame
   expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
   expect(svgSource(structuredClone(doc),page.id,sibling).box).toEqual(pngBox())
+})
+
+test('SVG retains an alpha mask with its own opacity ramp even when its underpaint is hidden', async () => {
+  const { doc,page,frame,ink,target } = fixture()
+  doc.schemaVersion = 38
+  const mask = node('rectangle',0,0,60,60)
+  mask.mask = true
+  mask.maskType = 'alpha'
+  mask.maskChain = 'start'
+  mask.visible = false
+  mask.opacity = 0
+  mask.sketchFade = { enabled:true, radial:true, ellipse:0.7, from:[.5,.5], to:[1,.5],
+    stops:[{position:0,alpha:1},{position:1,alpha:0}] }
+  ink.fills = [paint('color(srgb 0 0 1 / 1)')]
+  doc.nodes[mask.id] = mask
+  frame.children.unshift(mask.id)
+  const before = structuredClone(doc)
+  const svg = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
+  expect(svg).toContain('fill="rgb(0%,0%,100%)"')
+  expect(svg.match(/<radialGradient id="fade-stops-/g)).toHaveLength(1)
+  expect(svg).toContain('mask="url(#mask-')
+  expect(svg).not.toContain('<image')
+  expect(doc).toEqual(before)
+  mask.effects.push(effect('blur'))
+  expect(svgExportIssues(structuredClone(doc), page.id)).toContain('滤镜效果')
 })

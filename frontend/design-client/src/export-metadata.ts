@@ -313,17 +313,27 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
     return {kind:'slice', ...trim, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
   return {kind:'slice', ...trim, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
 }
-/** Content the true-vector PDF writer cannot preserve (its v1 scope ignores
- * effects and masks and approximates angular/diamond gradients as solid
- * fills). Targets with issues fall back to the bitmap PDF export. */
-/** Vector masks can represent a completed isolated layer. An effect or
- * dependent blend still needs the existing explicitly rasterized output. */
+export function orderedSketchMask(n: DesignNode) {
+  return n.mask && (n.maskType === 'shape' || n.maskType === 'alpha' && !!n.maskChain)
+}
+
+/** Sketch still samples an alpha mask's material when hidden. Include
+ * those fills, strokes and filters in vector fidelity checks. */
+export function withSketchMaskCoverage(doc: DesignDocument) {
+  const hidden = Object.values(doc.nodes).filter(n => !n.visible && n.maskType === 'alpha' && orderedSketchMask(n))
+  if (!hidden.length) return doc
+  const nodes = {...doc.nodes}
+  for (const n of hidden) nodes[n.id] = {...n, visible:true}
+  return {...doc, nodes}
+}
+
 export function vectorFadeIssue(n: DesignNode) {
-  return n.sketchFade?.enabled && (n.mask || n.blend !== 'normal' || n.spatial ||
+  return n.sketchFade?.enabled && (n.mask && !orderedSketchMask(n) || n.blend !== 'normal' || n.spatial ||
     n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
 }
 
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
+  doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
@@ -331,8 +341,8 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
-    if (vectorFadeIssue(n)) issues.add('Sketch Fade')
-    if (n.opacity <= 0) return
+    if (vectorFadeIssue(n) || n.mask && n.sketchFade?.enabled) issues.add('Sketch Fade')
+    if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
