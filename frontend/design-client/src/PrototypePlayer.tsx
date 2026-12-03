@@ -964,6 +964,40 @@ function PrototypeVideoLayer({
   )
 }
 
+/** The live editor surface composites against an opaque page. For overlays
+ * with transparent regions use the existing transparent frame export in the
+ * kernel, so the underlying screen shows through holes and rounded corners. */
+function TransparentOverlay({ doc, pageId, id, box, zoom }: {
+  doc: DesignDocument; pageId: string; id: string; box: Bounds; zoom: number
+}) {
+  const [image, setImage] = useState<string>()
+  const [error, setError] = useState('')
+  const { tr } = useProfessionalDialogText()
+  useEffect(() => {
+    let cancelled = false, url: string | undefined
+    const client = new KernelClient()
+    const scale = Math.min(zoom * devicePixelRatio, 4096 / Math.max(1, box.width, box.height))
+    const width = Math.max(1, Math.ceil(box.width * scale)), height = Math.max(1, Math.ceil(box.height * scale))
+    void client.render(doc, {
+      pageId, width, height, view: { x: -box.x * scale, y: -box.y * scale, zoom: scale },
+      transparent: true, grid: false, exportRegion: { bounds: box, scale, nodeIds: [id] },
+      rasterProfile: doc.rasterProfile,
+    }, true).then(({ bytes }) => {
+      if (cancelled) return
+      url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/png' }))
+      setImage(url)
+      setError('')
+    }).catch(reason => { if (!cancelled) setError(String(reason)) })
+    return () => {
+      cancelled = true
+      if (url) URL.revokeObjectURL(url)
+      client.dispose()
+    }
+  }, [doc, pageId, id, box.x, box.y, box.width, box.height, zoom])
+  return error ? <span role="alert">{tr(error)}</span> : image ?
+    <img alt="" draggable={false} src={image} style={{ width: '100%', height: '100%' }} /> : null
+}
+
 function Overlay({
   sketch,
   motion,
@@ -1001,7 +1035,8 @@ function Overlay({
   }
   visit(id)
   const omit = sketch && !isSketchFrameFillIncludedInExport(doc, nodes[id])
-  if (omit) nodes[id] = { ...nodes[id], fills: [] }
+  const transparent = sketch && (omit || nodes[id].opacity !== 1 || nodes[id].radii.some(v => v > 0) ||
+    !nodes[id].fills.some(fill => fill.kind === 'solid' && fill.visible && fill.opacity === 1 && fill.color.length === 7))
   const element = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
@@ -1047,6 +1082,7 @@ function Overlay({
         boxShadow: sketch ? undefined : '0 8px 40px #0005',
       }}
     >
+      {transparent ? <TransparentOverlay doc={doc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
       <KernelSurface
         document={{ ...doc, nodes }}
         pageId={pageId}
@@ -1054,7 +1090,7 @@ function Overlay({
         height={Math.ceil(box.height * zoom)}
         view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
         grid={false}
-      />
+      />}
       {entries
         .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
         .map((e) => {

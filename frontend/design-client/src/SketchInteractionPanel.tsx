@@ -1,4 +1,5 @@
-import { SKETCH_BACK_CURVES, sketchOverlay, setSketchOverlay, type BackgroundInteraction } from './sketch-overlay'
+import { ChevronRight, Layers, PanelsTopLeft } from 'lucide-react'
+import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay, setSketchOverlay } from './sketch-overlay'
 import { setSketchAnimation, setSketchTrigger } from './sketch-prototype-menu'
 import { SketchScrollControls } from './SketchScrollControls'
 import { isSketchAutoLink } from './sketch-auto-link'
@@ -64,7 +65,8 @@ const easings: readonly { value: string; zh: string; en: string }[] = [
   { value: 'spring', zh: '弹簧', en: 'Spring' },
 ]
 
-export function SketchInteractionPanel({ editor, doc, selection, armed, inline = false, floating = false }: {
+export function SketchInteractionPanel({ editor, doc, selection, armed, inline = false, floating = false, showOverlay }: {
+  showOverlay?: (frame: string, source?: string) => void
   floating?: boolean
   editor: Editor
   doc: DesignDocument
@@ -128,6 +130,17 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const visIdx = visibilityIndex(event)
   const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
   const target = isSketchAutoLink(action, layer.id) ? automatic : action?.kind === 'back' ? previous : action?.target ?? ''
+  const destination = target && target !== previous && target !== automatic ? sketchOverlay(doc, doc.nodes[target]) : undefined
+  const linkOptions = sketchFlowOverlay(doc, layer)
+  const overlayButton = (id: string, source: string | undefined, settings?: Record<string, unknown>) => {
+    const relative = settings?.overlayType === 1
+    return <button type="button" data-testid={source ? 'overlay-link-options' : 'overlay-frame-options'}
+      className="sketch-overlay-button" onClick={() => showOverlay?.(id, source)}>
+      {relative ? <Layers size={15}/> : <PanelsTopLeft size={15}/>}
+      {relative ? (english ? 'Aligned to Layer' : '对齐于图层') : (english ? 'Aligned to View' : '对齐于视图')}
+      <ChevronRight size={13}/>
+    </button>
+  }
   const trigger = event?.trigger ?? 'click'
   const animation = action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none'
   const durationDisabled = !action || animation === 'none'
@@ -162,17 +175,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
               })
             }} />
         </label>
-        {overlay && <label>{english ? 'Interaction' : '交互行为'}
-          <select data-testid="sketch-overlay-background" value={overlay.interaction} disabled={layer.locked}
-            onChange={e => {
-              const behavior = Number(e.target.value) as BackgroundInteraction
-              update('修改覆盖层交互', draft => setSketchOverlay(draft, layer.id, behavior))
-            }}>
-            <option value="0">{english ? 'None' : '无'}</option>
-            <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
-            <option value="2">{english ? 'Allow All' : '允许所有'}</option>
-          </select>
-        </label>}
+        {overlay && overlayButton(layer.id, undefined, overlay.settings)}
       </>}
       {floating ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
         onChange={event => {
@@ -225,6 +228,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
               if (!list) return
               const at = list.indexOf(existing)
               if (at >= 0) list.splice(at, 1)
+              if (navigationAction(existing)) setSketchFlowOverlay(draft, draft.nodes[layer.id])
               if (!list.length) delete interactions[layer.id]
               if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
                 delete draft.prototype
@@ -254,7 +258,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         {frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
       </optgroup>) : frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
     </select></label>
-    <label hidden={target === automatic || floating && !action?.target}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
+    <label hidden={target === automatic || floating && (!action?.target || !!destination)}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
       disabled={!action?.target} onChange={change => {
         const kind = change.currentTarget.value as 'navigate' | 'overlay'
         update('修改交互打开方式', (_draft, event) => {
@@ -437,7 +441,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     {floating && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
     {expanded && (!floating || action?.kind === 'navigate') && <>
     <label>{maintainScrollLabel}<input type="checkbox" aria-label={maintainScrollLabel}
-      disabled={action?.kind !== 'navigate'}
+      disabled={action?.kind !== 'navigate' || floating && !!destination}
       checked={!!action?.transitionPreserveScroll}
       onChange={change => {
         const enabled = change.currentTarget.checked
@@ -458,6 +462,20 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           assignFixedToViewport(node, pinned)
         })
       }} /></label>
+    {floating && destination && <>
+      <h3>{english ? 'Target Overlay' : '目标覆盖层'}</h3>
+      {overlayButton(target, layer.id, linkOptions?.settings ?? destination.settings)}
+      <label>{english ? 'Close Existing Overlays' : '关闭现有的覆盖层'}
+        <input type="checkbox" checked={linkOptions?.closeExisting === true} disabled={layer.locked}
+          onChange={change => {
+            const closeExisting = change.currentTarget.checked
+            update('设置覆盖层关闭方式', draft => {
+              const link = draft.nodes[layer.id]
+              setSketchFlowOverlay(draft, link, { ...sketchFlowOverlay(draft, link), closeExisting })
+            })
+          }} />
+      </label>
+    </>}
     </section>
   </>
 }

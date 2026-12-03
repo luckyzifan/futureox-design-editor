@@ -351,7 +351,9 @@ try {
   await choice(/动画类型|Animation Type/).selectOption('none')
   for (const value of ['0','1','2']) {
     await select(c)
+    await popup.getByTestId('overlay-frame-options').click()
     await popup.getByTestId('sketch-overlay-background').selectOption(value)
+    await popup.getByTestId('overlay-back').click()
     await select(a)
     const overlay = await open(a)
     const link = overlay.locator(`[data-prototype-owner="${a}"]`)
