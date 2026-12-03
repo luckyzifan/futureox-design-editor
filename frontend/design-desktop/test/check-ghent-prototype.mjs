@@ -299,6 +299,13 @@ try {
     await menu('sketch-animation-' + key, () => expect(animation).toHaveValue(value))
   for (const edge of ['right', 'bottom', 'left', 'top'])
     await menu('sketch-slide-' + edge, () => expect(animation).toHaveValue('slide-' + edge))
+  const duration = popup.getByRole('spinbutton', { name: /持续时间（秒）|Duration \(s\)/ })
+  await duration.fill('0.45')
+  await duration.press('Enter')
+  await expect(duration).toHaveValue('0.45')
+  await shortcut('Meta+z')
+  await expect(duration).toHaveValue('0.3')
+  console.log('PASS native duration in seconds and undo')
   for (const [key, value] of [['linear','linear'], ['in','ease-in'], ['out','ease-out'], ['in-out','ease-in-out']])
     await menu('sketch-easing-' + key, () => expect(choice(/缓动|Easing/)).toHaveValue(value))
   for (const [key, value] of [

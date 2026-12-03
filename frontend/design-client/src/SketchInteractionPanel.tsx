@@ -111,7 +111,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const scrollLabel = english ? 'Scrolling' : '滚动方向'
   const triggerLabel = english ? 'Trigger On' : '触发方式'
   const animationLabel = english ? 'Animation Type' : '动画类型'
-  const durationLabel = english ? 'Duration (ms)' : '时长（毫秒）'
+  const durationUnit = floating ? 1000 : 1
+  const durationLabel = floating ? english ? 'Duration (s)' : '持续时间（秒）' : english ? 'Duration (ms)' : '时长（毫秒）'
   const easingLabel = english ? 'Easing' : '缓动'
   const delayLabel = english ? 'Delay (ms)' : '延迟（毫秒）'
   const maintainScrollLabel = english ? 'Maintain scroll position after click' : '点击后保持滚动位置'
@@ -328,17 +329,17 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       {animations.map(item => <option key={item.value} value={item.value}>{floating && item.value === 'none'
         ? (english ? 'Instant' : '即时') : english ? item.en : item.zh}</option>)}
     </select></label>
-    <label hidden={floating && durationDisabled}>{durationLabel}<DraftInput key={layer.id} editor={editor}
-      type="number" aria-label={durationLabel} min={0} max={10000} step={50}
-      disabled={durationDisabled} placeholder="300"
-      value={String(action?.durationMs ?? '')}
-      validate={raw => validTiming(raw, 10000)}
+    <label hidden={floating && durationDisabled}>{floating ? (english ? 'Duration' : '持续时间') : durationLabel}<DraftInput key={layer.id} editor={editor}
+      type="number" aria-label={durationLabel} min={0} max={10000 / durationUnit} step={50 / durationUnit}
+      disabled={durationDisabled} placeholder={String(300 / durationUnit)}
+      value={action?.durationMs === undefined ? '' : String(action.durationMs / durationUnit)}
+      validate={raw => validTiming(raw, 10000 / durationUnit)}
       onCommit={raw => {
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action) return
           if (raw === '') { delete action.durationMs; return }
-          action.durationMs = Math.round(Number(raw))
+          action.durationMs = Math.round(Number(raw) * durationUnit)
         })
       }} /></label>
     <label hidden={floating && durationDisabled}>{easingLabel}<select aria-label={easingLabel} disabled={durationDisabled}
