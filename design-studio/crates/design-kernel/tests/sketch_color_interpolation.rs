@@ -922,3 +922,23 @@ fn p3_mask_groups_keep_the_profile_and_reject_hdr_highlights() {
         assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("HDR"));
     }
 }
+
+#[test]
+fn classic_rgb_transparent_gradients_are_vector_color_and_alpha_shadings() {
+    use futureox_design_kernel::pdf_export::encode_pdf_vector;
+    for profile in [1, 2] {
+        let mut doc = interop::import_sketch_report(&multi_stop(profile)).unwrap().document;
+        // Other interpolation modes cannot be represented by a two-endpoint
+        // PDF function. They must fail explicitly, never approximate RGB.
+        assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("interpolation"));
+        for n in [11, 12] { doc.nodes.get_mut(&id(n)).unwrap().visible = false; }
+        let bytes = encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(!pdf.contains("/Subtype /Image"));
+        assert!(pdf.contains("/ShadingType 2 /ColorSpace /DeviceGray"));
+        assert!(pdf.contains("/SMask << /S /Luminosity"));
+        assert!(pdf.contains("/C0 [1 0 0] /C1 [0 1 0]"));
+        assert!(pdf.contains("/C0 [0] /C1 [1]"));
+        assert!(pdf.contains("/C0 [1] /C1 [0.5]"));
+    }
+}

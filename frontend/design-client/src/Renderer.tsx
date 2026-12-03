@@ -61,7 +61,7 @@ function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode })
     return (
       <linearGradient id={id} {...(p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle))} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB">
         {p.stops.map((s, i) => (
-          <stop key={i} offset={s.offset} stopColor={s.color} />
+          <stop key={i} offset={s.offset} {...svgStop(s.color)} />
         ))}
       </linearGradient>
     )
@@ -69,7 +69,7 @@ function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode })
     return (
       <radialGradient id={id} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB">
         {p.stops.map((s, i) => (
-          <stop key={i} offset={s.offset} stopColor={s.color} />
+          <stop key={i} offset={s.offset} {...svgStop(s.color)} />
         ))}
       </radialGradient>
     )
@@ -99,6 +99,13 @@ function svgColor(value: string) {
   if (![...rgb,alpha].every(c => c >= 0 && c <= 1)) return value
   const components = rgb.map(c => (100 * c) + '%').join(',')
   return alpha === 1 ? `rgb(${components})` : `rgba(${components},${alpha})`
+}
+// Preserve the straight RGB of a fully transparent color stop. SVG
+// interpolates stop-color and stop-opacity separately.
+function svgStop(value: string) {
+  const parts = /^(color\(srgb\s+[^/]+)\/([^)]*)\)$/.exec(value)
+  return parts ? {stopColor:svgColor(parts[1].trimEnd()+')'), stopOpacity:Number(parts[2])}
+    : {stopColor:svgColor(value)}
 }
 const color = (p: Paint, id: string) => (p.kind === 'solid' ? svgColor(p.color) : `url(#${id})`)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {

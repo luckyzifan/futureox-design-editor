@@ -332,6 +332,15 @@ export function vectorFadeIssue(n: DesignNode) {
     n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
 }
 
+function stopChannels(value: string, encodedP3: boolean) {
+  if (/^#[0-9a-f]{6}$/i.test(value)) {
+    const channels = [1,3,5].map(i => Math.fround(parseInt(value.slice(i,i+2),16) / 255))
+    return [encodedP3 ? 'display-p3' : 'srgb',...channels].join(' ')
+  }
+  const [space,...channels] = value.slice(6,-1).split('/')[0].trim().split(/\s+/)
+  return [space,...channels.map(c => Math.fround(Number(c)))].join(' ')
+}
+
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
@@ -340,7 +349,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const encodedP3 = doc.colorManagement?.compositingSpace === 'display-p3'
-  let opacityGroup = false, dependentBlend = false, transparentRamp = false
+  let opacityGroup = false, dependentBlend = false, transparentRamp = false, gradientStroke = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
@@ -354,14 +363,22 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       issues.add('线性光广色域/HDR 合成')
     const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
     for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
+      const stroke = !n.fills.includes(p)
+      if (stroke) gradientStroke = true
+      if (p.colorInterpolation) {
+        if (p.colorInterpolation !== 'rgb' || stroke) issues.add('Sketch gradient interpolation')
+        else opacityGroup = true
+      }
+      if (n.width <= 0 || n.height <= 0) transparentRamp = true
+      if (p.colorInterpolation === 'rgb') continue
+      // Straight and premultiplied interpolation agree if either color
+      // or alpha is constant. This includes single-color alpha masks.
       const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))
-      if (alpha.size > 1) transparentRamp = true
+      if (alpha.size > 1 && new Set(p.stops.map(s => stopChannels(s.color, encodedP3))).size > 1)
+        transparentRamp = true
     }
     if ((n.blend !== 'normal' && n.blend !== 'pass-through') ||
         paints.some(p => p.visible && (p.blend !== 'normal' || p.kind === 'mesh'))) dependentBlend = true
-    if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
-      (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
-      issues.add('Sketch gradient interpolation')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }
@@ -382,7 +399,8 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       inspect(doc.nodes[entry.id])
     }
   }
-  if (opacityGroup && transparentRamp) issues.add('透明渐变')
+  if ((opacityGroup || encodedP3) && gradientStroke) issues.add('渐变描边')
+  if ((opacityGroup || encodedP3) && transparentRamp) issues.add('透明渐变')
   if (opacityGroup && dependentBlend) issues.add('蒙版混合效果')
   if (opacityGroup && doc.colorManagement && !encodedP3) issues.add('线性光广色域/HDR 合成')
   return [...issues]

@@ -248,22 +248,23 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
             if paint.blend != "normal" || matches!(paint.kind.as_str(), "mesh" | "angular" | "diamond") {
                 return Err("Use a raster PDF to preserve this masked paint".into());
             }
-            if matches!(paint.kind.as_str(), "linear" | "radial") {
-                let mut previous = None;
-                for stop in &paint.stops {
-                    let alpha = color(settings, &stop.color, 1.)?.1;
-                    if previous.is_some_and(|a| a != alpha) {
-                        return Err("Use a raster PDF to preserve transparent gradient stops".into());
-                    }
-                    previous = Some(alpha);
-                }
-            }
         }
     }
-    if node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
-        .any(|p| p.visible && p.color_interpolation.is_some() && matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond"))
-    {
-        return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
+    use crate::scene::GradientInterpolation;
+    for paint in node.fills.iter().filter(|p| p.visible) {
+        if matches!(paint.kind.as_str(),"linear"|"radial"|"angular"|"diamond") &&
+            paint.color_interpolation.is_some_and(|m| m != GradientInterpolation::Rgb
+                || !matches!(paint.kind.as_str(),"linear"|"radial")) {
+            return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
+        }
+    }
+    for stroke in node.strokes.iter().filter(|s| s.visible && s.paint.visible) {
+        let p = &stroke.paint;
+        if matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond")
+            && (p.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
+        {
+            return Err("Use a raster PDF for this gradient stroke".into());
+        }
     }
     // Plain horizontal text paints through native text operators with an
     // embedded Type0 font; everything else keeps the outline path below.
@@ -288,6 +289,13 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
             .is_none_or(|g| g.fill_rule == "evenodd");
     if !fill.commands.is_empty() {
         for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
+            if matches!(paint.kind.as_str(), "linear" | "radial")
+                && (paint.color_interpolation == Some(GradientInterpolation::Rgb) || pdf.in_mask || pdf.encoded_p3)
+                && !paint.stops.is_empty()
+            {
+                fade::write_gradient(pdf, doc, fonts, node, paint, layer_opacity, &fill, evenodd)?;
+                continue;
+            }
             write_fill(pdf, settings, node, paint, layer_opacity, evenodd, |ops| {
                 write_path(ops, &fill)
             })?;

@@ -31,7 +31,8 @@ const fade = radial => ({
     })),
   },
 })
-const names = ['Shape', 'Alpha', 'Nested', 'Hidden']
+const ramps = process.argv.includes('--ramps')
+const names = ramps ? ['Linear','Radial','ColorMask','ConstantMask'] : ['Shape', 'Alpha', 'Nested', 'Hidden']
 const p3 = process.argv.includes('--p3')
 const colorSpace = p3 ? 'display-p3' : 'srgb'
 
@@ -48,7 +49,7 @@ function fixture() {
     const end = rectangle(n+3, box(0,40,64,2), color(0,1,0))
     end.shouldBreakMaskChain = true
     const contents = [outline,overlay,end]
-    if (i === 2) {
+    if (i === 2 && !ramps) {
       const mask = rectangle(n+4,box(0,0,64,48),color(0,0,0,0.75))
       mask.hasClippingMask = true
       mask.clippingMaskMode = 1
@@ -58,6 +59,22 @@ function fixture() {
         style:{_class:'style'}, layers:[mask,overlay] }
       for (const corner of outline.points) corner.cornerRadius = 6
       outline.rotation = 21
+    }
+    if (ramps) {
+      const gradient = {...fade(i === 1).gradient, colorInterpolation:0,
+        stops:[color(1,0,0,0),color(0,1,0,1),color(0,0,1,0.5)].map((color, i)=>({
+          _class:'gradientStop',position:i/2,color,
+        })),
+      }
+      if (i === 3) for (const stop of gradient.stops)
+        Object.assign(stop.color, { red:0,green:0,blue:0 })
+      outline.isVisible = true
+      outline.style.fills = [{_class:'fill',isEnabled:true,fillType:1,gradient}]
+      if (i < 2) {
+        outline.hasClippingMask = false
+        delete outline.style.contextSettings
+        contents.splice(1,1)
+      } else outline.clippingMaskMode = i === 3 ? 1 : 0
     }
     return { _class:'group', name, do_objectID:id(n), frame:box(i*80,0,64,64), layers:contents,
       groupBehavior:1, clippingBehavior:1, style:{_class:'style'},
@@ -196,7 +213,8 @@ async function checkHost(file, scratch) {
     } else {
       const svg = await download(name+'.svg')
       const source = await readFile(svg,'utf8')
-      assert.ok(!source.includes('<image') && source.includes('<mask'))
+      assert.ok(!source.includes('<image'))
+      if (!ramps || i >= 2) assert.ok(source.includes('<mask'))
       assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
       comparisons.push(['svg',svg])
     }
@@ -228,7 +246,18 @@ async function checkHost(file, scratch) {
         }
       }
       const result = {name,kind,interior,max,mean:sum/control.length, green:observed.slice(40*64*4,40*64*4+4)}
-      assert.ok(interior <= 6 && result.mean <= 2, JSON.stringify(result))
+      if (kind === 'svg' && ramps && i < 2) {
+        // Both SVGs use the same stop and endpoint geometry. Compare
+        // them in one rasterizer separately from the native Quartz PNG.
+        const official = await pixels(path.join(scratch.root,'native',name+'.svg'))
+        result.svgDifference = observed.reduce((max, byte, i) => Math.max(max,Math.abs(byte-official[i])),0)
+        assert.ok(result.svgDifference <= 1, JSON.stringify(result))
+      }
+      // Quartz takes coarser radial samples at 1x. For the linear PDF
+      // and radial SVG the measured maxima were 8 and 14 respectively.
+      const limit = ramps && name === 'Radial' && kind !== 'pdf' ? 15
+        : ramps && kind === 'pdf' ? 9 : 6
+      assert.ok(interior <= limit && result.mean <= 2, JSON.stringify(result))
       outputs.push(result)
     }
   }

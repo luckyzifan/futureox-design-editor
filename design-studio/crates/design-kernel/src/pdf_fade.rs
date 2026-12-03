@@ -11,8 +11,12 @@ fn alpha_function(paint: &Paint) -> Result<String, String> {
     let mut stops = Vec::with_capacity(paint.stops.len() + 2);
     for stop in &paint.stops {
         let alpha = crate::color::parse(&stop.color, crate::color::ColorSpace::Srgb)?.2;
-        stops.push((stop.offset, alpha));
+        stops.push((stop.offset, [alpha]));
     }
+    function(stops)
+}
+
+fn function<const N: usize>(mut stops: Vec<(f64, [f64; N])>) -> Result<String, String> {
     let first = *stops.first().ok_or("Missing opacity stop")?;
     let last = *stops.last().unwrap();
     if first.0 > 0. {
@@ -30,12 +34,20 @@ fn alpha_function(paint: &Paint) -> Result<String, String> {
         if a == b {
             continue;
         }
-        if a > b || ![a, b, lo, hi].into_iter().all(|v| (0. ..=1.).contains(&v)) {
-            return Err("Invalid PDF opacity stops".into());
+        if a > b
+            || ![a, b]
+                .into_iter()
+                .chain(lo)
+                .chain(hi)
+                .all(|v| (0. ..=1.).contains(&v))
+        {
+            return Err("Invalid PDF gradient stops".into());
         }
         if !functions.is_empty() {
             bounds.push(a.to_string());
         }
+        let lo = lo.map(|v| v.to_string()).join(" ");
+        let hi = hi.map(|v| v.to_string()).join(" ");
         functions.push(format!(
             "<< /FunctionType 2 /Domain [0 1] /C0 [{lo}] /C1 [{hi}] /N 1 >>"
         ));
@@ -79,34 +91,20 @@ pub(super) fn write(
         return Err("Use a raster PDF to preserve this combination of effects and Fade".into());
     }
     let paint = mask.fills.first().ok_or("Missing Fade paint")?;
-    let (kind, coords) = match paint.kind.as_str() {
-        "linear" => (2, "0 0 1 0"),
-        "radial" => (3, "0.5 0.5 0 0.5 0.5 0.5"),
-        _ => return Err("Invalid Fade paint".into()),
-    };
     let bounds = transformed_box(mask.transform, [0., 0., mask.width, mask.height])?;
     let matrix = mask
         .transform
         .concat(Transform([mask.width, 0., 0., mask.height, 0., 0.]))
         .concat(paint.transform.ok_or("Missing Fade transform")?);
-    let function = alpha_function(paint)?;
-    let shading = pdf.add_object(
-        format!(
-            "<< /ShadingType {kind} /ColorSpace /DeviceGray \
-        /Coords [{coords}] /Function {function} /Extend [true true] >>"
-        )
-        .into_bytes(),
-    );
-    let mut gray = String::new();
-    write_transform(&mut gray, matrix)?;
-    gray.push_str("/Fade sh\n");
-    let alpha = form(
+    let alpha = shaded_form(
         pdf,
         &bounds,
         "/DeviceGray",
-        &format!("/Shading << /Fade {shading} 0 R >>"),
-        &gray,
-    );
+        paint,
+        matrix,
+        alpha_function(paint)?,
+        String::new(),
+    )?;
     let source = capture(pdf, &bounds, |pdf| {
         if interval {
             visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
@@ -114,7 +112,113 @@ pub(super) fn write(
             visit_body(pdf, settings, fonts, doc, content, 1.)
         }
     })?;
-    write_masked(pdf, node, opacity, source, alpha, "Luminosity")
+    write_masked(pdf, node.transform, opacity, source, alpha, "Luminosity")
+}
+
+/// Apply the matrix in the content stream. A shading dictionary's
+/// coordinates belong to the current space when the sh operator is run.
+fn shaded_form(
+    pdf: &mut Pdf,
+    bounds: &str,
+    space: &str,
+    paint: &Paint,
+    matrix: Transform,
+    function: String,
+    mut body: String,
+) -> Result<usize, String> {
+    let (kind, coords) = match paint.kind.as_str() {
+        "linear" => (2, "0 0 1 0"),
+        "radial" => (3, "0.5 0.5 0 0.5 0.5 0.5"),
+        _ => return Err("Unsupported PDF shading".into()),
+    };
+    let shading = pdf.add_object(format!(
+        "<< /ShadingType {kind} /ColorSpace {space} /Coords [{coords}] /Function {function} /Extend [true true] >>"
+    ).into_bytes());
+    write_transform(&mut body, matrix)?;
+    body.push_str("/Fade sh\n");
+    Ok(form(
+        pdf,
+        bounds,
+        space,
+        &format!("/Shading << /Fade {shading} 0 R >>"),
+        &body,
+    ))
+}
+
+/// Sketch Classic interpolates all four straight channels. Even a fully
+/// transparent stop contributes color. Keep RGB in a vector shading and
+/// evaluate alpha independently, rather than baking a bitmap or discarding
+/// the RGB value by premultiplying it by zero.
+pub(super) fn write_gradient(
+    pdf: &mut Pdf,
+    doc: &Document,
+    fonts: Option<&Fonts>,
+    node: &Node,
+    paint: &Paint,
+    opacity: f64,
+    path: &super::Path,
+    evenodd: bool,
+) -> Result<(), String> {
+    use crate::scene::GradientInterpolation;
+    if paint.blend != "normal"
+        || !matches!(node.blend.as_str(), "normal" | "pass-through")
+        || doc.color_management.is_some_and(|s| !s.uses_encoded_p3())
+    {
+        return Err("Use a color-managed raster export for this gradient blend".into());
+    }
+    let mut colors = Vec::with_capacity(paint.stops.len());
+    let mut alphas = Vec::with_capacity(paint.stops.len());
+    for stop in &paint.stops {
+        let (rgb, alpha) = if doc.color_management.is_none() {
+            let [r, g, b, a] = crate::color::unmanaged_straight(&stop.color)?;
+            ([r, g, b], a)
+        } else {
+            super::color(doc.color_management, &stop.color, 1.)?
+        };
+        colors.push((stop.offset, rgb.map(f64::from)));
+        alphas.push((stop.offset, [f64::from(alpha)]));
+    }
+    if paint.color_interpolation != Some(GradientInterpolation::Rgb)
+        && colors.windows(2).any(|pair| pair[0].1 != pair[1].1)
+        && alphas.windows(2).any(|pair| pair[0].1 != pair[1].1)
+    {
+        return Err("Use a raster PDF for premultiplied transparent gradients".into());
+    }
+    let unit = paint.transform.unwrap_or_else(|| {
+        if paint.kind == "radial" {
+            return Transform::default();
+        }
+        let (s, c) = paint.angle.to_radians().sin_cos();
+        let length = c.abs() + s.abs();
+        let (x, y) = (c * length, s * length);
+        Transform([x, y, -y, x, 0.5 - 0.5 * x, 0.5 - 0.5 * y])
+    });
+    let matrix = Transform([node.width, 0., 0., node.height, 0., 0.]).concat(unit);
+    matrix.inverse()?;
+    let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
+    let mut clip = String::new();
+    super::write_path(&mut clip, path)?;
+    clip.push_str(if evenodd { "W* n\n" } else { "W n\n" });
+    let space = pdf.working_color_space()?;
+    let source = shaded_form(pdf, &bounds, &space, paint, matrix, function(colors)?, clip)?;
+    let alpha = shaded_form(
+        pdf,
+        &bounds,
+        "/DeviceGray",
+        paint,
+        matrix,
+        function(alphas)?,
+        String::new(),
+    )?;
+    // visit_body already installed the node's transform.
+    write_masked(
+        pdf,
+        Transform::default(),
+        opacity * paint.opacity,
+        source,
+        alpha,
+        "Luminosity",
+    )
 }
 
 fn transformed_box(matrix: Transform, [x, y, right, bottom]: [f64; 4]) -> Result<String, String> {
@@ -173,7 +277,7 @@ pub(super) fn write_chain(
     let source = capture(pdf, &bounds, |pdf| {
         visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
     })?;
-    write_masked(pdf, node, opacity, source, alpha, "Alpha")
+    write_masked(pdf, node.transform, opacity, source, alpha, "Alpha")
 }
 
 fn local_box(doc: &Document, node: &Node, fonts: Option<&Fonts>) -> Result<[f64; 4], String> {
@@ -202,7 +306,7 @@ pub(super) fn write_isolated(
         visit_body(pdf, settings, fonts, doc, node, 1.)
     })?;
     let state = pdf.gstate(opacity, "normal")?;
-    draw_form(pdf, node, source, &state)
+    draw_form(pdf, node.transform, source, &state)
 }
 
 fn capture(
@@ -226,7 +330,7 @@ fn capture(
 
 fn write_masked(
     pdf: &mut Pdf,
-    node: &Node,
+    placement: Transform,
     opacity: f64,
     source: usize,
     alpha: usize,
@@ -241,14 +345,19 @@ fn write_masked(
     );
     let state_name = format!("/GS{}", pdf.gstate_list.len());
     pdf.gstate_list.push((state_name.clone(), gs));
-    draw_form(pdf, node, source, &state_name)
+    draw_form(pdf, placement, source, &state_name)
 }
 
-fn draw_form(pdf: &mut Pdf, node: &Node, source: usize, state_name: &str) -> Result<(), String> {
+fn draw_form(
+    pdf: &mut Pdf,
+    placement: Transform,
+    source: usize,
+    state_name: &str,
+) -> Result<(), String> {
     let source_name = format!("/Layer{}", pdf.image_list.len());
     pdf.image_list.push((source_name.clone(), source));
     pdf.content.push_str("q\n");
-    write_transform(&mut pdf.content, node.transform)?;
+    write_transform(&mut pdf.content, placement)?;
     let _ = writeln!(pdf.content, "{state_name} gs {source_name} Do\nQ");
     Ok(())
 }

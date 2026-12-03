@@ -212,3 +212,35 @@ test('SVG retains an alpha mask with its own opacity ramp even when its underpai
   expect(pdfVectorIssues(structuredClone(doc), page.id, target)).toContain('滤镜效果')
   expect(svgExportIssues(structuredClone(doc), page.id)).toContain('滤镜效果')
 })
+
+test('Classic transparent stops remain vector paint; unsupported interpolation stays disabled', async () => {
+  const { doc,page,frame,ink,target } = fixture()
+  doc.schemaVersion = 38
+  setSketchExportTrim(doc,frame,false)
+  const gradient = paint('#000000','linear')
+  gradient.colorInterpolation = 'rgb'
+  gradient.transform = [1,0,0,1,0,0]
+  gradient.stops = [
+    {offset:0,color:'color(srgb 1 0 0 / 0)'},
+    {offset:0.5,color:'#00ff00'},
+    {offset:1,color:'color(srgb 0 0 1 / 0.5)'},
+  ]
+  ink.fills = [gradient]
+  expect(svgExportIssues(doc,page.id)).toEqual([])
+  const svg = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
+  expect(svg).toContain('stop-color="rgb(100%,0%,0%)" stop-opacity="0"')
+  expect(svg).toContain('stop-color="rgb(0%,0%,100%)" stop-opacity="0.5"')
+  expect(pdfVectorIssues(doc,page.id,target)).toEqual([])
+  const vector = await exportPdfVector(doc,page.id,target)
+  const bytes = await vector.blob.text()
+  expect(vector.fallback).toBeFalsy()
+  expect(bytes).toContain('/ShadingType 2 /ColorSpace /DeviceGray')
+  expect(bytes).toContain('/C0 [1 0 0] /C1 [0 1 0]')
+  expect(bytes).not.toContain('/Subtype /Image')
+  for (const mode of ['oklab','oklch'] as const) {
+    const unsupported = structuredClone(doc)
+    unsupported.nodes[ink.id].fills[0].colorInterpolation = mode
+    expect(pdfVectorIssues(unsupported,page.id,target)).toContain('Sketch gradient interpolation')
+    expect(svgExportIssues(unsupported,page.id)).toContain('扩展渐变或图片裁切')
+  }
+})
