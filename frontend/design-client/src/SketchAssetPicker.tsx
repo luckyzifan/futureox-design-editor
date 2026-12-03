@@ -9,7 +9,7 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
   searchLabel: string
   emptyLabel: string
   confirmLabel: string
-  candidates: readonly { id: string; name: string }[]
+  candidates: readonly { id: string; name: string; keywords?: string }[]
   onChoose: (id: string) => string | void
   onClose: () => void
 }) {
@@ -17,7 +17,7 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
   const dialog = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState(''), [chosen, setChosen] = useState(''), [error, setError] = useState('')
   useModalOwnership(dialog, search)
-  const matching = candidates.filter(({ name }) => name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const matching = candidates.filter(({ name, keywords }) => (name+' '+(keywords??'')).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
   const choice = matching.find(({ id }) => id === chosen) ?? (matching.length === 1 ? matching[0] : undefined)
   const choose = () => {
     if (!choice) return

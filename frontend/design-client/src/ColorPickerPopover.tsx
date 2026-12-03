@@ -356,7 +356,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       </div>
       {canBindVariable && variablesOpen && (colorVariables.length ?
         <VariablePicker variables={colorVariables.map(([id, variable]) => ({
-          id, name: variable.name, collectionId: variable.collection,
+          id, name: variable.name, keywords: uiMode === 'sketch' ? variable.description : undefined, collectionId: variable.collection,
           collectionName: system?.collections[variable.collection]?.name || variable.collection,
         }))} searchLabel={tr('搜索颜色变量')} filterLabel={tr('颜色变量集合')} allLabel={tr('全部集合')}
           listLabel={tr('本地颜色变量')} emptyLabel={tr('没有匹配的颜色变量')}

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-export type VariableChoice = { id: string; name: string; collectionId: string; collectionName: string }
+export type VariableChoice = { id: string; name: string; keywords?: string; collectionId: string; collectionName: string }
 
 /** Searchable variable list. Arrow keys move, Enter applies, Escape cancels. */
 export function VariablePicker({ variables, selectedId, searchLabel, filterLabel, allLabel, listLabel, emptyLabel, onSelect, onCancel }: {
@@ -24,7 +24,7 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
   }, [variables])
   const matches = useMemo(() => variables.filter(variable =>
     (!collection || variable.collectionId === collection) &&
-    variable.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+    (variable.name+' '+(variable.keywords??'')).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   ), [variables, collection, query])
   const [active, setActive] = useState(() => Math.max(0, variables.findIndex(variable => variable.id === selectedId)))
   useLayoutEffect(() => { search.current?.focus() }, [])
