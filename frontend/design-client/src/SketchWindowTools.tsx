@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowDownToLine, ArrowUpToLine, Component, Crop, Frame, Group, PenTool, Play, Plus, Gem, Shapes, PencilRuler, SquarePen, Paintbrush, TextCursor, Type } from 'lucide-react'
+import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type } from 'lucide-react'
+import { SketchIcon } from './SketchIcon'
 import { DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import type { Editor, Tool } from './engine'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
@@ -168,23 +169,23 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     </div>
     {!s.selection.length ? (
     <div className="tool-group">
-      {insertTool('frame', label('画框','Frame'), <Frame size={17}/>)}
-      {insertTool('graphic', label('图形','Graphic'), <SquarePen size={18}/>)}
-      {insertTool('text', label('字符','Text'), <Type size={17}/>)}
+      {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>)}
+      {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>)}
+      {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>)}
       {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool')}
-      {insertTool('pen', label('矢量','Vector'), <PenTool size={17}/>)}
+      {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>)}
     </div>
     ) : <>
     <div className="tool-group sketch-object-edit">
       <button type="button" className="sketch-secondary-tool sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
         aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
-        {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <PenTool size={17} />}
+        {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />}
       </button>
     </div>
     <div className="tool-group">
-      {action('bring-forward', label('前置一层', 'Bring forward'), <ArrowUpToLine size={17} />, true)}
-      {action('send-backward', label('后置一层', 'Send backward'), <ArrowDownToLine size={17} />, true)}
-      {menu('group', text.group, <Group size={17} />, <>
+      {action('bring-forward', label('前置一层', 'Bring forward'), <SketchIcon name="forward" />, true)}
+      {action('send-backward', label('后置一层', 'Send backward'), <SketchIcon name="backward" />, true)}
+      {menu('group', text.group, <SketchIcon name="group" />, <>
         {menuAction('frame-selection', label('画框', 'Frame'))}
         {menuAction('graphic-selection', label('图形', 'Graphic'))}
         {menuAction('section-selection', label('分区', 'Section'))}
@@ -194,7 +195,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       </>, canGroup || canUngroup || allowed('section-selection'))}
     </div>
     <div className="tool-group sketch-object-component">
-      {action('create-component', componentLabel, <Component size={17} />, true)}
+      {action('create-component', componentLabel, <SketchIcon name="component" />, true)}
     </div>
     <div className="tool-group sketch-object-style">
       {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"

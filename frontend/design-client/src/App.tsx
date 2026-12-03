@@ -1438,8 +1438,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
       else if (name === 'new') void desktopSession.replace(blank())
       else if (name === 'recover') void desktopSession.recover()
-      else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer') {
+      else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
+      }
+      else if (name === 'sketch-show-canvas' || name === 'sketch-show-assets') {
+        if (uiMode === 'sketch' && !modalOwnsKeyboard(document.activeElement)) switchSketchWorkspace(name === 'sketch-show-assets')
+      }
+      else if (name === 'sketch-show-selection' || name === 'sketch-show-highlight' || name === 'sketch-show-guides') {
+        if (uiMode !== 'sketch' || !canUseSketchSelectionCommand()) return
+        const option = name === 'sketch-show-selection' ? 'sketchOutlines' : name === 'sketch-show-highlight' ? 'sketchHighlights' : 'sketchGuides'
+        interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+      }
+      else if (name === 'sketch-select-next' || name === 'sketch-select-previous' || name === 'sketch-deselect') {
+        if (!canUseSketchSelectionCommand() || shortcutTargetOwnsKeyboard(document.activeElement)) return
+        if (name === 'sketch-deselect') editor.clearSelection()
+        else editor.selectSibling(name === 'sketch-select-next' ? 1 : -1)
       }
       else if (name === 'toggle-left-sidebar' || name === 'toggle-right-inspector') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement))

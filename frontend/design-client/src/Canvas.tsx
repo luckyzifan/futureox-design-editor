@@ -8,6 +8,7 @@ import {renderExecutionPolicy} from './kernel/client'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { selectionSizeLabel } from './selection-size-label'
+import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
@@ -448,7 +449,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
 }) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
-  const { locale, uiMode } = useInterfacePreferences()
+  const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides } = useInterfacePreferences()
+  const { paper } = useSketchAppearance()
+  const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const selectionColor = selectionStroke(uiMode)
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
@@ -550,6 +553,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     syncFallbackMove()
   }
   const recordPresentation = useCallback((frame: PresentedFrame | null) => {
+    if (frame && authoredPageDocument(frame.document) !== frame.document) {
+      frame = { ...frame, document: authoredPageDocument(frame.document),
+        ...(frame.interactionDocument ? { interactionDocument: authoredPageDocument(frame.interactionDocument) } : {}) }
+    }
     editor.observeCanvasPresentation(frame)
     presentedSignal.set(frame)
     syncFallbackMove(frame)
@@ -738,11 +745,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(startupPreview) }, [sameStartup, exactCurrent, startupPreview])
   const untouchedStartup = state.doc === startupOwner.current.document && state.page === startupOwner.current.pageId &&
     editor.sessionGeneration === startupOwner.current.session
-  const showStartup = !!startupPreview && startupConsumed !== startupPreview &&
+  const showStartup = !paper && !!startupPreview && startupConsumed !== startupPreview &&
     (loading && untouchedStartup || sameStartup && startupDocument.current?.document === state.doc &&
       startupDocument.current.session === editor.sessionGeneration && startupDocument.current.preview === startupPreview)
   useEffect(() => {
-    if (loading || !onCapturePreview || !exactCurrent || state.grid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
+    if (paper || loading || !onCapturePreview || !exactCurrent || state.grid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
     let cancelled = false
     const snapshot = state.doc, version = state.version
     const timer = setTimeout(async () => {
@@ -767,7 +774,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }, 'image/webp', .85)
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, state.view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
+  }, [paper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, state.view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
   const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
   const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
@@ -1182,7 +1189,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
-  const hover = contextMenu?.layerPickerOnly ? layerMenuPreview : state.hover
+  const hover = uiMode === 'sketch' && !sketchHighlights ? null : contextMenu && uiMode === 'sketch' ? layerMenuPreview : state.hover
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
   const [penShift, setPenShift] = useState(false)
@@ -1618,9 +1625,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     : undefined
   const hidePanChrome = uiMode === 'sketch' && spaceHeld &&
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
-  const showSelectionChrome = !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
+  const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hidePanChrome && canTransform && !editingBlur && !hasSpatialSelection
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !hasSpatialSelection
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
@@ -1750,7 +1757,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.parameter === 'blurEndpoint' || ownedDrag?.parameter === 'blurStop')
   const refineScope = refineDocument.id === renderedDocument.id && refineDocument.pages.some(page => page.id === state.page)
   const surfaceDocument = (editPreviewSupported || filterGesture) && refineScope ? refineDocument : renderedDocument
-  const refineOverview = snapshots.refineOverview(surfaceDocument, state.page)
+  const displayedSurface = useMemo(() => paperDocument(surfaceDocument, state.page, paper), [surfaceDocument, state.page, paper])
+  const refineOverview = snapshots.refineOverview(displayedSurface, state.page)
   const editBaseDocument = useRef(renderedDocument)
   if (ownedDrag?.sourceDocument) editBaseDocument.current = ownedDrag.sourceDocument
   else if (!editPreviewVisible) editBaseDocument.current = renderedDocument
@@ -4241,7 +4249,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
     return from ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
   })() : penLocalCursor, PEN_HIT_PX / zoom, penKeys.alt) : null
-  const selectionChromeOn = !hidePanChrome && marqueePreview === null && !!selected.length && !['vector', 'width', 'pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool)
+  const selectionChromeOn = !hideSelection && !hidePanChrome && marqueePreview === null && !!selected.length && !['vector', 'width', 'pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool)
   const measurementLabels = (overlay.commands.labels ?? []).filter(label => label.kind === 'measurement')
   const keyboardTarget = uiMode === 'figma' && keyboardPlacesTool(state.tool) && size.width > 0 && size.height > 0 &&
     !hidePanChrome && !keyboardMark && !ownedDrag && !textEdit && !editor.interactionActive && !state.busy
@@ -4549,7 +4557,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         {formatAngleDegrees(drag.current.rotationDegrees)}
       </div>}
       {contextMenu && <CanvasContextMenu editor={editor} {...contextMenu} onEditText={editSelectedText}
-        onLayerPreview={contextMenu.layerPickerOnly ? setLayerMenuPreview : undefined}
+        onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
         onToggleUi={onToggleUi} onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
@@ -4617,12 +4625,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               }
             }}>＋</button>
         })}
-      <CanvasLayoutHandles editor={editor} view={displayView} size={size} visible={exactOverlayMatches && !hidePanChrome} uiMode={uiMode}/>
-      <CanvasSmartSelection editor={editor} view={displayView} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome}/>
+      <CanvasLayoutHandles editor={editor} view={displayView} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode}/>
+      <CanvasSmartSelection editor={editor} view={displayView} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
-      <CanvasGuides editor={editor} view={displayView} size={size} entries={entries} guidesHidden={hidePanChrome} onGuideMeasure={onGuideMeasure} intercept={(() => {
+      <CanvasGuides editor={editor} view={displayView} size={size} entries={entries} guidesHidden={hidePanChrome || (uiMode === 'sketch' && !sketchGuides)} onGuideMeasure={onGuideMeasure} intercept={(() => {
         interceptGuideRef.current = e => {
           if(!showTransformHandles||e.button!==0)return false
           const p=world(e)
@@ -4655,7 +4663,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         onPresentation={recordPresentation}
         overview={refineOverview} overviewNodes={entries.length}
         presentationEpoch={editor.sessionGeneration}
-        document={surfaceDocument}
+        document={displayedSurface}
         interactionPreview={editPreviewVisible}
         zoomFocusCapture={zoomFocusTarget}
         progressiveBlurRepair={progressiveBlurCanvas}

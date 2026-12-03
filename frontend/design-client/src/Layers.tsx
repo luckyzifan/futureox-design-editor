@@ -3,6 +3,7 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
+import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
 import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
 import { displayedLayerChildren } from './layer-order'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -19,7 +20,6 @@ import {
   Lock as LockGlyph,
   Unlock as UnlockGlyph,
   Frame as FrameGlyph,
-  Focus as FocusGlyph,
   Layers as LayersGlyph,
   Square as SquareGlyph,
   Type as TypeGlyph,
@@ -38,7 +38,6 @@ const EyeOff = memo(EyeOffGlyph)
 const Lock = memo(LockGlyph)
 const Unlock = memo(UnlockGlyph)
 const Frame = memo(FrameGlyph)
-const Focus = memo(FocusGlyph)
 const LayersIcon = memo(LayersGlyph)
 const Square = memo(SquareGlyph)
 const Type = memo(TypeGlyph)
@@ -309,6 +308,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
           (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
       flushSync(() => openSketchSidebar?.())
       if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
+      else if (action === 'sketch-collapse-layers') collapseAllLayers()
       else if (action === 'sketch-reveal-layer') {
         setSearch('')
         setTypeFilters(new Set())
@@ -751,7 +751,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     )
                   ) : null}
                 </button>
-                {drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
+                {uiMode === 'sketch' && sketchLayerGlyph(n) ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer /> :
+                drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
                   data-layer-type-icon=""
                   size={13}
                   color={n.component || n.instance || n.componentSet ? 'var(--workspace-accent)' : undefined}
@@ -855,7 +856,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         </div>
         <button type="button" className="sketch-focus-list" aria-label={relatedLabel} aria-pressed={relatedOnly}
           aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={s.busy}
-          onClick={() => setRelatedOnly(value => !value)}><Focus size={16}/></button>
+          onClick={() => setRelatedOnly(value => !value)}><SketchIcon name="focus" size={16}/></button>
       </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}

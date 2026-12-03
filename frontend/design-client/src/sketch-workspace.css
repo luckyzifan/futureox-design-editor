@@ -300,3 +300,138 @@
 .editor-shell[data-ui-mode="sketch"] .sketch-selection-sort { display: grid; place-items: center; position: relative; min-width: 22px; height: 22px; }
 .editor-shell[data-ui-mode="sketch"] .sketch-selection-sort select { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .editor-shell[data-ui-mode="sketch"] .sketch-selection-sort:focus-within { outline: 2px solid var(--workspace-accent); }
+
+/* The entire inspector scrolls in Ghent. The viewport survives layer changes
+   and clamps to the shorter content when the selection is cleared. */
+.editor-shell[data-ui-mode="sketch"] {
+  .properties-content:has(> .inspector) {
+    display: block; overflow: auto; overflow-anchor: none; scrollbar-width: thin;
+  }
+  .properties-content > .inspector { height: auto; overflow: visible; display: block; }
+  .properties-content > .inspector .inspector-scroll { overflow: visible; }
+  .layers-panel .layer-name, .sketch-document-list .workspace-tab [role=tab],
+  .layers-panel .pages .page-name { font-size: 11.5px; }
+  .layers-panel .layer-row { gap: 6px; }
+  .layers-panel .layer-row:not(.selected) [data-layer-type-icon] { color: var(--workspace-muted); }
+  .layers-panel .layer-row[aria-level="1"][data-sketch-container] .layer-name { font-weight: 650; }
+  .layers-panel .layer-row:not([aria-level="1"]):not(.selected)::before {
+    position: absolute; content: ""; width: 1px; height: 100%; margin-left: -1px; background: var(--workspace-border);
+  }
+  .sketch-constraint-box::before {
+    content: ""; inset: 10px; position: absolute; border: 1.5px solid var(--workspace-border); border-radius: 6px;
+  }
+  .sketch-constraint-box .edge-center { border-radius: 5px; }
+  .properties-content .inspector .panel-tabs span { color: inherit; font-size: 11.5px; }
+  .properties-content .inspector .number-field input { font-size: 12px; font-variant-numeric: tabular-nums; }
+}
+
+.canvas-context-menu[data-ui-mode="sketch"] {
+  --menu-accent: #595bff;
+  min-width: 206px; width: max-content; max-width: min(328px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow: auto; padding: 5px; border: 1px solid #e5e5e6;
+  border-radius: 12px; color: #252526; background: #f9f9faf2; backdrop-filter: blur(24px);
+  box-shadow: 0 8px 24px #1717202e, 0 1px 4px #17172014;
+  [role=separator] { height: 1px; margin: 4px 6px; background: #87878b35; }
+  button[role=menuitem] {
+    min-height: 23px; height: 23px; gap: 10px; border-radius: 6px; padding: 0 8px; font-size: 12px;
+    color: inherit; text-align: left;
+  }
+  button:not(:disabled):is(:hover, :focus-visible,[aria-expanded=true]) { background: var(--menu-accent); color: white; outline: none; }
+  button:disabled { opacity: .42; }
+  .context-label { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  kbd { color: inherit; background: transparent; opacity: .72; }
+}
+
+:root[data-sketch-appearance="dark"] {
+  color-scheme: dark;
+  --sketch-panel: #191919;
+  --sketch-field: #252525;
+  --sketch-line: #333337;
+  --sketch-ink: #ededee;
+  --sketch-secondary: #a6a6ac;
+  --sketch-hover: #38383b;
+  --sketch-selected: #292949;
+  --sketch-link: #b0b0ff;
+  --workspace-panel: var(--sketch-panel);
+  --workspace-text: var(--sketch-ink);
+  --workspace-muted: var(--sketch-secondary);
+  --workspace-border: var(--sketch-line);
+  --workspace-hover: var(--sketch-hover);
+  --workspace-field: var(--sketch-field);
+  --workspace-selected: var(--sketch-selected);
+  --workspace-selected-ink: var(--sketch-link);
+  --workspace-accent: #8283ff;
+
+  .editor-shell[data-ui-mode="sketch"] {
+    --workspace-panel: var(--sketch-panel);
+    --workspace-border: var(--sketch-line);
+    --workspace-hover: var(--sketch-hover);
+    --workspace-field: var(--sketch-field);
+    --workspace-text: var(--sketch-ink);
+    --workspace-muted: var(--sketch-secondary);
+    --workspace-accent: #8586ff;
+    --workspace-selected: var(--sketch-selected);
+    --workspace-selected-ink: var(--sketch-link);
+    --editor-chrome-fill: var(--sketch-panel);
+    --editor-chrome-divider: var(--sketch-line);
+    --rail-heading: var(--sketch-panel);
+    --rail-line: var(--sketch-line);
+    color: var(--sketch-ink);
+    .editor-header :is(.header-right,.sketch-workspace-switch),
+    .layers-panel :is(.sketch-document-list,.sketch-documents-header,.layers-pages,.pages-heading,.sketch-layers-heading),
+    .properties-workspace .properties-content :is(.inspector,section,.panel-tabs,.property-card,.sketch-inspector-alignment),
+    .prototype-panel, .sketch-prototype-popup, .workspace-actions-menu, .sketch-layer-filter-options {
+      background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+    }
+    .editor-header .sketch-window-tools .tool-group,
+    .editor-header .sketch-window-zoom .view-menu > summary,
+    .sketch-prototype-actions, .editor-header .sketch-asset-switch,
+    .editor-header .sketch-workspace-switch .ui-mode-switch {
+      background: #1a1a1af2; color: var(--sketch-ink); box-shadow: inset 0 0 0 1px var(--sketch-line), 0 2px 8px #0003;
+    }
+    .editor-header .floating-toolbar.sketch-window-tools :is(.tool-group > button, .tool-popover > button),
+    .editor-header :is(.header-right,.sketch-workspace-switch) :is(button,select,summary),
+    .layers-panel :is(button,summary), .properties-workspace .properties-content .inspector :is(h3,h4,label,button,summary,select,input),
+    .properties-workspace .properties-content .inspector .panel-tabs :is(span,select),
+    .layers-panel .layer-row, .editor-header .sketch-window-zoom .view-menu > summary {
+      color: var(--sketch-ink);
+    }
+    .editor-header .command-search-trigger svg { stroke: white; fill: none; }
+    .editor-header .header-right .primary.workspace-export,
+    .layers-panel .page.active, .layers-panel .page-row :is(.page-options,.page-ai),
+    .layers-panel .sketch-layer-search .layer-search,
+    .properties-content .inspector :is(.number-field,.geometry-proportion,.sketch-constraint-box,.style-row,.field,select),
+    .properties-content .inspector :is(input[type=text],input[type=number],textarea):not(.number-field input) {
+      background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+    }
+    .properties-content .inspector .number-field input, .layers-panel .layer-search input { color: var(--sketch-ink); background: transparent; }
+    .properties-content .inspector .number-scrub, .properties-content .inspector .number-unit { color: var(--sketch-secondary); }
+    .layers-panel .workspace-tab.active button[role=tab] { color: var(--sketch-link); }
+    .editor-header .ui-mode-switch button[aria-pressed=true], .layers-panel .layer-row.selected {
+      color: white; background: #595bff;
+    }
+    .layers-panel[data-window-inactive] .layer-row.selected { background: #474749; }
+    .layers-panel .layer-row:not(.selected):hover, .editor-header .sketch-window-tools button:hover:not(:disabled),
+    .editor-header .header-right button:hover:not(:disabled), .properties-content .inspector button:hover:not(:disabled) {
+      background-color: var(--sketch-hover); color: var(--sketch-ink);
+    }
+    .editor-header .sketch-window-tools button:is([aria-pressed=true],[aria-expanded=true]) { background: var(--sketch-selected); }
+    .layer-row .layer-name { color: inherit; }
+    .layers-panel button[aria-pressed=true].sketch-focus-list { color: var(--sketch-link); }
+    .properties-workspace .inspector button:disabled { opacity: .34; }
+    .canvas-panel-toggle, .kernel-status:not(.error), .canvas-caption { color: var(--sketch-secondary); background: #242426eb; }
+  }
+  :is(.sketch-file-menu, .tool-popover-content, .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
+      .workspace-actions-menu, .editor-shell .view-menu-body, .sketch-fade-popup, .property-color-popover,
+      .command-search-dialog, .settings-dialog, .dialog, .modal-card, .import-notice, [role=dialog]:not(.editor-shell)) {
+    background-color: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+    :is(h2,h3,h4,p,summary,label,button:not(.primary)) { color: inherit; }
+    :is(input:not([type=color]),select,textarea,.settings-card) {
+      background-color: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+    }
+    button:not(:disabled):is(:hover,:focus-visible) { background-color: var(--sketch-hover); color: var(--sketch-ink); }
+  }
+  .canvas-context-menu[data-ui-mode="sketch"] button:not(:disabled):is(:focus-visible,:hover,[aria-expanded=true]) {
+    background-color: var(--menu-accent); color: white;
+  }
+}

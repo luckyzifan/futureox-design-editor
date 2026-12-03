@@ -303,16 +303,20 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     maskMode.find(item => item.label === 'Alpha Mask').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha'])
 
-    // Edit > Select Matching carries ⇧⌘M in Sketch mode; Edit > Select exposes Select Children / Select Parent.
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Matching').accelerator, 'CmdOrCtrl+Shift+M')
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Inverse').accelerator, undefined)
-    const editSelect = top('Edit').submenu.find(item => item.label === 'Select')
-    assert.ok(editSelect?.submenu, 'Edit > Select')
-    assert.deepEqual(editSelect.submenu.map(item => item.label), ['Select Children', 'Select Parent'])
+    const select = top('Edit').submenu.find(item => item.label === 'Select')?.submenu
+    assert.deepEqual(select.map(item => item.label), [
+      'Select All', 'Select All Including Locked and Hidden', 'Select All Frames and Graphics',
+      'Select Matching Layers', 'Select Next', 'Select Previous', 'Select Children', 'Select Parent',
+      'Select Containing Component', 'Deselect', 'Find Layer',
+    ])
+    assert.equal(select[3].accelerator, 'CmdOrCtrl+Shift+M')
     state.sent = []
-    editSelect.submenu[0].click()
-    editSelect.submenu[1].click()
-    assert.deepEqual(state.sent.map(([, id]) => id), ['select-children', 'select-parent'])
+    for (const item of select) item.click()
+    const expected = ['select-all','select-all-force','select-all-top-level','select-matching',
+      'sketch-select-next','sketch-select-previous','select-children','select-parent',
+      'select-containing-symbol','sketch-deselect','sketch-find-layer']
+    assert.deepEqual(state.sent.map(([, id]) => id), expected)
+    for (const id of expected) assert.equal(allowPreload(id), id)
     assert.equal(allowPreload('select-children'), 'select-children')
     assert.equal(allowPreload('select-parent'), 'select-parent')
 

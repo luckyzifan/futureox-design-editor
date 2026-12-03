@@ -2,6 +2,11 @@
 const menuLabels = {
   'Edits are saved automatically': '编辑会自动保存', 'Export copy…': '导出副本…', 'Save': '保存', 'Duplicate document': '复制文档',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…', 'Open Pending Finder File': '打开等待中的 Finder 文件',
+  'Select All Including Locked and Hidden': '选择包括锁定和隐藏的全部项目',
+  'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',
+  'Select Matching Layers': '选择匹配的图层', 'Select Containing Component': '选择包含的组件', 'Deselect': '取消选择',
+  'Collapse All Groups': '折叠所有编组', 'Layer Selection': '显示图层选框', 'Layer Highlight': '显示图层高亮',
+  'All Guides': '显示所有参考线', 'Canvas': '画布', 'Assets': '资源',
   'Sidebar': '侧栏', 'Show/Hide Sidebar': '显示/隐藏侧栏', 'Show/Hide Inspector': '显示/隐藏检查器',
   'Find Layer': '查找图层', 'Focus Layer List': '聚焦图层列表', 'Reveal Selection in Layer List': '在图层列表中显示选中项',
   'Close Window': '关闭窗口',
