@@ -1,7 +1,7 @@
-import type { DesignNode, VectorGeometry } from './model'
-import { equalValue } from './document-patch'
+import type { DesignDocument, DesignNode, VectorGeometry } from './model'
+import { equalValue, peekChangedNodes } from './document-patch'
 
-export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number]}
+export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string}}
 // This is a transport proof, not a second mutation implementation. The native
 // source owner applies and validates the actual f64 geometry operation.
 function scaled(a:VectorGeometry,b:VectorGeometry,sx:number,sy:number):boolean{
@@ -18,7 +18,7 @@ export function sourceNodeEdit(before:DesignNode,after:DesignNode):SourceNodeEdi
   const patch:Record<string,unknown>={}
   for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
     const a=before[key as keyof DesignNode],b=after[key as keyof DesignNode]
-    if(!Object.is(a,b)&&!equalValue(a,b))patch[key]=b??null
+    if(!Object.is(a,b)&&!equalValue(a,b))patch[key]=b??(key==='componentSet'?false:null)
   }
   // Boolean output geometry is derived from the retained operands. Persist
   // the authored operand edits, not a materialized network/render-cache blob.
@@ -32,4 +32,40 @@ export function sourceNodeEdit(before:DesignNode,after:DesignNode):SourceNodeEdi
     return {patch,geometryScale:[sx,sy]}
   }
   return {patch}
+}
+
+type Metadata = Record<string,{bindings?:Record<string,string>}>
+const structureError='此页面会话支持已有图层的属性编辑；结构修改请先撤销，再进入局部对象编辑。'
+
+/** Persist only known property changes. Compare all remaining document
+ * metadata with the baseline before sending anything to the source host. */
+export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) {
+  const changes:Record<string,SourceNodeEdit> = {}
+  for (const [id,node] of Object.entries(peekChangedNodes(before,after))) {
+    if (!node) throw Error(structureError)
+    const previous = before.nodes[id]
+    if (!previous) throw Error('新增图层需要局部对象编辑会话。')
+    const edit = sourceNodeEdit(previous,node)
+    if (edit) changes[id] = edit
+  }
+  const {nodes:_a,...old} = before, {nodes:_b,...next} = after
+  const oldNodes = old.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
+  const newNodes = next.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
+  if (oldNodes && newNodes && oldNodes !== newNodes) {
+    const checked = {...newNodes}
+    for (const [id,entry] of Object.entries(newNodes)) {
+      const a=oldNodes[id]?.bindings, b=entry?.bindings
+      if (!a?.sketchVariantProperties || !b?.sketchVariantProperties || a===b) continue
+      if (a.sketchVariantProperties===b.sketchVariantProperties && a.sketchInactiveVariantSpecs===b.sketchInactiveVariantSpecs) continue
+      const fields:Record<string,string> = {...b,sketchVariantProperties:a.sketchVariantProperties}
+      if (a.sketchInactiveVariantSpecs !== undefined) fields.sketchInactiveVariantSpecs = a.sketchInactiveVariantSpecs
+      else delete fields.sketchInactiveVariantSpecs
+      checked[id] = {...entry,bindings:fields}
+      const change = changes[id] ??= {patch:{}}
+      change.variantCatalog = {properties:b.sketchVariantProperties,inactive:b.sketchInactiveVariantSpecs}
+    }
+    next.designSystem = {...next.designSystem!, sketchContainers:{...next.designSystem!.sketchContainers,nodeMetadata:checked}}
+  }
+  if (!equalValue(old,next) && JSON.stringify(old)!==JSON.stringify(next)) throw Error(structureError)
+  return changes
 }

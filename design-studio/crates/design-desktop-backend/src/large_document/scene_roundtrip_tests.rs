@@ -1482,3 +1482,86 @@ fn measure_preview_open_snapshot_tiles() {
     assert_eq!(after_meta.len(), meta.len());
     assert_eq!(after_meta.modified().ok(), meta.modified().ok());
 }
+
+fn ghent_variants_page() -> Value {
+    let frame=json!({"x":0,"y":0,"width":32,"height":24});
+    let master=|id:&str,sym:&str,state:&str|json!({"_class":"symbolMaster","name":state,
+        "do_objectID":id,"symbolID":sym,"frame":frame,"layers":[],"variantSpecs":{AXIS:state}});
+    json!({"_class":"page","do_objectID":PAGE,"name":"Sources","layers":[
+        {"_class":"group","do_objectID":SET,"name":"Button","frame":frame,
+         "groupBehavior":3,"groupLayout":{"_class":"MSImmutableSectionGroupLayout"},
+         "variantProperties":[{"_class":"variantProperty","name":"State","do_objectID":AXIS,"values":[
+          {"_class":"variantPropertyValue","do_objectID":OFF,"name":"Off"},
+          {"_class":"variantPropertyValue","do_objectID":ON,"name":"On"}]}],
+         "layers":[master(RECT,SYMA,OFF),{"_class":"group","do_objectID":GROUP,"frame":frame,"name":"More","groupBehavior":4,
+               "layers":[master(OTHER,SYMB,ON)]}]},
+        {"_class":"symbolInstance","do_objectID":USE,"name":"Use","symbolID":SYMA,"frame":frame},
+        {"_class":"rectangle","do_objectID":"cold","name":"Keep","frame":frame}
+    ]})
+}
+const SET:&str="10000000-0000-4000-8000-000000000300";
+const GROUP:&str="10000000-0000-4000-8000-000000000301";
+const AXIS:&str="10000000-0000-4000-8000-000000000302";
+const ON:&str="10000000-0000-4000-8000-000000000303";
+const OFF:&str="10000000-0000-4000-8000-000000000304";
+const USE:&str="10000000-0000-4000-8000-000000000305";
+const SYMA:&str="10000000-0000-4000-8000-000000000306";
+const SYMB:&str="10000000-0000-4000-8000-000000000307";
+
+#[test]
+fn ghent_source_variants_preserve_catalog_and_members_through_history() {
+    let page=ghent_variants_page();
+    let (f, opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    f.call(&opened,"large.scene",json!({"key":key})).unwrap();
+    let result=f.call(&opened,"large.sceneCommit",json!({"key":key,"requestId":"edit-variant",
+        "json":json!({OTHER:{"patch":{"name":"Hovered","component":{"variants":{"State":"Hovered"}}}}}).to_string()})).unwrap();
+    let members=f.export_members(&result,"updated.sketch");
+    let new:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let set=&new["layers"][0];
+    let catalog=&set["variantProperties"][0];
+    assert_eq!(catalog["do_objectID"],AXIS);
+    assert_eq!(catalog["values"][1]["do_objectID"],ON);
+    assert_eq!(catalog["values"][2]["name"],"Hovered");
+    assert_eq!(set["layers"][1]["layers"][0]["variantSpecs"][AXIS],catalog["values"][2]["do_objectID"]);
+    assert_eq!(new["layers"][2],page["layers"][2]);
+    let unchanged=f.snapshot();
+    assert!(f.call(&result,"large.sceneCommit",json!({"key":result["key"],"requestId":"duplicate",
+        "json":json!({OTHER:{"patch":{"component":{"variants":{"State":"Off"}}}}}).to_string()})).is_err());
+    assert_eq!(unchanged,f.snapshot());
+    let undo=f.call(&result,"large.undo",json!({"requestId":"undo-variant"})).unwrap();
+    assert_eq!(f.export_members(&undo,"undo.sketch"),f.members);
+    let redo=f.call(&undo,"large.redo",json!({"requestId":"redo-variant"})).unwrap();
+    assert_eq!(f.export_members(&redo,"redo.sketch"),members);
+}
+
+#[test]
+fn ghent_source_can_activate_partial_variants_and_switch_a_placed_instance() {
+    let mut page = ghent_variants_page();
+    page["layers"][0]["layers"][1]["layers"][0]["variantSpecs"] = json!({});
+    let (f, opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(SET);
+    f.call(&opened,"large.scene",json!({"key":key})).unwrap();
+    let patch = json!({
+        SET:{"patch":{"componentSet":true},"variantCatalog":{"properties":page["layers"][0]["variantProperties"].to_string()}},
+        RECT:{"patch":{"component":{"variants":{"State":"Off"}}}},
+        OTHER:{"patch":{"component":{"variants":{"State":"On"}}}}
+    });
+    let result=f.call(&opened,"large.sceneCommit",json!({"key":key,"requestId":"repair",
+        "json":patch.to_string()})).unwrap();
+    let placed=f.key(USE);
+    f.call(&result,"large.scene",json!({"key":placed})).unwrap();
+    let slot= f.sessions.current.lock().unwrap();
+    let scene=&slot.as_ref().unwrap().scene.as_ref().unwrap().document;
+    assert!(scene.nodes[SET].component_set);
+    let mut instance=serde_json::to_value(&scene.nodes[USE].instance).unwrap();
+    drop(slot);
+    instance["componentId"]=json!(OTHER);
+    let updated=f.call(&result,"large.sceneCommit",json!({"key":placed,"requestId":"switch",
+        "json":json!({USE:{"patch":{"instance":instance}}}).to_string()})).unwrap();
+    let members=f.export_members(&updated,"switched.sketch");
+    let new:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(new["layers"][1]["symbolID"],SYMB);
+    assert_eq!(new["layers"][0]["layers"][1]["layers"][0]["variantSpecs"][AXIS],ON);
+    assert_eq!(new["layers"][2],page["layers"][2]);
+}

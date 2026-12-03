@@ -18,6 +18,8 @@ struct NodeEdit {
     patch: BTreeMap<String, Value>,
     #[serde(default)]
     geometry_scale: Option<[f64; 2]>,
+    #[serde(default)]
+    variant_catalog: Option<variants::Catalog>,
 }
 // The shared Editor mirrors an instance resize into its $root overrides.
 // Accept that paired update without authorizing component replacement or
@@ -449,6 +451,10 @@ pub(super) fn commit_nodes(
         let root_id = s.parts[p].index.entries[root].id.clone();
         let mut source_nodes = Vec::new();
         let mut hierarchy = BTreeMap::new();
+        let variant_edit = updates.values().any(|e|e.variant_catalog.is_some() ||
+            ["component","componentSet","instance"].iter().any(|k|e.patch.contains_key(*k)));
+        let members = if variant_edit {variants::membership(&baseline)} else { BTreeMap::new() };
+        let mut sets = std::collections::BTreeSet::new();
         for (id, edit) in &updates {
             let old = baseline
                 .nodes
@@ -459,7 +465,7 @@ pub(super) fn commit_nodes(
                 if projection::equal(value.get(key), Some(next)) {
                     continue;
                 }
-                if key != "children" && key != "instance" && !futureox_design_kernel::components::FIELDS.contains(&key.as_str()) {
+                if !matches!(key.as_str(),"children"|"instance"|"component"|"componentSet") && !futureox_design_kernel::components::FIELDS.contains(&key.as_str()) {
                     return Err(issue(format!(
                         "Source field {key} requires a dedicated structural transaction",
                     )));
@@ -483,10 +489,23 @@ pub(super) fn commit_nodes(
                     .scale(sx, sy);
             }
             projection::preserve_point_order(old, &node)?;
+            if old.component != node.component {
+                let set=members.get(id).ok_or_else(||issue("Open the complete variant set before editing a component"))?;
+                sets.insert(set.clone());
+            }
+            if edit.variant_catalog.is_some() || old.component_set!=node.component_set {
+                sets.insert(id.clone());
+            }
+            if let Some(catalog)=&edit.variant_catalog {
+                if node.component_set == catalog.inactive.is_some() {
+                    return Err(issue("Variant catalog state does not match its component set"));
+                }
+                variants::set_catalog(&mut scene.document,id,catalog,&members)?;
+            }
             if id != &node.id
                 || old.kind != node.kind
-                || old.component != node.component
-                || !instance_resize_only(old, &node, &edit.patch)
+                || (!instance_resize_only(old, &node, &edit.patch)
+                    && !variants::accepts_swap(&baseline,old,&node,&members))
                 || old.boolean_operation != node.boolean_operation
             {
                 return Err(issue(
@@ -543,13 +562,38 @@ pub(super) fn commit_nodes(
         let mut next = s.state.clone();
         let codec=working_groups::codec_views(s,p,&source_nodes,&baseline,&scene.document,&mut next)?;
         let (codec_before,codec_after)=codec.as_ref().map(|(a,b)|(a,b)).unwrap_or((&baseline,&scene.document));
+        let mut variant_changes=BTreeMap::new();
+        if !sets.is_empty() {
+            let mut owned=HashSet::new();
+            let mut pending=baseline.pages[0].children.clone();
+            while let Some(id)=pending.pop(){
+                if owned.insert(id.clone()){pending.extend(baseline.nodes[&id].children.iter().cloned());}
+            }
+            let mut recorded:HashSet<_>=source_nodes.iter().map(|(id,_)|id.clone()).collect();
+            for set in &sets {
+                if !owned.contains(set){return Err(issue("Edit variants on the page that owns the complete set"));}
+                let records=futureox_design_kernel::interop::sketch_variant_source_changes(codec_before,codec_after,set).map_err(issue)?;
+                for (id,values) in records {
+                    if recorded.insert(id.clone()){
+                        let matches:Vec<_>=s.parts[p].index.entries.iter().enumerate().filter(|(_,e)|e.id.eq_ignore_ascii_case(&id)).collect();
+                        if matches.len()!=1{return Err(issue("Ambiguous source variant identity"));}
+                        source_nodes.push((id.clone(),matches[0].0));
+                    }
+                    if variant_changes.insert(id,values).is_some(){return Err(issue("Overlapping variant edits"));}
+                }
+            }
+        }
         for (id, n) in source_nodes {
             check_cancel(cancel).map_err(issue)?;
-            if baseline.nodes[&id] == scene.document.nodes[&id] { continue; }
-            let (before, after) =
-                futureox_design_kernel::interop::export_sketch_layer_edit(codec_before, codec_after, &id)
-                    .map_err(issue)?;
-            let (original, omitted) = properties(s, p, n)?;
+            let (before,after)=if let Some(pair)=variant_changes.remove(&id){pair}else{
+                if baseline.nodes[&id] == scene.document.nodes[&id] { continue; }
+                futureox_design_kernel::interop::export_sketch_layer_edit(codec_before, codec_after, &id).map_err(issue)?
+            };
+            let (mut original,mut omitted) = properties(s, p, n)?;
+            if sets.contains(&id) {
+                variants::include_catalog(s,p,n,&mut original,&mut omitted)?;
+                added_fields=true;
+            }
             let normalized = if before.get("_class").and_then(Value::as_str) == Some("shapePath") {
                 projection::source_normalized(s, p, n)?
             } else {

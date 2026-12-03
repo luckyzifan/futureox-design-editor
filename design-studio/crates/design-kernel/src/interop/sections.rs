@@ -304,3 +304,68 @@ pub(super) fn index(layers: &[Value], roots: &mut Map<String, Value>) {
         }
     }
 }
+
+/// Compute the whole atomic write list for an existing source set. A member
+/// edit can allocate a new value in its owner's catalog even when the owner
+/// node has no other changes. No caller can request just half of this edit.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sketch_variant_source_changes(
+    before: &Document,
+    after: &Document,
+    set_id: &str,
+) -> Result<BTreeMap<String, (Value, Value)>> {
+    let invalid =
+        || Error::Unsupported("Edit a complete existing variant set in its source page.".into());
+    let owner = |doc: &Document| {
+        doc.nodes.get(set_id).is_some_and(|node| {
+            node.kind == "section"
+                && super::sketch_binding(doc, node, PROPERTIES).is_some()
+                && (node.component_set
+                    || super::sketch_binding(doc, node, INACTIVE_SPECS).is_some())
+        })
+    };
+    if !owner(before) || !owner(after) {
+        return Err(invalid());
+    }
+    let (a, b) = (&before.nodes[set_id], &after.nodes[set_id]);
+    let old_members =
+        crate::components::variant_members(before, a).map_err(Error::InvalidDocument)?;
+    let new_members =
+        crate::components::variant_members(after, b).map_err(Error::InvalidDocument)?;
+    if old_members.len() != new_members.len()
+        || old_members
+            .iter()
+            .zip(&new_members)
+            .any(|(x, y)| x.id != y.id)
+    {
+        return Err(invalid());
+    }
+    let (old_properties, old_specs) = catalog(before, a)?;
+    let (new_properties, new_specs) = catalog(after, b)?;
+    let mut changes = BTreeMap::new();
+    if a != b || old_properties != new_properties {
+        let (mut old, mut new) = super::sketch_layer_edit(before, after, set_id, false)?;
+        old["variantProperties"] = old_properties;
+        new["variantProperties"] = new_properties;
+        changes.insert(set_id.into(), (old, new));
+    }
+    for (old, new) in old_members.into_iter().zip(new_members) {
+        let id = old.id.as_str();
+        if old == new && old_specs.get(id) == new_specs.get(id) {
+            continue;
+        }
+        let mut permitted = old.component.clone().ok_or_else(invalid)?;
+        permitted.variants = new.component.as_ref().ok_or_else(invalid)?.variants.clone();
+        if Some(permitted) != new.component {
+            return Err(invalid());
+        }
+        let (mut x, mut y) = super::sketch_layer_edit(before, after, id, true)?;
+        for (layer, specs) in [(&mut x, &old_specs), (&mut y, &new_specs)] {
+            if let Some(spec) = specs.get(id).filter(|v| !v.is_null()) {
+                layer["variantSpecs"] = spec.clone();
+            }
+        }
+        changes.insert(id.into(), (x, y));
+    }
+    Ok(changes)
+}

@@ -18,6 +18,8 @@ use std::io::{Read, Write};
 mod boolean_worksets;
 mod sections;
 #[cfg(not(target_arch="wasm32"))]
+pub use sections::sketch_variant_source_changes;
+#[cfg(not(target_arch="wasm32"))]
 mod source_size;
 
 #[derive(Debug)]
@@ -10512,6 +10514,13 @@ pub fn export_sketch_layer_edit(
     after: &Document,
     id: &str,
 ) -> Result<(Value, Value)> {
+    sketch_layer_edit(before, after, id, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sketch_layer_edit(
+    before: &Document, after: &Document, id: &str, whole_variant_set: bool,
+) -> Result<(Value, Value)> {
     let old = before
         .nodes
         .get(id)
@@ -10546,7 +10555,7 @@ pub fn export_sketch_layer_edit(
     {
         // Sections, slices and instances have no supported corner carrier.
         Some("radii")
-    } else if old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
+    } else if !whole_variant_set && old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
         && (old.component.as_ref().is_some_and(|c| !c.variants.is_empty())
             || next.component.as_ref().is_some_and(|c| !c.variants.is_empty()))
     {
