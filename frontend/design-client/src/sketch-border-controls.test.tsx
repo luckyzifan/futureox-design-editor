@@ -215,3 +215,49 @@ test('Auto corners follow a container edit and child placement, and typing a rad
     vi.unstubAllGlobals()
   }
 })
+
+test('one-corner editing preserves the other three shapes, native point order, and undo history', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank('Point corners')
+  const a = node('rectangle', 8, 8, 48, 48)
+  a.radii = [16, 16, 16, 16]
+  a.strokes = []
+  doc.nodes[a.id] = a
+  doc.pages[0].children = [a.id]
+  const editor = new Editor(doc), host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const control = (name: string) => host.querySelector<HTMLElement>(`[aria-label="${name}"]`)!
+  const shape = () => editor.authoredDocument.nodes[a.id]
+  try {
+    editor.select([a.id])
+    await act(async () => root.render(<PendingEditContext.Provider value={editor}>
+      <Inspector editor={editor} />
+    </PendingEditContext.Provider>))
+    await act(async () => control('Independent corners').click())
+    const input = control('Top left')
+    await act(async () => {
+      input.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    })
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="Inside Square"]')!.click())
+    expect(shape().cornerStyles).toEqual(['inside-square', null, null, null])
+    expect(shape().radii).toEqual([16, 16, 16, 16])
+    const bytes = export_sketch_json(JSON.stringify(editor.authoredDocument))
+    const reopened = JSON.parse(import_sketch_json(bytes)).document
+    expect(reopened.nodes[a.id].cornerStyles).toEqual(shape().cornerStyles)
+    expect(pixels(reopened)).toEqual(pixels(editor.authoredDocument))
+    await act(async () => editor.undo())
+    expect(shape().cornerStyles).toBeUndefined()
+    await act(async () => editor.redo())
+    expect(shape().cornerStyles?.[0]).toBe('inside-square')
+    await act(async () => interfacePreference.set({ uiMode: 'figma' }))
+    expect(control('Corner style')).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    editor.dispose()
+    interfacePreference.reset()
+    vi.unstubAllGlobals()
+  }
+})

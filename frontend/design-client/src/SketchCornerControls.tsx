@@ -2,20 +2,35 @@ import { Maximize, Settings, SquareRoundCorner } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { MAX_SKETCH_RADIUS, toggleSketchMaxRadius } from './canvas-material-handles'
 import { radiiAreUniform, uniformRadii } from './corner-radius-fields'
+import { ActionContextMenu } from './ActionContextMenu'
 import { NumberField } from './fields'
 import { MixedNumberField } from './MixedNumberField'
-import type { DesignNode } from './model'
+import type { CornerStyle, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { UnitNumberField } from './UnitNumberField'
 import './sketch-corner-controls.css'
 
 const styles = [
   ['auto', 'Auto', '自动'], ['rounded', 'Rounded', '圆角'], ['smooth', 'Smooth', '平滑'],
-  ['angled', 'Angled', '切角'], ['inside-square', 'Inside Square', '内直角'],
-  ['inside-arc', 'Inside Arc', '内圆弧'],
+  ['angled', 'Angled', '成角度的'], ['inside-square', 'Inside Square', '内直角'],
+  ['inside-arc', 'Inside Arc', '内弧'],
 ] as const
 type Style = (typeof styles)[number][0]
 const labels = ['左上', '右上', '右下', '左下'] as const
+
+function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle | null) {
+  const base = node.cornerStyle ?? null
+  const styles: NonNullable<DesignNode['cornerStyles']> = node.cornerStyles
+    ? [...node.cornerStyles] : [base, base, base, base]
+  styles[corner] = next
+  if (styles.every(s => s === next)) {
+    delete node.cornerStyles
+    if (next) { node.cornerStyle = next; node.smoothing = 0 }
+    else delete node.cornerStyle
+  } else {
+    node.cornerStyles = styles
+  }
+}
 
 export function SketchCornerControls({ node, update, unitDescription, unitScale }: {
   node: DesignNode
@@ -27,6 +42,9 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const en = locale === 'en'
   const [showCorners, setShowCorners] = useState<boolean>()
   const [settings, setSettings] = useState(false)
+  const [menu, setMenu] = useState<{
+    index: number; point: { x: number; y: number }; trigger: HTMLElement; source: DesignNode
+  }>()
   const [focused, setFocused] = useState<number>()
   const focusedNow = useRef<number | undefined>(undefined)
   const focus = (index?: number) => {
@@ -37,6 +55,9 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const uniform = radiiAreUniform(node.radii)
   const separate = !node.autoCorners && (showCorners ?? !uniform)
   const style = node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
+  const canChangePoint = separate && node.kind === 'rectangle' && !node.network && !node.vectorGeometry
+  const activeMenu = canChangePoint && menu?.source === node ? menu : undefined
+  const cornerMenuHint = en ? 'Right-click to change this corner style' : '右键更改此角的样式'
   const maxLabel = en ? 'Toggle maximum corner radius' : '切换最大圆角'
   const settingsLabel = en ? 'Corner settings' : '圆角设置'
   const max = separate && focused !== undefined ? node.radii[focused] === MAX_SKETCH_RADIUS
@@ -51,7 +72,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
       }
     }}>
       <div className="sketch-corner-heading">
-        <h4>{en ? 'Corners' : '圆角'}</h4>
+        <h4>{en ? 'Corners' : '角'}</h4>
         <button type="button" disabled={style !== 'smooth'} title={settingsLabel} aria-label={settingsLabel}
           aria-expanded={settings} onClick={() => setSettings(!settings)}><Settings size={14} /></button>
         <button type="button" title={maxLabel} aria-label={maxLabel} aria-pressed={max}
@@ -98,7 +119,23 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
       </div>
       {separate && <div className="sketch-corner-values">
         {[0, 1, 3, 2].map(i => (
-          <div key={i} onFocusCapture={() => focus(i)} onBlurCapture={() => focus()}>
+          <div key={i} onFocusCapture={() => focus(i)} onBlurCapture={() => focus()}
+            title={canChangePoint ? cornerMenuHint : undefined}
+            onContextMenu={event => {
+              if (!canChangePoint || !event.currentTarget.querySelector('input')) return
+              event.preventDefault()
+              event.stopPropagation()
+              setMenu({ index: i, point: { x: event.clientX, y: event.clientY },
+                trigger: event.currentTarget.querySelector('input')!, source: node })
+            }}
+            onKeyDown={event => {
+              if (!canChangePoint || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+              event.preventDefault()
+              event.stopPropagation()
+              const bounds = event.currentTarget.getBoundingClientRect()
+              setMenu({ index: i, point: { x: bounds.left, y: bounds.bottom },
+                trigger: event.currentTarget.querySelector('input')!, source: node })
+            }}>
             <UnitNumberField label={tr(labels[i])} caption={['⌜', '⌝', '⌟', '⌞'][i]} historyLabel={labels[i]}
               unit="length" unitScale={unitScale} min={0} max={MAX_SKETCH_RADIUS} diagnosticFamily={2}
               formatValue={format} unitDescription={unitDescription} value={node.radii[i]}
@@ -106,6 +143,24 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           </div>
         ))}
       </div>}
+      {activeMenu && <ActionContextMenu point={activeMenu.point}
+        label={en ? 'Style of this corner' : '此角的样式'}
+        returnFocus={activeMenu.trigger} onClose={() => setMenu(undefined)}>
+        {styles.map(([key, english, chinese]) => {
+          if (key === 'auto' || key === 'smooth') return null
+          const shape = key === 'rounded' ? null : key
+          const current = node.cornerStyles ? node.cornerStyles[activeMenu.index] : node.cornerStyle ?? null
+          const name = key === 'rounded' && node.smoothing > 0 ? (en ? 'Smooth' : '平滑') : en ? english : chinese
+          return <button key={key} role="menuitem" aria-label={name} type="button"
+            onClick={() => {
+              setMenu(undefined)
+              activeMenu.trigger.focus({ preventScroll: true })
+              update(target => changeCornerStyle(target, activeMenu.index, shape), '更改此角的样式')
+            }}>
+            {name}{current === shape && <span aria-hidden="true"> ✓</span>}
+          </button>
+        })}
+      </ActionContextMenu>}
       {settings && style === 'smooth' && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
         unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
         sliderLabel={en ? 'Smoothing' : '平滑度'} value={node.smoothing * 100}

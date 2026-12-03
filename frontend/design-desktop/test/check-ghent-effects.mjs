@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import * as builds from '../scripts/build-inputs.mjs'
+import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
@@ -54,6 +55,14 @@ function fixture() {
     stops: [rgb(1, 0, 0, 0), rgb(0, 1, 0), rgb(0, 0, 1, 0.5)].map(
       (color,i) => ({ _class:'gradientStop', color, position: i / 2 })),
   }
+  const ramps = [1, 2].map(mode => {
+    const copy = structuredClone(gradient)
+    copy.do_objectID = id(13 + mode)
+    copy.name = 'Gradient' + mode
+    copy.frame.y = 64 * mode
+    copy.style.fills[0].gradient.colorInterpolation = mode
+    return copy
+  })
   const mixed = rectangle(11, box(420, 0, 48, 48))
   mixed.name = 'Mixed'
   mixed.exportOptions = options('png')
@@ -66,7 +75,7 @@ function fixture() {
   parent.style.corners = { _class:'MSImmutableStyleCorners', style: 0, radii: [20] }
   parent.exportOptions = options('png')
   const layers = [
-    vector, gradient, mixed, parent,
+    vector, gradient, ...ramps, mixed, parent,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -150,14 +159,16 @@ async function checkElectron(file, scratch) {
   const format = panel.getByLabel('导出格式 1', { exact: true })
   const trim = panel.getByLabel('修剪透明像素')
   const outputs = []
-  async function download(name) {
+  async function download(name, archive = false) {
     const destination = path.join(scratch.root, String(outputs.length) + '-' + name)
     await app.evaluate(({ BrowserWindow }, args) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents
       globalThis.ghentDownload = new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(Error('Export download timed out')), 20000)
         contents.session.once('will-download', (event, item, owner) => {
-          if (owner !== contents || item.getFilename() !== args.name) {
+          const file = item.getFilename()
+          const matches = args.archive ? file.endsWith('.sketch') : file === args.name
+          if (owner !== contents || !matches || !item.getURL().startsWith('blob:design-app:')) {
             event.preventDefault()
             clearTimeout(timer)
             reject(Error('Unexpected download'))
@@ -172,8 +183,11 @@ async function checkElectron(file, scratch) {
         })
       })
       void globalThis.ghentDownload.catch(() => {})
-    }, { name, destination })
-    await panel.getByRole('link', { name, exact: true }).click()
+    }, { name, destination, archive })
+    if (archive) {
+      await page.locator('.editor-header button.brand').click()
+      await page.getByRole('button', { name: '导出 Sketch（兼容格式）', exact: true }).click()
+    } else await panel.getByRole('link', { name, exact: true }).click()
     await app.evaluate(async () => { await globalThis.ghentDownload; delete globalThis.ghentDownload })
     return readFile(destination)
   }
@@ -236,18 +250,88 @@ async function checkElectron(file, scratch) {
   assert.ok(pdf.includes('/SMask << /S /Luminosity'))
   assert.ok(!pdf.includes('/Subtype /Image'))
   outputs.push({ name: 'Vector.pdf', sha256: digest(pdf), svgAlpha: alpha })
-  await row(10).click()
-  await expect(page.getByLabel('渐变插值', { exact: true })).toHaveValue('classic')
-  await generate.click()
-  await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
-  const gradientPixel = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
-    await img.decode()
-    const ctx = new OffscreenCanvas(64, 48).getContext('2d')
-    ctx.drawImage(img, 0, 0)
-    return Array.from(ctx.getImageData(16, 24, 1, 1).data)
-  })
-  assert.ok(gradientPixel.every((channel,i) => Math.abs(channel - [125,132,0,131][i]) <= 3), String(gradientPixel))
-  outputs.push({ name: 'Gradient.png', gradientPixel })
+  // Measured at x=8,16,48,56 and y=24 on Sketch 238420. Compare
+  // composites at low alpha. Unpremultiplication can amplify one code.
+  const refs = [
+    [[186,65,0,67],[125,132,0,131],[0,124,131,189],[0,58,195,157]],
+    [[236,118,0,67],[206,171,0,131],[0,166,193,189],[0,112,227,157]],
+    [[255,88,0,67],[247,152,0,131],[0,183,231,189],[0,115,255,157]],
+  ]
+  const composite = (p,paper) => paper.map((v,k) => Math.round(v + (p[k]-v)*p[3]/255))
+  const distance = (a,b) => Math.max(...b.map((v,k) => Math.abs(v-a[k])))
+  const xs = [8,16,48,56]
+  for (const [mode,key] of ['classic','oklab','oklch'].entries()) {
+    await row([10,14,15][mode]).click()
+    await expect(page.getByLabel('渐变插值', { exact: true })).toHaveValue(key)
+    await generate.click()
+    await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+    const name = 'Gradient' + (mode || '') + '.png'
+    const bytes = await download(name)
+    const native = process.env.SKETCHTOOL ? await readFile(path.join(scratch.root, 'native', name)) : undefined
+    const { samples, delta } = await page.evaluate(async ({ bytes, native, xs }) => {
+      const rgba = async png => {
+        const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0))
+        const image = await createImageBitmap(new Blob([bytes],{type:'image/png'}))
+        if (image.width !== 64 || image.height !== 48) throw Error('Unexpected gradient dimensions')
+        const ctx = new OffscreenCanvas(64,48).getContext('2d')
+        ctx.drawImage(image,0,0)
+        image.close()
+        return ctx.getImageData(0,0,64,48).data
+      }
+      const pixels = await rgba(bytes)
+      let delta = null
+      if (native) {
+        const expected = await rgba(native)
+        delta = 0
+        for (let i=0;i<expected.length;i+=4) {
+          delta=Math.max(delta, Math.abs(pixels[i+3]-expected[i+3]))
+          for (let k=0;k<3;k++) for (const paper of [0,255]) {
+            const value = data => Math.round(paper + (data[i+k]-paper)*data[i+3]/255)
+            delta=Math.max(delta, Math.abs(value(pixels)-value(expected)))
+          }
+        }
+      }
+      return {delta,samples:xs.map(x => Array.from(pixels.slice((24*64+x)*4, (24*64+x+1)*4)))}
+    }, {bytes:bytes.toString('base64'), native:native?.toString('base64'), xs})
+    for (const paper of [[255,255,255],[0,0,0]]) {
+      samples.forEach((p,i) => assert.ok(distance(composite(p,paper),composite(refs[mode][i],paper)) <= 6, key + ': ' + p))
+    }
+    if (delta != null) assert.ok(delta <= 6, key + ' full image maximum delta ' + delta)
+    outputs.push({ name, samples, nativeMaximum: delta, sha256: digest(bytes) })
+  }
+  await row(3).click()
+  const canvas = page.getByTestId('canvas')
+  await canvas.focus()
+  await page.keyboard.press('ControlOrMeta+1')
+  await page.mouse.move(16,100)
+  const visible = await canvas.boundingBox()
+  await expect.poll(async () => Number(await canvas.locator('.kernel-presentation')
+    .getAttribute('data-camera-zoom'))).toBeCloseTo((visible.width-80)/574,4)
+  const ready = await waitForNativeZoomFrame(page)
+  assertNativeZoomFrame(ready.current)
+  const camera = ready.current.presentation.find(p => p.presentationBackend === 'gpu' && p.presentationReady === 'true')
+  const zoom = Number(camera.cameraZoom), dpr = ready.current.dpr
+  const points = refs.flatMap((_,i) => [...xs, 70].map(x => [
+    Math.floor((visible.x + Number(camera.cameraX) + (340+x+.5)*zoom)*dpr),
+    Math.floor((visible.y + Number(camera.cameraY) + (24.5+i*64)*zoom)*dpr),
+  ]))
+  let screenshot, screenPixels
+  await expect.poll(async () => {
+    screenshot = await page.screenshot({ scale:'device' })
+    screenPixels = await page.evaluate(async ({ bytes, points }) => {
+      const data = Uint8Array.from(atob(bytes),c => c.charCodeAt(0))
+      const image = await createImageBitmap(new Blob([data],{type:'image/png'}))
+      const ctx = new OffscreenCanvas(image.width,image.height).getContext('2d')
+      ctx.drawImage(image,0,0)
+      image.close()
+      return points.map(([x,y]) => Array.from(ctx.getImageData(x,y,1,1).data).slice(0,3))
+    }, {bytes:screenshot.toString('base64'),points})
+    return refs.flatMap((row,i) => row.flatMap((p,j) => {
+      const actual = screenPixels[5*i+j], wanted = composite(p,screenPixels[5*i+4])
+      return distance(actual,wanted) > 8 ? [{ i, j, actual, wanted }] : []
+    }))
+  }, { timeout: 30000 }).toEqual([])
+  outputs.push({ name:'Gradient WebGPU screenshot', dpr, zoom, screenPixels, sha256:digest(screenshot) })
   await row(11).click()
   const cornerStyle = page.getByLabel('圆角样式', { exact: true })
   await expect(cornerStyle).toHaveValue('mixed')
@@ -270,6 +354,11 @@ async function checkElectron(file, scratch) {
   await page.keyboard.press('ControlOrMeta+z')
   await expect(cornerStyle).toHaveValue('mixed')
   await corners([0, 255, 0, 255])
+  await page.getByRole('button', { name:'独立圆角', exact:true }).click()
+  await page.getByRole('spinbutton', { name:'左上', exact:true }).click({button:'right'})
+  await page.getByRole('menuitem', { name:'圆角', exact:true }).click()
+  await expect(cornerStyle).toHaveValue('mixed')
+  await corners([255, 255, 0, 255])
   await row(12).click()
   const radius = page.getByRole('spinbutton', { name: '圆角', exact: true })
   await radius.fill('26')
@@ -280,6 +369,33 @@ async function checkElectron(file, scratch) {
   await expect(cornerStyle).toHaveValue('auto')
   await expect(radius).toHaveAttribute('placeholder', '22.28')
   outputs.push({ name: 'Rotated Auto', resolved: await radius.getAttribute('placeholder') })
+  const saved = await download('checked.sketch', true)
+  const assertFields = bytes => {
+    const zip = unzipSync(bytes)
+    const data = JSON.parse(Buffer.from(zip[pagePath]).toString())
+    const mixed = data.layers.find(n => n.do_objectID === id(11))
+    assert.deepEqual(mixed.points.map(p => p.cornerStyle ?? 0), [0,1,2,0])
+    const rotated = data.layers.find(n => n.do_objectID === id(12)).layers[0]
+    assert.equal(rotated.style.corners.prefersConcentric, true)
+    assert.ok(Math.abs(rotated.points[0].cornerRadius - 22.2842712474619) < 1e-8)
+    assert.equal(data.layers.find(n => n.do_objectID === id(6)).exportOptions.exportFormats[0].fileFormat,'eps')
+  }
+  assertFields(saved)
+  const exported = path.join(scratch.root,'Reopen.sketch')
+  await writeFile(exported,saved)
+  if (process.env.SKETCHTOOL) {
+    const migrated = path.join(scratch.root, 'migrated.sketch')
+    execFileSync(process.env.SKETCHTOOL,['migrate',exported,'--output='+migrated],{timeout:60000})
+    assertFields(await readFile(migrated))
+  }
+  await page.locator('input[type=file][accept*=".fd"]').setInputFiles(exported)
+  await expect(row(11)).toBeVisible({ timeout:60000 })
+  await expect(page.locator('.document-transition')).toHaveCount(0, {timeout:60000})
+  if (await notice.isVisible()) await notice.click()
+  await row(11).click()
+  await expect(cornerStyle).toHaveValue('mixed')
+  await corners([255,255,0,255])
+  outputs.push({ name:'Sketch round trip', sha256:digest(saved) })
   assert.deepEqual(errors, [])
   return { manifest: digest(manifest), outputs }
 }
