@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { readFile, mkdir } from 'node:fs/promises'
+import { readFile, copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { ghentUIFixture, layerId as id } from './ghent-ui-fixture.mjs'
 import { withGhentWindow } from './ghent-window.mjs'
@@ -176,6 +176,16 @@ await withGhentWindow(
         ['export', 'layers', archive, '--items=' + uuid, '--output=' + dir, '--formats=png'],
         { timeout: 60000 },
       )
+    }
+    if (process.env.SKETCH_SCREENSHOT_DIR) {
+      for (const [archive, label] of [
+        [input, 'original'],
+        [output, 'detached'],
+      ]) {
+        const dest = path.join(process.env.SKETCH_SCREENSHOT_DIR, 'placed-' + label)
+        await copyFile(archive, dest + '.sketch')
+        await copyFile(path.join(scratch.root, label, 'Placed.png'), dest + '.png')
+      }
     }
     execFileSync(
       process.env.PYTHON || 'python3',

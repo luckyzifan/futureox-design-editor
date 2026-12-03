@@ -9244,10 +9244,8 @@ fn export_prepared_layer(
             .enumerate()
             .map(|(index, p)| -> Result<Option<Value>> {
                 if Some(index) == bitmap_paint
-                    || matches!(
-                        p.id.as_str(),
-                        SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL
-                    )
+                    || (matches!(class, "symbolMaster" | "symbolInstance")
+                        && matches!(p.id.as_str(), SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL))
                 {
                     return Ok(None);
                 }
