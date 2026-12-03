@@ -39,11 +39,26 @@ home.layers.push({
   flow: { _class: 'MSImmutableFlowConnection', destinationArtboardID: 'automatic',
     interactionTrigger: 2, interactionAction: 1, duration: .45, animationType: 4, animationTiming: 3 },
 })
+const placements = frame(6, 'Placements', -400)
+const source = { ...frame(7, 'Button component', 760), _class: 'symbolMaster', symbolID: id(8),
+  frame: rect(760, 0, 100, 60) }
+source.layers.push({
+  _class: 'rectangle', do_objectID: id(9), name: 'Instance button', frame: rect(0, 0, 100, 60),
+  style: { _class: 'style', fills: [{ _class: 'fill', fillType: 0, isEnabled: true,
+    color: { _class: 'color', red: 0.3, green: 0.6, blue: 1, alpha: 1 } }] },
+  hasCustomPrototypeVisibility: true, prototypeVisibility: 1, prototypeVisibilityTrigger: 4,
+  flow: { _class: 'MSImmutableFlowConnection', destinationArtboardID: 'automatic',
+    interactionTrigger: 1, interactionAction: 1, duration: 0, animationType: -1 },
+})
+for (let i = 0; i < 2; i++) placements.layers.push({
+  _class: 'symbolInstance', symbolID: id(8), do_objectID: id(10 + i), name: 'Placed ' + i,
+  frame: rect(40, 60 + 140 * i, 100, 60), overrideValues: [],
+})
 const entries = {
   'meta.json': { version: 197, compatibilityVersion: 99, app: 'com.bohemiancoding.sketch3', appVersion: '2026.4.1' },
   'document.json': { _class: 'document', do_objectID: id(1), colorSpace: 1,
     pages: [{ _class: 'MSJSONFileReference', _ref_class: 'MSImmutablePage', _ref: 'pages/' + id(2) }] },
-  ['pages/' + id(2) + '.json']: { _class: 'page', do_objectID: id(2), name: 'Flows', layers: [home, info] },
+  ['pages/' + id(2) + '.json']: { _class: 'page', do_objectID: id(2), name: 'Flows', layers: [home, info, placements, source] },
   'user.json': {},
 }
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -120,6 +135,24 @@ try {
   await expect(trigger).toHaveValue('click')
   await expect(duration).toHaveValue('0.65')
   await expect(visibility).toHaveValue('show')
+  await canvas.focus()
+  const [player] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Meta+p')])
+  const active = player.getByRole('combobox', { name: /预览画框|Preview frame/ })
+  await expect(active).toBeVisible({ timeout: 60000 })
+  const homeId = await active.inputValue()
+  await active.selectOption({ label: 'Placements' })
+  const instances = player.locator('button.prototype-hotspot[aria-label="Instance button"]')
+  await expect(instances).toHaveCount(2)
+  const one = instances.first(), two = instances.last()
+  await expect(one).toHaveAttribute('data-visible', 'false')
+  const bounds = await one.boundingBox()
+  await player.mouse.move(bounds.x + 8, bounds.y + 8)
+  await player.mouse.down()
+  await expect(one).toHaveAttribute('data-visible', 'true')
+  await expect(two).toHaveAttribute('data-visible', 'false')
+  await player.mouse.up()
+  await expect(active).toHaveValue(homeId)
+  console.log('PASS inherited relative navigation and press visibility isolated between placements')
   assert.deepEqual(errors, [])
   console.log('PASS Electron .sketch export → native diff and patch → Electron reopen', {
     manifest: hash(manifest), original: hash(exported), edited: hash(await readFile(written)),
