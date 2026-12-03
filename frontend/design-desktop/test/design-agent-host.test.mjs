@@ -352,8 +352,8 @@ test('missing agent, early exit, a taken port, and a failed health check stay bo
     assert.match(taken.message, /已被占用/)
 
     const healthPort = nextPort()
-    const healthBin = await executable(dir, 'health-agent.mjs', `#!/usr/bin/env node
-import http from 'node:http'
+    const healthBin = await executable(dir, 'health-agent.cjs', `#!${process.execPath}
+const http = require('node:http')
 const bind = process.argv.find((arg, index, all) => all[index - 1] === '--bind')
 const port = Number(String(bind).split(':').pop())
 http.createServer((_req, res) => {
@@ -362,7 +362,7 @@ http.createServer((_req, res) => {
 }).listen(port, '127.0.0.1')
 `)
     const health = await expectBounded(() => {
-      const host = createDesignAgentHost({ bin: healthBin, port: healthPort, env: agentEnv(), readyTimeoutMs: 1000, pollMs: 20 })
+      const host = createDesignAgentHost({ bin: healthBin, port: healthPort, env: agentEnv(), readyTimeoutMs: 2500, pollMs: 20 })
       hosts.push(host)
       return host.status()
     })

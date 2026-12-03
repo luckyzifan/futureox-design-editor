@@ -1,10 +1,11 @@
 /** Real GPU regression for coverage-free groups and the boundaries that need coverage. */
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-passthrough-mask-'))
+const output = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), 'forma-passthrough-mask-'))
 await mkdir(output, { recursive: true })
 const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
   cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],

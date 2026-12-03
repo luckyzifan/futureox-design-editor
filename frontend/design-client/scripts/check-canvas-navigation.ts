@@ -1,14 +1,15 @@
 /** Own browser, frozen source, real input; React profiling is not FPS. */
 import { chromium, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blank, node } from '../src/model'
 const root = new URL('..', import.meta.url).pathname
 const sourceRoot = process.env.DESIGN_NAVIGATION_SOURCE || root
-const workspace = await mkdtemp(join(tmpdir(), 'forma-navigation-'))
+const workspace = await ownedMkdtemp(join(tmpdir(), 'forma-navigation-'))
 // Preserve the repository-relative shader imports in the frozen source tree.
 const output = join(workspace, 'frontend/design-client')
 await mkdir(output, { recursive: true })
@@ -30,13 +31,13 @@ try {
  const base=await new Promise<string>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('server timeout')),20000);server.stdout.on('data',()=>{const m=log.match(/http:\/\/127.0.0.1:\d+/);if(m){clearTimeout(timer);resolve(m[0])}})})
  browser=await chromium.launch({headless:true,chromiumSandbox:true,args:process.platform==='darwin'?['--use-angle=metal']:[]});page=await browser.newPage({viewport:{width:1440,height:940}})
  await page.goto(base)
- await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:30000})
+ await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:30000})
  const doc=blank('Canvas navigation profile');for(let i=0;i<300;i++){const n=node(i%2?'ellipse':'rectangle',(i%20)*36,Math.floor(i/20)*36,26,26);doc.nodes[n.id]=n;doc.pages[0].children.push(n.id)}
  await writeFile(join(output,'fixture.fd'),JSON.stringify(doc));await page.locator('input[type=file][accept*=".fd"]').setInputFiles(join(output,'fixture.fd'))
  await expect(page.getByLabel('文档名称')).toHaveValue(doc.name)
  const canvas=page.getByTestId('canvas'),surface=page.locator('.kernel-presentation')
  const settle=()=>expect(surface).toHaveAttribute('data-presentation-ready','true',{timeout:30000})
- await settle();await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:30000});await canvas.focus()
+ await settle();await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:30000});await canvas.focus()
  const camera=()=>surface.evaluate((e:HTMLElement)=>({x:Number(e.dataset.cameraX),y:Number(e.dataset.cameraY),zoom:Number(e.dataset.cameraZoom)}))
  const box=await canvas.boundingBox(),x=Math.round(box.x+box.width*.65),y=Math.round(box.y+box.height*.75)
  await page.mouse.move(x,y);await page.keyboard.down('Space');await page.mouse.down()

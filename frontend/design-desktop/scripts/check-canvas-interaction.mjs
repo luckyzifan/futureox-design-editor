@@ -133,6 +133,10 @@ try {
   assert.deepEqual(await page.evaluate(() => ({ require: typeof window.require, process: typeof window.process, bridge: window.coreDesktop?.version })),
     { require: 'undefined', process: 'undefined', bridge: 1 })
   checked('actual packaged window retains sandbox, context isolation and web security in its owned profile')
+  if (await page.locator('.local-home').count()) {
+    await page.getByTestId('home-new-design').click({ timeout: 30000 })
+    await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30000 })
+  }
   const canvas = page.getByTestId('canvas'), title = page.getByLabel('文档名称', { exact: true })
   const settle = async (timeout = 30000) => {
     await expect.poll(async () => {
@@ -178,7 +182,7 @@ try {
   }, name)
   const saveCount = async count => {
     await expect.poll(async () => Object.keys((await stored())?.document.nodes || {}).length, { timeout: 15000 }).toBe(count)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 15000 })
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 15000 })
     await settle()
     return await stored()
   }
@@ -688,7 +692,7 @@ try {
     const waitSoftwareProfile = async rasterProfile => {
       await expect.poll(async () => (await stored(fixture.name))?.document.rasterProfile,
         { timeout: 30000 }).toBe(rasterProfile)
-      await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30000 })
+      await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30000 })
       return await stored(fixture.name)
     }
     const softwareFrame = async () => {

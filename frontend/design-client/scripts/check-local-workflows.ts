@@ -5,7 +5,8 @@
 import { chromium, expect, type Page } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +14,7 @@ import { apply, worldMatrix } from '../src/geometry'
 import { blank, node, uid, defaultLayout, type DesignDocument } from '../src/model'
 
 const project = fileURLToPath(new URL('..', import.meta.url))
-const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-local-workflows-'))
+const output = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), 'forma-local-workflows-'))
 const snapshot = join(output, 'client')
 await mkdir(snapshot, { recursive: true })
 for (const name of ['src', 'public', 'index.html', 'vite.config.ts', 'package.json', 'tsconfig.json'])
@@ -51,7 +52,7 @@ try {
   await p.addInitScript(() => localStorage.setItem('forma-render-backend', 'cpu'))
   p.on('pageerror', error => errors.push(String(error)))
   await p.goto(base)
-  await expect(p.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+  await expect(p.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30_000 })
   const record = () => p.evaluate(async () => { const { localOpen } = await import('/src/local-store.ts'); return (await localOpen())! })
   const stored = async () => (await record()).document as DesignDocument
   const settle = async () => {

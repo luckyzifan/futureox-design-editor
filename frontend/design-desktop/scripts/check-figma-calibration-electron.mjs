@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { forma_decode_json, forma_encode_json, GraphApi, initSync, VectorEngine } from '../../design-client/src/generated/design-kernel/design_kernel.js'
 
@@ -385,6 +386,7 @@ const result = {
 let app, child
 
 try {
+  await assertCurrentDesktopBuild(application)
   if (requestedOutput) await mkdir(output, { recursive: true, mode: 0o700 })
   const dist = path.join(application, 'dist')
   const wasmBytes = await readFile(path.join(dist, 'renderer/kernel/design_kernel_bg.wasm'))

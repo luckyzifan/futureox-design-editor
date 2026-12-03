@@ -6,12 +6,14 @@ import {execFileSync} from 'node:child_process'
 import {createRequire} from 'node:module'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {assertCurrentDesktopBuild} from './build-inputs.mjs'
 assert.equal(process.platform,'darwin','This physical-footprint check targets macOS')
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 const require=createRequire(path.join(desktop,'../design-client/package.json'))
 const {_electron,expect}=require('@playwright/test')
 const [fixture,builtHost,rawOutput]=process.argv.slice(2)
 assert(fixture&&builtHost&&rawOutput,'Expected fixture, built host, new output directory')
+await assertCurrentDesktopBuild(path.resolve(builtHost),{core:path.resolve(builtHost,'../..')})
 const output=path.resolve(rawOutput),host=path.join(output,'host')
 await mkdir(output,{recursive:false});await mkdir(host)
 await cp(path.join(desktop,'src'),path.join(host,'src'),{recursive:true})
@@ -60,7 +62,7 @@ try{
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(document.name,{timeout:90000})
   await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:90000});await settle()
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:90000});await snapshot(`open-${cycle}`)
+  await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:90000});await snapshot(`open-${cycle}`)
   await page.getByLabel(`关闭文档 ${document.name}`,{exact:true}).click()
   await expect(page.getByLabel('文档名称',{exact:true})).not.toHaveValue(document.name,{timeout:90000});await settle();await snapshot(`closed-${cycle}`)
  }

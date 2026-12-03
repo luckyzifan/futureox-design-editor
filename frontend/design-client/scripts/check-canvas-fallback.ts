@@ -4,14 +4,15 @@
 import { chromium, expect, type Page } from '@playwright/test'
 import { createServer, type Plugin } from 'vite'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { blank, node, paint } from '../src/model'
 import { defaultColorSettings } from '../src/color'
 
 const root = resolve(import.meta.dir, '..')
-const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-canvas-fallback-'))
+const output = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), 'forma-canvas-fallback-'))
 await mkdir(output, { recursive: true })
 const fixture = blank('精确画布故障回退验收')
 const marker = node('rectangle', 65, 75, 211, 145)
@@ -211,7 +212,7 @@ try {
     })
     await page.goto(base)
     await expect(page.locator('.app-shell')).toHaveAttribute('data-editor-ready', 'true', { timeout: 60_000 })
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(fixture.name)
     await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 60_000 })
@@ -242,7 +243,7 @@ try {
     await installProbe(page)
     await page.goto(base)
     await expect(page.locator('.app-shell')).toHaveAttribute('data-editor-ready', 'true', { timeout: 60_000 })
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(fixture.name)
     await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 90_000 })
@@ -280,7 +281,7 @@ try {
     page.on('pageerror', error => errors.push(String(error)))
     await installProbe(page)
     await page.goto(base)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(fixture.name)
     await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-detail-ready', 'true', { timeout: 60_000 })
@@ -354,7 +355,7 @@ try {
     page.on('pageerror', error => errors.push(String(error)))
     await page.addInitScript(() => localStorage.setItem('forma.render.hdr', '1'))
     await installProbe(page); await page.goto(base)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30_000 })
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30_000 })
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(hdrFixturePath)
     await expect(page.getByLabel('文档名称')).toHaveValue(hdrFixture.name)
     await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-detail-ready', 'true', { timeout: 60_000 })

@@ -4,7 +4,8 @@
 // layer counts, camera/tile metadata, timings and screenshots only.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -12,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { chromium, _electron, expect, type Page } from '@playwright/test'
 import { createServer } from 'vite'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 
 type Camera = { x: number; y: number; zoom: number }
 type Position = { x: number; y: number }
@@ -52,7 +54,7 @@ if (values.output) {
   await mkdir(path.dirname(output), { recursive: true })
   // Never overwrite a prior run or use another test's profile/evidence folder.
   await mkdir(output)
-} else output = await mkdtemp(path.join(tmpdir(), 'futureox-sketch-pan-'))
+} else output = await ownedMkdtemp(path.join(tmpdir(), 'futureox-sketch-pan-'))
 const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')
 const original = await readFile(fixture), errors: string[] = []
 const report: Record<string, unknown> = {
@@ -141,6 +143,7 @@ async function beginFrames(current: Page, titleId: string, tileKey: string) {
 
 try {
   if (electronMode) {
+    if (!values.app) await assertCurrentDesktopBuild(desktop)
     const requireDesktop = createRequire(path.join(desktop, 'package.json'))
     const profiles = path.join(output, 'profiles'); await mkdir(profiles)
     const env = Object.fromEntries(Object.entries(process.env)

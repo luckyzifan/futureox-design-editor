@@ -2,12 +2,13 @@
  * Read persistence as an oracle; all edits go through visible controls. */
 import { chromium, _electron, expect } from '@playwright/test'
 import { createServer } from 'vite'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { blank, node, paint } from '../src/model'
 
-const output = await mkdtemp(join(tmpdir(), 'forma-design-system-ui-'))
+const output = await ownedMkdtemp(join(tmpdir(), 'forma-design-system-ui-'))
 const desktop = process.env.DESIGN_ELECTRON_APP
 const document = blank('Design system UI acceptance')
 const frame = node('frame', 40, 40, 128, 64), child = node('rectangle', 8, 8, 70, 30)
@@ -53,7 +54,7 @@ try {
   }
   await p.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await expect(p.getByLabel('文档名称', { exact: true })).toHaveValue(document.name, { timeout: 60000 })
-  await expect(p.locator('.save-status')).toHaveText('已保存到本机', { timeout: 60000 })
+  await expect(p.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 60000 })
   await saved(d => d.name === document.name); await settle()
   await p.getByTestId(`layer-${frame.id}`).click()
   await p.getByRole('button', { name: '◇ 创建组件', exact: true }).click()
@@ -113,7 +114,7 @@ try {
   checks.push('complete component/variable document survives product-page reload without field loss')
   expect(errors).toEqual([])
   await p.screenshot({ path: join(output, 'verified.png') })
-  if (desktop) { await p.getByTestId('canvas').focus(); await p.keyboard.press('Meta+s'); await expect(p.locator('.save-status')).toHaveText('已保存到本机'); await read() }
+  if (desktop) { await p.getByTestId('canvas').focus(); await p.keyboard.press('Meta+s'); await expect(p.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/); await read() }
   await writeFile(join(output, 'results.json'), JSON.stringify({ status: 'passed', desktop: !!desktop, checks, errors }, null, 2))
   console.log(JSON.stringify({ status: 'passed', desktop: !!desktop, output, checks: checks.length }))
 } catch (error) {

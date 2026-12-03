@@ -2,13 +2,14 @@
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 let output =
-  process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-exact-prefix-')))
+  process.env.DESIGN_TEST_OUTPUT || (await ownedMkdtemp(join(tmpdir(), 'forma-exact-prefix-')))
 const rows: {
   mode: string
   prefixFrames: number
@@ -237,7 +238,7 @@ try {
   console.log(JSON.stringify({ output, status: 'passed', rows }))
 } catch (error) {
   const requestedOutput = output
-  if (!ownedOutput) output = await mkdtemp(join(tmpdir(), 'forma-exact-prefix-failure-'))
+  if (!ownedOutput) output = await ownedMkdtemp(join(tmpdir(), 'forma-exact-prefix-failure-'))
   let hashError: string | undefined
   if (inputsBefore && !inputsAfter) {
     try {

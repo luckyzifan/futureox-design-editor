@@ -5,7 +5,8 @@ import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,10 +14,10 @@ const entryHash = createHash('sha256').update(await readFile(fileURLToPath(impor
 const client = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(client, '../..')
 const gpuEnabled = process.argv.includes('--gpu')
-const output = process.env.DESIGN_IO_OUTPUT || await mkdtemp(path.join(tmpdir(), 'forma-io-import-'))
+const output = process.env.DESIGN_IO_OUTPUT || await ownedMkdtemp(path.join(tmpdir(), 'forma-io-import-'))
 await mkdir(output, { recursive: true })
 if ((await readdir(output)).length) throw Error('Refusing nonempty evidence output')
-const snapshotRoot = await mkdtemp(path.join(tmpdir(), 'forma-io-import-source-'))
+const snapshotRoot = await ownedMkdtemp(path.join(tmpdir(), 'forma-io-import-source-'))
 const snapshot = path.join(snapshotRoot, 'frontend/design-client')
 await mkdir(snapshot, { recursive: true })
 await cp(path.join(core, 'design-studio/crates/design-kernel/shaders'), path.join(snapshotRoot, 'design-studio/crates/design-kernel/shaders'), { recursive: true })

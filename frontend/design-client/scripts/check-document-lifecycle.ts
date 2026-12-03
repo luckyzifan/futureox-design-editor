@@ -1,13 +1,14 @@
 import { chromium, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blank, node, type DesignDocument } from '../src/model'
 import { emptySystem } from '../src/design-system'
 import { defaultColorSettings } from '../src/color'
 
-const output = process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-lifecycle-')))
+const output = process.env.DESIGN_TEST_OUTPUT || (await ownedMkdtemp(join(tmpdir(), 'forma-lifecycle-')))
 const server = spawn('bun', ['x', 'vite', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
   cwd: new URL('..', import.meta.url),
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -34,10 +35,10 @@ try {
     records: unknown[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
   await page.goto(base)
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 20000 })
+  await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 20000 })
   const assertStored = async (source: DesignDocument, name = source.name) => {
     await expect(page.getByLabel('文档名称')).toHaveValue(name)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机')
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/)
     const readStored = () =>
       page.evaluate(async () => {
         // @ts-ignore Vite resolves the browser-only absolute module URL.

@@ -1,7 +1,8 @@
 // Capture build provenance without claiming byte-reproducibility. Generated bindings,
 // WASM and renderer output are artifact hashes, not compiler source inputs.
+import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export const BUILD_DIRECTORIES = [
@@ -113,4 +114,63 @@ export async function buildInputs(core) {
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
   for (const name of BUILD_FILES) await add(name)
   return result
+}
+
+export async function assertCurrentDesktopBuild(
+  desktop,
+  {
+    core = path.resolve(desktop, '../..'),
+    output = path.join(desktop, 'dist'),
+    expectedProfile,
+  } = {},
+) {
+  const manifestPath = path.join(output, 'build-manifest.json')
+  let raw
+  try {
+    raw = await readFile(manifestPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      throw new Error(
+        `Missing desktop build-manifest.json in ${output}; run node frontend/design-desktop/scripts/build.mjs first`,
+      )
+    }
+    throw error
+  }
+  const manifest = JSON.parse(raw)
+  assert.equal(manifest.format, 1, `Unsupported desktop build manifest format in ${manifestPath}`)
+  assert.equal(manifest.platform, process.platform, 'Desktop build platform mismatch; rebuild on this host')
+  assert.equal(manifest.arch, process.arch, 'Desktop build architecture mismatch; rebuild on this host')
+  if (expectedProfile) {
+    assert.equal(
+      manifest.profile,
+      expectedProfile,
+      `Desktop build profile is ${manifest.profile}, expected ${expectedProfile}; rebuild before testing`,
+    )
+  }
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  const requiredFiles = [
+    'renderer/index.html',
+    'renderer/kernel/design_kernel_bg.wasm',
+    `sidecar/futureox-design-desktop-backend${suffix}`,
+    `bin/design-render${suffix}`,
+    `bin/design-prepare${suffix}`,
+    `bin/futureox-design-agent${suffix}`,
+    'fonts/NotoSansSC.ttf',
+    'fonts/OFL.txt',
+    'fonts/source.json',
+    ...(process.platform === 'darwin' ? ['bin/futureox-sketch-font-outlines'] : []),
+  ]
+  for (const relative of requiredFiles) {
+    try {
+      await access(path.join(output, relative))
+    } catch {
+      throw new Error(`Desktop build output is missing ${relative} in ${output}; rebuild before testing`)
+    }
+  }
+  assert.deepEqual(
+    await buildInputs(core),
+    manifest.sources,
+    `Desktop build in ${output} is stale relative to current source; run node frontend/design-desktop/scripts/build.mjs`,
+  )
+  return manifest
 }

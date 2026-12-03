@@ -1,11 +1,12 @@
 /** Read-only CPU recording of real HDR render-graph uniforms. No GPU device or pixels are created. */
-import { readFile,writeFile,mkdtemp,mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 const frozen=process.env.DESIGN_RECORDING_BENCHMARK
 if(!frozen) throw new Error('DESIGN_RECORDING_BENCHMARK must name a frozen benchmark containing snapshot/, fixture.fd, and results.json')
-const output=process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(),'forma-corner-eligibility-'))
+const output=process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(),'forma-corner-eligibility-'))
 await mkdir(output,{recursive:true})
 const benchmark=JSON.parse(await readFile(join(frozen,'results.json'),'utf8'))
 const root=frozen+'/snapshot/frontend/design-client'

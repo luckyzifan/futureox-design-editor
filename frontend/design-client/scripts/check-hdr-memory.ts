@@ -1,7 +1,8 @@
 /** Frozen production GPU workload: exact Figma profile, HDR, DPR 2, 100/200% camera. */
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,7 @@ if (process.env.VITE_PRIVATE_PREFIX !== undefined)
   throw Error('VITE_PRIVATE_PREFIX is obsolete; use VITE_DESIGN_EXACT_PREFIX=0 or 1')
 const exactPrefixEnabled = process.env.VITE_DESIGN_EXACT_PREFIX !== '0'
 const output =
-  process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-hdr-memory-')))
+  process.env.DESIGN_TEST_OUTPUT || (await ownedMkdtemp(join(tmpdir(), 'forma-hdr-memory-')))
 const root = join(output, 'snapshot/frontend/design-client')
 await mkdir(root, { recursive: true })
 for (const name of [

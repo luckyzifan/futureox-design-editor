@@ -2,13 +2,14 @@
  * switch/reload. The rasterizer, native bridge and display policy are unchanged. */
 import { chromium, _electron, expect } from '@playwright/test'
 import { createServer } from 'vite'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { blank, node, paint, uid } from '../src/model'
 import { defaultColorSettings } from '../src/color'
 
-const output=await mkdtemp(join(tmpdir(),'forma-first-frame-')),desktop=process.env.DESIGN_ELECTRON_APP
+const output=await ownedMkdtemp(join(tmpdir(),'forma-first-frame-')),desktop=process.env.DESIGN_ELECTRON_APP
 const document=blank('Atomic first frame');document.schemaVersion=5;document.rasterProfile='figma';document.colorManagement=defaultColorSettings()
 const colors=['#ef21a5','#19b45a']
 document.pages=colors.map((color,index)=>{
@@ -83,7 +84,7 @@ try {
   await page.evaluate(observe,[25,180,90]);await page.locator('.pages .page').filter({hasText:'完整画面 2'}).click()
   await record('page switch first complete viewport')
   await page.locator('.pages .page').filter({hasText:'完整画面 1'}).click();await settle()
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:60000})
+  await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:60000})
   await page.addInitScript(observe,[239,33,165]);await page.reload();await record('restored document first complete viewport')
   expect(errors).toEqual([])
   await writeFile(join(output,'results.json'),JSON.stringify({status:'passed',desktop:!!desktop,records,errors},null,2))

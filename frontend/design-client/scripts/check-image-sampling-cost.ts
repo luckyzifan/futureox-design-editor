@@ -3,11 +3,12 @@
 import { chromium } from '@playwright/test'
 import { createServer, type Plugin } from 'vite'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 const root=resolve(import.meta.dir,'..'), shader=resolve(root,'../../design-studio/crates/design-kernel/shaders/vector.wgsl')
-const output=process.env.DESIGN_TEST_OUTPUT||await mkdtemp(join(tmpdir(),`forma-image-cost-${randomUUID()}-`))
+const output=process.env.DESIGN_TEST_OUTPUT||await ownedMkdtemp(join(tmpdir(),`forma-image-cost-${randomUUID()}-`))
 await mkdir(output,{recursive:true});if((await readdir(output)).length)throw Error('Refusing nonempty evidence output')
 const hash=(v:string|Uint8Array)=>createHash('sha256').update(v).digest('hex')
 const files=['src/kernel/gpu/renderer.ts','src/kernel/gpu/webgpu.ts','src/kernel/gpu/webgl.ts','src/kernel/gpu/vector.glsl','src/kernel/render-worker.ts','src/kernel/client.ts','src/kernel/Surface.tsx','src/kernel/ProgressiveSurface.tsx','public/kernel/design_kernel_bg.wasm','scripts/check-image-sampling-cost.ts','package.json']

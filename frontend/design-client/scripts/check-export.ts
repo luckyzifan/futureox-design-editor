@@ -1,12 +1,13 @@
 import { chromium, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { mkdir, writeFile, readFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { blank, node } from '../src/model'
 
-const output = process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-export-')))
+const output = process.env.DESIGN_TEST_OUTPUT || (await ownedMkdtemp(join(tmpdir(), 'forma-export-')))
 await mkdir(output, { recursive: true })
 const doc = blank()
 doc.name = 'CPU export acceptance'

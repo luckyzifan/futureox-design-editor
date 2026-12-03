@@ -47,7 +47,7 @@ for(const variant of order){
   const importAt=performance.now();await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(fixtureDocument.name,{timeout:120000})
   await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:120000});await settle()
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+  await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:120000})
   const importedMs=performance.now()-importAt
   const doc=await page.evaluate(async()=>{const list=await window.coreDesktop.workspace.list();if(list.status!=='ok')throw Error('Workspace list failed');const latest=[...list.documents].sort((a,b)=>b.updatedAt-a.updatedAt)[0];const opened=await window.coreDesktop.workspace.open({id:latest.id});if(opened.status!=='ok')throw Error('Workspace open failed');return JSON.parse(opened.documentJson)})
   assert.equal(Object.keys(doc.nodes).length,752)
@@ -87,7 +87,7 @@ for(const variant of order){
   operations.push({kind:'drag-release-to-detail',ms:performance.now()-release})
   await canvas.focus();await page.keyboard.press('Meta+z');await settle()
   await canvas.focus();await page.keyboard.press('Meta+s')
-  await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+  await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:120000})
   // Flush the host IPC ordering after the saved status is published, before
   // quitting. Closing while autosave is pending correctly asks the user.
   await page.evaluate(()=>window.coreDesktop.workspace.list())

@@ -40,11 +40,14 @@ bun run test
 bun run install:runtime
 node scripts/build.mjs --fast
 bun run test:smoke
+bun run test:smoke:gpu
+# Clear stale dist/, release/, and test-results/ outputs when finished
+bun run clean
 # Start a normal editing session after the build
 bun run start
 ```
 
-The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · [Package acceptance](../../docs/RELEASE_PACKAGE_ACCEPTANCE.zh-CN.md)
+`build.mjs` clears any stale `dist/` (and `../design-client/dist/`) directory before compiling and writes `dist/build-manifest.json` with SHA-256 digests of all tracked source inputs. `package.mjs`, `smoke.mjs`, `smoke-gpu.mjs`, and the desktop regression runners enforce `assertCurrentDesktopBuild`, refusing to run or package when `dist/` is missing or stale relative to current source. The `test:smoke` script starts with its own hidden window, normal Chromium sandbox, and `--core-cpu-only` policy; `test:smoke:gpu` launches the unmodified Electron window with hardware WebGPU, draws on the canvas, and verifies real preload IPC + Rust SQLite persistence. Both wrappers remove their isolated profile and temporary files on exit. Host unit tests exercise the package's Node paths. [Local test commands](../../testing/README.md) · [Package acceptance](../../docs/RELEASE_PACKAGE_ACCEPTANCE.zh-CN.md)
 
 ### Optional GPU working-set ceiling
 

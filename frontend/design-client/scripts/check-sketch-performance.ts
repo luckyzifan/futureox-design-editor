@@ -3,7 +3,8 @@
 // worker/canvas probes only record metadata and never replace render results.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { _electron, chromium, expect, type Page } from '@playwright/test'
 import { createServer } from 'vite'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 
 const { values } = parseArgs({ options: {
   fixture: { type: 'string' }, electron: { type: 'boolean' },
@@ -27,7 +29,7 @@ assert.ok(!values.output || path.isAbsolute(values.output), '--output requires a
 const client = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = path.resolve(client, '../design-desktop')
 const fixture = values.fixture, electronMode = !!values.electron
-const output = values.output || await mkdtemp(path.join(tmpdir(), 'futureox-sketch-performance-'))
+const output = values.output || await ownedMkdtemp(path.join(tmpdir(), 'futureox-sketch-performance-'))
 if (values.output) { await mkdir(path.dirname(output), { recursive: true }); await mkdir(output) }
 const digest = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex')
 const original = await readFile(fixture), errors: string[] = []
@@ -171,6 +173,7 @@ async function startFrames(current: Page) {
 
 try {
   if (electronMode) {
+    if (!values.app) await assertCurrentDesktopBuild(desktop)
     const requireDesktop = createRequire(path.join(desktop, 'package.json'))
     const profiles = path.join(output, 'profiles'); await mkdir(profiles)
     const env = Object.fromEntries(Object.entries(process.env)

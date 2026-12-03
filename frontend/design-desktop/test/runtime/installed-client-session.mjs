@@ -3,7 +3,7 @@
 // the authored node, capture and undo while the client keeps its own connection.
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { commandPath } from './external-mcp-clients.mjs'
@@ -98,13 +98,17 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
   if (!command) return { id, steps, reason: 'client unavailable' }
   const directory = await mkdtemp(path.join(temp, 'chat-'))
   if (id === 'codex') {
-    await writeFile(path.join(directory, 'config.toml'), codexConfigToml(config), privateFile)
-    let observed = {}
-    await exerciseCodex({ home: directory, codex: command, revokeLive: revoke, send: result => { observed = result } })
-    const fields = { handshake: 'connected', read: 'read', edit: 'edit', screenshot: 'screenshot', undo: 'undo', revoke: 'resourceRejected' }
-    for (const [step, field] of Object.entries(fields)) steps[step] = observed[field] ? 'passed' : 'failed'
-    return { id, steps, driver: 'codex app-server', model: 'no model turn', resourceBeforeRevoke: !!observed.resourceBeforeRevoke,
-      revokeKind: 'captured-resource', ...(Object.values(steps).every(status => status === 'passed') ? {} : { reason: 'Codex did not complete the resource lifecycle' }) }
+    try {
+      await writeFile(path.join(directory, 'config.toml'), codexConfigToml(config), privateFile)
+      let observed = {}
+      await exerciseCodex({ home: directory, codex: command, revokeLive: revoke, send: result => { observed = result } })
+      const fields = { handshake: 'connected', read: 'read', edit: 'edit', screenshot: 'screenshot', undo: 'undo', revoke: 'resourceRejected' }
+      for (const [step, field] of Object.entries(fields)) steps[step] = observed[field] ? 'passed' : 'failed'
+      return { id, steps, driver: 'codex app-server', model: 'no model turn', resourceBeforeRevoke: !!observed.resourceBeforeRevoke,
+        revokeKind: 'captured-resource', ...(Object.values(steps).every(status => status === 'passed') ? {} : { reason: 'Codex did not complete the resource lifecycle' }) }
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   }
   const initial = await observer.read(), nodeId = randomUUID(), label = 'Release acceptance ' + id
   const uploads = new Map(), requests = []
@@ -234,5 +238,6 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
   } finally {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
+    await rm(directory, { recursive: true, force: true })
   }
 }

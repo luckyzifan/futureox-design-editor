@@ -1,10 +1,11 @@
 /** Actual worker WebGPU/WebGL2 and Rust reference for the newly connected effects. */
 import {chromium,expect} from '@playwright/test'
 import {spawn} from 'node:child_process'
-import {mkdtemp,writeFile} from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-const output=await mkdtemp(join(tmpdir(),'forma-kernel-live-'))
+const output=await ownedMkdtemp(join(tmpdir(),'forma-kernel-live-'))
 const server=spawn('bun',['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','0','--strictPort'],{cwd:new URL('..',import.meta.url),stdio:['ignore','pipe','pipe']})
 let log='',browser:any;server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d)
 try{

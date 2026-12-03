@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -36,7 +37,7 @@ if (requestedOutput && !isAbsolute(requestedOutput)) throw new Error('--output m
 // Exclusive creation intentionally rejects even an existing empty directory.
 const output = requestedOutput
   ? (await mkdir(requestedOutput, { mode: 0o700 }), requestedOutput)
-  : await mkdtemp(join(tmpdir(), 'forma-cache-hit-cost-'))
+  : await ownedMkdtemp(join(tmpdir(), 'forma-cache-hit-cost-'))
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const paths = {
   wasm: join(project, 'public/kernel/design_kernel_bg.wasm'),

@@ -5,14 +5,15 @@
  * (3) the surface ledger stays within budget. Mirrors check-hdr-memory.ts. */
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const project = fileURLToPath(new URL('..', import.meta.url))
 const output =
-  process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-mip-tiles-')))
+  process.env.DESIGN_TEST_OUTPUT || (await ownedMkdtemp(join(tmpdir(), 'forma-mip-tiles-')))
 const root = join(output, 'snapshot/frontend/design-client')
 await mkdir(root, { recursive: true })
 for (const name of [

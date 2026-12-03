@@ -1,11 +1,12 @@
 /** Real editor + real owned Rust/SQLite process. Native dialogs/clipboard are separate host/GUI checks. */
 import { chromium, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises'
+import { mkdir, writeFile, realpath } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Sidecar } from '../../design-desktop/src/sidecar.mjs'
-const output=await realpath(await mkdtemp(join(tmpdir(),'forma-local-workspace-')))
+const output=await realpath(await ownedMkdtemp(join(tmpdir(),'forma-local-workspace-')))
 await mkdir(join(output,'recovery'))
 const binary=process.env.CORE_DESKTOP_SIDECAR||resolve('../../design-studio/target/debug/futureox-design-desktop-backend')
 let backend=new Sidecar(binary,join(output,'recovery'),{workspaceDb:join(output,'workspace.sqlite3')})
@@ -44,7 +45,7 @@ try{
  await page.getByLabel('矩形',{exact:true}).click()
  await page.mouse.move(box.x+180,box.y+170);await page.mouse.down();await page.mouse.move(box.x+340,box.y+280,{steps:8});await page.mouse.up()
  const title=page.getByLabel('文档名称');await title.fill('SQLite 本地设计 A');await title.press('Enter')
- await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:15000})
+ await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:15000})
  const first=(await backend.request('workspace.list')).documents[0]
  expect(first.name).toBe('SQLite 本地设计 A')
  const firstOpen=await backend.request('workspace.open',{id:first.id});expect(Object.keys(firstOpen.document.nodes)).toHaveLength(1)
@@ -52,7 +53,7 @@ try{
  await page.screenshot({path:join(output,'sqlite-editor.png')})
  await page.getByLabel('新建文档标签').click()
  await title.fill('SQLite 本地设计 B');await title.press('Enter')
- await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:15000})
+ await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:15000})
  await expect(page.getByRole('tab',{name:'SQLite 本地设计 A',exact:true})).toBeVisible()
  await page.getByRole('tab',{name:'SQLite 本地设计 A',exact:true}).click()
  await expect(title).toHaveValue('SQLite 本地设计 A')
@@ -75,7 +76,7 @@ try{
  await page.keyboard.press('Escape');await expect(firstLibrary).toHaveCount(0);await expect(openLibrary).toBeFocused()
  steps.push('local library filters names, shows a search empty state and owns/restores keyboard focus')
  await title.fill('SQLite 本地设计 A 已修改');await title.press('Enter')
- await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:15000})
+ await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:15000})
  const revisions=await backend.request('workspace.revisions',{id:first.id});expect(revisions.revisions.length).toBeGreaterThan(1)
  steps.push('local library and revision history reflect committed edits')
  await openLibrary.click()

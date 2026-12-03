@@ -2,7 +2,8 @@
  * sampling and float output. Nothing is injected into a third-party browser. */
 import { chromium, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +14,7 @@ if (!sizes.length || sizes.some((side) => !Number.isSafeInteger(side) || side < 
 if (!Number.isSafeInteger(repeats) || repeats < 1 || repeats > 10)
   throw new Error('Repeats must be an integer between 1 and 10')
 const root = new URL('..', import.meta.url).pathname,
-  output = await mkdtemp(join(tmpdir(), 'forma-hdr-tiles-'))
+  output = await ownedMkdtemp(join(tmpdir(), 'forma-hdr-tiles-'))
 for (const file of ['src', 'public', 'gpu-check.html', 'vite.config.ts', 'package.json'])
   await cp(join(root, file), join(output, file), { recursive: true })
 await symlink(join(root, 'node_modules'), join(output, 'node_modules'))

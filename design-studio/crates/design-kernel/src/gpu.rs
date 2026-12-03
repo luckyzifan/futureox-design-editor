@@ -3686,9 +3686,9 @@ impl Engine {
                 doc, &page.children, viewport, &prepared, tile_guard, extent, coherent, capture_reads);
             if let Some(certificate) = tile_certificate {
                 Some(certificate)
-            } else if let Some((window, wide)) = proved_window {
+            } else if let Some((window, wide)) = &proved_window {
                 match admit_painter_support(
-                    doc, &page.children, viewport, &wide, window, extent, coherent, capture_reads)
+                    doc, &page.children, viewport, wide, *window, extent, coherent, capture_reads)
                 {
                     Some(admitted) if tile_guard.intersect(admitted.extent) != admitted.extent => {
                         let guard = admitted.extent;
@@ -3737,7 +3737,37 @@ impl Engine {
             && doc.color_management.is_none() && options.pixel_preview.is_none() && options.animation.is_none()
             && !properties.has_zoom && metadata.noise_guard.is_none();
         let analytic_repair = analytic_tile && extent.pixels() > 16_777_216;
-        let analytic = analytic_repair.then(|| analytic_regions::plan(doc, &page.children, viewport, extent, &prepared)).flatten();
+        let analytic = if analytic_repair {
+            let local_plan = analytic_regions::plan(doc, &page.children, viewport, extent, &prepared)
+                .filter(|plan| emitted_guard.intersect(plan.root) == plan.root);
+            if local_plan.is_some() {
+                local_plan
+            } else if let Some((window, wide)) = &proved_window {
+                match analytic_regions::plan(doc, &page.children, viewport, extent, wide) {
+                    Some(candidate) if window.intersect(candidate.root) == candidate.root => {
+                        let guard = candidate.root;
+                        let mut local = HashMap::new();
+                        let mut segments = 0usize;
+                        for root in &page.children {
+                            crate::geometry_snapshot::prepare_node_geometry_indexed(
+                                root, camera, (doc, &self.fonts, guard, compatible),
+                                &mut self.paths, &mut self.local_strokes, &mut local, &mut segments,
+                                world_support.as_deref(),
+                                None,
+                            )?;
+                        }
+                        prepared = Arc::new(local);
+                        emitted_guard = guard;
+                        Some(candidate)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         if let Some(plan) = &analytic {
             extent = plan.root;
             painter_support = None;

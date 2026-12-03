@@ -1,13 +1,14 @@
 /** Owned GPU timestamp probe using the real document and worker pipeline. */
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 const fixture = process.argv[2]
 if (!fixture?.startsWith('/')) throw Error('Pass an absolute .fd fixture path')
 process.env.VITE_DESIGN_GPU_TIMINGS = '1'
-const output = await mkdtemp(join(tmpdir(), 'design-tile-profile-'))
+const output = await ownedMkdtemp(join(tmpdir(), 'design-tile-profile-'))
 const server = await createServer({ root: new URL('..', import.meta.url).pathname,
   server: { host: '127.0.0.1', port: 0, strictPort: true } })
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined

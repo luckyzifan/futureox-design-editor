@@ -4,8 +4,10 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
+await assertCurrentDesktopBuild(desktop)
 const { _electron, expect: assertions } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
 const expect = assertions.configure({ timeout: 20000 })
 const executablePath = createRequire(path.join(desktop, 'package.json'))('electron')

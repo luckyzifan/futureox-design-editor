@@ -3,18 +3,25 @@ import { buildInputs, buildOutput, buildProfile } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { spawnSync } from 'node:child_process'
-import { mkdir, writeFile, copyFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile, copyFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
 const design = path.join(core, 'design-studio')
-const output = await buildOutput(desktop, process.argv.slice(2))
+const args = process.argv.slice(2)
+const output = await buildOutput(desktop, args)
+if (!args.some((arg) => arg.startsWith('--out-dir='))) {
+  // Always clear stale desktop dist/ and standalone client dist/ artifacts before building.
+  await rm(output, { recursive: true, force: true })
+  await mkdir(output, { recursive: true })
+  await rm(path.join(core, 'frontend/design-client/dist'), { recursive: true, force: true })
+}
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
 else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video encode stays unavailable`)
-const profile = buildProfile(process.argv.slice(2))
+const profile = buildProfile(args)
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
 const nativeFeatures = process.argv.includes('--mapped-source-snapshot')

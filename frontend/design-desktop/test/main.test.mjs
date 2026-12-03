@@ -1640,13 +1640,17 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
         assert.ok(typeof state.sent[0][1] === 'string' && state.sent[0][1].length > 0)
       }
     }
-    await state.invoke('set-sketch-smart-layout-pause', false)
+    assert.deepEqual(await state.invoke('set-sketch-smart-layout-pause', false), { status: 'ok' })
     const pauseItem = top('Arrange').submenu.find(item => item.label === 'Smart Layout (Legacy)').submenu
       .find(item => item.id === 'sketch-toggle-smart-layout-pause')
     assert.equal(pauseItem.enabled, true)
+    assert.equal(pauseItem.checked, false)
     state.sent = []
     pauseItem.click(pauseItem)
     assert.deepEqual(state.sent, [['design-desktop:command', 'sketch-toggle-smart-layout-pause']])
+    assert.deepEqual(await state.invoke('set-sketch-smart-layout-pause', true), { status: 'ok' })
+    assert.equal(top('Arrange').submenu.find(item => item.label === 'Smart Layout (Legacy)').submenu
+      .find(item => item.id === 'sketch-toggle-smart-layout-pause').checked, true)
     state.sent = []
     const layer = top('Layer').submenu.find(item => item.label === 'Path').submenu
     const prototype = top('Prototype').submenu

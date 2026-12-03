@@ -1,6 +1,6 @@
 /** Re-render the six frozen external PNG controls; report differences, never
  * re-label internal CPU/GPU equality as external reference equivalence. */
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -8,6 +8,9 @@ import { spawnSync } from 'node:child_process'
 import init, { VectorEngine, texture_material_field } from '../src/generated/design-kernel/design_kernel.js'
 import { blank, node, paint, effect } from '../src/model'
 const output = mkdtempSync(join(tmpdir(), 'forma-grain-reference-'))
+process.once('exit', () => {
+  try { rmSync(output, { recursive: true, force: true }) } catch {}
+})
 const wasm = readFileSync(new URL('../src/generated/design-kernel/design_kernel_bg.wasm', import.meta.url))
 await init({ module_or_path: wasm })
 const root = new URL('../public/fidelity/texture-ramps-2026-10-08/', import.meta.url)

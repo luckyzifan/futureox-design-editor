@@ -108,3 +108,30 @@ for (const script of scripts) {
     assert.ok(f.targets.every(path => path.endsWith('.test.ts')))
   })
 }
+
+test('all repository JS/TS scripts and tests using mkdtemp pair it with explicit cleanup', async () => {
+  const roots = ['scripts', 'testing', 'frontend/design-client', 'frontend/design-desktop', 'frontend/design-mcp']
+  const offenders = []
+  async function scan(directory) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (['node_modules', 'dist', 'release', 'generated', 'kernel', 'test-results', 'playwright-report', 'local-history'].includes(entry.name)) {
+        continue
+      }
+      const full = join(directory, entry.name)
+      if (entry.isDirectory()) {
+        await scan(full)
+      } else if (entry.isFile() && /\.(?:mjs|cjs|js|ts|tsx)$/.test(entry.name)) {
+        const source = await readFile(full, 'utf8')
+        if (!/\bmkdtemp(?:Sync)?\b/.test(source)) continue
+        if (!/\b(?:rm|rmSync|rmdir|rmdirSync|remove|ownedMkdtemp)\b/.test(source)) {
+          offenders.push(full.slice(repository.length + 1))
+        }
+      }
+    }
+  }
+  for (const relative of roots) {
+    await scan(join(repository, relative))
+  }
+  assert.deepEqual(offenders, [], `Found scripts/tests creating mkdtemp directories without cleanup: ${offenders.join(', ')}`)
+})

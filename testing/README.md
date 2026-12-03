@@ -26,8 +26,9 @@ Rust 变更后，从当前源码重建用于前端测试的 WASM 和受影响的
 | Rust 内核和 SQLite 后端 | `cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend` |
 | MCP 协议与客户端 | `(cd frontend/design-mcp && npm run check && npm test)` |
 | MCP 实际本机传输 | `(cd frontend/design-mcp && npm run test:integration)`，使用测试 bridge 和真实 Unix socket |
-| Electron 运行与打包 | 先构建当前应用，再按[桌面开发说明](../frontend/design-desktop/README.md#develop-and-test)运行 `test:smoke` 或打包验收。硬件 GPU 和打包交互另选具名驱动 |
-| 运行器与夹具策略 | `node --test scripts/test-entrypoints.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs` |
+| Electron 运行与打包 | 先运行 `node frontend/design-desktop/scripts/build.mjs --fast`（或 `--release`）自动清空旧 `dist/` 并构建最新产物，再运行 `(cd frontend/design-desktop && bun run test:smoke && bun run test:smoke:gpu)` 分别校验 CPU 与真实硬件 WebGPU Electron 窗口；客户端布局与工具栏在真实 Electron 中的命中校验用 `(cd frontend/design-client && bun run test:sketch-toolbar-hits-electron && bun run test:figma-view-tools-electron)`。所有桌面运行入口均通过 `assertCurrentDesktopBuild` 强制核对 `build-manifest.json` 源码哈希 |
+| 清理旧构建与测试残留 | `node scripts/clean-artifacts.mjs`（默认删除 `dist/`、`release/`、`test-results/`、`playwright-report/`；加 `--kernel` 一并清理生成 WASM，加 `--cargo` 或 `--all` 一并清理 `design-studio/target/`） |
+| 运行器与夹具策略 | `node --test scripts/test-entrypoints.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs frontend/design-desktop/test/build-inputs.test.mjs` |
 
 包脚本的确切选择见 [客户端](../frontend/design-client/package.json)、[Electron](../frontend/design-desktop/package.json)和 [MCP](../frontend/design-mcp/package.json)的清单。`*.test.mjs` 通常由 Node 测试运行器收集，`*.test.ts(x)` 通常由 Vitest 收集，以包脚本和专用配置为准。本工作树按包提供执行入口，`.github/` 的 Issue 与 PR 模板不运行测试。
 

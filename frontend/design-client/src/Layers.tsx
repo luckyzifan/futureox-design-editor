@@ -113,6 +113,7 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }:
   </span>
 })
 function subscribeWindowFocus(update: () => void) {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {}
   window.addEventListener('focus', update)
   window.addEventListener('blur', update)
   return () => {
@@ -128,7 +129,11 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
-  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => document.hasFocus(), () => true)
+  const windowFocused = useSyncExternalStore(
+    subscribeWindowFocus,
+    () => (typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus()),
+    () => true,
+  )
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)

@@ -1,7 +1,8 @@
 /** Real React/WASM UI against a capability mock; native IPC/filesystem is tested by design-desktop. */
 import { chromium, expect } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blank, node } from '../src/model'
@@ -23,7 +24,7 @@ type TestState = {
 declare global { interface Window { __desktopTest: TestState } }
 
 
-const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-desktop-ui-'))
+const output = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), 'forma-desktop-ui-'))
 const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
   cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
 })
@@ -159,7 +160,7 @@ try {
   // A separate browser page has no bridge and retains its existing IndexedDB autosave.
   const browserPage = await browser.newPage()
   await browserPage.goto(base)
-  await expect(browserPage.locator('.save-status')).toHaveText('已保存到本机', { timeout: 30000 })
+  await expect(browserPage.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 30000 })
   await expect(browserPage.getByRole('button', { name: '云端文件', exact: true })).toBeVisible()
   expect(errors).toEqual([]); expect(remoteRequests).toEqual([])
   const results = { desktopFlows: 16, browserAutosave: true, errors, remoteRequests }

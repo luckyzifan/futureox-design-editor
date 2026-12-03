@@ -2,7 +2,8 @@
  * Each run snapshots current sources and reads the prior worker from Git. */
 import { chromium } from '@playwright/test'
 import { spawn, execFileSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve, relative } from 'node:path'
@@ -15,11 +16,11 @@ if (!['guards', 'extended', 'cancel', 'eviction', 'quick-perf', 'hdr', 'all'].in
   throw new Error('Unknown DESIGN_CACHE_PHASE')
 if (!process.env.DESIGN_CACHE_FIXTURE) throw new Error('Set DESIGN_CACHE_FIXTURE to a local document')
 const fixturePath = resolve(process.env.DESIGN_CACHE_FIXTURE)
-const output = resolve(process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-exact-cache-')))
+const output = resolve(process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), 'forma-exact-cache-')))
 await mkdir(output, { recursive: true })
 if ((await readdir(output)).length) throw new Error('Use a new or empty DESIGN_TEST_OUTPUT; existing evidence is not overwritten')
 const snapshot = process.env.FUTUREOX_TEST_RUN_DIR
-  ? await mkdtemp(join(process.env.FUTUREOX_TEST_RUN_DIR, 'forma-exact-cache-source-'))
+  ? await ownedMkdtemp(join(process.env.FUTUREOX_TEST_RUN_DIR, 'forma-exact-cache-source-'))
   : join(output, 'snapshot')
 const root = join(snapshot, 'frontend/design-client')
 await mkdir(root, { recursive: true })

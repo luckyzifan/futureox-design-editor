@@ -2,7 +2,8 @@
 // Do not run concurrently with GPU benchmarks. All profiles and evidence are private.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,6 +12,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { inflateSync } from 'node:zlib'
 import { chromium, _electron, expect, type Page } from '@playwright/test'
 import { createServer } from 'vite'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 import type { DesignDocument, DesignNode } from '../src/model'
 
 const { values } = parseArgs({ options: {
@@ -25,7 +27,7 @@ assert.ok(!values.output || path.isAbsolute(values.output), '--output requires a
 const client = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = path.resolve(client, '../design-desktop')
 const fixture = values.fixture
-const output = values.output || await mkdtemp(path.join(tmpdir(), 'futureox-sketch-edit-'))
+const output = values.output || await ownedMkdtemp(path.join(tmpdir(), 'futureox-sketch-edit-'))
 if (values.output) { await mkdir(path.dirname(output), { recursive: true }); await mkdir(output) }
 const profiles = path.join(output, 'profiles'); await mkdir(profiles)
 const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')
@@ -87,6 +89,7 @@ function screenshotPixels(png: Buffer) {
 
 try {
   if (!values.web) {
+  if (!values.app) await assertCurrentDesktopBuild(desktop)
   const requireDesktop = createRequire(path.join(desktop, 'package.json'))
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
   application = await _electron.launch({ executablePath: values.app || requireDesktop('electron'),
@@ -123,7 +126,7 @@ try {
     // An oracle read must not race the user's automatic save. The native host
     // serializes recovery/file operations and can briefly report BUSY even
     // after the SQLite commit is acknowledged. Retry only this read operation.
-    await expect(current.locator('.save-status')).toHaveText('已保存到本机', { timeout: 60_000 })
+    await expect(current.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 60_000 })
     return current.evaluate(async ({ name, web }) => {
     if (web) {
       const modulePath = '/src/local-store.ts'

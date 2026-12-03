@@ -2,7 +2,8 @@
 // The fixture stays outside the repository; only hashes and counts enter the report.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { unzipSync, strFromU8 } from 'fflate'
 import { chromium, _electron, expect, type Page } from '@playwright/test'
 import { createServer } from 'vite'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 
 const client = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = path.resolve(client, '../design-desktop')
@@ -19,7 +21,7 @@ const option = (key: string) => args.find(value => value.startsWith(`--${key}=`)
 const fixture = option('fixture')
 assert.ok(fixture && path.isAbsolute(fixture), '--fixture must be an absolute private .sketch path')
 const electronMode = args.includes('--electron')
-const output = option('output') || await mkdtemp(path.join(tmpdir(), 'futureox-sketch-local-'))
+const output = option('output') || await ownedMkdtemp(path.join(tmpdir(), 'futureox-sketch-local-'))
 await mkdir(output, { recursive: true })
 const original = await readFile(fixture)
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -35,6 +37,7 @@ let application: Awaited<ReturnType<typeof _electron.launch>> | undefined
 let page: Page | undefined
 try {
   if (electronMode) {
+    if (!option('app')) await assertCurrentDesktopBuild(desktop)
     const requireDesktop = createRequire(path.join(desktop, 'package.json'))
     const executablePath = option('app') || requireDesktop('electron')
     const profiles = path.join(output, 'profiles'); await mkdir(profiles, { recursive: true })

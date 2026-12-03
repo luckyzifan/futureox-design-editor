@@ -2,11 +2,12 @@
  * Measures this controlled SDR workload, not Figma or native event latency. */
 import { chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
-import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
+import { writeFile, readFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-const output=await mkdtemp(join(tmpdir(),'forma-dirty-tile-reuse-'))
+const output=await ownedMkdtemp(join(tmpdir(),'forma-dirty-tile-reuse-'))
 const server=spawn('bun',['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','0','--strictPort'],{cwd:new URL('..',import.meta.url),stdio:['ignore','pipe','pipe']})
 let log='',browser:Awaited<ReturnType<typeof chromium.launch>>|undefined
 server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d)

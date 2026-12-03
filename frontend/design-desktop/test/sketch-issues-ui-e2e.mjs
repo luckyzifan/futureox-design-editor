@@ -18,6 +18,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(desktopDir, '../..')
 const requireClient = createRequire(path.join(repoRoot, 'frontend/design-client/package.json'))
@@ -255,6 +256,7 @@ async function closeOwned() {
 }
 
 try {
+  await assertCurrentDesktopBuild(desktopDir)
   assert.ok(existsSync(bootstrapFixture), `Missing Bootstrap fixture: ${bootstrapFixture}`)
   const fixtureBeforeSha256 = createHash('sha256').update(readFileSync(bootstrapFixture)).digest('hex')
 
@@ -721,7 +723,7 @@ try {
   passed = true
 } finally {
   await closeOwned()
-  if (passed && process.env.KEEP_E2E_ARTIFACTS !== '1') {
+  if (process.env.KEEP_E2E_ARTIFACTS !== '1') {
     await rm(runRoot, { recursive: true, force: true })
   } else if (!passed) {
     console.error(`Preserved failed E2E artifacts at: ${runRoot}`)

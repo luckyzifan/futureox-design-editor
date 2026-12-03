@@ -6,8 +6,10 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
+await assertCurrentDesktopBuild(desktop)
 const requireClient = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect } = requireClient('@playwright/test')
 const { unzipSync, strFromU8 } = requireClient('fflate')

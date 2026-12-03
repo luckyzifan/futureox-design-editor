@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtemp, readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,9 @@ const sdk = sdkRoot ? createRequire(path.join(sdkRoot, 'package.json')) : undefi
 const Client = sdk?.('@modelcontextprotocol/client').Client, StdioClientTransport = sdk?.('@modelcontextprotocol/client/stdio').StdioClientTransport
 const fixture = fileURLToPath(new URL('./modern-sdk-fixture.mjs', import.meta.url))
 for (const mode of ['auto', 'pinned-modern', 'legacy']) test(`official SDK ${mode}: actual stdio and fixture backend`, { skip: !sdkRoot, timeout: 20000 }, async () => {
-  const evidence = process.env.MCP_EVIDENCE_DIR ?? await mkdtemp(path.join(tmpdir(), 'modern-stdio-evidence-'))
+  const retainedEvidence = process.env.MCP_EVIDENCE_DIR
+  const evidence = retainedEvidence ?? await mkdtemp(path.join(tmpdir(), 'modern-stdio-evidence-'))
+  try {
   await mkdir(evidence, { recursive: true })
   const tracePrefix = path.join(evidence, `stdio-${mode}`)
   const options = mode === 'auto' ? { versionNegotiation: { mode: 'auto', probe: { timeoutMs: 3000, maxRetries: 0 } } } : mode === 'pinned-modern' ? { versionNegotiation: { mode: { pin: '2026-07-28' } } } : {}
@@ -65,4 +67,7 @@ for (const mode of ['auto', 'pinned-modern', 'legacy']) test(`official SDK ${mod
   }
   assert.equal(stderr, '')
   await writeFile(path.join(evidence, `stdio-${mode}-summary.json`), JSON.stringify({ mode, boundary: 'official SDK / actual stdio / production protocol / deterministic fixture backend; no real bridge or Editor', processes: records.length, requestCount: requests.length, resultCount: results.length, stderr }, null, 2) + '\n')
+  } finally {
+    if (!retainedEvidence) await rm(evidence, { recursive: true, force: true })
+  }
 })

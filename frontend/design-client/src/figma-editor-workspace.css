@@ -535,6 +535,42 @@
   padding: 0;
   border-radius: 6px;
 }
+@media (max-width: 1180px) {
+  .editor-shell[data-ui-mode="figma"] .figma-help-trigger {
+    bottom: 98px;
+  }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
+    padding: 4px;
+    gap: 3px;
+  }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group {
+    gap: 0;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
+    :is(.tool-group > button, .tool-popover > button:not(.tool-picker-arrow)) {
+    width: 24px;
+    min-width: 24px;
+    height: 28px;
+    min-height: 28px;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > .tool-picker-arrow {
+    width: 10px;
+    min-width: 10px;
+    height: 28px;
+    min-height: 28px;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-toolbelt-mode {
+    height: 28px;
+    padding: 1px;
+    gap: 1px;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-toolbelt-mode > button {
+    width: 23px;
+    min-width: 23px;
+    height: 24px;
+    min-height: 24px;
+  }
+}
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
   :is(.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button):is(.active, [aria-pressed="true"], [aria-expanded="true"], [aria-checked="true"]) {
   background: var(--workspace-selected);

@@ -1,9 +1,10 @@
 import { tmpdir } from 'node:os'
-import { readFile, writeFile, mkdir, mkdtemp } from 'node:fs/promises'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { resolve } from 'node:path'
 import { layoutFixture, named } from '../src/layout-fixtures'
 const root = resolve(import.meta.dir, '../../..'),
-  out = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(resolve(tmpdir(), 'forma-layout-'))
+  out = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(resolve(tmpdir(), 'forma-layout-'))
 await mkdir(out, { recursive: true })
 const kernel = await import(
   resolve(root, 'frontend/design-client/src/generated/design-kernel/design_kernel.js')

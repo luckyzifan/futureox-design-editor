@@ -108,14 +108,33 @@ for (const exitKind of ['clean', 'abrupt']) {
     const seeded = start(config)
     const first = await commit(seeded.child, doc, null)
     assert.equal(first.revision, 1)
+    let readerSnapshot
+    if (exitKind === 'abrupt') {
+      // Hold an active read mark across the second commit so fold_wal() cannot
+      // truncate revision 2 out of the WAL before both processes are SIGKILLed.
+      readerSnapshot = spawn(process.execPath, [
+        '--experimental-sqlite',
+        '-e',
+        `const { DatabaseSync } = require('node:sqlite');
+         const db = new DatabaseSync(process.argv[1]);
+         db.exec('BEGIN; SELECT count(*) FROM documents;');
+         process.stdout.write('READY\\n');
+         setInterval(() => {}, 60000);`,
+        config.workspaceDb,
+      ], { stdio: ['ignore', 'pipe', 'inherit'] })
+      await once(readerSnapshot.stdout, 'data')
+    }
     const saved = { ...doc, name: 'Last committed revision before abrupt exit' }
     const second = await commit(seeded.child, saved, first.revision)
     assert.equal(second.revision, 2)
     if (exitKind === 'abrupt') {
       assert.ok((await stat(config.workspaceDb + '-wal')).size > 0)
       const exited = once(seeded.process, 'exit')
+      const readerExited = once(readerSnapshot, 'exit')
       seeded.process.kill('SIGKILL')
+      readerSnapshot.kill('SIGKILL')
       assert.deepEqual(await exited, [null, 'SIGKILL'])
+      await readerExited
     }
     await stop(seeded.child)
     const wal = await stat(config.workspaceDb + '-wal').catch(error => {

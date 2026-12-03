@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -601,5 +601,6 @@ export async function runFullPackagedGuiJourney({
     return result
   } finally {
     await closePackaged(app)
+    await rm(journeyDir, { recursive: true, force: true }).catch(() => {})
   }
 }

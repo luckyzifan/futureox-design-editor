@@ -2,11 +2,12 @@
  * semantics with HDR display disabled. Runs real workers and both GPU drivers. */
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-managed-sdr-'))
+const output = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), 'forma-managed-sdr-'))
 process.env.VITE_DESIGN_HDR = '0'
 const server = await createServer({ root: new URL('..', import.meta.url).pathname,
   server: { host: '127.0.0.1', port: 0, strictPort: true } })

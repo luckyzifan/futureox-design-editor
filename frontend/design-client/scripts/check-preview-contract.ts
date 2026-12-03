@@ -3,12 +3,13 @@
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, mkdir, readdir, readFile, writeFile, realpath } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile, realpath } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dir, '..')
-const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), `forma-preview-${randomUUID()}-`))
+const output = process.env.DESIGN_TEST_OUTPUT || await ownedMkdtemp(join(tmpdir(), `forma-preview-${randomUUID()}-`))
 await mkdir(output, { recursive: true })
 if ((await readdir(output)).length) throw Error('Refusing nonempty evidence output')
 console.log(JSON.stringify({ evidenceOutput: output }))

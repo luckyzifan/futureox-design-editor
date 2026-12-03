@@ -2,10 +2,10 @@
 // the caller's output directory; the normal desktop profile is never opened.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
@@ -23,13 +23,16 @@ assert.ok(!editAfterZoom || (zoomReplay && option('layer-name')), '--edit-after-
 assert.ok(!process.argv.includes('--motion-only') || (process.argv.includes('--measure-motion') && !zoomReplay && !editAfterZoom), '--motion-only requires --measure-motion and cannot skip requested zoom/edit replay')
 const fixture = option('fixture')
 assert.ok(fixture && path.isAbsolute(fixture), '--fixture requires an absolute .sketch path')
-const output = option('output') || await mkdtemp(path.join(tmpdir(), 'futureox-high-zoom-'))
-await mkdir(output, { recursive: true })
+const requestedOutput = option('output')
+if (requestedOutput) assert.ok(path.isAbsolute(requestedOutput), '--output requires an absolute directory path')
+const scratch = await createTestScratch('futureox-high-zoom-')
+const output = requestedOutput ?? scratch.root
+if (requestedOutput) await mkdir(output, { recursive: true })
 const application = option('application') || desktop
+await assertCurrentDesktopBuild(application, { core: path.resolve(application, '../..') })
 const { _electron } = requireClient('playwright')
 const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom }, fixture: path.basename(fixture), steps: [], errors: [] }
 const save = () => writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2))
-const scratch = await createTestScratch('srcab-')
 let app, child
 try {
   app = await _electron.launch({
@@ -154,7 +157,7 @@ try {
 } finally {
   try {
     await save()
-    console.log(`HIGH_ZOOM_REPORT ${output}`)
+    if (requestedOutput) console.log(`HIGH_ZOOM_REPORT ${output}`)
   } finally {
     await closeTestElectron(scratch, app, child)
   }

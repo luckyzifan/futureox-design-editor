@@ -24,5 +24,6 @@
 
 - PR 写清源码版本、是否有未提交变更、完整命令、运行平台和工具链、被加载产物及夹具来源。报告通过、失败、跳过、受阻和未运行，附对应原因与失败断言。运行级模板见[验证结论](verification/README.md)。
 - 需要复跑的内容保留为执行代码、最小夹具和 Markdown 结论。测试数量、套件数量、断言数量和覆盖率分别报告。
-- 临时工作树、安装包副本、隔离 profile 与中间文件使用本轮临时目录。调试原始输出时显式写入被忽略的 `test-results/<run>/`，在 Markdown 记下所需指标、哈希和重跑方式，复核后清理原始输出。
+- 临时工作树、安装包副本、隔离 profile 与中间文件使用本轮临时目录（通过 `node scripts/run-test.mjs`、`closeTestElectron` 或 `disposable-output.mjs` 自动在进程退出时回收）。调试原始输出时显式写入被忽略的 `test-results/<run>/`，在 Markdown 记下所需指标、哈希和重跑方式，复核后运行 `node scripts/clean-artifacts.mjs` 清理原始输出和旧编译产物。
+- 桌面、菜单、IPC、preload、SQLite 工作区、原生 sidecar 与画布呈现相关改动，必须在经 `assertCurrentDesktopBuild` 校验源码新鲜度的**真实 Electron 应用**中验证（`test:smoke`、`test:smoke:gpu`、`test:sketch-toolbar-hits-electron`、`test:figma-view-tools-electron` 及真实文件回归驱动），不得用旧 `dist/` 产物、Node 替身或纯浏览器 `window.coreDesktop` 桩替代真实 Electron 证据。
 - 清理只处理该次测试创建的产物。确认前台测试和子进程已退出，按 Git 登记注销工作树，再删除运行目录。含未提交源码改动的历史副本先保存可重放的差异。真实用户工作区、产品 SQLite 和原始设计文件具有各自的生命周期。

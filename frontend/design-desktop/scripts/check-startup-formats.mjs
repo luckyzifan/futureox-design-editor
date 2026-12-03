@@ -7,10 +7,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const desktop = fileURLToPath(new URL('..', import.meta.url))
+await assertCurrentDesktopBuild(desktop)
 const option = name => process.argv.slice(2).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const largeSketch = option('large-sketch')
 const fig = option('fig') ?? path.join(root, 'testing/fixtures/user-regression-20261109/01有料素材.fig')

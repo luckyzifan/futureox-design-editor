@@ -4,7 +4,8 @@
 // The separate check-sketch-performance.ts records production UI operations.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +24,7 @@ assert.ok(!values.document || path.isAbsolute(values.document), '--document requ
 assert.ok(!values.output || path.isAbsolute(values.output), '--output requires an absolute new private directory')
 const zoom = Number(values.zoom); assert.ok(Number.isFinite(zoom) && zoom >= .25 && zoom <= 4)
 const client = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const output = values.output || await mkdtemp(path.join(tmpdir(), 'futureox-sketch-damage-oracle-'))
+const output = values.output || await ownedMkdtemp(path.join(tmpdir(), 'futureox-sketch-damage-oracle-'))
 if (values.output) { await mkdir(path.dirname(output), { recursive: true }); await mkdir(output) }
 const digest = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex')
 const original = await readFile(values.fixture), errors: string[] = [], logs: string[] = []

@@ -126,6 +126,8 @@ if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadon
   throw new Error('Staged project LICENSE does not match repository LICENSE')
 }
 if (hasBuildManifest) {
+  const { assertCurrentDesktopBuild } = await import('./build-inputs.mjs')
+  await assertCurrentDesktopBuild(root)
   if (!existsSync(path.join(root, 'third-party-notices/cargo'))) {
     throw new Error('Missing cargo third-party-notices directory for desktop packaging')
   }
@@ -135,6 +137,8 @@ if (hasBuildManifest) {
     }
   }
 }
+const outDir = path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : []))
+await rm(path.join(outDir, `${packageName}-${process.platform}-${process.arch}`), { recursive: true, force: true })
 const outputs = await packager({
   dir: staging,
   name: packageName,
@@ -157,7 +161,7 @@ const outputs = await packager({
     stageElectronNotices(buildPath, platform, electronVersion ?? metadata.devDependencies.electron)
   }],
   appVersion: metadata.version,
-  out: path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : [])),
+  out: outDir,
   overwrite: true,
   asar: true,
   prune: false,

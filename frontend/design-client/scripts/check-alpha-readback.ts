@@ -1,10 +1,11 @@
 /** Independent hardware/PNG conversion probe over every valid 8-bit
  * premultiplied gray/alpha pair. Contains no reference image pixels. */
 import { chromium } from '@playwright/test'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-const output = await mkdtemp(join(tmpdir(), 'forma-alpha-readback-'))
+const output = await ownedMkdtemp(join(tmpdir(), 'forma-alpha-readback-'))
 const server = Bun.serve({ hostname:'127.0.0.1', port:0, fetch:()=>new Response('<!doctype html><canvas width="256" height="256"></canvas>',{headers:{'content-type':'text/html'}}) })
 const browser = await chromium.launch({ headless:true, chromiumSandbox:true, args:['--use-angle=metal'] })
 try {

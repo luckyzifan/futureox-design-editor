@@ -1,13 +1,20 @@
-/** Headed layout measurement for the Figma hand/zoom group above the bottom pill.
+/** Layout & hit measurement for the Figma hand/zoom group above the bottom pill in real Electron (--electron) or Chromium.
  *  DOM presence is not a pass: the control center must hit itself at 1440×960 and 1440×600. */
-import { chromium, expect, type Browser, type Page } from '@playwright/test'
+import { _electron as electron, chromium, expect, type Browser, type ElectronApplication, type Page } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { createDisposableOutput } from './disposable-output.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const output = join('/tmp', 'figma-view-tools')
+const desktopRoot = resolve(root, '../design-desktop')
+const useElectron = process.argv.includes('--electron')
+const outputHandle = await createDisposableOutput('futureox-figma-view-tools-')
+const output = outputHandle.path
 await mkdir(output, { recursive: true })
 
 type Box = { x: number; y: number; w: number; h: number }
@@ -29,18 +36,19 @@ type Probe = {
   panels: { left: number; right: number }
 }
 
-const server: ViteDevServer = await createServer({
-  root,
-  cacheDir: join(output, 'vite'),
-  server: { host: '127.0.0.1', port: 0, strictPort: true },
-  logLevel: 'error',
-})
+let server: ViteDevServer | undefined
 let browser: Browser | undefined
+let app: ElectronApplication | undefined
+let electronChild: ReturnType<ElectronApplication['process']> | undefined
+const scratch = useElectron ? await createTestScratch('figma-view-tools-electron-') : undefined
 let page: Page | undefined
 const report: Record<string, unknown> = {
   platform: process.platform,
-  headed: true,
-  note: 'Headed Chrome CSS-pixel measurement. DPR is forced to 1. Pill width and height are recorded, not compared to an official Figma size.',
+  host: useElectron ? 'electron' : 'chromium',
+  headed: !useElectron,
+  note: useElectron
+    ? 'Real @futureox/design-desktop Electron window with unmodified preload and Rust sidecar (DPR forced to 1).'
+    : 'Headed Chrome CSS-pixel measurement. DPR is forced to 1. Pill width and height are recorded, not compared to an official Figma size.',
   cases: [] as unknown[],
 }
 const failures: string[] = []
@@ -53,48 +61,86 @@ function insideViewport(box: Box, width: number, height: number) {
 }
 
 try {
-  await server.listen()
-  const base = server.resolvedUrls?.local?.[0]
-  if (!base) throw new Error('Vite did not report a local URL')
-  report.base = base
-  const launch = { headless: false, args: ['--disable-dev-shm-usage', '--window-size=1440,960'] } as const
-  try {
-    browser = await chromium.launch({ ...launch, chromiumSandbox: true })
-    report.browser = 'playwright-chromium-headed'
-  } catch (error) {
-    report.bundledChromiumError = String(error).split('\n')[0]
-    browser = await chromium.launch({ ...launch, channel: 'chrome' })
-    report.browser = 'chrome-channel-headed'
-  }
-  page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1 })
   const errors: string[] = []
-  page.on('pageerror', error => errors.push(String(error)))
-  // The shared shell mounts only when the desktop bridge is present. This stub
-  // has no workspace and no native window, so Chrome measures the same editor
-  // chrome without launching Electron.
-  await page.addInitScript(() => {
-    const ok = async () => ({ status: 'ok' })
-    const cancelled = async () => ({ status: 'cancelled' })
-    Object.defineProperty(window, 'coreDesktop', {
-      configurable: true,
-      value: {
-        version: 1,
-        renderPolicy: { cpuOnly: true },
-        readRecovery: cancelled,
-        writeRecovery: ok,
-        clearRecovery: ok,
-        setDirty: async () => {},
-        openDocument: cancelled,
-        saveDocument: cancelled,
-        acceptDocument: ok,
-        onCommand: () => () => {},
-        onCloseRequested: () => () => {},
-        respondToClose: async () => ({ accepted: true }),
-      },
+  if (useElectron) {
+    const manifest = await assertCurrentDesktopBuild(desktopRoot)
+    report.buildProfile = manifest.profile
+    const requireDesktop = createRequire(new URL('../../design-desktop/package.json', import.meta.url))
+    const executablePath: string = requireDesktop('electron')
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key),
+      ),
+    )
+    app = await electron.launch({
+      executablePath,
+      args: [desktopRoot, '--desktop-isolated-profile', '--force-device-scale-factor=1'],
+      cwd: desktopRoot,
+      chromiumSandbox: !(process.platform === 'linux' && process.getuid?.() === 0),
+      env: scratch!.environment({ ...env, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' }),
+      timeout: 45_000,
     })
-  })
-  await page.goto(base)
-  await expect(page.locator('.editor-shell')).toBeVisible({ timeout: 90_000 })
+    electronChild = app.process()
+    page = await app.firstWindow({ timeout: 30_000 })
+    page.on('pageerror', error => errors.push(String(error)))
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+      if (!win) throw new Error('Missing real design-app:// BrowserWindow')
+      win.setContentSize(1440, 960)
+      win.setIgnoreMouseEvents(true)
+      win.showInactive()
+      win.webContents.setBackgroundThrottling(false)
+    })
+    await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45_000 })
+  } else {
+    server = await createServer({
+      root,
+      cacheDir: join(output, 'vite'),
+      server: { host: '127.0.0.1', port: 0, strictPort: true },
+      logLevel: 'error',
+    })
+    await server.listen()
+    const base = server.resolvedUrls?.local?.[0]
+    if (!base) throw new Error('Vite did not report a local URL')
+    report.base = base
+    const launch = { headless: false, args: ['--disable-dev-shm-usage', '--window-size=1440,960'] } as const
+    try {
+      browser = await chromium.launch({ ...launch, chromiumSandbox: true })
+      report.browser = 'playwright-chromium-headed'
+    } catch (error) {
+      report.bundledChromiumError = String(error).split('\n')[0]
+      browser = await chromium.launch({ ...launch, channel: 'chrome' })
+      report.browser = 'chrome-channel-headed'
+    }
+    page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1 })
+    page.on('pageerror', error => errors.push(String(error)))
+    // The shared shell mounts only when the desktop bridge is present. This stub
+    // has no workspace and no native window, so Chrome measures the same editor
+    // chrome without launching Electron.
+    await page.addInitScript(() => {
+      const ok = async () => ({ status: 'ok' })
+      const cancelled = async () => ({ status: 'cancelled' })
+      Object.defineProperty(window, 'coreDesktop', {
+        configurable: true,
+        value: {
+          version: 1,
+          renderPolicy: { cpuOnly: true },
+          readRecovery: cancelled,
+          writeRecovery: ok,
+          clearRecovery: ok,
+          setDirty: async () => {},
+          openDocument: cancelled,
+          saveDocument: cancelled,
+          acceptDocument: ok,
+          onCommand: () => () => {},
+          onCloseRequested: () => () => {},
+          respondToClose: async () => ({ accepted: true }),
+        },
+      })
+    })
+    await page.goto(base)
+  }
+  await expect(page.locator('.editor-shell, .local-home').first()).toBeVisible({ timeout: 90_000 })
   const create = page.getByRole('button', { name: '新建设计', exact: true })
   await expect(create).toBeEnabled({ timeout: 90_000 })
   await create.click()
@@ -150,10 +196,19 @@ try {
     }
   })
 
-  for (const size of [{ width: 1440, height: 960 }, { width: 1440, height: 600 }] as const) {
-    await page.setViewportSize({ width: size.width, height: size.height })
-    const session = await page.context().newCDPSession(page)
-    await session.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false })
+  const shortHeight = useElectron ? 640 : 600
+  for (const size of [{ width: 1440, height: 960 }, { width: 1440, height: shortHeight }] as const) {
+    if (app) {
+      await app.evaluate(({ BrowserWindow }, size) => {
+        const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:')) ?? BrowserWindow.getAllWindows()[0]
+        win.setContentSize(size.width, size.height)
+      }, size)
+      await expect.poll(() => page!.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }))).toEqual({ w: size.width, h: size.height })
+    } else {
+      await page.setViewportSize({ width: size.width, height: size.height })
+      const session = await page.context().newCDPSession(page)
+      await session.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false })
+    }
     await page.getByRole('button', { name: 'Figma', exact: true }).click()
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('figma')
     const rightToggle = page.locator('.canvas-panel-toggle.right')
@@ -268,7 +323,11 @@ try {
   throw error
 } finally {
   await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2))
-  await page?.close().catch(() => undefined)
-  await browser?.close().catch(() => undefined)
-  await server.close()
+  if (scratch) await closeTestElectron(scratch, app, electronChild).catch(() => undefined)
+  else {
+    await page?.close().catch(() => undefined)
+    await browser?.close().catch(() => undefined)
+  }
+  await server?.close().catch(() => undefined)
+  await outputHandle.remove()
 }

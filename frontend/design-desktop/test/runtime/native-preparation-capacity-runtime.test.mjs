@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { NativePreparation } from '../../src/preparation.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, documentChildEnvironment } from '../../src/document-capacity.mjs'
+import { decodeFrameValue } from '../../../design-client/src/kernel/gpu/frame-wire.ts'
 const binary=process.env.DESIGN_PREPARE_BINARY
 assert.ok(binary,'DESIGN_PREPARE_BINARY must name the freshly built candidate')
 const font=fileURLToPath(new URL('../../../design-client/public/fonts/NotoSansSC.ttf',import.meta.url))
@@ -24,9 +25,11 @@ test('actual native preparation admits a69MiB document through bounded chunks an
   assert.equal(host.pending.size,0);assert.equal(host.reservations.size,0)
   const packet=await host.request({lane:'canvas',method:'compile_gpu_packet',args:[JSON.stringify({pageId:'p',width:32,height:32,view:{x:0,y:0,zoom:1},grid:false})]})
   assert.equal(packet.error,undefined);assert.ok(packet.value instanceof Uint8Array)
+  assert.equal(Buffer.from(packet.value.subarray(0,4)).toString('ascii'),'FGSC')
   const metadataLength=new DataView(packet.value.buffer,packet.value.byteOffset).getUint32(8,true)
-  const metadata=JSON.parse(Buffer.from(packet.value.subarray(24,24+metadataLength)).toString('utf8'))
-  assert.ok(Object.hasOwn(metadata.nodes,'r'))
+  const metadata=decodeFrameValue(packet.value.subarray(24,24+metadataLength))
+  assert.deepEqual(metadata.roots,['r'])
+  assert.ok(metadata.nodeResources.some(([id])=>id==='r'))
   const stats=await host.request({lane:'canvas',method:'stats',args:[]})
   assert.equal(stats.error,undefined);assert.equal(typeof stats.value,'string')
   const small=JSON.stringify({schemaVersion:6,id:'small',name:'Reusable',pages:[{id:'p',name:'Page',background:'#ffffff',children:[]}],nodes:{}})

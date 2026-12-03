@@ -1,12 +1,13 @@
 /** Isolated local harness. Open its printed URL in a real GPU browser.
  * Usage: bun scripts/serve-render-regression.ts [request.json] */
 import { createServer } from 'vite'
-import { readFile, mkdtemp, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 const root = path.resolve(import.meta.dirname, '..')
 const fixture = process.argv[2] ? await readFile(path.resolve(process.argv[2])) : undefined
-const output = await mkdtemp(path.join(tmpdir(), 'web-render-regression-'))
+const output = await ownedMkdtemp(path.join(tmpdir(), 'web-render-regression-'))
 const server = await createServer({ root, configFile: path.join(root, 'vite.config.ts'),
   server: { host: '127.0.0.1', port: 0, strictPort: true }, plugins: [{ name: 'render-regression-fixture',
     configureServer(server) {

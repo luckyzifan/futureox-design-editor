@@ -7,6 +7,7 @@ import path from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
 
@@ -55,6 +56,10 @@ try {
   result.input = { bytes: input.size, sha256: await hash(fixture) }
   if (wfpExport) assert.equal(result.input.sha256, '1285e22d5f77b244d8f3185778086bd3ba21baac1910443afc6c7eaa8171ed93')
   const build = path.join(application, 'dist')
+  const manifest = await assertCurrentDesktopBuild(application, {
+    core: path.resolve(application, '../..'),
+    output: build,
+  })
   const assets = path.join(build, 'renderer/assets')
   const worker = (await readdir(assets)).find(file => /^render-worker-.*\.js$/.test(file))
   assert.ok(worker, 'The production render worker is missing')
@@ -63,7 +68,6 @@ try {
     worker: await hash(path.join(assets, worker)),
     prepare: await hash(path.join(build, `bin/design-prepare${process.platform === 'win32' ? '.exe' : ''}`)),
     sidecar: await hash(path.join(build, `sidecar/futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`)) }
-  const manifest = JSON.parse(await readFile(path.join(build, 'build-manifest.json'), 'utf8'))
   result.build.profile = manifest.profile
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(CORE_|VITE_DESIGN_|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))

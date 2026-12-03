@@ -274,29 +274,45 @@ impl Walk<'_> {
         Some(patch)
     }
 
-    fn list(&mut self, ids: &[String], mut demand: Rect, parent: Rect, uniform: Option<(Rect, &str)>) -> Option<Rect> {
+    fn list(&mut self, ids: &[String], initial_demand: Rect, parent: Rect, uniform: Option<(Rect, &str)>) -> Option<Rect> {
         // Never turn overlapping backdrop rejection into quadratic prefix scans.
-        let mut proof_work = ids.len().saturating_mul(4);
-        for (rank, id) in ids.iter().enumerate().rev() {
-            let n = &self.doc.nodes[id];
-            if !n.visible || n.opacity == 0. { continue; }
-            let Some(p) = self.prepared.get(id) else { continue; };
-            if p.bounds.intersect(demand).empty() { continue; }
-            if let Some(region) = self.node(n, p, demand, uniform, &ids[..rank], &mut proof_work)? {
-                if let Some(capture) = &region.backdrop {
-                    let input = if capture.base_color.is_some() { capture.source_patch.unwrap_or_default() }
-                        else { capture.filter.input };
-                    demand = demand.union(input.intersect(parent));
+        let mut proof_work = ids.len().saturating_mul(8);
+        for prove_all in if uniform.is_some() { [false, true].as_slice() } else { [false].as_slice() } {
+            let mut demand = initial_demand;
+            let mut staged = Vec::new();
+            let mut ok = true;
+            for (rank, id) in ids.iter().enumerate().rev() {
+                let n = &self.doc.nodes[id];
+                if !n.visible || n.opacity == 0. { continue; }
+                let Some(p) = self.prepared.get(id) else { continue; };
+                if p.bounds.intersect(demand).empty() { continue; }
+                let Some(maybe_region) = self.node(n, p, demand, uniform, &ids[..rank], *prove_all, &mut proof_work) else {
+                    ok = false;
+                    break;
+                };
+                if let Some(region) = maybe_region {
+                    if let Some(capture) = &region.backdrop {
+                        let input = if capture.base_color.is_some() { capture.source_patch.unwrap_or_default() }
+                            else { capture.filter.input };
+                        demand = demand.union(input.intersect(parent));
+                    }
+                    if !bounded(demand) {
+                        ok = false;
+                        break;
+                    }
+                    staged.push((id.clone(), region));
                 }
-                if !bounded(demand) { return None; }
-                self.nodes.insert(id.clone(), region);
+            }
+            if ok {
+                self.nodes.extend(staged);
+                return Some(demand);
             }
         }
-        Some(demand)
+        None
     }
 
     fn node(&mut self, n: &Node, p: &Prepared, demand: Rect, uniform: Option<(Rect, &str)>,
-        previous: &[String], proof_work: &mut usize) -> Option<Option<NodeRegion>> {
+        previous: &[String], prove_all: bool, proof_work: &mut usize) -> Option<Option<NodeRegion>> {
         if n.mask || n.passes_backdrop() || n.tint_paint().is_some() || self.doc.mask_child(n).is_some()
             || !n.background_fills().all(bounded_paint)
             || !n.strokes.iter().all(|s| !s.visible || bounded_paint(&s.paint)) { return None; }
@@ -385,7 +401,7 @@ impl Walk<'_> {
                 let neighbours = weights.into_iter().filter(|r| *r > 0).count() as i32;
                 let support = need.expand(reach + neighbours);
                 let captured = support.intersect(domain);
-                let prove = previous.is_empty() || !bounded(demand.union(captured));
+                let prove = prove_all || previous.is_empty() || !bounded(demand.union(captured));
                 let prefix = uniform.filter(|_| prove).and_then(|(solid, color)| {
                     let patch = self.painted_prefix(captured, solid, previous, proof_work)?;
                     (patch.pixels() < captured.pixels() && bounded(demand.union(patch))).then_some((color, patch))

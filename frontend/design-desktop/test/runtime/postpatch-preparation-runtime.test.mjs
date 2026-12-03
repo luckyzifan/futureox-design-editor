@@ -3,9 +3,41 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { NativePreparation } from '../../src/preparation.mjs'
 import { connectNativePreparation } from '../../../design-client/src/kernel/native-preparation.ts'
+import { decodeFrameValue } from '../../../design-client/src/kernel/gpu/frame-wire.ts'
 const binary = process.env.DESIGN_PREPARE_BINARY
 assert.ok(binary, 'DESIGN_PREPARE_BINARY must name the same-cohort guarded-CAS sidecar; do not use an older binary')
 const font = fileURLToPath(new URL('../../../design-client/public/fonts/NotoSansSC.ttf', import.meta.url))
+function comparableScene(bytes, lane) {
+  assert.ok(bytes.byteLength >= 24)
+  assert.equal(Buffer.from(bytes.subarray(0, 4)).toString('ascii'), 'FGSC')
+  const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  assert.equal(header.getUint32(4, true), 1)
+  const metadataEnd = 24 + header.getUint32(8, true)
+  const geometryStart = Math.ceil(metadataEnd / 4) * 4
+  const resourceStart = geometryStart + 4 * (header.getUint32(12, true) + header.getUint32(16, true))
+  assert.equal(resourceStart + header.getUint32(20, true), bytes.length)
+  const { frameSequence, resourceScope, nodeResources, scenePlan, ...metadata } = decodeFrameValue(bytes.subarray(24, metadataEnd))
+  assert.ok(Number.isSafeInteger(frameSequence) && frameSequence > 0)
+  const owner = JSON.parse(resourceScope)
+  assert.equal(owner.protocol, 1)
+  assert.equal(owner.lane, lane)
+  const resources = new Map()
+  for (let cursor = resourceStart; cursor < bytes.length;) {
+    const id = header.getUint32(cursor, true), kind = bytes[cursor + 4], size = header.getUint32(cursor + 5, true)
+    cursor += 9
+    resources.set(id, { kind, value: decodeFrameValue(bytes.subarray(cursor, cursor + size)) })
+    cursor += size
+  }
+  const plan = resources.get(scenePlan)
+  assert.equal(plan?.kind, 3)
+  const nodes = nodeResources.map(([id, resourceId]) => {
+    const entry = resources.get(resourceId)
+    assert.equal(entry?.kind, 2)
+    assert.equal(entry.value.node.id, id)
+    return entry.value.node
+  })
+  return { metadata, nodes, plan: plan.value, geometry: bytes.slice(geometryStart, resourceStart) }
+}
 const document = { schemaVersion: 2, rasterProfile: 'analytic', id: 'postpatch-native', name: 'Authored source',
   extension: { absent: null, unknown: ['preserved'] }, pages: [{ id: 'p', name: 'Page', children: ['r'], background: '#ffffff' }],
   nodes: { r: { id: 'r', name: 'Rectangle', kind: 'rectangle', width: 18, height: 13, transform: [1, 0, 0, 1, 4, 6], opacity: 1,
@@ -58,15 +90,17 @@ test('real renderer adapter→host→Rust preserves definitive CAS rejection and
       await oracleCall('load_document', [JSON.stringify(target)])
       for (const method of ['compile_gpu_packet', 'render_cpu_frame', 'render_png']) {
         const actual = await client.call(method, [options], 'interaction'), expected = await oracleCall(method, [options])
-        assert.equal(expected.error, undefined); assert.deepEqual(actual.value, expected.value)
+        assert.equal(expected.error, undefined)
+        if (method === 'compile_gpu_packet') assert.deepEqual(comparableScene(actual.value, 'interaction'), comparableScene(expected.value, 'canvas'))
+        else assert.deepEqual(actual.value, expected.value)
       }
     }
-    const before = (await client.call('compile_gpu_packet', [options])).value
+    const before = comparableScene((await client.call('compile_gpu_packet', [options])).value, 'canvas')
     const stale = { ...sourceReceipt, nonce: 'stale' }
     await assert.rejects(client.call('apply_document_patch_with_damage', [JSON.stringify({ nodes: {}, fields: {} }), { expectedBaseReceipt: stale }]), /STALE_BASE/)
     await assert.rejects(client.call('apply_document_patch_with_damage', [JSON.stringify({ nodes: {}, fields: {} }), { expectedBaseReceipt: sourceReceipt, extra: true }]), /PATCH_GUARD_SCHEMA/)
     assert.equal(host.closed, false); assert.equal(client.failures.length, 0)
-    assert.deepEqual((await client.call('compile_gpu_packet', [options])).value, before)
+    assert.deepEqual(comparableScene((await client.call('compile_gpu_packet', [options])).value, 'canvas'), before)
     // Both rejected operations preserved the actual old receipt, not just pixels.
     sourceReceipt = (await client.call('apply_document_patch_with_damage', [JSON.stringify({ nodes: {}, fields: {} }), { expectedBaseReceipt: sourceReceipt }])).stateReceipt
     const resourceAck = await client.call('apply_document_patch_with_damage', [JSON.stringify({ nodes: {}, fields: { fonts: {} } })])

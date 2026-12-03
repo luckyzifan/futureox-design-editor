@@ -8,7 +8,9 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),client=path.resolve(desktop,'../design-client')
+await assertCurrentDesktopBuild(desktop)
 const require=createRequire(path.join(client,'package.json'))
 const {_electron,expect}=require('@playwright/test')
 const {build}=await import(path.join(client,'node_modules/vite/dist/node/index.js'))
@@ -85,7 +87,7 @@ try{
  phase='import';const importStart=performance.now();await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
  await expect(page.getByLabel('文档名称',{exact:true})).toHaveValue(document.name,{timeout:120000})
  await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:120000})
- await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+ await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:120000})
  await page.waitForFunction(()=>{
   const s=document.querySelector('.kernel-presentation')
   return s?.getAttribute('data-displayed-document')===s?.getAttribute('data-requested-document')
@@ -130,6 +132,6 @@ try{
  await writeFile(path.join(output,'events.json'),JSON.stringify(events))
  await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors},null,2))
  console.log(JSON.stringify({output,profiles:profiles.profiles.map(p=>p.target),rows:rows.map(({phase,ms,error,fallback,drawing})=>({phase,ms,error,fallback,sha256:drawing?.sha256}))}))
- await page.getByTestId('canvas').focus();await page.keyboard.press('Meta+s');await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+ await page.getByTestId('canvas').focus();await page.keyboard.press('Meta+s');await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:120000})
 }catch(error){await writeFile(path.join(output,'events.json'),JSON.stringify(events));throw error}
 finally{await closeTestElectron(scratch,app,child)}

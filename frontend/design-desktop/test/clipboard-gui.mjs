@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {createRequire} from 'node:module'
-import {mkdtemp,readFile,writeFile,realpath} from 'node:fs/promises'
-import {tmpdir} from 'node:os'
+import {mkdir,readFile,writeFile,realpath} from 'node:fs/promises'
 import path from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {buildInputs} from '../scripts/build-inputs.mjs'
+import {closeTestElectron,createTestScratch} from '../../../scripts/lib/test-scratch.mjs'
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),core=path.resolve(desktop,'../..')
 const require=createRequire(path.join(core,'frontend/design-client/package.json')),{_electron,expect}=require('@playwright/test')
 const executable=await realpath(process.argv.find(v=>v.startsWith('--app='))?.slice(6)||'')
@@ -15,20 +15,24 @@ const contents=path.dirname(path.dirname(executable)),archive=path.join(contents
 const verified=JSON.parse(await readFile(path.join(bundleRoot,'package-verification.json'),'utf8'))
 assert.equal(verified.status,'passed');assert.deepEqual(await buildInputs(core),verified.build.sources)
 assert.equal(createHash('sha256').update(await readFile(archive)).digest('hex'),verified.artifacts['app.asar'])
-const output=await mkdtemp(path.join(tmpdir(),'forma-native-clipboard-'))
+const requestedOutput=process.argv.find(v=>v.startsWith('--output='))?.slice(9)
+if(requestedOutput){assert.ok(path.isAbsolute(requestedOutput));await mkdir(requestedOutput,{recursive:true})}
+const scratch=await createTestScratch('forma-native-clipboard-')
+const output=requestedOutput?await realpath(requestedOutput):scratch.root
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k)))
 const report={checks:[],errors:[],output,status:'running',sourceSha256:createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex')}
-let app,page
+let app,child,page
 const checked=name=>{report.checks.push(name);console.log(name)}
 try {
- app=await _electron.launch({executablePath:executable,args:['--desktop-gui-test','--core-cpu-only'],env:{...env,TMPDIR:output},chromiumSandbox:true})
+ app=await _electron.launch({executablePath:executable,args:['--desktop-gui-test','--core-cpu-only'],env:scratch.environment({...env,TMPDIR:output}),chromiumSandbox:true})
+ child=app.process()
  page=await app.firstWindow();page.on('pageerror',error=>report.errors.push(String(error)))
  await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:30000})
  const owner=await app.evaluate(({app,BrowserWindow})=>{const w=BrowserWindow.getAllWindows()[0],p=w.webContents.getLastWebPreferences();return{profile:app.getPath('userData'),sandbox:p.sandbox,contextIsolation:p.contextIsolation,webSecurity:p.webSecurity}})
  assert.ok((await realpath(owner.profile)).startsWith((await realpath(output))+path.sep));assert.equal(owner.sandbox,true);assert.equal(owner.contextIsolation,true);assert.equal(owner.webSecurity,true)
  const canvas=page.getByTestId('canvas')
  const stored=()=>page.evaluate(async()=>{const list=await window.coreDesktop.workspace.list();if(list.status!=='ok')throw Error('list failed');const head=list.documents.find(d=>!d.deleted);if(!head)return null;const result=await window.coreDesktop.workspace.open({id:head.id});if(result.status!=='ok')throw Error('open failed');return JSON.parse(result.documentJson)})
- const waitCount=async n=>{await expect.poll(async()=>Object.keys((await stored())?.nodes||{}).length,{timeout:15000}).toBe(n);await expect(page.locator('.save-status')).toHaveText('已保存到本机');return await stored()}
+ const waitCount=async n=>{await expect.poll(async()=>Object.keys((await stored())?.nodes||{}).length,{timeout:15000}).toBe(n);await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/);return await stored()}
  const draw=async(tool,x)=>{await canvas.focus();await page.keyboard.press(tool);await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready','true',{timeout:30000});const b=await canvas.boundingBox();await page.mouse.move(b.x+b.width*x,b.y+160);await page.mouse.down();await page.mouse.move(b.x+b.width*x+100,b.y+230,{steps:5});await page.mouse.up()}
  await draw('r',.15);const before=await waitCount(1),source=Object.values(before.nodes)[0]
  await page.keyboard.press('Meta+c')
@@ -56,7 +60,7 @@ try {
  await page.getByTestId(`layer-${source.id}`).click()
  await page.getByLabel('透明度 %',{exact:true}).fill('37.5');await page.getByLabel('透明度 %',{exact:true}).press('Enter')
  await expect.poll(async()=>(await stored()).nodes[source.id].opacity).toBe(.375)
- await expect(page.locator('.save-status')).toHaveText('已保存到本机')
+ await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/)
  const snapshot=await stored(),rectangle=snapshot.nodes[source.id]
  assert.deepEqual(rectangle.transform.slice(0,4),[1,0,0,1])
  const wasm=await readFile(path.join(core,'frontend/design-client/public/kernel/design_kernel_bg.wasm'))
@@ -84,13 +88,15 @@ try {
  assert.deepEqual(report.errors,[]);report.status='passed'
 }catch(error){report.status='failed';report.error=String(error);if(page)await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});process.exitCode=1}
 finally{
- await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
- if(app){
-   const child=app.process();let timer
-   try{await Promise.race([app.close(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Owned test window close timed out')),10000)})])}
-   catch(error){report.cleanupError=String(error);if(child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>setTimeout(resolve,1500));if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL')}}
-   finally{clearTimeout(timer)}
+ try{
+  await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
+ }finally{
+  try{
+   await closeTestElectron(scratch,app,child)
+  }catch(error){
+   report.cleanupError=String(error)
+  }
  }
- await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
- console.log(JSON.stringify({output,status:report.status,checks:report.checks.length,error:report.error,cleanupError:report.cleanupError}))
+ if(requestedOutput)await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
+ console.log(JSON.stringify({output:requestedOutput?output:null,status:report.status,checks:report.checks.length,error:report.error,cleanupError:report.cleanupError}))
 }

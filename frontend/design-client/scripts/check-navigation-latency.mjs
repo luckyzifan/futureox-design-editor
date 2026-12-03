@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -18,7 +19,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const option = process.argv.slice(2)
 if (option.some(arg => !arg.startsWith('--output=')) || option.length > 1)
   throw Error('Usage: node scripts/check-navigation-latency.mjs [--output=/new/directory]')
-const output = option[0] ? resolve(option[0].slice('--output='.length)) : await mkdtemp(join(tmpdir(), 'design-navigation-'))
+const output = option[0] ? resolve(option[0].slice('--output='.length)) : await ownedMkdtemp(join(tmpdir(), 'design-navigation-'))
 if (option[0]) await mkdir(output, { mode: 0o700 })
 const baselineSource = execFileSync('git', ['show', `${baselineCommit}:${relativeSource}`], { cwd: repository, encoding: 'utf8' })
 const source = await readFile(join(repository, relativeSource), 'utf8')

@@ -39,7 +39,9 @@ test('a single shape does not draw a name above the box and leaves the parent fr
     const labels = labelsOf(fixture('rect', 'select', '按钮', uiMode))
     expect(labels.some(label => label.kind === 'selection-name')).toBe(false)
     expect(labels.find(label => label.kind === 'frame-title')).toMatchObject({ text: '画板', color: '#73778b' })
-    expect(labels.find(label => label.kind === 'selection-size')).toMatchObject({ text: '120 × 80', color: '#ffffff', frame: 'accent' })
+    const sizeChip = labels.find(label => label.kind === 'selection-size')
+    if (uiMode === 'figma') expect(sizeChip).toMatchObject({ text: '120 × 80', color: '#ffffff', frame: 'accent' })
+    else expect(sizeChip).toBeUndefined()
   }
 })
 

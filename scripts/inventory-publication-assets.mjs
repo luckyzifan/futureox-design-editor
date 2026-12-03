@@ -3,6 +3,7 @@
 // is evidence. It becomes a publication grant only when docs/publication/
 // explicit-grants.json names that path and the checkout bytes match the
 // synthetic-pixel provenance it cites.
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -23,14 +24,42 @@ async function exists(file) {
   }
 }
 
-async function filesUnder(directory, include) {
+async function nonIgnoredRepoSet(root) {
+  if (!(await exists(path.join(root, '.git')))) return null
+  const result = spawnSync(
+    'git',
+    [
+      '-C',
+      root,
+      'ls-files',
+      '-z',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '--',
+      'frontend/design-client/public/fidelity',
+      'testing/fixtures',
+    ],
+    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+  )
+  if (result.status !== 0) return null
+  return new Set(result.stdout.split('\0').filter(Boolean))
+}
+
+async function filesUnder(directory, include, root = null, allowedRel = null) {
   const found = []
   async function walk(current) {
     const entries = await readdir(current, { withFileTypes: true })
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const full = path.join(current, entry.name)
       if (entry.isDirectory()) await walk(full)
-      else if (entry.isFile() && include(full)) found.push(full)
+      else if (entry.isFile() && include(full)) {
+        if (allowedRel && root) {
+          const rel = path.posix.normalize(path.relative(root, full).split(path.sep).join('/'))
+          if (!allowedRel.has(rel)) continue
+        }
+        found.push(full)
+      }
     }
   }
   if (await exists(directory)) await walk(directory)
@@ -45,13 +74,16 @@ function parseLfs(text) {
   }
 }
 
-async function nearestWithin(root, file, stop, names) {
+async function nearestWithin(root, file, stop, names, allowedRel = null) {
   let directory = path.dirname(file)
   const limit = path.resolve(stop)
   while (directory === limit || directory.startsWith(limit + path.sep)) {
     for (const name of names) {
       const candidate = path.join(directory, name)
-      if (await exists(candidate)) return path.relative(root, candidate)
+      const rel = path.posix.normalize(path.relative(root, candidate).split(path.sep).join('/'))
+      if ((!allowedRel || allowedRel.has(rel)) && (await exists(candidate))) {
+        return path.relative(root, candidate)
+      }
     }
     if (directory === limit) break
     directory = path.dirname(directory)
@@ -464,14 +496,15 @@ function readmeNotes(text, hasLicense) {
   return notes.join('; ')
 }
 
-async function loadSourceLists(root) {
+async function loadSourceLists(root, allowedRel = null) {
   const fidelity = path.join(root, 'frontend/design-client/public/fidelity')
   const jsons = await filesUnder(fidelity, file => {
     const base = path.basename(file)
     return base === 'cases.json' || base === 'flattened-cases.json' || base.endsWith('provenance.json')
-  })
-  const extra = path.join(root, 'testing/fixtures/design/io/provenance.json')
-  if (await exists(extra)) jsons.push(extra)
+  }, root, allowedRel)
+  const extraRel = 'testing/fixtures/design/io/provenance.json'
+  const extra = path.join(root, extraRel)
+  if ((!allowedRel || allowedRel.has(extraRel)) && (await exists(extra))) jsons.push(extra)
   const parsed = new Map()
   const entries = []
   const dirSource = new Map()
@@ -541,10 +574,11 @@ export async function evaluateGrant(grant, draft, root, parsed) {
 }
 
 export async function inventoryPublicationAssets(root = repo) {
+  const allowedRel = await nonIgnoredRepoSet(root)
   const fidelityRoot = path.join(root, 'frontend/design-client/public/fidelity')
   const fixtureRoot = path.join(root, 'testing/fixtures')
-  const fidelity = await filesUnder(fidelityRoot, () => true)
-  const fixtures = await filesUnder(fixtureRoot, file => BINARY_EXT.has(path.extname(file).toLowerCase()))
+  const fidelity = await filesUnder(fidelityRoot, () => true, root, allowedRel)
+  const fixtures = await filesUnder(fixtureRoot, file => BINARY_EXT.has(path.extname(file).toLowerCase()), root, allowedRel)
   const selected = [...fidelity, ...fixtures].sort()
   const drafts = []
   for (const full of selected) {
@@ -555,12 +589,12 @@ export async function inventoryPublicationAssets(root = repo) {
     const base = path.basename(full)
     const selfProvenance = base.endsWith('.json') && base.toLowerCase().includes('provenance')
     const stop = full.startsWith(fidelityRoot + path.sep) || full === fidelityRoot ? fidelityRoot : fixtureRoot
-    const nearestLicenseFile = await nearestWithin(root, full, stop, LICENSE_NAMES)
+    const nearestLicenseFile = await nearestWithin(root, full, stop, LICENSE_NAMES, allowedRel)
     const licenseBody = nearestLicenseFile ? await readFile(path.join(root, nearestLicenseFile), 'utf8') : null
     const observedLicense = licenseBody ? identifyLicense(licenseBody) : null
-    const readme = await nearestWithin(root, full, stop, ['README.md'])
+    const readme = await nearestWithin(root, full, stop, ['README.md'], allowedRel)
     const readmeBody = readme ? await readFile(path.join(root, readme), 'utf8') : null
-    const sourceNotice = await nearestWithin(root, full, stop, ['SOURCE.json'])
+    const sourceNotice = await nearestWithin(root, full, stop, ['SOURCE.json'], allowedRel)
     let noticedSource = null
     let noticedAttribution = null
     let sourceNoticeOmits = false
@@ -584,7 +618,8 @@ export async function inventoryPublicationAssets(root = repo) {
     let manifestSource = null
     let manifestPurpose = null
     const manifestPath = path.join(path.dirname(full), 'manifest.json')
-    if (await exists(manifestPath)) {
+    const manifestRel = path.posix.normalize(path.relative(root, manifestPath).split(path.sep).join('/'))
+    if ((!allowedRel || allowedRel.has(manifestRel)) && (await exists(manifestPath))) {
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
       manifestLicenseNote = typeof manifest.licenseNote === 'string' ? manifest.licenseNote : null
       manifestSource = typeof manifest.source === 'string' ? manifest.source : null
@@ -610,7 +645,7 @@ export async function inventoryPublicationAssets(root = repo) {
       manifestPurpose,
     })
   }
-  const lists = await loadSourceLists(root)
+  const lists = await loadSourceLists(root, allowedRel)
   const bound = bindSourceLists(drafts, lists.entries, lists.dirSource)
   const grants = await loadGrants(root)
   const grantByPath = new Map()

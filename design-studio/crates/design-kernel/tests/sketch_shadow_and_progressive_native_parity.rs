@@ -1146,12 +1146,19 @@ fn sketch_non_rectangular_bezier_polygon_and_boolean_shadow_spread_native_parity
     // Live macOS sketchtool 2025.1.3 pixel parity across all 6 non-rectangular spread shapes at 1x & 2x!
     let sketchtool = std::path::Path::new("/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool");
     if sketchtool.is_file() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         let tmp = std::env::temp_dir().join(format!(
             "futureox-nonrect-spread-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
         std::fs::create_dir_all(&tmp).unwrap();
+        let _tmp_guard = TempDirGuard(tmp.clone());
         let sketch_file = tmp.join("nonrect.sketch");
         let exported_sketch = futureox_design_kernel::interop::export_sketch(&report.document)
             .expect("export valid Sketch archive with user.json");

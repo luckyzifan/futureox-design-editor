@@ -3,7 +3,8 @@
 import { chromium } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -77,7 +78,7 @@ try {
   if (!fixturePath) throw Error('Set DESIGN_CACHE_FIXTURE to a local document')
   if (options.has('output')) output = options.get('output')!
   if (output && !isAbsolute(output)) throw Error('Evidence output must be absolute')
-  output ||= await mkdtemp(join(tmpdir(), `forma-prefix-recovery-${runId}-`))
+  output ||= await ownedMkdtemp(join(tmpdir(), `forma-prefix-recovery-${runId}-`))
   await mkdir(output, { recursive: true })
   if ((await readdir(output)).length) throw Error(`Refusing non-empty evidence directory: ${output}`)
   await evidence('run-owner.json', { runId, pid: process.pid, startedAt })
@@ -280,7 +281,7 @@ try {
   console.log(JSON.stringify({ output, status: prepareOnly ? 'prepared' : 'passed', zooms, rows }))
 } catch (error) {
   const requestedOutput = output
-  if (!ownedOutput) output = await mkdtemp(join(tmpdir(), `forma-prefix-recovery-failure-${runId}-`))
+  if (!ownedOutput) output = await ownedMkdtemp(join(tmpdir(), `forma-prefix-recovery-failure-${runId}-`))
   let hashError: string | undefined
   if (fixturePath && before && !after) try { after = await inputHashes(fixturePath) } catch (failure) { hashError = String(failure) }
   await evidence('failure.json', { status: 'failed', runId, startedAt, finishedAt: new Date().toISOString(), requestedOutput,

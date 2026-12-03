@@ -2,11 +2,12 @@
  * lifetime changes. The reference is the unchanged full-frame compilation. */
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const output = await mkdtemp(join(tmpdir(), 'fd-foreground-region-'))
+const output = await ownedMkdtemp(join(tmpdir(), 'fd-foreground-region-'))
 const server = await createServer({ root: new URL('..', import.meta.url).pathname,
   server: { host: '127.0.0.1', port: 0, strictPort: true } })
 await server.listen()

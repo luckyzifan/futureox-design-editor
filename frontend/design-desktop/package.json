@@ -9,20 +9,22 @@
   "scripts": {
     "dev": "bun run install:runtime && bun run build --fast && bun run start",
     "build": "node scripts/build.mjs",
-    "build:host": "node --check src/main.mjs && node --check src/preload.cjs && node --check src/security.mjs && node --check src/sidecar.mjs && node --check src/ffmpeg-encode.mjs && node --check scripts/ffmpeg-bundle.mjs && node --check src/workspace-sqlite-worker.mjs && node --check src/workspace-sqlite-worker-host.mjs && node --check src/product-export.mjs",
+    "clean": "node ../../scripts/clean-artifacts.mjs",
+    "build:host": "node --check src/main.mjs && node --check src/preload.cjs && node --check src/security.mjs && node --check src/sidecar.mjs && node --check src/ffmpeg-encode.mjs && node --check scripts/ffmpeg-bundle.mjs && node --check scripts/build-inputs.mjs && node --check scripts/build.mjs && node --check scripts/package.mjs && node --check scripts/smoke.mjs && node --check scripts/smoke-gpu.mjs && node --check src/workspace-sqlite-worker.mjs && node --check src/workspace-sqlite-worker-host.mjs && node --check src/product-export.mjs",
     "start": "electron .",
-    "test": "node --test test/*.test.mjs",
-    "test:preparation": "node --test test/runtime/preparation-runtime.test.mjs",
+    "test": "node ../../scripts/run-test.mjs -- node --test test/*.test.mjs",
+    "test:preparation": "node ../../scripts/run-test.mjs -- node --test test/runtime/preparation-runtime.test.mjs",
     "test:smoke": "node ../../scripts/run-test.mjs -- node scripts/smoke.mjs",
+    "test:smoke:gpu": "node ../../scripts/run-test.mjs -- node scripts/smoke-gpu.mjs",
     "test:canvas-interaction": "node ../../scripts/run-test.mjs -- node scripts/check-canvas-interaction.mjs",
     "package:native": "bun run build && node scripts/package.mjs && bun run verify:package",
     "install:runtime": "node node_modules/electron/install.js",
     "verify:package": "node scripts/verify-package.mjs",
-    "test:release-session": "node scripts/release-desktop-session.mjs",
+    "test:release-session": "node ../../scripts/run-test.mjs -- node scripts/release-desktop-session.mjs",
     "package:exact": "bun run build && node scripts/package.mjs --exact && node scripts/verify-package.mjs --exact",
     "package:preview": "bun run build && node scripts/package.mjs --preview && node scripts/verify-package.mjs --preview",
     "package:local": "node scripts/build.mjs --release && node scripts/package.mjs --local && node scripts/verify-package.mjs --local",
-    "test:local-tools": "node scripts/check-local-tools.mjs"
+    "test:local-tools": "node ../../scripts/run-test.mjs -- node scripts/check-local-tools.mjs"
   },
   "devDependencies": {
     "electron": "44.7.0",

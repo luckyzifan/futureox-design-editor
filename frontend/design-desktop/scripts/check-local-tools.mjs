@@ -3,13 +3,13 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildInputs } from './build-inputs.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
+import { createTestScratch, stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
@@ -17,7 +17,7 @@ const requireClient = createRequire(path.join(core, 'frontend/design-client/pack
 const { _electron, expect } = requireClient('@playwright/test')
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-canvas-interaction.mjs --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-desgin [--output=/new/absolute/evidence-directory] [--hdr-fixture=/absolute/managed-fixture.fd | --software-fixture=/absolute/software-fixture.fd] [--cache-probe]')
+  console.log('node scripts/check-local-tools.mjs --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-desgin [--output=/new/absolute/evidence-directory] [--hdr-fixture=/absolute/managed-fixture.fd | --software-fixture=/absolute/software-fixture.fd] [--cache-probe]')
   process.exit(0)
 }
 for (const arg of args) assert.ok(arg === '--cache-probe' || arg === '--require-webgpu' || /^--(?:app|output|hdr-fixture|software-fixture)=.+$/.test(arg), `Unknown argument: ${arg}`)
@@ -47,13 +47,14 @@ const sidecarBinary = path.join(resources, 'sidecar/futureox-design-desktop-back
 const runId = randomUUID()
 const requestedOutput = option('output')
 if (requestedOutput) assert.ok(path.isAbsolute(requestedOutput), '--output must be absolute and must not already exist')
-const output = requestedOutput
+const retainedOutput = requestedOutput
   ? (await mkdir(requestedOutput, { mode: 0o700 }), await realpath(requestedOutput))
-  : await realpath(await mkdtemp(path.join(tmpdir(), `forma-electron-interaction-${runId}-`)))
-const profileRoot = path.join(output, `profiles-${runId}`)
-await mkdir(profileRoot, { mode: 0o700 })
+  : null
+const scratch = await createTestScratch('local-tools-')
+const output = retainedOutput ?? scratch.root
+const profileRoot = scratch.tmp
 const inputs = [], checks = [], errors = [], logs = []
-let app, page, probe, peerApp, profile, saved, kernelSaved, closed = false
+let app, child, page, probe, peerApp, peerChild, profile, saved, kernelSaved, closed = false
 const hash = async filename => {
   const value = createHash('sha256')
   for await (const bytes of createReadStream(filename)) value.update(bytes)
@@ -74,21 +75,14 @@ const report = {
 }
 async function closeOwned() {
   if (!app || closed) return
-  const child = app.process()
+  child ??= app.process()
   let timer
   try {
     await Promise.race([app.close(), new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Owned Electron did not close within 30 seconds')), 30000) })])
-    closed = true
   } finally {
     clearTimeout(timer)
-    // Only the process handle created by this runner is eligible for cleanup.
-    if (!closed && child && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM')
-      const force = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-      }, 3000)
-      force.unref()
-    }
+    await stopTestTree(child)
+    closed = true
   }
 }
 try {
@@ -117,11 +111,12 @@ try {
   // Its UUID parent ensures this test cannot reuse a user's profile/window.
   app = await _electron.launch({
     executablePath: executable, args: ['--desktop-gui-test'], cwd: path.dirname(executable),
-    env: { ...env, TMPDIR: profileRoot, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' },
+    env: scratch.environment({ ...env, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' }),
     chromiumSandbox: true, timeout: 45000,
   })
-  app.process().stdout?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
-  app.process().stderr?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
+  child = app.process()
+  child.stdout?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
+  child.stderr?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
   page = await app.firstWindow({ timeout: 30000 })
   page.on('pageerror', error => errors.push(String(error)))
   await page.waitForURL(/^design-app:/, { waitUntil: 'domcontentloaded', timeout: 30000 })
@@ -148,6 +143,10 @@ try {
   assert.deepEqual(await page.evaluate(() => ({ require: typeof window.require, process: typeof window.process, bridge: window.coreDesktop?.version })),
     { require: 'undefined', process: 'undefined', bridge: 1 })
   checked('actual packaged window retains sandbox, context isolation and web security in its owned profile')
+  if (await page.locator('.local-home').count()) {
+    await page.getByTestId('home-new-design').click({ timeout: 30000 })
+    await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30000 })
+  }
   const canvas = page.getByTestId('canvas'), title = page.getByLabel('文档名称', { exact: true })
   const settle = async (timeout = 30000) => {
     await expect.poll(async () => {
@@ -194,7 +193,7 @@ try {
   }, name)
   const saveCount = async count => {
     await expect.poll(async () => Object.keys((await stored())?.document.nodes || {}).length, { timeout: 15000 }).toBe(count)
-    await expect(page.locator('.save-status')).toHaveText('已保存到本机', { timeout: 15000 })
+    await expect(page.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/, { timeout: 15000 })
     await settle()
     return await stored()
   }
@@ -221,7 +220,7 @@ try {
   const savedWhen=async check=>{await expect.poll(async()=>check((await stored())?.document),{timeout:20000}).toBe(true);await settle();return (await stored()).document}
   const at=async(x,y)=>{const box=await canvas.boundingBox();return{x:box.x+x,y:box.y+y}}
   const dragTool=async(a,b)=>{await mouse('move',a);await mouse('down',{});await mouse('move',b,{steps:10});await mouse('up',{})}
-  const menu=async(group,label,radio=false)=>{await click(group,page.getByRole('button',{name:group,exact:true}));await click(label,page.getByRole(radio?'menuitemradio':'menuitem',{name:label,exact:true}));if(label==='代码块'){await expect(canvas).toHaveClass(/canvas-code-block/);await expect(canvas).toHaveAttribute('aria-busy','false',{timeout:45000})}}
+  const menu=async(group,label,radio=false)=>{if(group==='绘图工具'&&!(await page.getByRole('button',{name:group,exact:true}).count()))await click('draw mode',page.locator('.figma-toolbelt-mode [aria-label="绘制"]'));await click(group,page.getByRole('button',{name:group,exact:true}));await click(label,page.getByRole(radio?'menuitemradio':'menuitem',{name:label,exact:true}));if(label==='代码块'){await expect(canvas).toHaveClass(/canvas-code-block/);await expect(canvas).toHaveAttribute('aria-busy','false',{timeout:45000})}}
   await key('r');await dragTool(await at(160,140),await at(320,260));let doc=await savedWhen(d=>Object.keys(d?.nodes||{}).length===1);const rectangle=Object.values(doc.nodes)[0]
   checked('rectangle created through actual input and persisted')
   // Exercise rendered hit regions through trusted input, then inspect the
@@ -376,15 +375,16 @@ try {
   await canvas.focus();await key('Meta+s');await settle()
   const cameraBefore=await page.locator('.kernel-presentation').evaluate(e=>({x:e.dataset.cameraX,y:e.dataset.cameraY,zoom:e.dataset.cameraZoom}))
   const beforePeer=(await stored()).document,peerNonce=randomUUID()
-  peerApp=await _electron.launch({executablePath:executable,args:[`--local-peer=${peerNonce}`],env:{...env,TMPDIR:profileRoot,FORMA_LOCAL_WORKSPACE_ROOT:profile,FORMA_LOCAL_DOCUMENT_ID:beforePeer.id},chromiumSandbox:true,timeout:45000})
+  peerApp=await _electron.launch({executablePath:executable,args:[`--local-peer=${peerNonce}`],env:scratch.environment({...env,FORMA_LOCAL_WORKSPACE_ROOT:profile,FORMA_LOCAL_DOCUMENT_ID:beforePeer.id}),chromiumSandbox:true,timeout:45000})
+  peerChild=peerApp.process()
   const peerPage=await peerApp.firstWindow();peerPage.on('pageerror',e=>errors.push(String(e)));await expect(peerPage.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000});await expect(peerPage.getByLabel('文档名称',{exact:true})).toHaveValue(authoredName)
   const peerHost=await peerApp.evaluate(({app,BrowserWindow})=>({profile:app.getPath('userData'),preferences:BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences()}));assert.ok(path.relative(profile,await realpath(peerHost.profile)).startsWith('local-window-'));for(const k of ['sandbox','contextIsolation','webSecurity'])assert.equal(peerHost.preferences[k],true)
   await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','1',{timeout:15000});await expect(peerPage.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','1',{timeout:15000})
-  await peerPage.getByTestId('layer-'+b.id).click();await peerPage.keyboard.press('Shift+ArrowRight');await expect(peerPage.locator('.save-status')).toHaveText('已保存到本机',{timeout:15000})
+  await peerPage.getByTestId('layer-'+b.id).click();await peerPage.keyboard.press('Shift+ArrowRight');await expect(peerPage.locator('.save-status')).toHaveText(/已自动保存到工作副本|Autosaved to working copy|已保存到本机|Saved locally/,{timeout:15000})
   const remoteX=beforePeer.nodes[b.id].transform[4]+10;await savedWhen(d=>d?.nodes[b.id]?.transform[4]===remoteX)
   await expect.poll(async()=>Number(await page.getByLabel('X',{exact:true}).inputValue()),{timeout:15000}).toBe(remoteX);await settle();assert.deepEqual(await page.locator('.kernel-presentation').evaluate(e=>({x:e.dataset.cameraX,y:e.dataset.cameraY,zoom:e.dataset.cameraZoom})),cameraBefore)
   const peerBox=await peerPage.getByTestId('canvas').boundingBox();await peerPage.mouse.move(peerBox.x+100,peerBox.y+100);await expect(page.locator('[data-peer-id]')).toHaveCount(1,{timeout:15000});await expect(page.locator(`[data-peer-selection="${b.id}"]`)).toHaveCount(1,{timeout:15000});await page.screenshot({path:path.join(output,'04-local-windows.png')});checked('two real sandboxed windows share Rust SQLite, refresh a clean edit and retain the camera; peer cursor and selection are visible')
-  await peerApp.close();peerApp=null;await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','0',{timeout:15000});checked('closing the owned peer removes its local presence')
+  await peerApp.close();await stopTestTree(peerChild);peerApp=null;peerChild=null;await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','0',{timeout:15000});checked('closing the owned peer removes its local presence')
   await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-backend','gpu');await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-renderer','webgpu');await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-detail-ready','true');const density=await page.locator('.kernel-presentation').getAttribute('data-pixel-ratio');assert.equal(Number(density),await page.evaluate(()=>devicePixelRatio));checked('actual WebGPU preview retains the complete device pixel density')
   // Exercise the new canvas surface in a separate FD document through its real
   // import control. Persistence still goes through the bundled Rust/SQLite host.
@@ -432,4 +432,14 @@ try {
   await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});
   await page.evaluate(()=>({inputs:window.__nativeInputEvidence,canvas:document.querySelector('[data-testid="canvas"]')?.className,active:{tag:document.activeElement?.tagName,aria:document.activeElement?.getAttribute('aria-label')},status:[...document.querySelectorAll('[role="status"],.canvas-status,.kernel-status')].map(e=>e.textContent)})).then(value=>writeFile(path.join(output,'failure-inputs.json'),JSON.stringify(value,null,2))).catch(()=>{});
 }process.exitCode=1}
-finally{if(peerApp)await peerApp.close().catch(()=>{});if(probe)await probe.stop();await closeOwned();await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({output,status:report.status,checks:checks.length,inputs:inputs.length}));}
+finally{
+  if(peerApp){await peerApp.close().catch(()=>{});await stopTestTree(peerChild).catch(()=>{})}
+  if(probe)await probe.stop().catch(()=>{})
+  await closeOwned().catch(()=>{})
+  try{
+    await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
+    console.log(JSON.stringify({output:retainedOutput,status:report.status,checks:checks.length,inputs:inputs.length}))
+  }finally{
+    if(!app||closed)await scratch.remove()
+  }
+}

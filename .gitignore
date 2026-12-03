@@ -17,6 +17,8 @@
 !/testing/fixtures/
 !/testing/lib/
 .zcode/
+.qoder/
+.video_agent/
 .grok-bot-shots/
 *.mac-local.*
 /evidence/

@@ -1,10 +1,11 @@
 /** Numeric readback probe: every valid byte gray/alpha pair, no reference PNG
  * in the browser. Recovered display GLSL uses rgb/max(alpha, .00001). */
 import {chromium} from '@playwright/test'
-import {mkdtemp,writeFile} from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
+import { ownedMkdtemp } from './disposable-output.mjs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-const output=await mkdtemp(join(tmpdir(),'fd-alpha-shader-'))
+const output=await ownedMkdtemp(join(tmpdir(),'fd-alpha-shader-'))
 const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response('<!doctype html><canvas width="256" height="256"></canvas>',{headers:{'content-type':'text/html'}})})
 const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:['--use-angle=metal']})
 try{
