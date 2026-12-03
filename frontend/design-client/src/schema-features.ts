@@ -37,7 +37,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
   for (const n of Object.values(d.nodes)) {
     if (
       n.sketchData !== undefined ||
-      n.strokeWeights !== undefined ||
+      n.strokeWeights !== undefined || n.cornerStyle !== undefined ||
       n.fills?.some(paintHasMesh) ||
       n.strokes?.some(strokeHas38) ||
       brushHas38(n.vectorBrush) ||
@@ -56,7 +56,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
           const ovLayout = (ov as { layout?: { alignContent?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
           const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
           if (
-            Object.hasOwn(ov, 'strokeWeights') ||
+            Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') ||
             (Array.isArray(ovFills) && ovFills.some(paintHasMesh)) ||
             (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
             brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||

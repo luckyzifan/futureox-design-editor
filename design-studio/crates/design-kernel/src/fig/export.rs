@@ -1125,6 +1125,9 @@ impl<'a> FigExporter<'a> {
             }
         }
 
+        if n.corner_style.is_some() {
+            return Err(Error::Unsupported("FIG export cannot preserve editable cut corner styles".into()));
+        }
         // Fills & Strokes
         let mut fill_paints = Vec::new();
         for (fi, fill) in n.fills.iter().enumerate() {

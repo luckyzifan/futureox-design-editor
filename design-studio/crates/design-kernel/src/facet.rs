@@ -629,6 +629,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         stroke_weights: None,
         effects: Vec::new(),
         radii: [0.; 4],
+        corner_style: None,
         smoothing: 0.,
         clip: false,
         mask: false,

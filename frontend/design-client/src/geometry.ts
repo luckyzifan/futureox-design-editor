@@ -1,3 +1,4 @@
+import { pathNetwork } from './path-network'
 import { multiply, inverse, apply, translate, rotate, around, matrixString, boxPoints, bounds, unionBounds } from './commands/affine'
 import { individualStrokeWeights, maximumStrokeWidth } from './stroke-profile'
 import { kernelBounds, kernelGeometryNetwork, kernelHit, kernelSpatialDocument, kernelSvgPaths } from './kernel/picking'
@@ -239,7 +240,11 @@ export function primitivePoints(n: DesignNode): Point[] {
   )
 }
 export function shapeD(n: DesignNode, fill = false): string {
-  if(n.vectorGeometry){const paths=kernelSvgPaths(n);if(!paths)throw Error('矢量内核尚未就绪');return fill?paths.fill:paths.stroke}
+  if (n.vectorGeometry || n.cornerStyle) {
+    const paths = kernelSvgPaths(n)
+    if (!paths) throw Error('矢量内核尚未就绪')
+    return fill ? paths.fill : paths.stroke
+  }
   return n.network ? networkD(n.network, fill) : polygonD(primitivePoints(n), n.kind !== 'line')
 }
 export function contours(n: DesignNode): Point[][] {
@@ -252,6 +257,7 @@ export function contours(n: DesignNode): Point[][] {
 export function toNetwork(n: DesignNode): Network {
   if (n.network) return structuredClone(n.network)
   if (n.vectorGeometry) return kernelGeometryNetwork(n.vectorGeometry)
+  if (n.cornerStyle) return pathNetwork(shapeD(n))
   const ps = primitivePoints(n),
     vertices = ps.map((p) => ({ ...p, id: uid() }))
   return {
@@ -467,7 +473,7 @@ export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = 
   return world
 }
 export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean {
-  if (n.vectorGeometry || (n.kind === 'rectangle' && !n.network && (n.strokeWeights || n.strokes.some(s => s.sideWeights)))) return kernelHit(n, p, tolerance)
+  if (n.cornerStyle || n.vectorGeometry || (n.kind === 'rectangle' && !n.network && (n.strokeWeights || n.strokes.some(s => s.sideWeights)))) return kernelHit(n, p, tolerance)
   if (n.kind === 'text' || n.kind === 'frame' || n.kind === 'section')
     return contains({ x: 0, y: 0, width: n.width, height: n.height }, p)
   if (n.fills.some((f) => f.visible) && pointInContours(p, contours(n), n.network?.fillRule))

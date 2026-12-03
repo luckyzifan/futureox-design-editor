@@ -16,22 +16,26 @@ export function admitSketchDisplay(value, expectedOwner, revision=0) {
     bytes+=data.length;require(bytes<=48*1024*1024)
   }
   const ids=Object.keys(d.nodes);require(ids.length<=20000)
-  let hasBorderSides = false
+  let hasSchema38Geometry = false
   for(const id of ids){
     const n=d.nodes[id];require(name(id)&&record(n)&&n.id===id&&Array.isArray(n.children)&&n.children.every(k=>name(k)&&Object.hasOwn(d.nodes,k)))
     require(Array.isArray(n.fills)&&n.fills.length<=16&&Array.isArray(n.strokes)&&n.strokes.length<=16)
+    if (Object.hasOwn(n, 'cornerStyle')) {
+      require(d.schemaVersion === 38 && ['angled','inside-square','inside-arc'].includes(n.cornerStyle))
+      hasSchema38Geometry = true
+    }
     for (const stroke of n.strokes) {
       require(record(stroke))
       if (!Object.hasOwn(stroke, 'sideWeights')) continue
       const weights = stroke.sideWeights
       require(d.schemaVersion === 38 && Array.isArray(weights) && weights.length === 4 &&
         Array.from(weights).every(w => Number.isFinite(w) && w >= 0 && w <= 10000))
-      hasBorderSides = true
+      hasSchema38Geometry = true
     }
     for(const paint of [...n.fills,...n.strokes.map(s=>s.paint)]){require(record(paint));if(paint.image!=null)require(typeof paint.image==='string'&&Object.hasOwn(value.assets,paint.image))}
   }
-  // The detached Rust projection emits schema 38 for individual borders.
-  require(d.schemaVersion !== 38 || hasBorderSides)
+  // The detached Rust projection emits schema 38 for individual borders and cut corners.
+  require(d.schemaVersion !== 38 || hasSchema38Geometry)
   const roots=d.pages[0].children;require(Array.isArray(roots)&&roots.every(id=>Object.hasOwn(d.nodes,id)))
   const seen=new Set();const visit=(id,depth)=>{require(depth<=128&&!seen.has(id));seen.add(id);for(const child of d.nodes[id].children)visit(child,depth+1)}
   for(const id of roots)visit(id,0);require(seen.size===ids.length)

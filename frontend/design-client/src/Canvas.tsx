@@ -147,7 +147,7 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { cornerHandlePoint, cornerRadiiAfterDrag, editableGradient, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientEndpoints, gradientStopOffset, gradientStopPoint, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, editableGradient, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientEndpoints, gradientStopOffset, gradientStopPoint, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -3421,7 +3421,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       if (d.parameter === 'rectangleCorner' && d.handle !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
-        const radii = cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, !e.altKey, apply(inverse(d.matrices[d.node.id]), d.start))
+        const from = apply(inverse(d.matrices[d.node.id]), d.start)
+        const radii = uiMode === 'sketch'
+          ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
+          : cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, !e.altKey, from)
         editor.preview({ [d.node.id]: { radii } }); return
       }
       if (d.parameter === 'glassLight' && d.handle !== undefined) {
@@ -5141,12 +5144,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 const marks: React.ReactNode[] = []
                 // Zero-radius rectangles must still support direct corner rounding.
                 if (rectangleCornerTarget(n)) {
-                  const corners: readonly CornerIndex[] = n.radii.every(radius => radius === n.radii[0]) ? [0] : [0, 1, 2, 3]
+                  const corners: readonly CornerIndex[] = uiMode === 'figma' && n.radii.every(radius => radius === n.radii[0]) ? [0] : [0, 1, 2, 3]
                   corners.forEach((index) => {
                     const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
                     marks.push(<circle key={`corner-${index}`} data-testid={`corner-radius-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
                       fill="white" stroke={uiMode === 'figma' ? SELECTION_BLUE : '#0d99ff'} strokeWidth={1 / zoom}
                       shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} style={{ cursor: 'crosshair' }}
+                      onDoubleClick={uiMode !== 'sketch' ? undefined : event => {
+                        event.stopPropagation()
+                        const single = event.metaKey || event.ctrlKey
+                        editor.updateProperties([n.id], node => toggleSketchMaxRadius(node, single ? index : undefined), '最大圆角')
+                      }}
                       onPointerDown={(event) => beginMaterial(event, 'rectangleCorner', index, '调整圆角')}>
                       <title>{chromeCopy.rectangleCorner}</title>
                     </circle>)

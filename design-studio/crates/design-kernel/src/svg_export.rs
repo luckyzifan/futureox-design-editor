@@ -390,7 +390,7 @@ impl Writer {
             };
             let weights = crate::individual_stroke::weights_for(node, stroke).unwrap_or([stroke.width; 4]);
             let d = if stroke.dash.trim().is_empty() {
-                let band = crate::individual_stroke::band_path(
+                let band = crate::individual_stroke::styled_band_path(
                     node.width,
                     node.height,
                     node.radii,
@@ -398,7 +398,7 @@ impl Writer {
                     weights,
                     &stroke.align,
                     &stroke.join,
-                    0.,
+                    0., node.corner_style,
                 );
                 path_data(&band)
             } else {
@@ -543,7 +543,7 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
                 .iter()
                 .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
             {
-                let band = crate::individual_stroke::band_path(
+                let band = crate::individual_stroke::styled_band_path(
                     node.width,
                     node.height,
                     node.radii,
@@ -551,7 +551,7 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
                     crate::individual_stroke::weights_for(node, s).unwrap_or([s.width; 4]),
                     &s.align,
                     &s.join,
-                    0.,
+                    0., node.corner_style,
                 );
                 if let Some(b) = bounds::path_bounds(&band, node.transform) {
                     min.0 = min.0.min(b.x);

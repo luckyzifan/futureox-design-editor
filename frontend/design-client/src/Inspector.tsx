@@ -47,6 +47,7 @@ import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
 import { CornerRadiusFields } from './corner-radius-fields'
+import { SketchCornerControls } from './SketchCornerControls'
 import { VectorCornerFields } from './VectorCornerFields'
 import { CalculatedDimension, NumberField } from './fields'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -1267,22 +1268,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <div className="sketch-style-mix">{blendControl}
                 <div className="sketch-appearance-opacity">{opacityControl}</div>
               </div>
-              {hasCorners && (
-                <>
-                  <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
-                  <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
-                    label={tr("圆角平滑 %")}
-                    value={n.smoothing * 100}
-                    min={0}
-                    max={100}
-                    onChange={(v) =>
-                      update((n) => {
-                        n.smoothing = v / 100
-                      })
-                    }
-                  />
-                </>
-              )}
+              {hasCorners && <SketchCornerControls key={n.id} node={n} update={update}
+                unitDescription={styleDescription} unitScale={units.style} />}
               {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
                 <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                   styleDescription={styleDescription} update={update}/>}

@@ -1154,6 +1154,7 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
       vectorGeometry: n.vectorGeometry,
       vectorBrush: n.vectorBrush,
       radii: n.radii,
+      cornerStyle: n.cornerStyle,
       smoothing: n.smoothing,
       arc: n.arc,
       cornerRadius: n.cornerRadius,

@@ -239,6 +239,11 @@ fn cold_node_vec_is_empty<T>(values:&ColdNodeVec<T>)->bool {values.is_empty()}
 #[serde(rename_all = "camelCase")]
 pub enum MaskChain { Start, Break }
 
+/// Cut corners use the same fitted clockwise radii as rounded rectangles.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CornerStyle { Angled, InsideSquare, InsideArc }
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -348,6 +353,8 @@ pub struct Node {
     pub effects: Vec<Effect>,
     #[serde(default)]
     pub radii: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_style: Option<CornerStyle>,
     #[serde(default)]
     pub smoothing: f64,
     #[serde(default)]
@@ -1268,6 +1275,7 @@ impl Node {
             && self.arc == other.arc
             && self.corner_radius == other.corner_radius
             && self.radii == other.radii
+            && self.corner_style == other.corner_style
             && self.stroke_weights == other.stroke_weights
             && self.smoothing == other.smoothing
             && self.points == other.points
@@ -1622,7 +1630,11 @@ impl Node {
         if matches!(self.kind.as_str(), "slice" | "frame" | "section" | "rectangle")
             && (self.radii.iter().any(|radius| *radius != 0.) || self.smoothing != 0.)
         {
-            let path = Path::rectangle(self.width, self.height, self.radii, self.smoothing);
+            let path = if let Some(style) = self.corner_style {
+                crate::individual_stroke::cut_corner_path(self.width, self.height, self.radii, style)
+            } else {
+                Path::rectangle(self.width, self.height, self.radii, self.smoothing)
+            };
             return Ok((path.clone(), path));
         }
         if let Some(g) = &self.network {
@@ -2150,8 +2162,12 @@ impl Document {
         }
         Ok(())
     }
+    fn has_cut_corners(&self) -> bool {
+        self.nodes.values().any(|n| n.corner_style.is_some() ||
+            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle"))))
+    }
     pub fn requires_schema38(&self) -> bool {
-        crate::individual_stroke::requires_schema38(self)
+        self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
     }
@@ -2302,6 +2318,7 @@ impl Document {
     }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
         if self.schema_version<38 && self.requires_schema38() {
+            if self.has_cut_corners() { return Err("Cut corner styles require document schema 38".into()); }
             if crate::individual_stroke::requires_schema38(self) {
                 return Err("Individual stroke weights require document schema 38".into());
             }

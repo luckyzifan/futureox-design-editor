@@ -679,6 +679,45 @@ pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
     0.
 }
 
+// The point enum differs from MSImmutableStyleCorners: an inside
+// arc is 1 on a curve point, but 4 on a frame or graphic.
+fn cut_corner_style(code: i64, point: bool) -> Option<crate::scene::CornerStyle> {
+    use crate::scene::CornerStyle::*;
+    match code {
+        2 => Some(Angled),
+        3 => Some(InsideSquare),
+        1 if point => Some(InsideArc),
+        4 if !point => Some(InsideArc),
+        _ => None,
+    }
+}
+
+fn sketch_corner_code(node: &Node, point: bool) -> u8 {
+    use crate::scene::CornerStyle::*;
+    match node.corner_style {
+        Some(Angled) => 2,
+        Some(InsideSquare) => 3,
+        Some(InsideArc) if point => 1,
+        Some(InsideArc) => 4,
+        None => u8::from(!point && node.smoothing > 0.),
+    }
+}
+
+pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
+    node.smoothing = sketch_smooth_corner_value(layer, style);
+    if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
+        let shape = |i: usize| cut_corner_style(points[i]["cornerStyle"].as_i64().unwrap_or(0), true);
+        let active = node.radii.iter().position(|r| *r > 0.).unwrap_or(0);
+        node.corner_style = shape(active);
+        if node.radii.iter().enumerate().any(|(i,r)| *r > 0. && shape(i) != node.corner_style) {
+            notes.push("mixed-rectangle-corner-styles-not-modeled".into());
+        }
+    }
+    if node.corner_style.is_some() {
+        node.smoothing = 0.;
+    }
+}
+
 /// Frame and Graphic have no curve points. Sketch repeats the compact radius
 /// list clockwise starting at the top left (including two- and three-entry
 /// lists). Rectangles still use their individual point radii.
@@ -719,8 +758,9 @@ pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &m
         return None;
     };
     node.radii = radii;
+    node.corner_style = cut_corner_style(corners["style"].as_i64().unwrap_or(0), false);
     node.smoothing = sketch_smooth_corner_value(&Value::Null, style);
-    if corners.get("style").and_then(Value::as_i64).is_some_and(|v| !matches!(v, 0 | 1))
+    if corners.get("style").and_then(Value::as_i64).is_some_and(|v| !matches!(v, 0..=4))
         || sketch_bool(corners.get("prefersConcentric")) == Some(true)
     {
         notes.push("container-corner-shape-or-concentric-sizing-not-modeled".into());
@@ -2590,7 +2630,7 @@ impl<'a> Importer<'a> {
                         }
                     }
                 }
-                node.smoothing = sketch_smooth_corner_value(layer, style);
+                sketch_rectangle_style(&mut node, layer, style, &mut import_lossy);
             }
             "oval" | "star" | "polygon" | "triangle" => {
                 node.points = layer
@@ -8939,20 +8979,23 @@ fn export_prepared_layer(
             let original = sketch_binding(doc, n, "sketchContainerCorners")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
+                    && cut_corner_style(corners["style"].as_i64().unwrap_or(0), false) == n.corner_style
                     && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners})) == n.smoothing);
             if let Some(corners) = original {
                 style.insert("corners".into(), sketch_corner_receipt(&corners));
-            } else if n.radii != [0.; 4] || n.smoothing > 0. {
+            } else if n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
                 let radii = if n.radii == [n.radii[0]; 4] { vec![n.radii[0]] } else { n.radii.to_vec() };
                 style.insert("corners".into(), json!({
                     "_class":"MSImmutableStyleCorners", "radii":radii,
-                    "style":u8::from(n.smoothing > 0.), "smoothing":n.smoothing,
+                    "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
                     "prefersConcentric":false
                 }));
             }
         }
-        if matches!(class, "rectangle" | "shapePath") && n.smoothing > 0. {
-            if (n.smoothing - 0.6).abs() >= 1e-6 {
+        if (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
+            || (class == "rectangle" && n.corner_style.is_some())
+        {
+            if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
             }
             let corner_radii: Vec<f64> = if class == "rectangle" {
@@ -8973,7 +9016,7 @@ fn export_prepared_layer(
                 json!({
                     "_class": "MSImmutableStyleCorners",
                     "radii": corner_radii,
-                    "style": 1,
+                    "style": sketch_corner_code(n, false),
                     "prefersConcentric": false,
                     "smoothing": n.smoothing,
                 }),
@@ -9003,7 +9046,11 @@ fn export_prepared_layer(
                         0.
                     }),
                 );
-                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false})).collect::<Vec<_>>();
+                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| {
+                    let mut entry = json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false});
+                    if n.corner_style.is_some() { entry["cornerStyle"] = json!(sketch_corner_code(n, true)); }
+                    entry
+                }).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));
                 layer.insert("needsConversion".into(), json!(false));
                 if n.smoothing > 0. {

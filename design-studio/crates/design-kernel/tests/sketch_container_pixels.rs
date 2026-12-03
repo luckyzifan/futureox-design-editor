@@ -327,3 +327,64 @@ fn each_sketch_border_owns_its_sides_and_edits_independently() {
             Some(Box::new([0., 0., 0., 4.]));
     });
 }
+
+fn cut_corners(frames: bool) -> Vec<u8> {
+    let layers = [2, 3, 4, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, style)| {
+            let mut n = rectangle(i as u32 + 10, i as i32 * 64 + 8, 8);
+            n["style"]["corners"] =
+                json!({"_class":"MSImmutableStyleCorners","radii":[16],"style":style});
+            if frames {
+                n["_class"] = json!("group");
+                n["groupBehavior"] = json!(2);
+                n["layers"] = json!([]);
+                n.as_object_mut().unwrap().remove("points");
+            } else {
+                for p in n["points"].as_array_mut().unwrap() {
+                    p["cornerRadius"] = json!(16);
+                    p["cornerStyle"] = json!(if style == 4 { 1 } else { style });
+                }
+            }
+            n
+        })
+        .collect();
+    archive(layers)
+}
+#[test]
+fn rectangle_and_container_corner_shape_codes_differ_for_inside_arc() {
+    use futureox_design_kernel::scene::CornerStyle::*;
+    for frames in [false, true] {
+        let bytes = cut_corners(frames);
+        let doc = import_sketch_report(&bytes).unwrap().document;
+        let px = pixels(&doc, 1);
+        compare_bytes(&px, &pixels(&projected(&bytes), 1));
+        for (i, (mode, expected)) in [
+            (Some(Angled), [0, 255, 255]),
+            (Some(InsideSquare), [0, 0, 0]),
+            (Some(InsideArc), [0, 0, 255]),
+            (None, [255, 255, 255]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(doc.nodes[&id(i as u32 + 10)].corner_style, mode);
+            assert_eq!(
+                [6, 9, 12].map(|d| px[((d + 8) * 256 + 64 * i + d + 8) * 4 + 3]),
+                expected
+            );
+        }
+        editing_roundtrip(doc, |d| {
+            d.nodes.get_mut(&id(10)).unwrap().corner_style = Some(InsideArc)
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_cut_corner_pixels() {
+    native_pixels("cut-rectangle", &cut_corners(false), false);
+    native_pixels("cut-graphic", &cut_corners(true), false);
+}

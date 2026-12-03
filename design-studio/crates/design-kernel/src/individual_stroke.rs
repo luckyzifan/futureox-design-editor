@@ -12,7 +12,7 @@ use crate::{
     boolean::{self, Operation},
     math::{Point, Rect, Transform},
     path::{Command, Contour, Path, SmoothCoverageBias},
-    scene::{Document, Node, Stroke},
+    scene::{CornerStyle, Document, Node, Stroke},
 };
 
 pub const INDIVIDUAL_STROKE_SCHEMA: u32 = 38;
@@ -219,6 +219,7 @@ fn build_box_corners(
     corner_radii: [(f64, f64); 4],
     smoothing: f64,
     bevel_sharp: [Option<(Point, Point)>; 4],
+    style: Option<CornerStyle>,
 ) -> [CornerPiece; 4] {
     let [x0, y0, x1, y1] = box_rect;
     let bw = (x1 - x0).max(0.);
@@ -271,7 +272,7 @@ fn build_box_corners(
             return CornerPiece::sharp(sharp_pt);
         }
 
-        if smoothing <= 0. {
+        if smoothing <= 0. || style.is_some() {
             let (entry, exit, center) = match i {
                 0 => (
                     Point::new(x0, y0 + ry),
@@ -296,16 +297,18 @@ fn build_box_corners(
             };
             let start = std::f64::consts::PI + i as f64 * std::f64::consts::FRAC_PI_2;
             let sweep = std::f64::consts::FRAC_PI_2;
-            return CornerPiece {
-                entry,
-                exit,
-                segs: vec![CornerSeg::Arc {
-                    center,
-                    radius: Point::new(rx, ry),
-                    start,
-                    sweep,
+            let radius = Point::new(rx, ry);
+            let segs = match style {
+                Some(CornerStyle::Angled) => vec![CornerSeg::Line(entry, exit)],
+                Some(CornerStyle::InsideSquare) => vec![
+                    CornerSeg::Line(entry, center), CornerSeg::Line(center, exit),
+                ],
+                Some(CornerStyle::InsideArc) => vec![CornerSeg::Arc {
+                    center: sharp_pt, radius, start: start - sweep, sweep: -sweep,
                 }],
+                None => vec![CornerSeg::Arc { center, radius, start, sweep }],
             };
+            return CornerPiece { entry, exit, segs };
         }
 
         // Smooth corner construction matching `crate::rounded::rectangle`
@@ -389,6 +392,19 @@ fn build_box_corners(
     })
 }
 
+pub(crate) fn cut_corner_path(w: f64, h: f64, radii: [f64; 4], style: CornerStyle) -> Path {
+    let corners = build_box_corners([0., 0., w, h], radii.map(|r| (r,r)), 0., [None; 4], Some(style));
+    let mut path = Path::default();
+    let mut bias = Vec::new();
+    path.commands.push(Command::Move(corners[0].entry));
+    for (i, corner) in corners.iter().enumerate() {
+        if i != 0 { push_line_if_distinct(&mut path, &mut bias, corners[i-1].exit, corner.entry); }
+        corner.emit_forward(&mut path, &mut bias, false);
+    }
+    path.commands.push(Command::Close);
+    path
+}
+
 fn push_line_if_distinct(
     path: &mut Path,
     biases: &mut Vec<Option<SmoothCoverageBias>>,
@@ -413,6 +429,13 @@ pub fn band_path(
     align: &str,
     join: &str,
     dilation: f64,
+) -> Path {
+    styled_band_path(width, height, radii, smoothing, weights, align, join, dilation, None)
+}
+
+pub(crate) fn styled_band_path(
+    width: f64, height: f64, radii: [f64;4], smoothing: f64, weights: [f64;4],
+    align: &str, join: &str, dilation: f64, style: Option<CornerStyle>,
 ) -> Path {
     if width <= 0. || height <= 0. {
         return Path::default();
@@ -495,7 +518,7 @@ pub fn band_path(
         }
     }
 
-    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp);
+    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp, style);
     let outer_matches_fill = align == "inside" && dil == 0. && smoothing > 0.;
 
     // When the inner opening collapses along either axis, the entire outer
@@ -531,7 +554,7 @@ pub fn band_path(
             (rx, ry)
         }
     });
-    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4]);
+    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4], style);
 
     let mut path = Path::default();
     let mut biases = Vec::new();
@@ -639,6 +662,7 @@ fn dashed_band_contours(
     tolerance: f64,
     dilation: f64,
     band: Vec<Contour>,
+    style: Option<CornerStyle>,
 ) -> Result<Vec<Contour>, String> {
     if band.is_empty() {
         return Ok(Vec::new());
@@ -668,7 +692,7 @@ fn dashed_band_contours(
             (base_r[c] + mid_shift[h_side]).max(0.),
         )
     });
-    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4]);
+    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4], style);
 
     let mut guide = Path::default();
     let mut dummy = Vec::new();
@@ -749,7 +773,7 @@ pub fn expand_node_stroke(
     {
         return Err("Invalid stroke expansion tolerance".into());
     }
-    let path = band_path(
+    let path = styled_band_path(
         node.width,
         node.height,
         node.radii,
@@ -758,6 +782,7 @@ pub fn expand_node_stroke(
         &stroke.align,
         &stroke.join,
         dilation,
+        node.corner_style,
     );
     if path.commands.is_empty() {
         return Ok(Some(Vec::new()));
@@ -776,7 +801,7 @@ pub fn expand_node_stroke(
         stroke,
         tolerance,
         dilation,
-        contours,
+        contours, node.corner_style,
     )?))
 }
 
@@ -786,8 +811,8 @@ pub(crate) fn device_outline(
     weights: [f64; 4],
 ) -> Result<Vec<Contour>, String> {
     if crate::stroke::pattern(&s.dash)?.is_empty() {
-        let path = band_path(
-            node.width, node.height, node.radii, node.smoothing, weights, &s.align, &s.join, 0.,
+        let path = styled_band_path(
+            node.width, node.height, node.radii, node.smoothing, weights, &s.align, &s.join, 0., node.corner_style,
         );
         let guard = Rect::new(-16_000_000, -16_000_000, 32_000_000, 32_000_000);
         let tolerance = if compatible { 0.0001220703125 } else { 0.015625 };

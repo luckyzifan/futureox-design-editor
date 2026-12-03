@@ -77,6 +77,28 @@ export function cornerRadiiAfterDrag(
   return copy
 }
 
+/** Keep Max responsive to resizing through the existing fitted-radii rule.
+ * This is the largest authored radius supported by the editor. */
+export const MAX_SKETCH_RADIUS = 1e7
+
+export function toggleSketchMaxRadius(n: DesignNode, index?: number) {
+  if (index === undefined) {
+    const next = n.radii.every(r => r === MAX_SKETCH_RADIUS) ? 0 : MAX_SKETCH_RADIUS
+    n.radii = [next, next, next, next]
+  } else {
+    n.radii[index] = n.radii[index] === MAX_SKETCH_RADIUS ? 0 : MAX_SKETCH_RADIUS
+  }
+}
+
+export function sketchRadiiAfterDrag(
+  n: DesignNode, index: CornerIndex, local: Point, start: Point, single: boolean, all: boolean,
+): DesignNode['radii'] {
+  const base = n.radii[index] === MAX_SKETCH_RADIUS ? fittedCornerRadii(n.width, n.height, n.radii) : n.radii
+  const next = cornerRadiiAfterDrag(n.width, n.height, base, index, local, false, start)[index]
+  return n.radii.map((r, i) =>
+    i === index || (!single && (all || r === n.radii[index])) ? next : r) as DesignNode['radii']
+}
+
 /** Direction of the analytic glass light for an unrotated node. Angle 0 points down. */
 export function glassLightDirection(angleDeg: number): Point {
   const angle = (angleDeg * Math.PI) / 180 + Math.PI / 2

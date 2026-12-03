@@ -287,7 +287,7 @@ impl Projection<'_> {
         }
         Ok(p)
     }
-    fn geometry(&self, v: &Value, n: &mut Node) -> Result<()> {
+    fn geometry(&mut self, v: &Value, n: &mut Node) -> Result<()> {
         let path_field = |key| v.as_object().and_then(|fields| crate::sketch::path_field(fields, key));
         let raw = path_field("points").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         if v["_class"] == "rectangle" && (raw.is_empty() || (raw.len() == 4
@@ -302,7 +302,9 @@ impl Projection<'_> {
             for (radius, p) in n.radii.iter_mut().zip(raw) {
                 *radius = number(p, "cornerRadius", *radius)?;
             }
-            n.smoothing = crate::interop::sketch_smooth_corner_value(v, &v["style"]);
+            let mut notes = Vec::new();
+            crate::interop::sketch_rectangle_style(n, v, &v["style"], &mut notes);
+            self.warnings.extend(notes);
             return Ok(());
         }
         if raw.is_empty() {
@@ -978,7 +980,7 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
             }
         }
     }
-    if crate::individual_stroke::requires_schema38(&document) {
+    if document.requires_schema38() {
         document.schema_version = 38;
     }
     if document.requires_schema20() {
