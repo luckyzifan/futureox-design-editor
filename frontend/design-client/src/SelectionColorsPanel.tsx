@@ -1,6 +1,8 @@
 import { usePropertyText } from './property-interface-messages'
-import { useMemo } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { parseHex, rgbToHsl } from './color-field'
+import { displayColorHex } from './color'
+import { useEffect, useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
 import type { Editor } from './engine'
 import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
@@ -11,15 +13,59 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const { doc, selection } = editor.state
-  const groups = useMemo(() => selectionColors(doc, selection), [doc, selection])
+  const sketch = uiMode === 'sketch', en = locale === 'en'
+  const [expanded, setExpanded] = useState(true)
+  const [sort, setSort] = useState('frequency')
+  const clearHover = () => {
+    if (editor.state.sketchColorHover) editor.set({ sketchColorHover: undefined })
+  }
+  useEffect(() => {
+    if (!sketch) return
+    window.addEventListener('blur', clearHover)
+    return () => { window.removeEventListener('blur', clearHover); clearHover() }
+  }, [editor, sketch])
+  const pathOf = (group: SelectionColor) => {
+    const variable = group.variable && doc.designSystem?.variables[group.variable]
+    return variable ? [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ') : ''
+  }
+  const groups = useMemo(() => {
+    const colors = selectionColors(doc, selection, sketch)
+    if (!sketch) return colors
+    const hue = (value: string) => {
+      const rgb = parseHex(displayColorHex(value) || '')
+      return rgb ? rgbToHsl(...rgb).h : -1
+    }
+    return colors.sort((a, b) =>
+      Number(!!b.variable) - Number(!!a.variable) ||
+      (sort === 'path' ? pathOf(a).localeCompare(pathOf(b)) :
+        sort === 'hue' ? hue(a.color) - hue(b.color) : 0) ||
+      b.uses.length - a.uses.length)
+  }, [doc, selection, sketch, sort])
   if (!groups.length) return null
-  return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small></h3>
-    {groups.map((group, index) => {
+  return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
+      {sketch && <span className="sketch-color-options">
+        <label className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
+          <ListFilter size={14} aria-hidden />
+          <select value={sort} aria-label={en ? 'Sort colors' : '颜色排序'} onChange={event => { clearHover(); setSort(event.target.value) }}>
+            <option value="frequency">{en ? 'Frequency' : '使用频率'}</option>
+            <option value="hue">{en ? 'Hue' : '色相'}</option>
+            <option value="path">{en ? 'Variable path' : '变量路径'}</option>
+          </select>
+        </label>
+        <button type="button" aria-label={en ? 'Show selection colors' : '显示选区颜色'} aria-expanded={expanded}
+          onClick={() => { clearHover(); setExpanded(value => !value) }}>
+          {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+        </button>
+      </span>}
+    </h3>
+    {(!sketch || expanded) && groups.map((group, index) => {
       const linked = group.uses.some(use => use.linked)
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
-      return <div className="selection-color-row" data-selection-color={group.color} key={`${group.color}/${index}`}>
-        {linked ? <span className="linked-color" title={tr("此颜色引用变量或共享样式")}>{group.color}</span> :
+      return <div className="selection-color-row" data-selection-color={group.color} key={JSON.stringify([group.color, group.variable])}
+        onPointerEnter={sketch ? () => editor.set({ sketchColorHover: selectionColorLayerIds(group) }) : undefined}
+        onPointerLeave={sketch ? clearHover : undefined}>
+        {linked ? <span className="linked-color" title={pathOf(group) || tr("此颜色引用变量或共享样式")}>{pathOf(group) || group.color}</span> :
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color} onChange={color => editor.updateProperties(
             [...new Set(group.uses.map(use => use.id))], node => replaceSelectionColor(node, group.uses, color), '修改选区颜色')} />}
         <span className="selection-color-count" title={references} aria-label={references}>{uiMode === 'figma' ? count : references}</span>

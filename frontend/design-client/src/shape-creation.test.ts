@@ -122,6 +122,11 @@ test('a nearly vertical line keeps its authored fractional endpoints', () => {
 
 test('rectangle, ellipse, polygon and frame stay armed; text and select do not', () => {
   for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'sticky']) expect(creationToolStaysArmed(tool)).toBe(true)
+  for (const tool of ['frame', 'section', 'slice']) {
+    expect(creationToolStaysArmed(tool, 'sketch')).toBe(false)
+    expect(creationToolStaysArmed(tool, 'figma')).toBe(true)
+  }
+  expect(creationToolStaysArmed('pencil', 'sketch')).toBe(true)
   expect(creationToolStaysArmed('text')).toBe(false)
   expect(creationToolStaysArmed('select')).toBe(false)
   expect(creationToolStaysArmed('pen')).toBe(false)

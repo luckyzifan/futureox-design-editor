@@ -259,6 +259,7 @@ export type EditorState = {
   selection: string[]
   alignmentReference?: string
   hover: string | null
+  sketchColorHover?: readonly string[]
   hoverSource: 'canvas' | 'layers' | null
   tool: Tool
   view: View
@@ -725,6 +726,8 @@ export class Editor {
           next.selection.some((id, index) => id !== this.state.selection[index]))))) {
       next.alignmentReference = undefined
     }
+    if (next.sketchColorHover && (navigationChanged || next.doc !== this.state.doc || patch.selection))
+      next.sketchColorHover = undefined
     if (next.sketchWire && (navigationChanged || next.doc !== this.state.doc || next.tool !== 'select' ||
         !next.selection.length || !patch.sketchWire && patch.selection)) next.sketchWire = false
     if (next.frameCrop && (navigationChanged || next.tool !== 'select' ||

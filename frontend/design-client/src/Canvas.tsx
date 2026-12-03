@@ -2598,7 +2598,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         ? sketchSizes.current[d.creationTool] : d.figmaFrameClick?.size,
     })
     d.creationClick = result.click
-    if (uiMode === 'sketch' && d.creationTool === 'frame' && result.click) result.node.clip = false
+    if (uiMode === 'sketch' && d.creationTool === 'frame') {
+      result.node.name = locale === 'en' ? 'Frame' : '画框'
+      if (result.click) result.node.clip = false
+    }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
       result.node.name = '热点'
@@ -3976,7 +3979,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         rememberCreatedPrimitive(n)
         if (uiMode === 'sketch' && d.creationTool === 'section')
           sketchSizes.current.section = { width: n.width, height: n.height }
-        if (d.creationTool === 'frame') rememberFigmaFrameSize(editor, n.id)
+        if (uiMode === 'figma' && d.creationTool === 'frame') rememberFigmaFrameSize(editor, n.id)
       }
       if (n.kind === 'text') setTextEdit(n.id)
       // Hold the filled ghost until this document is the presented frame.
@@ -4981,6 +4984,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
           {selectionChromeOn && (
             <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={chromeSelected.length}>
+              {uiMode === 'sketch' && chromeDocument === state.doc && state.sketchColorHover?.map(id => {
+                const entry = chromeScene.entry(id)
+                const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
+                return corners?.length ? <polygon key={id} data-testid="sketch-color-highlight" data-node-id={id}
+                  points={corners.map(p => `${p.x},${p.y}`).join(' ')}
+                  fill={selectionColor} fillOpacity={0.12} stroke={selectionColor} strokeWidth={2}
+                  vectorEffect="non-scaling-stroke" pointerEvents="none"/> : null
+              })}
               {uiMode === 'sketch' && showSelectionChrome && (() => {
                 const parents = editor.parentMap(chromeDocument)
                 const ids = new Set(chromeSelected.map(entry => entry.id))
@@ -5157,7 +5168,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   const corners: readonly CornerIndex[] = uiMode === 'figma' && n.radii.every(radius => radius === n.radii[0]) ? [0] : [0, 1, 2, 3]
                   corners.forEach((index) => {
                     const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
-                    marks.push(<circle key={`corner-${index}`} data-testid={`corner-radius-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
+                    marks.push(<circle key={`corner-${index}`}
+                      className={uiMode === 'sketch' && hover !== n.id && drag.current?.parameter !== 'rectangleCorner'
+                        ? 'sketch-inactive-corner' : undefined} data-testid={`corner-radius-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
                       fill="white" stroke={selectionColor} strokeWidth={1 / zoom}
                       shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} style={{ cursor: 'crosshair' }}
                       onDoubleClick={uiMode !== 'sketch' ? undefined : event => {

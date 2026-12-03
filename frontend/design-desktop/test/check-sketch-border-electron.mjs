@@ -86,6 +86,16 @@ try {
   const sides = n => page.getByLabel(`边框 ${n} 边`, { exact: true })
   const canvas = page.getByTestId('canvas')
   const frames = []
+  await expect(canvas.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true')
+  if (await notice.isVisible()) await notice.click()
+  // Fit the entire 368-by-160 fixture and wait for that camera, not the
+  // previous document's startup camera or a transition between layouts.
+  await canvas.focus()
+  await page.keyboard.press('ControlOrMeta+1')
+  const visible = await canvas.boundingBox()
+  const fit = (visible.width - 80) / 368
+  await expect.poll(async () => Number(await canvas.locator('.kernel-presentation')
+    .getAttribute('data-camera-zoom'))).toBeCloseTo(fit, 4)
 
   // Sample away from overlays, corner handles and antialiased boundaries.
   // Use the actual window screenshot, after the renderer and revision agree.

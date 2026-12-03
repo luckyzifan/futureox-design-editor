@@ -1377,7 +1377,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </section>
         )}
         {n.kind!=='slice' && <>
-        {uiMode === 'sketch' && extraLayerControls}
         {!n.spatial?.preserve3d && <section data-property-section="fill">
           <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
             if (node.fills.length < 16) {
@@ -1833,7 +1832,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'sketch' && n.kind !== 'slice' &&
           <SketchInteractionPanel editor={editor} doc={s.doc} selection={s.selection} armed={false} inline />}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
-        {uiMode === 'figma' && n.kind !== 'slice' && extraLayerControls}
+        {n.kind !== 'slice' && extraLayerControls}
       </div>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>

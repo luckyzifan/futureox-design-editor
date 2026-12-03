@@ -245,6 +245,7 @@ try {
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
     }
     for (const mode of ['sketch', 'figma'] as const) {
+      if (mode === 'figma' && process.argv.includes('--sketch-only')) continue
       await page.getByRole('button', { name: mode === 'sketch' ? 'Sketch' : 'Figma', exact: true }).click()
       await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe(mode)
       for (const locale of locales) {
