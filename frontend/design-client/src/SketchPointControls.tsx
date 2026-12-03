@@ -24,7 +24,10 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const { locale } = usePropertyText()
   const en = locale === 'en'
   const { doc, editingVertex, editingVertices, sketchPointSnap, snapPixels } = editor.state
-  const network = useMemo(() => editableNetwork(node), [node])
+  const network = useMemo(() => {
+    try { return editableNetwork(node,true) } catch { return undefined }
+  }, [node])
+  if (!network) return null
   const ids = new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])
   const points = network.vertices.filter(point => ids.has(point.id))
   const frame = sketchFrameDistance(doc,node.id,editor.parentMap())?.frameId
@@ -37,7 +40,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   function edit(label:string, applyEdit:(net:Network) => Network | undefined) {
     if (!enabled || editor.state.doc !== doc || editor.sessionGeneration !== session ||
         editor.state.tool !== 'vector' || editor.topSelection()[0] !== node.id) return
-    const next = applyEdit(structuredClone(network))
+    const next = applyEdit(structuredClone(network!))
     if (next) editor.update([node.id], n => applyEditableNetwork(n,next), label)
   }
   return <section className="sketch-point-controls" data-testid="sketch-point-controls">

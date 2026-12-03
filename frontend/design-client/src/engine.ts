@@ -1611,7 +1611,9 @@ export class Editor {
         state.page !== page || selection.length !== 1 || state.selection.length !== 1 ||
         id !== state.selection[0] || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
         !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
-    const valid = new Set(editableNetwork(doc.nodes[id]).vertices.map(p => p.id))
+    let valid: Set<string>
+    try { valid = new Set(editableNetwork(doc.nodes[id],true).vertices.map(p => p.id)) }
+    catch { return {} } // An unsupported source stays selected outside point edit.
     const editingVertices = (state.editingVertices ?? []).filter(id => valid.has(id))
     const editingVertex = state.editingVertex && valid.has(state.editingVertex) ? state.editingVertex : editingVertices[0] ?? null
     return { tool: 'vector', editingVertices, editingVertex }

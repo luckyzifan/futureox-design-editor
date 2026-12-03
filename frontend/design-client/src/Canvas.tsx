@@ -2339,7 +2339,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           e.preventDefault()
           if (drag.current || editor.interactionActive || editor.state.busy) return
           const layer = editor.state.doc.nodes[editor.state.selection[0]]
-          const points = layer && editableNetwork(layer).vertices
+          const points = layer && editableNetwork(layer, true).vertices
           if (!points?.length) return
           const index = points.findIndex(v => v.id === editor.state.editingVertex)
           const step = e.shiftKey ? -1 : 1
@@ -2398,7 +2398,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           editor.update(
             editor.state.selection,
             (n) => {
-              if (!n.network) { n.network = editableNetwork(n); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
+              if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
               if (n.network) {
                 n.network.vertices = n.network.vertices.filter((p) => !vertices.has(p.id))
                 n.network.edges = n.network.edges.filter((e) => !vertices.has(e.from) && !vertices.has(e.to))
@@ -2433,7 +2433,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const dx = e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0
             const dy = e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0
             const delta = { x: inv[0] * dx + inv[2] * dy, y: inv[1] * dx + inv[3] * dy }
-            if (!n.network) { n.network = editableNetwork(n); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
+            if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
             n.network=translateVertices(n.network,vertices,delta)
           }, '微移矢量节点'))
         } else if (!editor.state.selection.length) {
@@ -2615,7 +2615,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.sessionGeneration !== session || editor.state.page !== page || editor.state.selection.length !== 1 ||
         editor.topSelection()[0] !== id || !commitCurveModeAllowed()) return
     try {
-      const network = editableNetwork(editor.state.doc.nodes[id])
+      const network = editableNetwork(editor.state.doc.nodes[id], true)
       if (changeCurveModes(network, vertices, mode))
         editor.update([id], node => applyEditableNetwork(node, network), '修改矢量锚点类型')
     } catch (error) {
@@ -3021,7 +3021,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       localBox: dragLocal,
       handle,
       ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.current.point}}:{}),
-      node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editableNetwork(s.doc.nodes[nodeId]) } : {}) } : undefined,
+      node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editableNetwork(s.doc.nodes[nodeId],uiMode === 'sketch') } : {}) } : undefined,
       vertex,
       vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
       edge: edgeId,
@@ -4206,8 +4206,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const vectorNode = useMemo(() => {
     const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
-    try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editableNetwork(n) } : null}catch{return null}
-  }, [state.tool, state.selection, state.doc])
+    try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editableNetwork(n,uiMode === 'sketch') } : null}catch{return null}
+  }, [state.tool, state.selection, state.doc, uiMode])
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
     const n=state.doc.nodes[state.selection[0]]
@@ -5339,7 +5339,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                         editor.update(
                           [vectorNode.id],
                           (n) => {
-                            if (!n.network) { n.network = editableNetwork(n); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
+                            if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
                             splitEdge(n.network!, edge.id)
                           },
                           '分割路径段',
@@ -5352,7 +5352,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                       editor.update(
                         [vectorNode.id],
                         (n) => {
-                          if (!n.network) { n.network = editableNetwork(n); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
+                          if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
                           splitEdge(n.network!, edge.id)
                         },
                         '分割路径段',

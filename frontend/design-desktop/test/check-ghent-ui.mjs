@@ -10,6 +10,8 @@ await withGhentWindow(async ({client, scratch, expect, app, page, canvas, inspec
   await page.mouse.click(...at(70,80))
   await sel(4)
   await expect(page.locator('.canvas-workspace .kernel-status')).toHaveCSS('opacity','0')
+  if (await page.locator('.editor-shell > footer[data-dismiss=true]').count())
+    await expect(page.locator('.editor-shell > footer')).toHaveCSS('opacity','0')
   await shot('light')
   await page.keyboard.down('Shift')
   await page.mouse.click(...at(70,80),{button:'right'})
