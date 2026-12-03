@@ -338,7 +338,7 @@ contextBridge.exposeInMainWorld(
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',
           'sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt', 'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
-          'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
+          'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'select-all-force', 'select-all-top-level',
           'sketch-focus-layers', 'sketch-find-layer', 'sketch-reveal-layer', 'toggle-left-sidebar', 'toggle-right-inspector',

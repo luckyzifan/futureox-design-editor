@@ -68,6 +68,8 @@ import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
+import { SketchFindColor } from './SketchFindColor'
+import { bindFindColor, requestFindColor } from './sketch-find-color'
 import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
 import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
@@ -249,6 +251,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [libraryGap, setLibraryGap] = useState<{ file: File; error: string } | null>(null)
   const [startupError, setStartupError] = useState('')
   const homeSettingsFocus = useRef<HTMLElement | null>(null)
+  const [findColor,setFindColor] = useState<LibrarySession['base']>()
   const [libraryPreview, setLibraryPreview] = useState<LibrarySession>()
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
   const [showToolPanel, setShowToolPanel] = useState(false)
@@ -729,7 +732,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     [menu, setMenu] = useState(false)
   const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 2
     ? 'none' : s.selection.length ? 'selection' : 'all'
-  useEffect(() => setLibraryPreview(undefined),[uiMode,showHome,s.doc.id])
+  useEffect(() => {setLibraryPreview(undefined);setFindColor(undefined)},[uiMode,showHome,s.doc.id])
+  useEffect(() => {
+    if(!ready || showHome || source || uiMode!=='sketch') return
+    return bindFindColor(editor,()=>setFindColor(editor.state.doc))
+  },[ready,showHome,source,uiMode,editor])
   const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar } = adaptivePanels.preferences
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
@@ -1434,6 +1441,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const command = (name: DesktopCommand) => {
       if (largeDocument || source) return
       if (name === 'settings') { openSettings(); return }
+      if (name === 'sketch-find-color') {
+        if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
+        return
+      }
       if (name === 'sketch-replace-library' || name === 'sketch-replace-selected-library') {
         const only=name==='sketch-replace-selected-library'
         if (uiMode !== 'sketch' || !ready || showHome || switching || desktopStatus.busy ||
@@ -2430,6 +2441,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
       {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}
       {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}

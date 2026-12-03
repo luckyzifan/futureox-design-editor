@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
+import { layerId } from './ghent-ui-fixture.mjs'
 import { withGhentWindow } from './ghent-window.mjs'
 
 const palette = fileURLToPath(new URL('../../../testing/fixtures/sketch-official/file-format-series/color-library.sketch',import.meta.url))
@@ -102,6 +103,17 @@ await withGhentWindow(async ({page,client,expect,row,inspector,native,app,scratc
     await expect(dialog.getByLabel('组件类型')).toHaveValue('all')
   }
   const matches=dialog.locator('[data-replace-library-kind]')
+  // Search by variable identity even when multiple assets share a name.
+  await expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:60000})
+  await native('查找并替换颜色…')
+  const find=page.getByRole('dialog',{name:'查找并替换颜色'})
+  await find.getByLabel('查找变量').selectOption(a+'/'+selected.do_objectID)
+  await find.getByLabel('替换为变量').selectOption(installed(b,11))
+  await expect(find.getByRole('status')).toContainText('更改 1 处')
+  await find.getByRole('button',{name:'替换',exact:true}).click()
+  await expect(inspector.locator('[data-selection-color="#00ff00"] .linked-color')).toBeVisible()
+  await press('Meta+z')
+  await expect(inspector.locator('[data-selection-color="#604a1e"] .linked-color')).toBeVisible()
   await preview('selection')
   await expect(matches).toHaveCount(1)
   await expect(matches.first()).toHaveAttribute('data-replace-library-kind','color')
@@ -169,11 +181,34 @@ await withGhentWindow(async ({page,client,expect,row,inspector,native,app,scratc
   await check(false)
   execFileSync(tool,['migrate',target],{timeout:60000})
   await check(true)
+  execFileSync(tool,['export','layers',target,'--items='+[layerId(4),layerId(10)].join(','),
+    '--formats=png','--scales=1','--output='+scratch.root],{timeout:60000})
+  const sample=async (bytes,x,y) => page.evaluate(async ({src,x,y})=>{
+    const image=await createImageBitmap(new Blob([Uint8Array.from(atob(src),x=>x.charCodeAt(0))],{type:'image/png'}))
+    const ctx=new OffscreenCanvas(image.width,image.height).getContext('2d')
+    ctx.drawImage(image,0,0)
+    image.close()
+    return Array.from(ctx.getImageData(x,y,1,1).data)
+  },{src:bytes.toString('base64'),x,y})
+  for(const [layer,color] of [['Chip',[0,0,255]],['Wash',[255,0,255]]]) {
+    const px=await sample(await readFile(path.join(scratch.root,layer+'.png')),10,12)
+    assert.ok(px[3]>235 && color.every((c,i)=>Math.abs(c-px[i])<=2),layer+' '+px)
+  }
+  console.log('PASS native layer PNGs after migration')
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(target)
   await expect(row(10)).toHaveAttribute('aria-selected','false')
   await row(10).click()
   await camera()
   await expect(inspector.locator('[data-selection-color="#ff00ff"] .linked-color')).toBeVisible()
+  await press('Meta+1')
+  const xy=await camera()
+  await page.mouse.move(16,88)
+  const frame=await page.screenshot({scale:'css'})
+  const blue=await sample(frame,...xy(80,89))
+  const magenta=await sample(frame,...xy(40,370))
+  assert.ok(blue[2]>252 && blue[1]<3 && blue[0]<3, 'Chip on screen: '+blue)
+  assert.ok(magenta[0]>=245 && magenta[1]<20 && magenta[2]>=245, 'Wash on screen: '+magenta)
+  await shot('palette-reopened')
   await press('Meta+Alt+Shift+f')
   await expect.poll(()=>menuState(fullCmd)).toBeUndefined()
   console.log('PASS consumer reopened in Electron, link still editable and Figma menu untouched')

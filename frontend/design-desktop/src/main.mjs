@@ -1775,6 +1775,7 @@ async function buildWindow() {
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
         ...(sketchMenu ? [
+          { id:'sketch-find-color', label:'Find and Replace Color…', click:()=>sendCommand('sketch-find-color') },
           { id:'sketch-replace-selected-library', label:'Replace Library for Selected Items…',
             enabled:sketchLibrarySwap==='selection', click:()=>sendCommand('sketch-replace-selected-library') },
           { id:'sketch-replace-library', label:'Replace Library…',
