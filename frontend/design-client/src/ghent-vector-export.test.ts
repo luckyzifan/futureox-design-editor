@@ -140,6 +140,19 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   wide.nodes[ink.id].fills[0].color = 'color(display-p3 1.4 0 0)'
   expect(pdfVectorIssues(wide,page.id,target)).toContain('线性光广色域/HDR 合成')
   await expect(exportPdfVector(wide,page.id,target)).rejects.toThrow('HDR')
+  const p3 = structuredClone(wide)
+  p3.colorManagement!.compositingSpace = 'display-p3'
+  expect(pdfVectorIssues(p3,page.id,target)).toContain('线性光广色域/HDR 合成')
+  p3.nodes[ink.id].fills[0].color = 'color(display-p3 0 1 0)'
+  const bounded = structuredClone(p3)
+  expect(pdfVectorIssues(bounded,page.id,target)).toEqual([])
+  await expect(exportImage(bounded,page.id,'pdf-vector',1,{space:'srgb',toneMap:'clip'},undefined,target))
+    .rejects.toThrow('Display P3')
+  const tagged = await exportPdfVector(bounded,page.id,target)
+  expect(tagged.fallback).toBeFalsy()
+  const taggedSource = await tagged.blob.text()
+  expect(taggedSource).toContain('/Group << /S /Transparency /CS [/ICCBased')
+  expect(taggedSource).toContain('0 1 0 rg')
   const svg = await (await exportImage(doc, page.id, 'svg', 2, undefined, undefined, sibling)).blob.text()
   expect(svg).toContain('width="48" height="24" viewBox="0 0 48 24"')
   expect(svg).not.toContain('<image')

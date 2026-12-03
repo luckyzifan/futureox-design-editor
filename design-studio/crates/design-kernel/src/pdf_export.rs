@@ -86,6 +86,7 @@ fn encode(
         .find(|p| p.id == page_id)
         .ok_or("Page not found")?;
     let mut pdf = Pdf::new();
+    pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
     if let Some(background) = background {
         let (rgb, alpha) = color(doc.color_management, background, 1.)?;
         let alpha = f64::from(alpha);
@@ -235,7 +236,7 @@ fn visit_node(
 fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fonts>,
     doc: &Document, node: &Node, layer_opacity: f64) -> Result<(), String> {
     if pdf.in_mask {
-        if settings.is_some() {
+        if settings.is_some_and(|s| !s.uses_encoded_p3()) {
             return Err("Use an explicitly color-managed raster export for Sketch mask compositing".into());
         }
         if node.effects.iter().any(|e| e.visible) || !matches!(node.blend.as_str(), "normal" | "pass-through") {
@@ -880,6 +881,19 @@ fn color(
     value: &str,
     opacity: f32,
 ) -> Result<([f32; 3], f32), String> {
+    if let Some(s) = settings.filter(|s| s.uses_encoded_p3()) {
+        use crate::color::ColorSpace;
+        let (space, rgb, alpha) = crate::color::parse(value, s.document_space)?;
+        if !matches!(space, ColorSpace::DisplayP3 | ColorSpace::Srgb)
+            || rgb.iter().any(|v| !(0. ..=1.).contains(v))
+        {
+            return Err("HDR or extended-range colors require an explicit raster encoding".into());
+        }
+        // Convert only tagged sRGB inputs. Untagged hex channels in a
+        // Sketch P3 document already belong to the P3 working space.
+        let working = s.to_working(rgb, space);
+        return Ok((working.map(|v| v as f32), alpha as f32 * opacity));
+    }
     let pixel = crate::color::pixel(settings, value, opacity)?;
     let straight = settings.map_or_else(
         || {
@@ -913,6 +927,7 @@ fn num(v: f64) -> Result<String, String> {
 /// Hand-written object table: objects 1-4 are catalog, pages, page and the
 /// content stream; every resource object follows in first-use order.
 struct Pdf {
+    encoded_p3: bool,
     in_mask: bool,
     content: String,
     objects: Vec<Vec<u8>>,
@@ -930,6 +945,7 @@ struct Pdf {
 impl Pdf {
     fn new() -> Self {
         Self {
+            encoded_p3: false,
             in_mask: false,
             content: String::new(),
             objects: Vec::new(),
@@ -960,6 +976,14 @@ impl Pdf {
     fn srgb_color_space(&mut self) -> Result<String, String> {
         let profile = crate::export::srgb_icc_profile()?;
         self.icc_color_space(&profile)
+    }
+
+    fn working_color_space(&mut self) -> Result<String, String> {
+        if self.encoded_p3 {
+            self.icc_color_space(&crate::export::display_p3_icc_profile()?)
+        } else {
+            self.srgb_color_space()
+        }
     }
 
     fn add_object(&mut self, body: Vec<u8>) -> usize {
@@ -1103,7 +1127,7 @@ impl Pdf {
             .map(|v| num(*v))
             .collect::<Result<Vec<_>, _>>()?
             .join(" ");
-        let space = self.srgb_color_space()?;
+        let space = self.working_color_space()?;
         let body = format!(
             "<< /ShadingType {shading_type} /ColorSpace {space} /Coords [{coords}] /Function {function} /Extend [true true] /Matrix [{matrix}] >>"
         );
@@ -1250,8 +1274,11 @@ impl Pdf {
     }
 
     fn finish(mut self, width: f64, height: f64) -> Result<Vec<u8>, String> {
-        let srgb = self.srgb_color_space()?;
-        let resources = self.resource_dictionary(&srgb, None);
+        let space = self.working_color_space()?;
+        let resources = self.resource_dictionary(&space, None);
+        let group = if self.encoded_p3 {
+            format!("/Group << /S /Transparency /CS {space} /I true /K false >> ")
+        } else { String::new() };
         let content = format!("q 1 0 0 -1 0 {} cm\n{}Q\n", num(height)?, self.content);
         let stream = |dictionary: String, data: Vec<u8>| {
             let mut object =
@@ -1261,7 +1288,7 @@ impl Pdf {
             object
         };
         let page = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources <<{resources}>> /Contents 4 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] {group}/Resources <<{resources}>> /Contents 4 0 R >>",
             num(width)?,
             num(height)?
         );

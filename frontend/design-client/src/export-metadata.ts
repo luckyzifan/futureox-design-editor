@@ -339,6 +339,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
+  const encodedP3 = doc.colorManagement?.compositingSpace === 'display-p3'
   let opacityGroup = false, dependentBlend = false, transparentRamp = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
@@ -349,6 +350,8 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
+    if (encodedP3 && nodeColors(n).some(c => !boundedSdr(c, true)))
+      issues.add('线性光广色域/HDR 合成')
     const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
     for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
       const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))
@@ -381,19 +384,25 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   }
   if (opacityGroup && transparentRamp) issues.add('透明渐变')
   if (opacityGroup && dependentBlend) issues.add('蒙版混合效果')
-  if (opacityGroup && doc.colorManagement) issues.add('线性光广色域/HDR 合成')
+  if (opacityGroup && doc.colorManagement && !encodedP3) issues.add('线性光广色域/HDR 合成')
   return [...issues]
 }
 
 /** `#rrggbb` and in-range `color(srgb …)` are ordinary SDR. Any other authored
  * color, or a non-sRGB document space, needs an explicit output encoding. */
 export function colorNeedsExplicitEncoding(value: string): boolean {
-  if (/^#[0-9a-f]{6}$/i.test(value)) return false
-  const match = /^color\(\s*([a-z0-9-]+)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)/i.exec(value.trim())
-  if (!match || match[1].toLowerCase() !== 'srgb') return true
-  return [match[2], match[3], match[4]].some((part) => {
+  return !boundedSdr(value, false)
+}
+
+function boundedSdr(value: string, allowP3: boolean) {
+  if (/^#[0-9a-f]{6}$/i.test(value)) return true
+  const m = /^color\(\s*([a-z0-9-]+)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/)]+)/i.exec(value.trim())
+  if (!m) return false
+  const space = m[1].toLowerCase()
+  if (space !== 'srgb' && !(allowP3 && space === 'display-p3')) return false
+  return m.slice(2, 5).every(part => {
     const channel = Number(part)
-    return !Number.isFinite(channel) || channel < 0 || channel > 1
+    return Number.isFinite(channel) && channel >= 0 && channel <= 1
   })
 }
 

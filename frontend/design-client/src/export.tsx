@@ -829,8 +829,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     const { authored, repeatedVisual } = await ensurePrepared()
     const originalTarget = target
+    const output = authored.colorManagement?.compositingSpace === 'display-p3'
+      ? {space:'display-p3',toneMap:'none'} as const : undefined
     if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
+      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
     let doc: DesignDocument
@@ -840,7 +842,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (issues.includes('线性光广色域/HDR 合成'))
       throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
     if (issues.length) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
+      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
     const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
@@ -895,7 +897,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
-    if (format === 'pdf-vector') return runPdfVector(pageId, target)
+    if (format === 'pdf-vector') {
+      if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
+        throw new Error('矢量 PDF 保留文档的 Display P3 配置，请选择 Display P3 或导出位图 PDF')
+      return runPdfVector(pageId, target)
+    }
     if (format !== 'svg')
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format))[0]
     const { authored } = await ensurePrepared()

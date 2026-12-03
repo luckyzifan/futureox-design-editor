@@ -905,3 +905,20 @@ fn pdf_opacity_groups_reject_dependent_blends_and_unrepresentable_color() {
     doc.nodes.get_mut(&id(11)).unwrap().fills[0].color = "color(display-p3 1.4 0 0)".into();
     assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("color-managed"));
 }
+
+#[test]
+fn p3_mask_groups_keep_the_profile_and_reject_hdr_highlights() {
+    use futureox_design_kernel::{export::{display_p3_icc_profile, pdf_icc_based_object}, pdf_export::encode_pdf_vector};
+    let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let source = archive_space(page["layers"].as_array().unwrap().clone(), 2);
+    let mut doc = interop::import_sketch_report(&source).unwrap().document;
+    let bytes = encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
+    let object = pdf_icc_based_object(&display_p3_icc_profile().unwrap()).unwrap();
+    assert_eq!(bytes.windows(object.len()).filter(|window| *window == object).count(), 1);
+    assert!(!String::from_utf8_lossy(&bytes).contains("/Subtype /Image"));
+    for channel in ["-0.01", "1.01"] {
+        doc.nodes.get_mut(&id(11)).unwrap().fills[0].color = format!("color(display-p3 0 {channel} 0)");
+        assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("HDR"));
+    }
+}

@@ -32,6 +32,8 @@ const fade = radial => ({
   },
 })
 const names = ['Shape', 'Alpha', 'Nested', 'Hidden']
+const p3 = process.argv.includes('--p3')
+const colorSpace = p3 ? 'display-p3' : 'srgb'
 
 function fixture() {
   const layers = names.map((name, i) => {
@@ -69,7 +71,7 @@ function fixture() {
   const entries = {
     'meta.json': { version:197, compatibilityVersion:99, appVersion:'2026.4.1' },
     'user.json': {},
-    'document.json': { _class:'document', do_objectID:id(1), colorSpace:1, pages:[
+    'document.json': { _class:'document', do_objectID:id(1), colorSpace:p3 ? 2 : 1, pages:[
       {_class:'MSJSONFileReference', _ref_class:'MSImmutablePage', _ref:page},
     ]},
     [page+'.json']: { _class:'page', name:'Studio', do_objectID:id(2), layers },
@@ -160,20 +162,21 @@ async function checkHost(file, scratch) {
   }
 
   // Image.decode applies the embedded profile. Quartz may deliver Display P3
-  // PNG bytes on a P3 display, so compare in one explicit sRGB working space.
+  // PNG bytes on a P3 display. Compare in the actual document space.
   async function pixels(file) {
-    return page.evaluate(async ({bytes,type}) => {
+    return page.evaluate(async ({bytes,type,colorSpace}) => {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type}))
       try {
         const im = new Image()
         im.src = url
         await im.decode()
         if (im.width !== 64 || im.height !== 64) throw Error('Unexpected viewport')
-        const ctx = new OffscreenCanvas(64,64).getContext('2d',{colorSpace:'srgb'})
+        const ctx = new OffscreenCanvas(64,64).getContext('2d',{colorSpace})
+        if (ctx.getContextAttributes().colorSpace !== colorSpace) throw Error('Color space unavailable')
         ctx.drawImage(im,0,0)
-        return Array.from(ctx.getImageData(0,0,64,64).data)
+        return Array.from(ctx.getImageData(0,0,64,64,{colorSpace}).data)
       } finally { URL.revokeObjectURL(url) }
-    },{bytes:Array.from(await readFile(file)),type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
+    },{bytes:Array.from(await readFile(file)),colorSpace,type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
   }
 
   const outputs = []
@@ -181,10 +184,22 @@ async function checkHost(file, scratch) {
     await row(i*10+10).click()
     const control = await pixels(path.join(scratch.root,'native',name+'.png'))
     await expect(format).toHaveValue('svg')
-    const svg = await download(name+'.svg')
-    const source = await readFile(svg,'utf8')
-    assert.ok(!source.includes('<image') && source.includes('<mask'))
-    assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
+    const comparisons = []
+    if (p3) {
+      // Do not bypass the user's encoding choice or rely on sRGB display
+      // conversion. Saturated P3 green detects erroneous cinema P3 tags.
+      const encoding = panel.getByLabel('图层导出输出编码',{ exact:true })
+      await encoding.selectOption('display-p3')
+      await format.selectOption('png')
+      comparisons.push(['png', await download(name+'.png')])
+      assert.deepEqual(control.slice(40*64*4,40*64*4+4), [0,255,0,255])
+    } else {
+      const svg = await download(name+'.svg')
+      const source = await readFile(svg,'utf8')
+      assert.ok(!source.includes('<image') && source.includes('<mask'))
+      assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
+      comparisons.push(['svg',svg])
+    }
     await expect(format.locator('option[value=pdf-vector]')).toBeEnabled()
     await format.selectOption('pdf-vector')
     await expect(format).toHaveValue('pdf-vector')
@@ -195,7 +210,8 @@ async function checkHost(file, scratch) {
     if (name !== 'Hidden') assert.ok(pdfBytes.includes('/SMask') && pdfBytes.includes('/ShadingType'))
     const quartz = pdf + '.png'
     execFileSync('/usr/bin/sips',['-s','format','png',pdf,'--out',quartz],{timeout:30000})
-    for (const [kind,actual] of [['svg',svg],['pdf',quartz]]) {
+    comparisons.push(['pdf',quartz])
+    for (const [kind,actual] of comparisons) {
       const observed = await pixels(actual)
       let max = 0, interior = 0, sum = 0
       for (let y=0; y<64; y++) for (let x=0; x<64; x++) {
@@ -211,7 +227,7 @@ async function checkHost(file, scratch) {
             interior = Math.max(interior,diff)
         }
       }
-      const result = {name,kind,interior,max,mean:sum/control.length}
+      const result = {name,kind,interior,max,mean:sum/control.length, green:observed.slice(40*64*4,40*64*4+4)}
       assert.ok(interior <= 6 && result.mean <= 2, JSON.stringify(result))
       outputs.push(result)
     }
@@ -227,5 +243,5 @@ try {
   const native = await reference(file,path.join(scratch.root,'native'))
   const electron = process.argv.includes('--native-only') ? 'not run' : await checkHost(file,scratch)
   assert.equal(digest(await readFile(file)),digest(source))
-  console.log(JSON.stringify({source:digest(source),native,electron}))
+  console.log(JSON.stringify({source:digest(source),colorSpace,native,electron}))
 } finally { await closeTestElectron(scratch,app,app?.process()) }

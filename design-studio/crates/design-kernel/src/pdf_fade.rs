@@ -215,13 +215,13 @@ fn capture(
     paint(pdf)?;
     pdf.in_mask = was_masked;
     let body = std::mem::replace(&mut pdf.content, outer);
-    let srgb = pdf.srgb_color_space()?;
+    let space = pdf.working_color_space()?;
     let used: BTreeSet<&str> = body
         .split_whitespace()
         .filter(|t| t.starts_with('/'))
         .collect();
-    let resources = pdf.resource_dictionary(&srgb, Some(&used));
-    Ok(form(pdf, bounds, &srgb, &resources, &body))
+    let resources = pdf.resource_dictionary(&space, Some(&used));
+    Ok(form(pdf, bounds, &space, &resources, &body))
 }
 
 fn write_masked(
