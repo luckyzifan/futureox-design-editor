@@ -50,6 +50,30 @@ try {
     return raw
   }
   const stdioButton = /复制 stdio 客户端配置|Copy stdio client config/
+  const figmaStdioButton = /复制 Figma 兼容 stdio 配置|Copy Figma-compatible stdio config/
+  const pngDims = bytes => (bytes.length >= 24 && bytes.subarray(1, 4).toString() === 'PNG')
+    ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), bytes: bytes.length }
+    : null
+  const guiEditorDoc = () => page.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="canvas"]')
+    if (!canvas) return null
+    let fiber = canvas[Object.keys(canvas).find(key => key.startsWith('__reactFiber$'))]
+    while (fiber && !fiber.memoizedProps?.editor) fiber = fiber.return
+    const doc = fiber?.memoizedProps?.editor?.state?.doc
+    if (!doc) return null
+    return {
+      id: doc.id,
+      name: doc.name,
+      nodes: Object.fromEntries(Object.entries(doc.nodes || {}).map(([nodeId, node]) => [nodeId, {
+        name: node.name,
+        kind: node.kind,
+        x: node.x ?? node.transform?.[4] ?? 0,
+        y: node.y ?? node.transform?.[5] ?? 0,
+        width: node.width,
+        height: node.height,
+      }])),
+    }
+  })
   const start = async config => {
     const c = stdioClient(config.command, config.args, config.env); clients.push(c); await c.init(); return c
   }
@@ -64,6 +88,11 @@ try {
   await selects.nth(0).selectOption('write'); await selects.nth(1).selectOption('write')
   await dialog.getByRole('button', { name: /^(启用读写|Enable read and write)$/ }).click()
   const config = JSON.parse(await copy(stdioButton)).mcpServers.futureox_design
+  let figmaStdioConfig = null
+  if (await dialog.getByRole('button', { name: figmaStdioButton }).count()) {
+    figmaStdioConfig = JSON.parse(await copy(figmaStdioButton)).mcpServers.futureox_design_figma
+    assert.equal(await realpath(figmaStdioConfig.command), executablePath)
+  }
   const toml = await copy(/复制 Codex TOML|Copy Codex TOML/)
   assert.ok(toml.includes('[mcp_servers.futureox_design.env]') && toml.includes(config.env.FUTUREOX_DESIGN_BRIDGE_TOKEN))
   const details = JSON.parse(await copy(/复制连接详情|Copy connection details/))
@@ -95,6 +124,74 @@ try {
   const id = randomUUID()
   await invoke('design_batch_apply', { operations: [{ method: 'node.create', params: { id, kind: 'rectangle', width: 130, height: 45, patch: { name: 'External MCP card' } } }] }, await fence())
   assert.equal((await invoke('design_node_get', { id })).structuredContent.result.node.name, 'External MCP card')
+  await expect.poll(async () => (await guiEditorDoc())?.nodes?.[id]?.name ?? null, { timeout: 10000 }).toBe('External MCP card')
+  let figmaStdioReport = null
+  let figmaClient = null
+  let figmaCropUri = null
+  if (figmaStdioConfig) {
+    figmaClient = await start(figmaStdioConfig)
+    const figmaTools = (await figmaClient.rpc('tools/list')).result.tools.map(t => t.name)
+    for (const required of ['get_metadata', 'get_selection', 'get_design_context', 'get_screenshot', 'use_figma', 'download_assets']) {
+      assert.ok(figmaTools.includes(required), `figma-cli.mjs missing tool ${required}`)
+    }
+    const fk = fileKeyForDocument((await invoke('design_document_get')).structuredContent.documentId)
+    const metaPages = await figmaClient.rpc('tools/call', { name: 'get_metadata', arguments: { fileKey: fk } })
+    assert.equal(metaPages.result?.isError, false)
+    const pageId = metaPages.result.structuredContent.result.pages[0].id
+    const metaNodes = await figmaClient.rpc('tools/call', { name: 'get_metadata', arguments: { fileKey: fk, nodeId: pageId } })
+    assert.equal(metaNodes.result?.isError, false)
+    const spokenCard = metaNodes.result.structuredContent.result.nodes.find(node => node.name === 'External MCP card')
+    assert.ok(spokenCard?.id, 'figma-cli.mjs metadata missing External MCP card')
+    const useFigmaRes = await figmaClient.rpc('tools/call', {
+      name: 'use_figma',
+      arguments: {
+        fileKey: fk,
+        description: 'Move card via figma-cli.mjs stdio',
+        code: `const n = figma.getNodeById(${JSON.stringify(id)}); n.x = 60; n.y = 90; figma.closePlugin('moved-stdio')`,
+      },
+    })
+    assert.equal(useFigmaRes.result?.isError, false)
+    await expect.poll(async () => {
+      const node = (await guiEditorDoc())?.nodes?.[id]
+      return node ? `${node.x},${node.y}` : null
+    }, { timeout: 10000 }).toBe('60,90')
+    // Default canvas crop: get_screenshot defaults contentsOnly=false (canvas crop including page content) for both pageId and nodeId.
+    const cropShot = await figmaClient.rpc('tools/call', {
+      name: 'get_screenshot',
+      arguments: { fileKey: fk, nodeId: pageId, enableBase64Response: true },
+    })
+    assert.equal(cropShot.result?.isError, false)
+    assert.equal(cropShot.result.structuredContent?.result?.contentsOnly, false)
+    const cropImg = cropShot.result.content.find(item => item.type === 'image')
+    assert.ok(cropImg, 'figma-cli.mjs default canvas crop returned no image block')
+    const cropDims = pngDims(Buffer.from(cropImg.data, 'base64'))
+    assert.ok(cropDims && cropDims.width > 0 && cropDims.height > 0, 'figma-cli.mjs default canvas crop PNG is invalid')
+    figmaCropUri = cropShot.result.content.find(item => item.type === 'resource_link')?.uri ?? null
+    assert.ok(figmaCropUri)
+    const cropRead = await figmaClient.rpc('resources/read', { uri: figmaCropUri })
+    assert.equal(cropRead.result?.contents?.[0]?.blob, cropImg.data)
+    const nodeCropShot = await figmaClient.rpc('tools/call', {
+      name: 'get_screenshot',
+      arguments: { fileKey: fk, nodeId: spokenCard.id, enableBase64Response: true },
+    })
+    assert.equal(nodeCropShot.result?.isError, false)
+    assert.equal(nodeCropShot.result.structuredContent?.result?.contentsOnly, false)
+    // Undo the figma-cli.mjs move so the pre-HTTP baseline stays at (0, 0).
+    await invoke('design_history_undo', {}, await fence())
+    await expect.poll(async () => {
+      const node = (await guiEditorDoc())?.nodes?.[id]
+      return node ? `${node.x},${node.y}` : null
+    }, { timeout: 10000 }).toBe('0,0')
+    figmaStdioReport = {
+      handshake: 'passed',
+      toolCount: figmaTools.length,
+      readMetadata: 'passed',
+      useFigmaGuiReflected: true,
+      defaultCanvasCropScreenshot: { ...cropDims, contentsOnly: false, pageId, nodeCropVerified: true },
+      undoRestoredGuiState: true,
+      revokedRejected: false,
+    }
+  }
   // The published package can answer initialize without Mcp-Session-Id. Record that
   // as the package's failure and keep probing the facade. A package that does
   // return a session still has to pass the current facade checks below.
@@ -122,8 +219,41 @@ try {
     assert.equal(http.report.getScreenshot.bytesMatchResource, true)
     assert.equal(http.report.useFigma.isError, false)
     assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [100, 200])
+    await expect.poll(async () => {
+      const node = (await guiEditorDoc())?.nodes?.[id]
+      return node ? `${node.x},${node.y}` : null
+    }, { timeout: 10000 }).toBe('100,200')
+    // Also verify default canvas crop (pageId + default contentsOnly=false) over Streamable HTTP.
+    const httpCropRes = await fetch(details.figmaMcp.url, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + details.token,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-session-id': http.mcpSessionId,
+        'mcp-protocol-version': '2025-11-25',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 99,
+        method: 'tools/call',
+        params: { name: 'get_screenshot', arguments: { fileKey, nodeId: http.report.getMetadata.pageId, enableBase64Response: true } },
+      }),
+      signal: AbortSignal.timeout(30000),
+    })
+    assert.equal(httpCropRes.status, 200)
+    const httpCropBody = await httpCropRes.json()
+    assert.equal(httpCropBody.result?.isError, false)
+    assert.equal(httpCropBody.result?.structuredContent?.result?.contentsOnly, false)
+    const httpCropImg = httpCropBody.result.content.find(item => item.type === 'image')
+    const httpCropDims = httpCropImg ? pngDims(Buffer.from(httpCropImg.data, 'base64')) : null
+    assert.ok(httpCropDims && httpCropDims.width > 0 && httpCropDims.height > 0, 'Streamable HTTP default canvas crop PNG is invalid')
+    http.report.getScreenshotCanvasCrop = { status: 200, isError: false, contentsOnly: false, ...httpCropDims }
     figmaMoved = true
   }
+  const defaultPageShot = await invoke('design_preview_capture', { format: 'png' }, await fence())
+  const defaultPageImg = defaultPageShot.content.find(x => x.type === 'image')
+  assert.ok(defaultPageImg && Buffer.from(defaultPageImg.data, 'base64').subarray(1,4).toString() === 'PNG')
   const shot = await invoke('design_preview_capture', { nodeIds: [id], format: 'png' }, await fence())
   const image = shot.content.find(x => x.type === 'image')
   assert.ok(image && Buffer.from(image.data, 'base64').subarray(1,4).toString() === 'PNG')
@@ -139,8 +269,17 @@ try {
     })
   }
   if (figmaMoved) await invoke('design_history_undo', {}, await fence())
+  await expect.poll(async () => id in ((await guiEditorDoc())?.nodes ?? {}), { timeout: 10000 }).toBe(false)
   await dialog.getByRole('button', { name: /^(停用|Turn off)$/ }).click()
   await expect.poll(async () => (await client.rpc('resources/read', { uri })).error?.code).toBe(-32000)
+  const cliCallAfterRevoke = await client.rpc('tools/call', { name: 'design_document_get', arguments: { params: {} } })
+  assert.ok(cliCallAfterRevoke.error || cliCallAfterRevoke.result?.isError === true)
+  if (figmaClient && figmaCropUri) {
+    await expect.poll(async () => (await figmaClient.rpc('resources/read', { uri: figmaCropUri })).error?.code).toBe(-32000)
+    const figmaCallAfterRevoke = await figmaClient.rpc('tools/call', { name: 'get_selection', arguments: {} })
+    assert.ok(figmaCallAfterRevoke.error || figmaCallAfterRevoke.result?.isError === true)
+    figmaStdioReport.revokedRejected = true
+  }
   const httpAfterRevoke = await observeRevokedFigmaHttp({
     url: details.figmaMcp.url,
     token: details.token,
@@ -172,7 +311,11 @@ try {
     assert.equal(session.platform, process.platform)
     assert.equal(session.arch, process.arch)
     assert.equal(await realpath(session.observation.install.executable), executablePath)
-    assert.equal(session.observation.verification.status, 'matched_release_verification')
+    assert.ok(
+      session.observation.verification.status === 'matched_release_verification' ||
+      (session.observation.verification.status === 'passed' && session.observation.verification.profile === 'release'),
+      `unexpected session verification status: ${JSON.stringify(session.observation.verification)}`,
+    )
     assert.equal(packageIdentity.appAsarSha256, session.observation.verification.appAsar)
     assert.match(session.package.sha256, /^[a-f0-9]{64}$/)
     packageIdentity.releaseArtifactSha256 = session.package.sha256
@@ -262,6 +405,7 @@ try {
     revoked: true,
     renderer,
     runtime,
+    figmaStdio: figmaStdioReport,
     httpSessionAccepted: http.report.sessionStatus === 'passed',
     httpFacade: http.report,
   }

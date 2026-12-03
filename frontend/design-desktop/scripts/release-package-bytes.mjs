@@ -356,26 +356,62 @@ function fontLicense(relative) {
   return null
 }
 
-function recordedFontHash(text, base) {
-  if (!text) return { sha256: null, source: null, license: null }
+function recordedFontHash(text, relative, base) {
+  if (!text) return { sha256: null, source: null, license: null, version: null }
   let json
   try {
     json = JSON.parse(text)
   } catch {
-    return { sha256: null, source: null, license: null }
+    return { sha256: null, source: null, license: null, version: null }
   }
+  const matchesEntry = entry =>
+    entry?.name === relative || entry?.file === relative ||
+    (relative === base && (entry?.name === base || entry?.file === base))
   if (Array.isArray(json)) {
-    const item = json.find(entry => entry?.name === base || entry?.file === base)
-    return { sha256: item?.sha256 ?? null, source: item?.url ?? null, license: null }
+    const item = json.find(matchesEntry)
+    return {
+      sha256: item?.sha256 ?? null,
+      source: item?.url ?? item?.source ?? null,
+      license: item?.license ?? null,
+      version: item?.version ?? null,
+    }
   }
-  if (json && typeof json === 'object' && typeof json.sha256 === 'string') {
-    return { sha256: json.sha256, source: json.source ?? null, license: json.license ?? null }
+  if (json && typeof json === 'object' && Array.isArray(json.files)) {
+    const item = json.files.find(matchesEntry)
+    return {
+      sha256: item?.sha256 ?? null,
+      source: item?.url ?? item?.source ?? (item ? json.source ?? null : null),
+      license: item ? (item.license ?? json.license ?? null) : null,
+      version: item ? (item.version ?? json.version ?? null) : null,
+    }
   }
-  return { sha256: null, source: null, license: null }
+  if (json && typeof json === 'object' && typeof json.sha256 === 'string' && relative === base) {
+    return {
+      sha256: json.sha256,
+      source: json.source ?? null,
+      license: json.license ?? null,
+      version: json.version ?? null,
+    }
+  }
+  return { sha256: null, source: null, license: null, version: null }
 }
 
-function sameDirectory(left, right) {
-  return path.posix.dirname(left) === path.posix.dirname(right)
+function findFontManifestRecord(file, content) {
+  const base = path.posix.basename(file.path)
+  let dir = path.posix.dirname(file.path)
+  for (let depth = 0; depth < 3 && dir && dir !== '.'; depth += 1) {
+    const relative = path.posix.relative(dir, file.path)
+    const candidates = content.filter(item =>
+      item.kind === 'font-notice' &&
+      path.posix.dirname(item.path) === dir &&
+      (path.posix.basename(item.path) === 'source.json' || path.posix.basename(item.path) === 'sources.json'))
+    for (const candidate of candidates) {
+      const recorded = recordedFontHash(candidate.text?.() ?? null, relative, base)
+      if (recorded.sha256) return { sourceFile: candidate, recorded }
+    }
+    dir = path.posix.dirname(dir)
+  }
+  return { sourceFile: null, recorded: { sha256: null, source: null, license: null, version: null } }
 }
 
 function nearestFontNotices(file, content) {
@@ -483,7 +519,7 @@ function readJson(file) {
   }
 }
 
-export function assessColorFixtures(files, { provenanceSha256 = null } = {}) {
+export function assessColorFixtures(files, { provenanceSha256 = null, version = null } = {}) {
   const images = files.filter(file => file.path.includes('color-fixtures/') && file.path.toLowerCase().endsWith('.png'))
   const provenanceFile = files.find(file => file.path.includes('color-fixtures/') && path.posix.basename(file.path) === 'PROVENANCE.json') ?? null
   const byHash = new Map()
@@ -497,6 +533,7 @@ export function assessColorFixtures(files, { provenanceSha256 = null } = {}) {
     id: image?.path ?? 'color-fixtures',
     packagePath: image?.path ?? null,
     name: image ? path.posix.basename(image.path) : null,
+    version,
     sha256: image?.sha256 ?? null,
     bytes: image?.bytes ?? null,
     license: null,
@@ -553,6 +590,7 @@ export function assessColorFixtures(files, { provenanceSha256 = null } = {}) {
       id: image.path,
       packagePath: image.path,
       name,
+      version,
       sha256: image.sha256,
       bytes: image.bytes ?? null,
       license: entry.license ?? null,
@@ -893,10 +931,12 @@ export function inventoryFromPackageBytes({
     const paths = [...new Set([...hits, ...mapped])]
     if (paths.length) leaked.push({ package: name, paths })
   }
+  const desktopManifestPath = path.join(root, 'frontend/design-desktop/package.json')
+  const projectVersion = isFile(desktopManifestPath)
+    ? (JSON.parse(readFileSync(desktopManifestPath, 'utf8')).version ?? null)
+    : (rust.crates.find(item => item.name === 'futureox-design-kernel')?.version ?? null)
   const fonts = content.filter(file => file.kind === 'font').map(file => {
-    const base = path.posix.basename(file.path)
-    const sourceFile = content.find(item => item.kind === 'font-notice' && (path.posix.basename(item.path) === 'source.json' || path.posix.basename(item.path) === 'sources.json') && sameDirectory(item.path, file.path))
-    const recorded = recordedFontHash(sourceFile?.text?.() ?? null, base)
+    const { sourceFile, recorded } = findFontManifestRecord(file, content)
     const notices = nearestFontNotices(file, content)
     const input = sourceFonts.find(item => item.traceable && item.sha256 === file.sha256 &&
       item.notices.some(origin => notices.some(notice => notice.sha256 === origin.sha256)))
@@ -907,8 +947,8 @@ export function inventoryFromPackageBytes({
       packagePath: file.path,
       sha256: file.sha256,
       bytes: file.bytes,
-      version: null,
-      source: recorded.source ?? input?.path ?? (recorded.sha256 ? sourceFile?.path : null) ?? null,
+      version: recorded.version ?? input?.version ?? null,
+      source: recorded.source ?? input?.source ?? input?.path ?? (recorded.sha256 ? sourceFile?.path : null) ?? null,
       recordedSha256: recorded.sha256 ?? input?.sha256 ?? null,
       license,
       notices,
@@ -922,7 +962,7 @@ export function inventoryFromPackageBytes({
     packagePath: file.path,
     sha256: file.sha256,
     bytes: file.bytes,
-    version: null,
+    version: projectVersion,
     source: 'docs/BRANDING.md',
     license: projectLicense ? 'MIT' : null,
     notices: projectLicense ? [noticeRecord(projectLicense)] : [],
@@ -935,6 +975,7 @@ export function inventoryFromPackageBytes({
   const provenanceRecord = path.join(root, 'frontend/design-client/public/color-fixtures/PROVENANCE.json')
   const colorFixtures = assessColorFixtures(content, {
     provenanceSha256: isFile(provenanceRecord) ? hashReadonlyFile(provenanceRecord).sha256 : null,
+    version: projectVersion,
   })
   const unclassified = content.filter(file => file.kind === 'unclassified' || file.kind === 'unlicensed' || file.kind === 'excluded')
   const byKind = {}
@@ -959,6 +1000,9 @@ export function inventoryFromPackageBytes({
   for (const item of fonts) addGap('font', item.packagePath, item.gap)
   for (const item of icons) addGap('icon', item.packagePath, item.gap)
   for (const item of colorFixtures) addGap('color-fixture', item.packagePath ?? item.id, item.gap)
+  if (content.some(file => file.role === 'inventory.json')) {
+    for (const item of referenceNotices) addGap('reference', item.id, item.gap)
+  }
   if (!vendor.traceable) addGap('vendor', 'ffmpeg', vendor.gap)
   for (const file of unclassified) addGap(file.kind, file.path, file.kind === 'unclassified' ? 'unclassified_package_file' : file.role)
   for (const item of leaked) addGap('development', item.package, 'development_dependency_in_package')
@@ -1060,6 +1104,17 @@ export function inventoryFromPackageBytes({
     formalSignedPackage: 'not_supplied',
     signature: signatureFile ? 'present_not_verified' : 'not_run',
     macElectronMetal: 'not_run',
+    otherPlatformBinaries: EXPECTED_TRIPLES.filter(triple => triple !== host.triple).map(triple => ({
+      triple,
+      rustTarget: HOST_TARGETS[triple]?.target ?? null,
+      runtimeExecution: process.platform === 'darwin'
+        ? 'NOT_RUN_ON_MACOS_HOST'
+        : process.platform === 'linux'
+          ? 'NOT_RUN_ON_LINUX_HOST'
+          : 'NOT_RUN_ON_WINDOWS_HOST',
+      packageStatus: 'not_built',
+      manifestAudit: 'inspected_from_deterministic_lock_and_config',
+    })),
     signedInstaller: {
       status: 'not_built',
       reason: 'This generator reads an unsigned Electron packager directory. It does not sign, notarize, or build a dmg, pkg, msi, exe installer, deb, or rpm.',
