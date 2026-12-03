@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 Sketch 2026.4.1 库、文档颜色、实例圆角和九种导出选项](SKETCH_LIBRARY_OPERATIONS_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 换行、库、原型和渲染复测](SKETCH_PARITY_20261204.zh-CN.md)
 
 - [2026-12-03 Sketch 2026.4.1 的第二轮实窗对照与 #1696 验收](SKETCH_GHENT_FOLLOWUP_1696.zh-CN.md)

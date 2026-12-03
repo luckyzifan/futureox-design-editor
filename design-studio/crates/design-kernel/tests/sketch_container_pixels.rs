@@ -759,3 +759,32 @@ fn rounded_rectangle_quartz_and_kernel_alpha_comparison() {
         assert!(max <= 2);
     }
 }
+
+#[test]
+fn automatic_instance_corners_reflow_on_export_without_editing_the_master() {
+    use futureox_design_kernel::interop::read_zip_public;
+    let box_at = |x, width| json!({"_class":"rect","x":x,"y":12,"width":width,"height":40});
+    let style = |r,auto| json!({"_class":"style","corners":{
+        "_class":"MSImmutableStyleCorners","style":0,"prefersConcentric":auto,"radii":[r]}});
+    let master=json!({"_class":"symbolMaster","name":"Badge","do_objectID":id(3),
+        "symbolID":id(100),"frame":box_at(80,40),"style":style(3,true),"layers":[]});
+    let instance=|n,x|json!({"_class":"symbolInstance","do_objectID":id(n),"name":"Instance",
+        "frame":box_at(x,40),"style":style(20-x,true),"symbolID":id(100),"overrideValues":[]});
+    let frame=json!({"_class":"group","do_objectID":id(4),"name":"Parent","groupBehavior":1,
+        "frame":{"_class":"rect","x":0,"y":0,"width":64,"height":64},"style":style(20,false),
+        "layers":[instance(5,4),instance(6,10)]});
+    let mut doc=import_sketch_report(&archive(vec![master,frame])).unwrap().document;
+    doc.nodes.get_mut(&id(5)).unwrap().transform.0[4]=3.;
+    let before=doc.nodes[&id(5)].radii;
+    let out=export_sketch(&doc).unwrap();
+    assert_eq!(doc.nodes[&id(5)].radii,before);
+    assert_eq!(doc.nodes[&id(3)].radii,[3.;4]);
+    let files=read_zip_public(&out).unwrap();
+    let page:Value=serde_json::from_slice(&files[&format!("pages/{}.json",id(2))]).unwrap();
+    for (index,radius) in [(0,17.),(1,10.)] {
+        let n=&page["layers"][1]["layers"][index];
+        assert_eq!(n["symbolID"],id(100));
+        assert_eq!(n["style"]["corners"]["prefersConcentric"],true);
+        assert_eq!(n["style"]["corners"]["radii"][0].as_f64(),Some(radius));
+    }
+}

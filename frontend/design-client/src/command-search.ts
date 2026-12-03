@@ -1,3 +1,4 @@
+import { requestFindColor } from './sketch-find-color'
 import { alignSelection } from './alignment-availability'
 import { canvasCommandEnglish, canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import { canvasMenuItems, lockedSelectionIds, sketchCommandLabel } from './canvas-menu-model'
@@ -52,6 +53,7 @@ export function commandSearchCopy(mode: UiMode, locale: InterfaceLocale) {
 }
 
 export type CommandSearchAction =
+  | { kind: 'find-color' }
   | { kind: 'command'; command: EditorCommand }
   | { kind: 'insert-component'; id: string; session: number; page: string }
   | { kind: 'align'; axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' }
@@ -254,7 +256,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
     : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
   if (block) return block
-  if (action.kind === 'insert-component') return undefined
+  if (action.kind === 'insert-component' || action.kind === 'find-color') return undefined
   const doc = editor.state.doc
   const nodes = editor.state.selection.map(id => doc.nodes[id]).filter(Boolean)
   const page = doc.pages.find(item => item.id === editor.state.page)
@@ -526,6 +528,9 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
       action: { kind: 'geometry', operation },
     })
   }
+  if (mode==='sketch') push({id:'sketch-find-color',group:'tools',
+    label:phrase(locale,'查找并替换颜色…','Find and Replace Color…'),
+    aliases:['replace color','替换颜色'],action:{kind:'find-color'}})
   return entries
 }
 
@@ -579,6 +584,7 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
 export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext): Promise<void> {
   if (entry.disabled) return
   recordCommandSearchUse(entry.id)
+  if (entry.action.kind==='find-color') {requestFindColor(editor);return}
   if (entry.action.kind === 'insert-component') {
     const { id, page, session } = entry.action
     if (editor.sessionGeneration === session && editor.state.page === page && editor.state.doc.nodes[id]?.component &&

@@ -8,6 +8,7 @@ import {
 } from './model'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
+import { installSketchResources, inheritLibraryTextSize } from './sketch-library-resources'
 import { importFonts } from './text'
 import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
@@ -349,8 +350,9 @@ export async function verifyLibrary(value: unknown): Promise<LibraryPackage> {
  * are stable; content hashes determine a new local release. No network watch. */
 export async function prepareSketchLibrary(source: DesignDocument, target: DesignDocument): Promise<LibraryPackage> {
   if (!Object.values(source.nodes).some(n=>(n.component || n.sketchTemplate) && !n.instanceOrigin) &&
-      !Object.keys(source.designSystem?.styles ?? {}).length)
-    throw new Error('Sketch 文件中没有组件、模板或共享样式')
+      !Object.keys(source.designSystem?.styles ?? {}).length &&
+      !Object.keys(source.designSystem?.variables ?? {}).length)
+    throw new Error('Sketch 文件中没有组件、模板、共享样式或颜色变量')
   const old = target.designSystem?.libraries[source.id]
   const candidate = await publishLibrary(source, old?.version ?? 1, true)
   if (old && candidate.digest !== old.digest) candidate.version = old.version + 1
@@ -480,8 +482,16 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
         if (typeof x === 'object') v.values[mode] = { alias: ns(x.alias) }
       s.variables[ns(id)] = v
     }
+    const localStyles=s.sketchContainers?.sketchInstalledStyles as Record<string,string>|undefined
+    if (localStyles) for (const node of Object.values(doc.nodes)) {
+      const ref=node.styleRefs?.textStyle
+      if (!ref || localStyles[ref]!==p.id || node.instanceOrigin || node.instance) continue
+      const style=incoming.styles[ref.slice(p.id.length+1)]
+      if (style?.kind==='text') inheritLibraryTextSize(node,s.styles[ref]?.value,style.value)
+    }
     for (const [id, v] of Object.entries(incoming.styles)) s.styles[ns(id)] = v
   }
+  installSketchResources(s, p)
   const incomingSystem = p.document.designSystem,
     references = authored.flatMap(([, n]) => designReferences(n))
   // Namespace dangling references too: they must fail validation, never bind to
@@ -577,7 +587,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
   if (!page) {
     page = { id: uid(), name: `组件库 · ${p.name}`, background: '#ffffff', children: [] }
     doc.pages.push(page)
-    if (roots.some(id=>sketchMetadata(doc)[id]?.bindings?.sketchForeignLibraryID)) {
+    if (!roots.length || roots.some(id=>sketchMetadata(doc)[id]?.bindings?.sketchForeignLibraryID)) {
       const fields=s.sketchContainers ??= {}
       fields.sketchAuxiliaryPages={...fields.sketchAuxiliaryPages as Record<string,string>,[page.id]:page.name}
     }

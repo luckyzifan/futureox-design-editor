@@ -1859,7 +1859,8 @@ pub(crate) fn resolve_auto_corners(doc: &mut Document, roots: Option<&std::colle
         let Some(n) = doc.nodes.get(&id) else { continue; };
         if let Some(p) = &mut parent {
             p.relative = p.relative.concat(n.transform);
-            if n.auto_corners && matches!(n.kind.as_str(), "rectangle" | "frame")
+            if n.auto_corners && (matches!(n.kind.as_str(), "rectangle" | "frame")
+                || n.kind == "group" && n.instance.is_some())
                 && let Some(radius) = p.child_radius(n)
                 && (n.corner_styles.is_some() || n.radii != [radius; 4] || n.corner_style != p.style || n.smoothing != p.smoothing)
             {

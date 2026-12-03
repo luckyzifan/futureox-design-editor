@@ -226,3 +226,58 @@ fn foreign_symbols_round_trip_rebuilds_entries() {
     assert_eq!(ghost["symbolPrivate"], true);
     assert!(ghost.get("symbolMaster").is_none());
 }
+
+#[test]
+fn swatch_edit_and_detach_follow_the_bound_uuid_and_keep_unknown_records() {
+    use futureox_design_kernel::interop::import_sketch_report;
+    const ID: &str = "8EB4D3DC-156A-4AE2-9FD0-024E3312BA68";
+    let color = json!({"_class":"color", "red":0, "green":1, "blue":0, "alpha":1});
+    let swatches = json!({"_class":"swatchContainer","objects":[
+        {"_class":"swatch","do_objectID":ID,"name":"Icons/Accent","value":color},
+        {"_class":"swatch","do_objectID":"legacy","name":"Other","data":[7,13]}
+    ]});
+    let mut linked=color.clone();
+    linked["swatchID"]=json!(ID);
+    let page=page_json(vec![json!({
+        "_class":"rectangle", "name":"Shape", "do_objectID":"SHAPE",
+        "frame":{"_class":"rect","x":0,"y":0,"width":20,"height":20},
+        "style":{"_class":"style","fills":[{"_class":"fill","fillType":0,"isEnabled":true,"color":linked}]}
+    })]);
+    let bytes=sketch_zip(document_json(vec![("sharedSwatches",swatches.clone())]),page.clone());
+    let mut doc=import_sketch_report(&bytes).unwrap().document;
+    let layer=doc.pages[0].children[0].clone();
+    assert_eq!(doc.nodes[&layer].bindings["fills.0.color"],ID);
+    let var=doc.design_system.as_mut().unwrap().variables.get_mut(ID).unwrap();
+    var.name="Icons/Blue".into();
+    var.values.insert("Default".into(),json!("#0000ff"));
+    let rewritten=export_sketch(&doc).unwrap();
+    let data=exported_document(&rewritten);
+    assert_eq!(data["sharedSwatches"]["objects"][0]["name"],"Icons/Blue");
+    assert_eq!(data["sharedSwatches"]["objects"][0]["value"]["blue"].as_f64(),Some(1.));
+    assert_eq!(data["sharedSwatches"]["objects"][1],swatches["objects"][1]);
+    let loaded=import_sketch_report(&rewritten).unwrap().document;
+    assert_eq!(loaded.nodes[&layer].bindings["fills.0.color"],ID);
+
+    doc.nodes.get_mut(&layer).unwrap().bindings.remove("fills.0.color");
+    let detached=import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+    assert!(!detached.nodes[&layer].bindings.contains_key("fills.0.color"));
+
+    let mut translucent=swatches.clone();
+    translucent["objects"][0]["value"]["alpha"]=json!(0.5);
+    let mut half=page.clone();
+    half["layers"][0]["style"]["fills"][0]["color"]["alpha"]=json!(0.25);
+    let input=sketch_zip(document_json(vec![("sharedSwatches",translucent)]),half);
+    let doc=import_sketch_report(&input).unwrap().document;
+    assert_eq!(doc.nodes[&layer].bindings["fills.0.color"],ID);
+    assert_eq!(doc.nodes[&layer].fills[0].opacity,0.5);
+    let returned=import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+    assert_eq!(returned.nodes[&layer].fills[0].opacity,0.5);
+
+    let mut duplicate=swatches.clone();
+    duplicate["objects"].as_array_mut().unwrap().push(swatches["objects"][0].clone());
+    let archive=sketch_zip(document_json(vec![("sharedSwatches",duplicate.clone())]),page);
+    let blocked=import_sketch_report(&archive).unwrap().document;
+    assert!(blocked.design_system.as_ref().unwrap().variables.is_empty());
+    assert!(!blocked.nodes[&layer].bindings.contains_key("fills.0.color"));
+    assert_eq!(exported_document(&export_sketch(&blocked).unwrap())["sharedSwatches"],duplicate);
+}

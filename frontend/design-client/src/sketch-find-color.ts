@@ -1,0 +1,121 @@
+import { validColor } from './color'
+import { createSketchSwatch } from './sketch-swatch'
+import { variableValue } from './design-system'
+import type { Editor } from './engine'
+import type { DesignDocument, DesignNode, Paint } from './model'
+import { interfacePreference } from './interface-preference'
+import { commitPendingEdits } from './pending-edits'
+
+export type ColorChoice = { color: string; opacity: number; variable?: string }
+export type FindColorOptions = {
+  create?: string
+  find: ColorChoice; replace: ColorChoice; allOpacities:boolean; preserveOpacity:boolean
+}
+type Slot = { color?: string; opacity?: number }
+type Change = { id:string; path:string; next:ColorChoice }
+
+const handlers = new WeakMap<Editor,()=>void>()
+export function bindFindColor(editor:Editor, open:()=>void) {
+  handlers.set(editor,open)
+  return () => { if (handlers.get(editor)===open) handlers.delete(editor) }
+}
+export function requestFindColor(editor:Editor) {
+  if (interfacePreference.getSnapshot().uiMode==='sketch' && !editor.state.busy &&
+      !editor.interactionActive && commitPendingEdits(editor)) handlers.get(editor)?.()
+}
+
+function rgba(color:string, documentSpace:string) {
+  if (color.startsWith('#')) return {
+    space:documentSpace, channels:[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)/255), alpha:1,
+  }
+  const [space,r,g,b,alpha] = color.slice(6,-1).replace('/',' ').trim().split(/\s+/)
+  return {space, channels:[Number(r),Number(g),Number(b)], alpha:Number(alpha??1)}
+}
+
+function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>void) {
+  const paint = (p:Paint, path:string) => {
+    if (p.kind==='solid') visit(path+'.color',p,true)
+    if (['linear','radial','angular','diamond'].includes(p.kind))
+      p.stops.forEach((stop,i)=>visit(path+'.stops.'+i+'.color',stop,false))
+  }
+  n.fills.forEach((p,i)=>paint(p,'fills.'+i))
+  n.strokes.forEach((s,i)=>paint(s.paint,'strokes.'+i+'.paint'))
+  n.effects.forEach((e,i)=>{if (['shadow','inner-shadow','noise'].includes(e.kind)) visit('effects.'+i+'.color',e,false)})
+  n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,false)})
+}
+
+export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
+  const {find,replace,allOpacities,preserveOpacity}=options
+  const space=doc.colorManagement?.documentSpace ?? 'srgb'
+  const system=doc.designSystem
+  const changes:Change[]=[]
+  let skipped=0
+  for(const item of [find,replace]) {
+    if(!Number.isFinite(item.opacity) || item.opacity<0 || item.opacity>1 || !validColor(item.color,!!doc.colorManagement))
+      return {changes,skipped}
+    if(item.variable && (!system || system.variables[item.variable]?.kind!=='color' ||
+        variableValue(system,item.variable)!==item.color)) return {changes,skipped}
+  }
+  if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
+  const makeBinding=!!(replace.variable||options.create)
+  const src=rgba(find.color,space), dst=rgba(replace.color,space)
+  const libraryPages=new Set(Object.values(system?.libraries??{}).map(l=>l.pageId))
+  const visit=(id:string, protectedParent:boolean)=>{
+    const n=doc.nodes[id]
+    if(n.instance || n.instanceOrigin) return
+    const locked=protectedParent||n.locked
+    slots(n,(path,slot,bindable)=>{
+      if(!slot.color || n.bindings?.[path]!==find.variable) return
+      const now=rgba(slot.color,space)
+      const before=now.alpha*(slot.opacity ?? 1)
+      if(!find.variable && (src.space!==now.space || src.channels.some((v,i)=>Math.abs(v-now.channels[i])>1e-8))) return
+      if(!allOpacities && Math.abs(before-src.alpha*find.opacity)>1e-8) return
+      const channel=path.split('.')[0]
+      const shared=n.styleRefs?.[channel] || (channel==='strokes'||channel==='effects') && n.styleRefs?.fills
+      const targetOpacity=preserveOpacity ? before : dst.alpha*replace.opacity
+      if(locked || shared || n.bindings?.[path.replace(/color$/,'opacity')] ||
+          makeBinding && (!bindable || dst.alpha<targetOpacity)) {skipped++;return}
+      if(!options.create && find.variable===replace.variable && now.space===dst.space &&
+          dst.channels.every((v,i)=>Math.abs(v-now.channels[i])<=1e-8) && Math.abs(targetOpacity-before)<=1e-8) return
+      let next:ColorChoice
+      if(makeBinding) next={...replace,opacity:dst.alpha>0 ? targetOpacity/dst.alpha : 1}
+      else if (slot.opacity!==undefined && dst.alpha===1) next={color:replace.color,opacity:targetOpacity}
+      else next={opacity:1,color:targetOpacity===dst.alpha ? replace.color :
+        `color(${dst.space} ${dst.channels.join(' ')} / ${targetOpacity})`}
+      changes.push({id,path,next})
+    })
+    n.children.forEach(child=>visit(child,locked))
+  }
+  for(const page of doc.pages) if(!libraryPages.has(page.id)) page.children.forEach(id=>visit(id,false))
+  return {changes,skipped}
+}
+
+export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, options:FindColorOptions):boolean {
+  if(interfacePreference.getSnapshot().uiMode!=='sketch' || editor.interactionActive || editor.state.busy ||
+    !commitPendingEdits(editor) || editor.state.doc!==snapshot) return false
+  const rows=colorPlan(snapshot,options).changes
+  if (!rows.length) return false
+  const byLayer=new Map<string,Map<string,ColorChoice>>()
+  for(const row of rows){
+    const fields=byLayer.get(row.id)??new Map<string,ColorChoice>()
+    fields.set(row.path,row.next)
+    byLayer.set(row.id,fields)
+  }
+  return editor.change('查找并替换颜色',draft=>{
+    const created=options.create && createSketchSwatch(draft,options.create,options.replace.color)
+    for(const [id,fields] of byLayer){
+      const n=draft.nodes[id]
+      slots(n,(path,slot,bindable)=>{
+        const next=fields.get(path)
+        if(!next) return
+        slot.color=next.color
+        if(slot.opacity!==undefined) slot.opacity=next.opacity
+        const id=created || next.variable
+        if(id && bindable) (n.bindings??={})[path]=id
+        else if(n.bindings) delete n.bindings[path]
+        fields.delete(path)
+      })
+      if(fields.size) throw new Error('原始图层颜色已变化')
+    }
+  }).status==='committed'
+}

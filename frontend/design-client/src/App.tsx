@@ -68,6 +68,9 @@ import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
+import { SketchFindColor } from './SketchFindColor'
+import { bindFindColor, requestFindColor } from './sketch-find-color'
+import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
 import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
@@ -248,6 +251,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [libraryGap, setLibraryGap] = useState<{ file: File; error: string } | null>(null)
   const [startupError, setStartupError] = useState('')
   const homeSettingsFocus = useRef<HTMLElement | null>(null)
+  const [findColor,setFindColor] = useState<LibrarySession['base']>()
+  const [libraryPreview, setLibraryPreview] = useState<LibrarySession>()
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
   const [showToolPanel, setShowToolPanel] = useState(false)
   const toolsRailTrigger = useRef<HTMLButtonElement>(null)
@@ -725,16 +730,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 2
+    ? 'none' : s.selection.length ? 'selection' : 'all'
+  useEffect(() => {setLibraryPreview(undefined);setFindColor(undefined)},[uiMode,showHome,s.doc.id])
+  useEffect(() => {
+    if(!ready || showHome || source || uiMode!=='sketch') return
+    return bindFindColor(editor,()=>setFindColor(editor.state.doc))
+  },[ready,showHome,source,uiMode,editor])
   const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar } = adaptivePanels.preferences
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
-    void desktop.setSketchViewOptions({ selection: sketchOutlines, highlight: sketchHighlights,
+    void desktop.setSketchViewOptions({ librarySwap, selection: sketchOutlines, highlight: sketchHighlights,
       guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, librarySwap])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1429,6 +1441,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const command = (name: DesktopCommand) => {
       if (largeDocument || source) return
       if (name === 'settings') { openSettings(); return }
+      if (name === 'sketch-find-color') {
+        if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
+        return
+      }
+      if (name === 'sketch-replace-library' || name === 'sketch-replace-selected-library') {
+        const only=name==='sketch-replace-selected-library'
+        if (uiMode !== 'sketch' || !ready || showHome || switching || desktopStatus.busy ||
+            modalOwnsKeyboard(document.activeElement) || editor.interactionActive || !commitPendingEdits(editor) ||
+            Object.keys(editor.authoredDocument.designSystem?.libraries ?? {}).length < 2 ||
+            only && !editor.state.selection.length) return
+        setMenu(false)
+        setLibraryPreview({base:editor.authoredDocument,selection:[...editor.state.selection],scope:only?'selection':'all'})
+        return
+      }
       if (name === 'sketch-open-workspace' || name === 'sketch-document-settings') {
         if (uiMode !== 'sketch' || !ready || switching || desktopStatus.busy || desktopStatus.transitioning ||
             modalOwnsKeyboard(document.activeElement) || !commitPendingEdits(editor)) return
@@ -2415,6 +2441,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
       {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+      {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
+      {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}
       {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
         startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
@@ -2467,7 +2495,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         />
       )}
       {sketchComponentsVisible ? <main className="editor-workspace">
-        <SketchComponentsView document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+        <SketchComponentsView editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />

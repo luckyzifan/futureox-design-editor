@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
 mod foreign_sets;
+mod swatches;
 mod sections;
 #[cfg(not(target_arch="wasm32"))]
 pub use sections::sketch_variant_source_changes;
@@ -2356,7 +2357,10 @@ impl<'a> Importer<'a> {
             }
         }
         let style = visual_style.as_ref();
-        if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
+        if (kind == "frame" || class == "symbolInstance" &&
+            sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true))
+            && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy)
+        {
             node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
         }
         if let Some(fade) = sketch_fade(style) {
@@ -7229,6 +7233,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
             .insert("nodeMetadata".into(), Value::Object(metadata));
         document.schema_version = document.schema_version.max(4);
     }
+    swatches::admit(&mut document);
     let pin = crate::abeezee_font::pin_imported_faces(&mut document);
     for warning in pin.warnings {
         warnings.insert(warning);
@@ -9362,7 +9367,11 @@ fn export_prepared_layer(
             }}
         }
         style.insert("colorControls".into(), color_controls);
-        if n.kind == "frame" && n.instance.is_none() {
+        // Ghent renders the saved per-placement radius before its first
+        // relayout. A source symbol's radius cannot describe every instance.
+        if (n.kind == "frame" && n.instance.is_none())
+            || (class == "symbolInstance" && n.auto_corners)
+        {
             let original = sketch_binding(doc, n, "sketchContainerCorners")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
@@ -10721,6 +10730,7 @@ fn export_prepared_layer(
         // into their style/text/background slots and restore the
         // updatableColors recolor markers.
         adaptable_apply_layer(&mut layer, n);
+        swatches::link_layer(doc, n, &mut layer);
         apply_sketch_layer_flags(&mut layer, n);
         if images.archive_version >= 196 && class == "artboard" {
             layer.insert("groupBehavior".into(), json!(1));
@@ -11701,7 +11711,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
 
     let mut document = json!({
         "_class": "document",
-        "do_objectID": format!("doc-{}", doc.id),
+        "do_objectID": sketch_id(&doc.id).to_ascii_uppercase(),
         "assets": {"_class": "assetCollection", "colors": [], "gradients": [], "images": [], "colorAssets": []},
         "colorSpace": color_space,
         "currentPageIndex": current_index,
@@ -11755,6 +11765,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 key.as_str(),
                 "sharedStyleFidelity"
                     | "sharedStyleIds"
+                    | swatches::IDS
+                    | swatches::STYLES
                     | "foreignSymbolsUnresolved"
                     | "foreignVariantSetsUnresolved"
                     | "sketchAuxiliaryPages"
@@ -11778,6 +11790,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             document[key] = value.clone();
         }
     }
+    swatches::export(&mut document, doc)?;
+    swatches::export_installed_styles(&mut document, doc)?;
     sync_foreign_paint_styles(&mut document, doc, &mut images)?;
     crate::interop_resources::export_fonts(doc, &mut document)?;
     let (foreign_variants,covered)=foreign_sets::export(doc,&mut images)?;

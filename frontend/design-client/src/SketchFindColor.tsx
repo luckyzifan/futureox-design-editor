@@ -1,0 +1,89 @@
+import { useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { displayColorHex } from './color'
+import { variableValue } from './design-system'
+import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import type { DesignDocument } from './model'
+import { colorPlan, replaceDocumentColors, type ColorChoice } from './sketch-find-color'
+import { selectionColors } from './selection-colors'
+import './sketch-variants.css'
+
+type Draft = {value:string; percent:string; variable:string}
+export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDocument;close:()=>void}) {
+  const en=useInterfacePreferences().locale==='en'
+  const label=(zh:string,english:string)=>en?english:zh
+  const title=label('查找并替换颜色','Find and Replace Color')
+  const dialog=useRef<HTMLElement>(null),input=useRef<HTMLInputElement>(null)
+  useModalOwnership(dialog,input)
+  const [find,setFind]=useState<Draft>(()=>{
+    const color=selectionColors(doc,editor.state.selection,true)[0]
+    return {value:color?.color??'#000000',percent:'100',variable:color?.variable??''}
+  })
+  const [replace,setReplace]=useState(find)
+  const [create,setCreate]=useState<string>()
+  const [all,setAll]=useState(false),[preserve,setPreserve]=useState(false)
+  const [error,setError]=useState(false)
+  const system=doc.designSystem
+  const vars=useMemo(()=>Object.entries(system?.variables??{}).filter(([,v])=>v.kind==='color'),[system])
+  const options=useMemo(()=>{
+    function choice({value,percent,variable}:Draft):ColorChoice {
+      return {color:variable?String(variableValue(system!,variable)):/^[0-9a-f]{6}$/i.test(value)?'#'+value:value,
+        opacity:/^\d+(\.\d+)?$/.test(percent)?Number(percent)/100:NaN,variable:variable||undefined}
+    }
+    return {find:choice(find),replace:choice(replace),create,allOpacities:all,preserveOpacity:preserve}
+  },[system,find,replace,all,preserve,create])
+  const {changes,skipped}=useMemo(()=>colorPlan(doc,options),[doc,options])
+  function fields(search:boolean) {
+    const caption=search?label('查找','Find'):label('替换为','Replace with')
+    const draft=search?find:replace, set=search?setFind:setReplace
+    const patch=(data:Partial<Draft>)=>set(v=>({...v,...data}))
+    const value=(search?options.find:options.replace).color
+    const toggle=search?label('包括所有该颜色的不透明度','Include all opacities of this color')
+      :label('保持原来的不透明度','Preserve original opacity')
+    return <fieldset><legend>{caption}</legend>
+      <div className="sketch-find-well">
+        <input type="color" aria-label={caption+label('色板',' swatch')} value={displayColorHex(value)||'#000000'}
+          onChange={e=>patch({value:e.target.value,variable:''})}/>
+        <input aria-label={caption+label('颜色',' color')} ref={search?input:undefined}
+          value={draft.variable?value:draft.value} spellCheck={false}
+          onChange={e=>patch({value:e.target.value.trim(),variable:''})}/>
+        <input aria-label={caption+label('不透明度',' opacity')} value={draft.percent} inputMode="decimal"
+          disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.replace(/%$/,'')})}/><span>%</span>
+      </div>
+      {!!vars.length && (search || create===undefined) && <select aria-label={caption+label('变量',' variable')} value={draft.variable}
+        onChange={e=>patch({variable:e.target.value})}>
+        <option value="">{label('自定义颜色','Custom Color')}</option>
+        {vars.map(([id,v])=><option key={id} value={id}>{system!.collections[v.collection].name} / {v.name}</option>)}
+      </select>}
+      {!search && <label className="check-row"><input type="checkbox" checked={create!==undefined}
+        onChange={e=>{
+          setCreate(e.target.checked?'':undefined)
+          if(e.target.checked) patch({value,variable:''})
+        }}/>{label('新建颜色变量','Create Color Variable')}</label>}
+      {!search && create!==undefined && <input autoFocus aria-label={label('颜色变量名称','Color variable name')}
+        value={create} maxLength={120} onChange={e=>setCreate(e.target.value)}/>}
+      <label className="check-row"><input type="checkbox" checked={search?all:preserve}
+        onChange={e=>(search?setAll:setPreserve)(e.target.checked)}/>{toggle}</label>
+    </fieldset>
+  }
+  return createPortal(<div className="modal-backdrop sketch-library-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget)close()}}>
+    <section role="dialog" aria-label={title} aria-modal="true" tabIndex={-1} ref={dialog}
+      className="remote-modal sketch-library-preview sketch-find-color" onKeyDown={event=>modalKeyDown(event,close)}>
+      <h2>{title}</h2>
+      <p>{label('在整个文档中替换匹配的颜色。','Replace matching colors throughout this document.')}</p>
+      {fields(true)}{fields(false)}
+      <p role="status">{label(`将更改 ${changes.length} 处，跳过 ${skipped} 处。`,
+        `Change ${changes.length} matches and skip ${skipped}.`)}</p>
+      {error && <p role="alert">{label('文档已变化或无法应用替换，请重试。','The document changed or could not be updated. Try again.')}</p>}
+      <div className="remote-actions">
+        <button type="button" onClick={close}>{label('取消','Cancel')}</button>
+        <button type="button" className="primary" disabled={!changes.length} onClick={()=>{
+          if(replaceDocumentColors(editor,doc,options))close()
+          else setError(true)
+        }}>{label('替换','Replace')}</button>
+      </div>
+    </section>
+  </div>,document.body)
+}

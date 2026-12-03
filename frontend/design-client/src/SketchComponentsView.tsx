@@ -3,11 +3,12 @@ import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObj
 import { placeSketchTemplate } from './sketch-templates'
 import { sketchComponentEntries } from './sketch-variants'
 import { validColor } from './color'
-import { emptySystem, variableValue } from './design-system'
+import { createSketchSwatch } from './sketch-swatch'
+import { variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
-import { defaultTextStyle, paint, uid, type DesignDocument, type Effect, type Point, type TextStyle } from './model'
+import { defaultTextStyle, paint, type DesignDocument, type Effect, type Point, type TextStyle } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
@@ -207,7 +208,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   }
 
   const applyOrInsertColor = (item: Item, forceInsert = false) => {
-    if (!activeEditor || !item.color || !validColor(item.color) || !canMutate()) return
+    if (!activeEditor || !item.color || !validColor(item.color,!!document.colorManagement) || !canMutate()) return
     const swatchColor = item.color
     if (!forceInsert && selectedColorTargetIds.length > 0) {
       activeEditor.updateProperties(selectedColorTargetIds, node => {
@@ -217,6 +218,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         } else {
           node.fills = [paint(swatchColor)]
         }
+        node.bindings = {...node.bindings, 'fills.0.color':item.id}
         clearWholeTextRunColor(node)
       }, '应用颜色变量')
       returnToCanvas()
@@ -226,6 +228,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     const layer = keyboardPlacedNode('rectangle', point, activeEditor.state.snapPixels)
     layer.name = item.name
     layer.fills = [paint(swatchColor)]
+    layer.bindings = {'fills.0.color':item.id}
     const result = activeEditor.change('置入颜色色板', draft => {
       insertKeyboardPlacedNode(draft, activeEditor.state.page, layer)
     }, [layer.id])
@@ -296,23 +299,9 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         event.preventDefault()
         const title = colorName.trim()
         const normalized = colorValue.trim()
-        if (!title || !validColor(normalized) || !canMutate()) return
+        if (!title || !validColor(normalized,!!document.colorManagement) || !canMutate()) return
         const result = activeEditor.change('新建颜色变量', draft => {
-          const system = (draft.designSystem ??= emptySystem())
-          let collectionId = Object.keys(system.collections)[0]
-          if (!collectionId) {
-            collectionId = uid()
-            system.collections[collectionId] = { name: en ? 'Colors' : '颜色', modes: ['Default'], defaultMode: 'Default' }
-            system.activeModes[collectionId] = 'Default'
-          }
-          const mode = system.collections[collectionId].defaultMode || system.collections[collectionId].modes[0]
-          system.variables[uid()] = {
-            name: title,
-            collection: collectionId,
-            kind: 'color',
-            values: { [mode]: normalized },
-          }
-          if (draft.schemaVersion < 4) draft.schemaVersion = 4
+          createSketchSwatch(draft,title,normalized)
         })
         if (result.status === 'committed') {
           setCreatingColor(false)
@@ -324,7 +313,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
           onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreatingColor(false) } }} />
         <input aria-label={en ? 'Color hex value' : '颜色值'} value={colorValue} maxLength={64}
           onChange={event => setColorValue(event.target.value)} />
-        <button type="submit" disabled={!colorName.trim() || !validColor(colorValue.trim())}>{en ? 'Save' : '保存'}</button>
+        <button type="submit" disabled={!colorName.trim() || !validColor(colorValue.trim(),!!document.colorManagement)}>{en ? 'Save' : '保存'}</button>
       </form>
     )}
     <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${category}`}

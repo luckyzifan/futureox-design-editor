@@ -289,7 +289,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const system = editor?.state.doc.designSystem
   const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) =>
     bindingPath ? variableVisibleForBinding(variable, bindingPath) : variable.kind === 'color') : []
-  const canBindVariable = liveSolidFill && !!onBindVariable
+  const canBindVariable = preview && kind === 'solid' && !!onBindVariable
   const canCreateStyle = liveSolidFill && !!onCreateStyle && valid
   const savedName = styleName?.trim() ?? ''
   const validStyleName = !!savedName && savedName.length <= 512 && !/[\u0000-\u001f\u007f]/.test(savedName) &&

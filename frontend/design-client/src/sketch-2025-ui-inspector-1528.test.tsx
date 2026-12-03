@@ -362,6 +362,8 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     })
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="应用 品牌蓝"]')!.click())
     expect(editor.state.doc.nodes[targetRect.id].fills[0].color).toBe('#0055ff')
+    const swatchId = editor.state.doc.nodes[targetRect.id].bindings?.['fills.0.color']
+    expect(editor.state.doc.designSystem?.variables[swatchId!]?.name).toBe('品牌蓝')
 
     // 5. Frame Templates & Graphic Templates: insert non-template copies onto page
     await mountCategory('frames')

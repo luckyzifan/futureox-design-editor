@@ -1,3 +1,5 @@
+import { inheritLibraryTextSize } from './sketch-library-resources'
+import { applySketchLayerStyle } from './sketch-layer-style'
 import { remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
@@ -105,21 +107,110 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
   return rows
 }
 
+export type LibraryKind = 'all' | 'symbol' | 'layer' | 'text' | 'color'
+type AssetRow = LibrarySwapRow & { kind?: Exclude<LibraryKind,'all'|'symbol'>; field?:string }
+
+export function libraryRowKey(row: AssetRow) {
+  return JSON.stringify([row.id,row.kind ?? 'symbol',row.field ?? ''])
+}
+
+function resourceIndex(doc: DesignDocument, library:string) {
+  const system=doc.designSystem!
+  const byId=new Map<string,{key:string;label:string;kind:AssetRow['kind']}>()
+  const byPath=new Map<string,string[]>()
+  function add(id:string, kind: NonNullable<AssetRow['kind']>, label:string, location='') {
+    if (!id.startsWith(library+'/') || !label.trim()) return
+    const key=JSON.stringify([kind,location,label])
+    byId.set(kind+':'+id,{key,label,kind})
+    byPath.set(key,[...byPath.get(key)??[],id])
+  }
+  for (const [id,style] of Object.entries(system.styles)) {
+    if (style.kind==='paint' || style.kind==='text') add(id, style.kind==='paint'?'layer':'text',style.name)
+  }
+  for (const [id,variable] of Object.entries(system.variables)) {
+    const collection = system.collections[variable.collection]
+    // Native swatch collections display the library's name. Only the group's
+    // path (part of the swatch name) is intrinsic to the color being replaced.
+    if (variable.kind==='color' && collection) add(id,'color',variable.name,
+      variable.collection===library+'/SketchColors'?'':collection.name)
+  }
+  return {byId,byPath}
+}
+
+/** Revalidate the same rows before committing a mixed replacement. An
+ * ambiguous style or color never silently chooses the first namesake. */
+export function previewLibraryResources(doc:DesignDocument, from:string, to:string, kind:LibraryKind,
+  selection?:readonly string[]):AssetRow[] {
+  const s=doc.designSystem
+  if (!s?.libraries[from] || !s.libraries[to] || from===to) return []
+  const rows:AssetRow[] = kind==='symbol'||kind==='all' ? previewLibrarySwaps(doc,from,to,selection) : []
+  if (kind==='symbol') return rows
+  const a=resourceIndex(doc,from),b=resourceIndex(doc,to)
+  const parent=allParents(doc)
+  const pages=new Set(Object.values(s.libraries).map(lib=>lib.pageId))
+  const roots=selection && new Set(selection)
+  for (const page of doc.pages) {
+    if(pages.has(page.id)) continue
+    const visit=(id:string,within:boolean)=>{
+      const n=doc.nodes[id]
+      const included=within||!!roots?.has(id)
+      if (n.instance||n.instanceOrigin) return
+      if (included) {
+        const check=(type:NonNullable<AssetRow['kind']>, field:string, source:string) => {
+          if (kind!=='all' && type!==kind) return
+          const entry=a.byId.get(type+':'+source)
+          if (!entry) return
+          const targets=b.byPath.get(entry.key) ?? []
+          const row:AssetRow={id,page:page.id,from:source,kind:type,field,label:entry.label}
+          if (!interactivePath(doc,page.id,id,false,parent).length) row.problem='unavailable'
+          else if (targets.length>1 || a.byPath.get(entry.key)!.length>1) row.problem='ambiguous'
+          else if (!targets.length) row.problem='missing'
+          else if (type==='layer' && (n.sketchLayerStyleOverridden || n.styleRefs?.strokes || n.styleRefs?.effects ||
+              Object.keys(n.bindings||{}).some(key=>/^(fills|strokes|effects)\./.test(key)))) row.problem='incompatible'
+          else row.to=targets[0]
+          rows.push(row)
+        }
+        if(n.styleRefs?.fills) check('layer','fills',n.styleRefs.fills)
+        if(n.styleRefs?.textStyle) check('text','textStyle',n.styleRefs.textStyle)
+        for (const [field,key] of Object.entries(n.bindings??{})) {
+          if (/^(fills\.\d+|strokes\.\d+\.paint)\.color$/.test(field)) check('color',field,key)
+        }
+      }
+      n.children.forEach(child=>visit(child,included))
+    }
+    page.children.forEach(id=>visit(id,!roots))
+  }
+  return rows
+}
+
 export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:string,to:string,
-  chosen:readonly LibrarySwapRow[],selection?:readonly string[],keepSize=true) {
+  chosen:readonly AssetRow[],selection?:readonly string[],keepSize=true) {
   const {uiMode,locale}=interfacePreference.getSnapshot()
   if (uiMode!=='sketch' || editor.state.busy || editor.interactionActive || !chosen.length ||
       !commitPendingEdits(editor) || editor.authoredDocument!==base ||
       selection && !equalValue(editor.state.selection,selection)) return false
-  const allowed=new Map(previewLibrarySwaps(base,from,to,selection).map(row=>[row.id,row]))
+  const allowed=new Map(previewLibraryResources(base,from,to,'all',selection).map(row=>[libraryRowKey(row),row]))
   const seen=new Set<string>()
   for (const row of chosen) {
-    if (!row.to || row.problem || seen.has(row.id) || !equalValue(row,allowed.get(row.id))) return false
-    seen.add(row.id)
+    if (!row.to || row.problem || seen.has(libraryRowKey(row)) || !equalValue(row,allowed.get(libraryRowKey(row)))) return false
+    seen.add(libraryRowKey(row))
   }
-  return editor.change('替换组件库实例',doc=>{
-    for (const {id,to} of chosen) {
-      const {width,height}=doc.nodes[id]
+  return editor.change(chosen.some(row=>row.kind) ? '替换组件库' : '替换组件库实例',doc=>{
+    for (const {id,to,kind,field} of chosen) {
+      const n=doc.nodes[id]
+      if (kind==='color') { n.bindings![field!]=to!; continue }
+      if (kind==='text') {
+        const styles=doc.designSystem!.styles
+        inheritLibraryTextSize(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
+        n.styleRefs!.textStyle=to!
+        continue
+      }
+      if (kind==='layer') {
+        n.strokes=[];n.effects=[]
+        applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
+        continue
+      }
+      const {width,height}=n
       swapInstance(doc,id,to!,locale)
       const target=doc.nodes[to!]
       if (keepSize && (target.width!==width || target.height!==height)) {

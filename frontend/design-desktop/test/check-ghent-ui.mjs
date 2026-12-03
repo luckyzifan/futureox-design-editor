@@ -243,6 +243,11 @@ await withGhentWindow(async ({client, scratch, expect, app, page, canvas, inspec
   await expect.poll(async () => Number(await opacity.inputValue())).toBeCloseTo(50,0)
   await opacity.fill('75')
   await opacity.press('Enter')
+  // After insertion, #1 used to be the end and is now the middle stop.
+  // Resolve its coordinates only once the canvas presents all three.
+  await camera()
+  await expect(canvas.getByTestId('fade-stop-2')).toBeVisible()
+  await expect.poll(async()=>Math.abs((await center(stop))[0]-(origin[0]+point[0])/2)).toBeLessThan(2)
   await drag(stop,20,0)
   await expect(knobs.nth(1)).toHaveAttribute('aria-pressed','true')
   await expect.poll(async () => parseFloat(await knobs.nth(1).evaluate(el=>el.style.left))).toBeGreaterThan(53)
