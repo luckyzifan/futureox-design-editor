@@ -1,3 +1,4 @@
+import { sketchOverlay } from './sketch-overlay'
 import { sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
@@ -919,6 +920,14 @@ export function prototypeEvent(
           break
         }
         case 'navigate':
+          // Opening a Sketch overlay is a property of the destination. A
+          // manually chosen preview frame (only) still opens as a screen.
+          if (!only && sketchOverlay(doc, doc.nodes[a.target!])) {
+            if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
+            next.overlays.push(a.target!)
+            ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false })
+            break
+          }
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')
           while ((next.historyTransitions ??= []).length < next.history.length) next.historyTransitions.push({duration:0})
           next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing})

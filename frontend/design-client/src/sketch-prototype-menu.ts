@@ -6,6 +6,7 @@ import type { DesignDocument } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeTransitionStyle } from './prototype'
 import { outerPrototypeFrame } from './prototype-flows'
 import { normalizePrototypeKey } from './prototype-triggers'
+import { SKETCH_BACK_CURVES } from './sketch-overlay'
 import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport, writeSketchViewport } from './sketch-prototype-viewport'
@@ -114,6 +115,9 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
         case 'sketch-easing-in': action!.easingCurve = 'ease-in'; break
         case 'sketch-easing-out': action!.easingCurve = 'ease-out'; break
         case 'sketch-easing-in-out': action!.easingCurve = 'ease-in-out'; break
+        case 'sketch-easing-back-in': action!.easingCurve = SKETCH_BACK_CURVES.in; break
+        case 'sketch-easing-back-out': action!.easingCurve = SKETCH_BACK_CURVES.out; break
+        case 'sketch-easing-back-both': action!.easingCurve = SKETCH_BACK_CURVES.both; break
         case 'sketch-preserve-scroll': action!.transitionPreserveScroll = preserve; break
         case 'sketch-scroll-none': node.prototypeOverflow = 'none'; break
         case 'sketch-scroll-vertical': node.prototypeOverflow = 'vertical'; break

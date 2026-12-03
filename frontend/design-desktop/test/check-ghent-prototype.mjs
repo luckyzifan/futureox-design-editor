@@ -297,6 +297,11 @@ try {
     await menu('sketch-slide-' + edge, () => expect(animation).toHaveValue('slide-' + edge))
   for (const [key, value] of [['linear','linear'], ['in','ease-in'], ['out','ease-out'], ['in-out','ease-in-out']])
     await menu('sketch-easing-' + key, () => expect(choice(/缓动|Easing/)).toHaveValue(value))
+  for (const [key, value] of [
+    ['in', 'cubic-bezier(0.36, 0, 0.66, -0.56)'],
+    ['out', 'cubic-bezier(0.34, 1.56, 0.64, 1)'],
+    ['both', 'cubic-bezier(0.68, -0.6, 0.32, 1.6)'],
+  ]) await menu('sketch-easing-back-' + key, () => expect(choice(/缓动|Easing/)).toHaveValue(value))
   await menu('sketch-preserve-scroll', () => expect(popup.getByRole('checkbox', { name: /保持滚动位置|Maintain scroll/ })).toBeChecked())
   await menu('sketch-scroll-none', () => expect(popup.getByRole('button', { name: /添加滚动|Add scrolling/ })).toBeVisible())
   for (const [key, label] of [['horizontal',/水平|Horizontal/], ['vertical',/垂直|Vertical/], ['both',/两者都有|Both/]])
@@ -309,6 +314,41 @@ try {
   await shortcut('Meta+z')
   await expect(choice(/链接到|Link to/)).toHaveValue('__automatic_frame__')
   assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
+  await select(c)
+  const size = async (axis, value) => {
+    const field = shell.locator(`.inspector input[aria-label="${axis}"]`)
+    await field.fill(String(value))
+    await field.press('Enter')
+  }
+  await size('W', 45)
+  await size('H', 55)
+  await popup.getByTestId('sketch-overlay').check()
+  await expect(popup.getByRole('checkbox', { name: /起点|Start point/ })).toBeDisabled()
+  await select(a)
+  await getTarget().selectOption(c)
+  await choice(/^(触发方式|Trigger On)$/).selectOption('click')
+  await choice(/动画类型|Animation Type/).selectOption('none')
+  for (const value of ['0','1','2']) {
+    await select(c)
+    await popup.getByTestId('sketch-overlay-background').selectOption(value)
+    await select(a)
+    const overlay = await open(a)
+    const link = overlay.locator(`[data-prototype-owner="${a}"]`)
+    await link.click({ position: { x: 4, y: 4 } })
+    const card = overlay.locator(`[data-prototype-overlay="${c}"]`)
+    await expect(card).toHaveCount(1)
+    await expect(preview(overlay)).toHaveValue(a)
+    if (value === '2') {
+      await expect(link).toBeEnabled()
+      await expect(card).toHaveCSS('pointer-events', 'none')
+    } else {
+      await expect(link).toBeDisabled()
+      await card.click({ position: { x: 4, y: 4 } })
+      await expect(card).toHaveCount(value === '1' ? 0 : 1)
+    }
+    await close(overlay)
+  }
+  console.log('PASS frame overlays: disabled start point, modal block, outside dismissal and pass-through')
   assert.deepEqual(errors, [])
   console.log('PASS preview settings survive reopening, reveal frame and Figma switch', {
     manifest: createHash('sha256').update(manifest).digest('hex'),

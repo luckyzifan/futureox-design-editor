@@ -1,3 +1,4 @@
+import { SKETCH_BACK_CURVES, sketchOverlay, setSketchOverlay, type BackgroundInteraction } from './sketch-overlay'
 import { setSketchAnimation, setSketchTrigger } from './sketch-prototype-menu'
 import { SketchScrollControls } from './SketchScrollControls'
 import { isSketchAutoLink } from './sketch-auto-link'
@@ -57,6 +58,9 @@ const easings: readonly { value: string; zh: string; en: string }[] = [
   { value: 'ease-in', zh: '缓入', en: 'Ease In' },
   { value: 'ease-out', zh: '缓出', en: 'Ease Out' },
   { value: 'ease-in-out', zh: '缓入缓出', en: 'Ease In Out' },
+  { value: SKETCH_BACK_CURVES.in, zh: '缓入回弹', en: 'Ease In Back' },
+  { value: SKETCH_BACK_CURVES.out, zh: '缓出回弹', en: 'Ease Out Back' },
+  { value: SKETCH_BACK_CURVES.both, zh: '缓入缓出回弹', en: 'Ease In Out Back' },
   { value: 'spring', zh: '弹簧', en: 'Spring' },
 ]
 
@@ -116,6 +120,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const removeLabel = english ? 'Remove interaction' : '移除交互'
   const event = primaryInteraction(doc.prototype?.interactions[layer.id], layer.id)
   const action = navigationAction(event)
+  const overlay = sketchOverlay(doc, layer)
   const visibility = sketchVisibility(doc, layer.id)
   const setVisibility = (rule?: SketchVisibility) =>
     update('修改图层可见性', draft => setSketchVisibility(draft, layer.id, rule))
@@ -145,6 +150,29 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             setSketchStart(draft, editor.state.page, layer.id, enabled)
           })
         }} /></label>
+      {floating && (canSetPrototypeStart(editor) || overlay) && <>
+        <label>{english ? 'Use as Overlay' : '设置为覆盖层'}
+          <input type="checkbox" data-testid="sketch-overlay" disabled={layer.locked} checked={!!overlay}
+            onChange={e => {
+              const enabled = e.target.checked
+              update('设置画框覆盖层', draft => {
+                if (enabled) setSketchStart(draft, editor.state.page, layer.id, false)
+                setSketchOverlay(draft, layer.id, enabled ? 0 : undefined)
+              })
+            }} />
+        </label>
+        {overlay && <label>{english ? 'Interaction' : '交互行为'}
+          <select data-testid="sketch-overlay-background" value={overlay.interaction} disabled={layer.locked}
+            onChange={e => {
+              const behavior = Number(e.target.value) as BackgroundInteraction
+              update('修改覆盖层交互', draft => setSketchOverlay(draft, layer.id, behavior))
+            }}>
+            <option value="0">{english ? 'None' : '无'}</option>
+            <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
+            <option value="2">{english ? 'Allow All' : '允许所有'}</option>
+          </select>
+        </label>}
+      </>}
       {floating ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
         onChange={event => {
           const overflow = event.currentTarget.value as PrototypeOverflow

@@ -351,7 +351,7 @@ contextBridge.exposeInMainWorld(
           'sketch-trigger-tap', 'sketch-trigger-hover', 'sketch-trigger-press', 'sketch-animation-instant',
           'sketch-animation-dissolve', 'sketch-animation-smart', 'sketch-slide-right', 'sketch-slide-bottom',
           'sketch-slide-left', 'sketch-slide-top', 'sketch-easing-linear', 'sketch-easing-in',
-          'sketch-easing-out', 'sketch-easing-in-out', 'sketch-preserve-scroll', 'sketch-go-to-target',
+          'sketch-easing-out', 'sketch-easing-in-out', 'sketch-easing-back-in', 'sketch-easing-back-out', 'sketch-easing-back-both', 'sketch-preserve-scroll', 'sketch-go-to-target',
           'sketch-scroll-none', 'sketch-scroll-vertical', 'sketch-scroll-horizontal', 'sketch-scroll-both',
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',

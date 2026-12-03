@@ -1,3 +1,4 @@
+import { sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { userPages } from './fig-document'
@@ -18,7 +19,7 @@ export function prototypeStartCandidate(editor: Editor): DesignNode | undefined 
   const { doc, selection } = editor.state
   if (selection.length !== 1) return
   const node = doc.nodes[selection[0]]
-  return startable(node) && interactivePath(doc, editor.state.page, node.id, false, editor.parentMap()).length &&
+  return startable(node) && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, editor.parentMap()).length &&
     outerPrototypeFrame(doc, node.id, editor.parentMap()) === node.id ? node : undefined
 }
 
@@ -28,6 +29,7 @@ export function canSetPrototypeStart(editor: Editor) {
 
 export function setSketchStart(doc: DesignDocument, page: string, id: string, enabled: boolean) {
   if (enabled) {
+    if (sketchOverlay(doc, doc.nodes[id])) return
     const prototype = doc.prototype ??= { interactions: {} }
     if (!prototype.startNode && !prototype.flows?.length) prototype.startNode = id
     else addPrototypeFlow(doc, page, id)
@@ -177,7 +179,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
     else event.actions[index] = next
     if (!prototype.startNode && !prototype.flows?.length) {
       const frame = outerPrototypeFrame(doc, id)
-      if (frame) prototype.startNode = frame
+      if (frame && !sketchOverlay(doc, doc.nodes[frame])) prototype.startNode = frame
     }
   }
 }

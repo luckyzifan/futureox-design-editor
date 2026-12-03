@@ -3527,6 +3527,13 @@ impl<'a> Importer<'a> {
                 Some(3) => Some(Overflow::Both),
                 _ => None,
             };
+            if layer["presentationStyle"].as_i64() == Some(1) {
+                let overlay = json!({
+                    "interaction":layer["overlayBackgroundInteraction"].as_u64().unwrap_or(0),
+                    "settings":layer.get("overlaySettings")
+                });
+                node.bindings.insert("sketchOverlay".into(), overlay.to_string());
+            }
             let viewport = &layer["prototypeViewport"];
             if layer["prototypeScrollingArea"].as_i64() == Some(1) {
                 if let Some([width, height]) = sketch_point(&viewport["size"])
@@ -5179,6 +5186,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             Some(1) => Some("ease-in".into()),
             Some(2) => Some("ease-out".into()),
             Some(3) => Some("ease-in-out".into()),
+            Some(4) => Some("cubic-bezier(0.36, 0, 0.66, -0.56)".into()),
+            Some(5) => Some("cubic-bezier(0.34, 1.56, 0.64, 1)".into()),
+            Some(6) => Some("cubic-bezier(0.68, -0.6, 0.32, 1.6)".into()),
             Some(code) => { notes.push(format!("flow-animationTiming={code}")); None }
         };
         if destination.is_some() || back || automatic {
@@ -10228,6 +10238,9 @@ fn export_prepared_layer(
                 let timing = match action.easing_curve.as_deref() {
                     Some("linear") => Some(0), Some("ease-in") => Some(1),
                     Some("ease-out") => Some(2), Some("ease-in-out") => Some(3),
+                    Some("cubic-bezier(0.36, 0, 0.66, -0.56)") => Some(4),
+                    Some("cubic-bezier(0.34, 1.56, 0.64, 1)") => Some(5),
+                    Some("cubic-bezier(0.68, -0.6, 0.32, 1.6)") => Some(6),
                     _ => None,
                 };
                 if let Some(code) = timing { flow.insert("animationTiming".into(), json!(code)); }
@@ -10484,6 +10497,20 @@ fn export_prepared_layer(
                 Overflow::None => 0, Overflow::Horizontal => 1, Overflow::Vertical => 2, Overflow::Both => 3
             }));
             user_info.insert("prototypeOverflow".into(), json!(overflow));
+        }
+        if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchOverlay")
+            && let Ok(overlay) = serde_json::from_str::<Value>(raw)
+            && let Some(interaction @ 0..=2) = overlay["interaction"].as_i64()
+        {
+            layer.insert("presentationStyle".into(), json!(1));
+            layer.insert("overlayBackgroundInteraction".into(), json!(interaction));
+            let settings = if overlay["settings"]["_class"] == "MSImmutableFlowOverlaySettings" {
+                overlay["settings"].clone()
+            } else {
+                json!({"_class":"MSImmutableFlowOverlaySettings","offset":"{0, 0}","overlayType":0,
+                    "sourceAnchor":"{0.5, 0.5}","overlayAnchor":"{0.5, 0.5}"})
+            };
+            layer.insert("overlaySettings".into(), settings);
         }
         if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
             && let Ok(viewport) = serde_json::from_str::<Value>(raw)
@@ -14184,6 +14211,29 @@ mod tests {
             ),
         ]);
         write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn ghent_back_easing_and_overlay_interaction_roundtrip() {
+        for code in 0..=2 {
+            let layers = json!([{
+                "_class":"group", "groupBehavior":1, "do_objectID":"frame",
+                "frame":{"_class":"rect","x":0,"y":0,"width":120,"height":80},
+                "presentationStyle":1, "overlayBackgroundInteraction":code,
+                "overlaySettings":{"_class":"MSImmutableFlowOverlaySettings","offset":"{2, 3}",
+                    "overlayAnchor":"{0.5, 0.5}","overlayType":0,"sourceAnchor":"{0.5, 0.5}"},
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"automatic",
+                    "animationType":5,"animationTiming":code+4,"duration":0.3}
+            }]);
+            let doc = import_sketch(&gap_test_files(layers.clone(), json!({}))).unwrap();
+            let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+            let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+            let layer = &page["layers"][0];
+            assert_eq!(layer["presentationStyle"], 1);
+            assert_eq!(layer["overlayBackgroundInteraction"], code);
+            assert_eq!(layer["overlaySettings"], layers[0]["overlaySettings"]);
+            assert_eq!(layer["flow"]["animationTiming"], code + 4);
+        }
     }
 
     #[test]

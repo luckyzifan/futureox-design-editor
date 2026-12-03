@@ -12,6 +12,7 @@ import {
   type PrototypeMediaRuntime,
 } from './prototype'
 import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
+import { sketchOverlay } from './sketch-overlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
@@ -241,6 +242,7 @@ export function PrototypePlayer({
     const layer = layers.find(e => e.id === id)
     return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
   })
+  const blocked = visibleOverlays.some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
   const descendants = new Set<string>()
   const visit = (id: string) => {
     descendants.add(id)
@@ -517,7 +519,7 @@ export function PrototypePlayer({
             onClick={() => dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })}>
             <ChevronLeft size={17} /></button>}
           {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
-            disabled={n.locked || page.id !== nativePreview.page}
+            disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
             aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
             title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
             onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
@@ -707,7 +709,7 @@ export function PrototypePlayer({
                         height: Math.max(1, e.bounds.height * zoom),
                         zIndex: 2,
                       }}
-                      disabled={visibleOverlays.length > 0 || (!!state.transitionFrom && progress < 1)}
+                      disabled={blocked || (!!state.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
@@ -736,12 +738,13 @@ export function PrototypePlayer({
                     pointerEvents: 'auto',
                     zIndex: 2,
                   }}
-                  disabled={visibleOverlays.length > 0 || (!!state.transitionFrom && progress < 1)}
+                  disabled={blocked || (!!state.transitionFrom && progress < 1)}
                   {...hotspotEvents(e.id)}
                 />
               ))}
           </div>}
           {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
+            const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const left = origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
@@ -751,14 +754,20 @@ export function PrototypePlayer({
             return (
             <div
               key={`${id}-${index}`}
+              data-prototype-overlay={id}
+              onClick={overlay?.interaction === 1 ? event => {
+                if (event.target === event.currentTarget && visibleIndex === visibleOverlays.length - 1)
+                  dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
+              } : undefined}
               style={{
                 position: 'absolute',
                 inset: 0,
                 background: position?.background === false ? 'transparent' : '#0005',
-                zIndex: index + 1,
+                pointerEvents: overlay?.interaction === 2 ? 'none' : 'auto',
+                zIndex: index + (sketch ? 4 : 1),
               }}
             >
-              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleIndex < visibleOverlays.length - 1} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
+              <div style={{ position: 'absolute', left, top, pointerEvents: 'auto' }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleOverlays.slice(visibleIndex + 1).some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
             </div>
           )})}
         </div>
