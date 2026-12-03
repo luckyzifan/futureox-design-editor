@@ -1,3 +1,6 @@
+import { sketchOverlay } from './sketch-overlay'
+import { isSketchVisibility } from './sketch-visibility'
+import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { userPages } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
 import type { Interaction, PrototypeAction } from './prototype'
@@ -16,7 +19,7 @@ export function prototypeStartCandidate(editor: Editor): DesignNode | undefined 
   const { doc, selection } = editor.state
   if (selection.length !== 1) return
   const node = doc.nodes[selection[0]]
-  return startable(node) && interactivePath(doc, editor.state.page, node.id, false, editor.parentMap()).length &&
+  return startable(node) && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, editor.parentMap()).length &&
     outerPrototypeFrame(doc, node.id, editor.parentMap()) === node.id ? node : undefined
 }
 
@@ -26,6 +29,7 @@ export function canSetPrototypeStart(editor: Editor) {
 
 export function setSketchStart(doc: DesignDocument, page: string, id: string, enabled: boolean) {
   if (enabled) {
+    if (sketchOverlay(doc, doc.nodes[id])) return
     const prototype = doc.prototype ??= { interactions: {} }
     if (!prototype.startNode && !prototype.flows?.length) prototype.startNode = id
     else addPrototypeFlow(doc, page, id)
@@ -111,7 +115,8 @@ export function sketchWireSources(editor: Editor) {
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
   event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
 
-export function sketchPrimaryInteraction(events: Interaction[] | undefined) {
+export function sketchPrimaryInteraction(all: Interaction[] | undefined, id: string) {
+  const events = all?.filter(event => !isSketchVisibility(id, event))
   return events?.find(event => !event.condition && sketchNavigationIndex(event) >= 0) ??
     events?.find(event => !event.condition && event.trigger === 'click') ??
     events?.find(event => !event.condition)
@@ -145,30 +150,36 @@ export function sketchPreviewStart(doc: DesignDocument, page: string, selected?:
 }
 
 /** Empty target disables navigation. Null links back to the previous frame. */
-export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null) {
+export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false) {
   const prototype = doc.prototype ??= { interactions: {} }
   if (target && doc.nodes[target]?.kind !== 'frame') throw new Error('无效的目标画框')
   for (const id of ids) {
     const events = prototype.interactions[id] ??= []
-    let event = sketchPrimaryInteraction(events)
+    let event = sketchPrimaryInteraction(events, id)
     if (!event) {
       event = { trigger: 'click', actions: [] }
       events.push(event)
     }
     const index = sketchNavigationIndex(event)
-    if (target === '') {
+    if (!automatic && target === '') {
       if (index >= 0) event.actions.splice(index, 1)
       continue
     }
     const old = event.actions[index]
-    const kind = target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
+    const kind = automatic ? 'navigate' : target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
     const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
-    if (target) next.target = target
+    if (automatic) {
+      next.target = id
+      next.value = SKETCH_AUTO_LINK
+    } else {
+      if (next.value === SKETCH_AUTO_LINK) delete next.value
+      if (target) next.target = target
+    }
     if (index < 0) event.actions.push(next)
     else event.actions[index] = next
     if (!prototype.startNode && !prototype.flows?.length) {
       const frame = outerPrototypeFrame(doc, id)
-      if (frame) prototype.startNode = frame
+      if (frame && !sketchOverlay(doc, doc.nodes[frame])) prototype.startNode = frame
     }
   }
 }

@@ -96,7 +96,9 @@ export function movePreviewPlan(document: DesignDocument, pageId: string, ids: r
   subtree[id] = { ...root, transform: matrix }
   return { id, matrix, source: document,
     background: { ...document, nodes: { ...document.nodes, [id]: { ...root, visible: false } } },
-    foreground: { ...document, pages: [{ ...page, children: [id] }], nodes: subtree },
+    // Review pins live in the canvas overlay. Their anchors can be siblings or
+    // pages outside the foreground subtree and must not enter spatial validation.
+    foreground: { ...document, reviews: undefined, pages: [{ ...page, children: [id] }], nodes: subtree },
   }
 }
 

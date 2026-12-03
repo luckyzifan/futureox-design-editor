@@ -1,0 +1,61 @@
+import {afterEach, expect, test, vi} from 'vitest'
+import {Editor} from './engine'
+import {interfacePreference} from './interface-preference'
+import {blank,node,paint,stroke} from './model'
+import {dispatchEditorCommand} from './editor-commands'
+import {sketchCssAttributes} from './automation/export'
+import {cssCopyNotice} from './clipboard-export'
+
+function setup() {
+  const d=blank('Copy')
+  d.schemaVersion=38
+  const a=node('rectangle',10,20,64,32)
+  a.name='Chip */ <>'
+  a.fills=[paint('#ff0000')]
+  a.radii=[4,4,4,4]
+  a.cornerStyle='angled'
+  a.strokes=[{...stroke(),width:2,paint:paint('#0000ff')}]
+  const b=node('rectangle',0,32,64,32)
+  b.name='Unused'
+  d.nodes={[a.id]:a,[b.id]:b}
+  d.pages[0].children=[a.id,b.id]
+  const editor=new Editor(d)
+  editor.select([a.id])
+  return {editor,a,b}
+}
+afterEach(()=>{interfacePreference.reset();vi.unstubAllGlobals()})
+test('CSS copy includes only the selected appearance, corners and stroke with a safe layer name',()=>{
+  const {editor,a,b}=setup()
+  try{
+    const result=sketchCssAttributes(editor.state.doc,editor.state.page,[a.id])
+    expect(result.text).toContain('#ff0000')
+    expect(result.text).toContain('border: 2px solid #0000ff;')
+    expect(result.text).toContain('border-radius: 4px;')
+    expect(result.text).toContain('corner-shape: bevel;')
+    expect(result.text).not.toContain('*/ <>')
+    expect(result.text).not.toContain('.design-scene')
+    expect(result.text).not.toContain('Unused')
+    const codes=result.warnings.map(w=>w.code)
+    expect(codes).toContain('STROKE_APPROXIMATION')
+    expect(cssCopyNotice(codes,true)).toContain('borders')
+    expect(cssCopyNotice(codes,false)).toContain('边框')
+    expect(sketchCssAttributes(editor.state.doc,editor.state.page,[a.id,b.id]).text).toContain('Unused')
+  }finally{editor.dispose()}
+})
+test('the CSS command does not change document or history, and is inert in Figma',async()=>{
+  const {editor}=setup()
+  const writeText=vi.fn()
+  vi.stubGlobal('navigator',{clipboard:{writeText}})
+  try{
+    const before=editor.authoredDocument
+    interfacePreference.set({uiMode:'sketch',locale:'zh-CN'})
+    await dispatchEditorCommand(editor,'sketch-copy-css')
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(editor.state.message).toContain('边框')
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    interfacePreference.set({uiMode:'figma'})
+    await dispatchEditorCommand(editor,'sketch-copy-css')
+    expect(writeText).toHaveBeenCalledTimes(1)
+  }finally{editor.dispose()}
+})

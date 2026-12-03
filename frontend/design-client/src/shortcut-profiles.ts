@@ -66,7 +66,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Design is the default Figma toolbelt. Draw is the documented exception that keeps B on the brush.
   const figmaDraw = layout.figmaDraw === true
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
-  const cacheKey = `${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}`
+  const commandBar = profile === 'sketch-like' && platform === 'mac'
+    ? interfacePreference.getSnapshot().sketchCommandBar : 'Mod+K'
+  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
@@ -241,7 +243,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Section in Sketch 2026.4 and Slice in Figma.
   // The keyboard-layout table also opens Quick Actions with Mod+/ on
   // US/Generic, remapped to Mod+, for German QWERTZ. Mod+K stays.
-  bindings.push({ command: 'open-command-search', combo: 'Mod+K' })
+  bindings.push({ command: 'open-command-search', combo: commandBar, ...(commandBar.includes('Alt+') ?
+    { physicalCode: 'Key' + commandBar.at(-1) } : {}) })
   if (profile === 'figma-like') bindings.push({ command: 'open-command-search', combo: 'Mod+/', physicalCode: 'Slash' })
   // Desktop Figma Find. Browsers keep Mod+F. Sketch desktop Mod+F remains frame-selection.
   if (profile === 'figma-like' && desktop) bindings.push({ command: 'open-layer-find', combo: 'Mod+F' })
@@ -341,6 +344,24 @@ function matches(event: ShortcutKey, { combo, physicalCode }: ShortcutBinding, p
   }
   return false
 }
+// Native file, inspector and workspace actions don't all go through the
+// editor registry. Never assign a competing command-bar chord to them.
+export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
+  if (!event.metaKey || event.repeat || event.isComposing || event.keyCode === 229 ||
+      event.getModifierState?.('AltGraph') || !/^Key[A-Z]$/.test(event.code)) return
+  const key = event.code.slice(3)
+  const combo = ['Mod', ...(event.ctrlKey ? ['Ctrl'] : []), ...(event.altKey ? ['Alt'] : []),
+    ...(event.shiftKey ? ['Shift'] : []), key].join('+')
+  if (combo === 'Mod+K') return combo
+  if (['Q','W','H','M','N','O','S','T'].includes(key) ||
+      ['Mod+P','Mod+Shift+J','Mod+Alt+F','Mod+Alt+Shift+F','Mod+Alt+R',
+       'Mod+Ctrl+G','Mod+Ctrl+L','Mod+Ctrl+F','Mod+Shift+C'].includes(combo)) return
+  const bindings = shortcutBindings({ profile:'sketch-like', platform:'mac', desktop:true, uiMode:'sketch' })
+  const physical = { metaKey:true, ctrlKey:event.ctrlKey, altKey:event.altKey, shiftKey:event.shiftKey,
+    key, code:event.code, repeat:false, isComposing:false, defaultPrevented:false }
+  if (!bindings.some(b => b.command !== 'open-command-search' && matches(physical, b, 'mac'))) return combo
+}
+
 export function resolveShortcut(event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.getModifierState?.('AltGraph')) return null
   return shortcutBindings(context).find(binding => (event.key !== 'Dead' || binding.physicalCode) && matches(event, binding, context.platform)) || null

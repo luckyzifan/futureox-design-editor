@@ -1,4 +1,5 @@
 import { emptySystem } from './design-system'
+import { snapshotParent, snapshotParents } from './page-edit-scope'
 import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
@@ -223,11 +224,58 @@ export function setSketchExportTrim(doc: DesignDocument, node: DesignNode, trim:
 /** Pull a document edge out to an integer point. A value already within
  * 1e-8 of an integer is that integer: real Sketch frames carry binary dust
  * such as 819.9999999999999, and flooring the dust adds a full empty point. */
-function outwardDocumentEdge(value: number, direction: 'floor' | 'ceil') {
+export function outwardDocumentEdge(value: number, direction: 'floor' | 'ceil') {
   const nearest = Math.round(value)
   const aligned = Math.abs(value - nearest) <= DOCUMENT_POINT_SLOP ? nearest : value
   const edge = direction === 'floor' ? Math.floor(aligned) : Math.ceil(aligned)
   return edge === 0 ? 0 : edge
+}
+
+/** Is this layer clipped by a shape whose opacity ramp belongs to the
+ * combined interval? Its own independent preset receives only the clip. */
+function fadedSiblingMask(doc: DesignDocument, id: string): DesignNode | undefined {
+  const layer = doc.nodes[id]
+  if (!layer || layer.mask || layer.maskChain === 'break') return
+  const parentId = snapshotParent(doc, id)
+  const parent = parentId && (doc.nodes[parentId] ?? doc.pages.find(p => p.id === parentId))
+  if (!parent) return
+  for (let i = parent.children.indexOf(id) - 1; i >= 0; i--) {
+    const mask = doc.nodes[parent.children[i]]
+    if (!mask) return
+    if (mask.mask) return mask.maskType === 'shape' && mask.sketchFade?.enabled ? mask : undefined
+    if (mask.maskChain === 'break') return
+  }
+}
+
+/** A vector viewport can preserve a single axis-aligned rectangular
+ * clip. For other silhouettes or distinct scopes, only the raster
+ * renderer can retain their coverage during selection isolation. */
+export function sketchSiblingClip(doc: DesignDocument, target: ExportTarget): Bounds | 'complex' | undefined {
+  if (doc.schemaVersion < 38 || target.kind !== 'selection') return
+  let clip: Bounds | undefined
+  for (const id of target.nodeIds) {
+    // A child inside a clipped group retains that group's mask, too.
+    let branch: string | undefined = id
+    for (let depth = 0; branch && doc.nodes[branch] && depth <= 64; depth++) {
+      const mask = fadedSiblingMask(doc, branch)
+      branch = snapshotParent(doc, branch)
+      if (!mask) continue
+      if (target.nodeIds.length !== 1 || mask.kind !== 'rectangle' || mask.network ||
+          mask.vectorGeometry || mask.radii.some(r => r !== 0)) return 'complex'
+      const matrix = worldMatrix(doc, mask.id, snapshotParents(doc))
+      if (matrix[1] !== 0 || matrix[2] !== 0) return 'complex'
+      const rect = bounds(boxPoints({x: 0, y: 0, width: mask.width, height: mask.height}).map(p => apply(matrix, p)))
+      clip = clip ? clippedSiblingBounds(clip, rect) : rect
+    }
+  }
+  return clip
+}
+
+export function clippedSiblingBounds(box: Bounds, clip: Bounds): Bounds {
+  const x = Math.max(box.x, clip.x), y = Math.max(box.y, clip.y)
+  const width = Math.max(0, Math.min(box.x + box.width, clip.x + clip.width) - x)
+  const height = Math.max(0, Math.min(box.y + box.height, clip.y + clip.height) - y)
+  return { x, y, width, height }
 }
 
 /** Sketch snaps the document bounds of a group out to whole points before
@@ -236,6 +284,11 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
   if ((doc.rasterProfile ?? 'analytic') !== 'analytic' || doc.colorManagement || target.kind !== 'selection' ||
       target.nodeIds.length !== 1) return bounds
   const id = target.nodeIds[0]
+  const clip = sketchSiblingClip(doc, target)
+  if (clip && clip !== 'complex') {
+    const cropped = clippedSiblingBounds(bounds, clip)
+    if (cropped.width && cropped.height) return cropped
+  }
   if (doc.nodes[id]?.kind !== 'group') return bounds
   const sources = doc.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, string> }> | undefined
@@ -263,19 +316,28 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
 /** Content the true-vector PDF writer cannot preserve (its v1 scope ignores
  * effects and masks and approximates angular/diamond gradients as solid
  * fills). Targets with issues fall back to the bitmap PDF export. */
+/** Vector masks can represent a completed isolated layer. An effect or
+ * dependent blend still needs the existing explicitly rasterized output. */
+export function vectorFadeIssue(n: DesignNode) {
+  return n.sketchFade?.enabled && (n.mask || n.blend !== 'normal' || n.spatial ||
+    n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
+}
+
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
+  if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
-    if (!n.visible || n.opacity <= 0) return
-    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
+    if (!n.visible) return
+    if (vectorFadeIssue(n)) issues.add('Sketch Fade')
+    if (n.opacity <= 0) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
       (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
-      issues.add('Oklab / Oklch')
+      issues.add('Sketch gradient interpolation')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }
@@ -352,3 +414,6 @@ export function layerExportColorOutput(
   }
   return { space: encoding === 'display-p3' ? 'display-p3' : 'srgb', toneMap: 'clip' }
 }
+
+/** Sketch 238420 preserves EPS presets but exports PNG for that format. */
+export const SKETCH_EPS_REASON = 'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。'

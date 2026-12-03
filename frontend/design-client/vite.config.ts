@@ -9,6 +9,9 @@ export default defineConfig(async ({ command }) => {
     define: { __CORE_RENDER_DIAGNOSTIC_BUILD__: JSON.stringify(identity) },
     plugins: [react(), productionPublicAssets({ expectedWasmSha256: identity.producerWasmInputSha256 })],
     server: { port: 1430 },
-    build: { sourcemap: true },
+    build: {
+      sourcemap: true,
+      rolldownOptions: { input: ['index.html', 'prototype.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))) },
+    },
   }
 })

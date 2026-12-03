@@ -9,7 +9,7 @@ export const ELLIPSE_EDIT_KAPPA = (4 / 3) * Math.tan(Math.PI / 8)
 
 /** A detached editing overlay. Calling this never converts the document node.
  * Stable primitive vertex IDs keep pointer/handle ownership across rerenders. */
-export function editableNetwork(source: DesignNode): Network {
+export function editableNetwork(source: DesignNode, sketch = false): Network {
   if (source.network) return structuredClone(source.network)
   if (source.vectorGeometry) return kernelGeometryNetwork(source.vectorGeometry)
   const vertexId = (index: number) => `${source.id}:edit:v${index}`
@@ -39,11 +39,21 @@ export function editableNetwork(source: DesignNode): Network {
   // vector edit the retained native arc remains authoritative for every render.
   const draft = paths ? pathNetwork(paths.stroke) : toNetwork(source)
   const ids = new Map(draft.vertices.map((vertex, index) => [vertex.id, vertexId(index)]))
-  return {
+  const network: Network = {
     vertices: draft.vertices.map((vertex, index) => ({ ...vertex, id: vertexId(index) })),
     edges: draft.edges.map((edge, index) => ({ ...edge, id: edgeId(index), from: ids.get(edge.from)!, to: ids.get(edge.to)! })),
     fillRule: draft.fillRule,
   }
+  // The kernel's rectangle contour begins at the top-right corner. In the
+  // Ghent editor Tab walks clockwise from top-left. Keep the stable IDs and
+  // edge connectivity if the user switches layouts while editing.
+  const [first, , , last] = network.vertices
+  if (sketch && source.kind === 'rectangle' && network.vertices.length === 4 &&
+      first.x === source.width && first.y === 0 && last.x === 0 && last.y === 0) {
+    network.vertices.unshift(network.vertices.pop()!)
+    if (network.edges.at(-1)?.from === last.id) network.edges.unshift(network.edges.pop()!)
+  }
+  return network
 }
 
 /** Call only after a real geometry edit, within the editor's single gesture

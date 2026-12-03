@@ -236,7 +236,7 @@ pub(crate) fn spread_shape_contours(
         }
     }
 
-    if node.kind == "rectangle" && node.corner_style.is_none() {
+    if node.kind == "rectangle" && node.corner_style.is_none() && node.corner_styles.is_none() {
         let has_corners = node.radii.iter().any(|&r| r > 0.) || node.smoothing > 0.;
         if has_corners || is_exact_authored_local_rect(node) {
             let rotated_or_sheared = matrix.0[1] != 0. || matrix.0[2] != 0.;

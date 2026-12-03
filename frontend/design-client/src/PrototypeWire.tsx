@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { setSketchNavigation, sketchWireSources } from './sketch-prototype-actions'
-import { Play, Plus } from 'lucide-react'
+import { jumpToNode } from './canvas-navigation'
+import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
+import { setSketchNavigation, sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
+import { ArrowRight, ArrowLeft, Play, Plus } from 'lucide-react'
 import type { Editor } from './engine'
 import { screenToWorld, worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
 import { apply, inverse, type SceneEntry } from './geometry'
@@ -74,7 +76,21 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false }:
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
   }, [choosing])
-  if (!source || !usable || !targets.length) return null
+  if (!source || !usable || !sketch && !targets.length) return null
+  const outer = sketch ? outerPrototypeFrame(doc, source.id, editor.parentMap(doc)) : undefined
+  const frame = outer && entries.find(entry => entry.id === outer)
+  const shortcuts = frame ? (['back', 'automatic'] as const).map(mode => {
+    const right = mode === 'automatic'
+    const corner = worldToScreen(view, { x: frame.bounds.x + (right ? frame.bounds.width : 0), y: frame.bounds.y })
+    return { mode, point: { x: corner.x + (right ? 10 : -10), y: corner.y - 11 } }
+  }) : []
+  const shortcutAt = (point: Point) => shortcuts.find(({ point: button }) =>
+    Math.hypot(button.x - point.x, button.y - point.y) <= 12)
+  const existing = sketch ? sketchPrimaryInteraction(doc.prototype?.interactions[source.id], source.id) : undefined
+  const action = existing?.actions[sketchNavigationIndex(existing)]
+  const targetId = isSketchAutoLink(action, source.id) ? nextSketchFrame(doc, source.id) : action?.target
+  const end = targetId && !armed ? targets.find(entry => entry.id === targetId) : undefined
+  const head = end && worldToScreen(view, { x: end.bounds.x, y: end.bounds.y + end.bounds.height / 2 })
   const from = worldToScreen(view, { x: source.bounds.x + source.bounds.width, y: source.bounds.y + source.bounds.height / 2 })
   const position = (event: PointerEvent) => {
     const box = layer.current!.getBoundingClientRect()
@@ -91,16 +107,18 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false }:
       return local.x >= 0 && local.y >= 0 && local.x <= frame.width && local.y <= frame.height
     })
   }
-  const link = (target: string, expected?: WirePress) => {
+  const generation = editor.sessionGeneration
+  const link = (target: string, expected?: WirePress, relative?: 'back' | 'automatic') => {
     if (editor.state.doc !== doc || editor.state.page !== page || editor.state.selection[0] !== source.id ||
-        editor.interactionActive || editor.state.busy || !targets.some(entry => entry.id === target) ||
+        editor.interactionActive || editor.state.busy || !relative && !targets.some(entry => entry.id === target) ||
         expected && (editor.sessionGeneration !== expected.session || editor.state.version !== expected.revision) ||
         !commitPendingEdits(editor)) return
-    if (editor.state.doc !== doc) return
+    if (editor.state.doc !== doc || editor.sessionGeneration !== generation || editor.state.page !== page ||
+        editor.state.selection !== selection) return
     if (sketch) {
       const ids = sketchWireSources(editor)
       if (!ids.length || ids.includes(target)) return
-      editor.change('连接原型画框', draft => setSketchNavigation(draft, ids, target))
+      editor.change('连接原型画框', draft => setSketchNavigation(draft, ids, relative ? null : target, relative === 'automatic'))
       editor.set({ sketchWire: false })
       return
     }
@@ -115,11 +133,19 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false }:
       existing.push({ trigger: 'click', actions: [{ kind: 'navigate', target, transitionStyle: 'none' }] })
     })
   }
-  const to = preview?.target ? worldToScreen(view, {
+  const drop = (point: Point, expected?: WirePress) => {
+    const shortcut = shortcutAt(point)
+    if (shortcut) { link('', expected, shortcut.mode); return }
+    const target = match(point)
+    if (target) link(target.id, expected)
+    else if (armed) editor.set({ sketchWire: false })
+  }
+  const quick = preview && shortcutAt(preview.point)
+  const to = quick?.point ?? (preview?.target ? worldToScreen(view, {
     x: preview.target.bounds.x, y: preview.target.bounds.y + preview.target.bounds.height / 2,
-  }) : preview?.point
+  }) : preview?.point)
   const bend = to ? Math.max(18, Math.abs(from.x - to.x) * 0.45) : 0
-  const outline = preview?.target?.bounds
+  const outline = quick ? undefined : preview?.target?.bounds
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
   return <div ref={layer} className="prototype-wire-layer">
@@ -132,17 +158,28 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false }:
       onPointerUp={event => {
         event.stopPropagation()
         if (event.button !== 0 || !editor.state.sketchWire) return
-        const target = match(position(event))
-        if (target) link(target.id)
-        else editor.set({ sketchWire: false })
+        drop(position(event))
       }} onDoubleClick={event => event.stopPropagation()} />}
     {to && <svg className="prototype-wire-preview" aria-hidden="true">
       <path d={`M${from.x} ${from.y} C${from.x+bend} ${from.y} ${to.x-bend} ${to.y} ${to.x} ${to.y}`} />
       {outline && <rect x={outline.x*view.zoom+view.x} y={outline.y*view.zoom+view.y}
         width={outline.width*view.zoom} height={outline.height*view.zoom} />}
     </svg>}
-    <button type="button" data-testid="prototype-wire-handle" className="prototype-wire-handle"
-      aria-label={label} title={label} style={{ left: from.x, top: from.y }}
+    {(armed || press.current?.moved) && shortcuts.map(({ mode, point }) => {
+      const title = mode === 'back' ? (en ? 'Previous Frame' : '上一个画框')
+        : en ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'
+      return <button key={mode} type="button" className="prototype-wire-handle sketch-wire-shortcut"
+        aria-label={title} title={title} data-testid={`sketch-wire-${mode}`} data-active={quick?.mode === mode}
+        style={{ left: point.x, top: point.y }} onPointerDown={event => event.stopPropagation()}
+        onClick={() => link('', undefined, mode)}>
+        {mode === 'back' ? <ArrowLeft size={13} /> : <ArrowRight size={13} />}
+      </button>
+    })}
+    {(head ? [from, head] : [from]).map((anchor, i) => <button type="button" key={i}
+      data-testid={i ? 'sketch-wire-head' : 'prototype-wire-handle'} className="prototype-wire-handle"
+      aria-label={i ? (en ? 'Edit prototype destination' : '修改原型目标') : label}
+      title={i ? (en ? 'Drag to change target' : '拖动以修改目标') : label}
+      style={{ left: anchor.x, top: anchor.y }}
       onPointerDown={event => {
         event.stopPropagation()
         if (event.button !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor) || editor.state.doc !== doc) return
@@ -169,16 +206,20 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false }:
         const moved = active.moved || Math.hypot(point.x-active.origin.x, point.y-active.origin.y) >= 3
         ignoreMouseClick.current = moved
         clear()
-        const target = moved ? match(point) : undefined
-        if (target) link(target.id, active)
+        if (moved) drop(point, active)
       }}
       onPointerCancel={event => { event.stopPropagation(); clear() }}
       onLostPointerCapture={event => { event.stopPropagation(); clear() }}
       onDoubleClick={event => event.stopPropagation()}
       onClick={event => {
         event.stopPropagation()
-        if (!ignoreMouseClick.current || event.detail === 0) setChoosing(value => !value)
-      }}><Plus size={12} aria-hidden="true" /></button>
+        if (ignoreMouseClick.current && event.detail !== 0) return
+        if (i && end && layer.current) {
+          const { width, height } = layer.current.getBoundingClientRect()
+          jumpToNode(editor, end.id, { width, height })
+        } else if (sketch) editor.set({ sketchWire: true })
+        else setChoosing(value => !value)
+      }}>{i ? <ArrowRight size={13} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}</button>)}
     {choosing && <select autoFocus className="prototype-wire-choice" style={{ left: from.x+14, top: from.y }}
       aria-label={en ? 'Prototype destination' : '原型目标'} value="" onChange={event => {
         link(event.currentTarget.value)

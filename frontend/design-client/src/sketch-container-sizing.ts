@@ -51,3 +51,22 @@ export function restoreSketchContainerFit(doc: DesignDocument, node: DesignNode)
   }
   if (changed) writeOwnership(doc, node, owned)
 }
+
+export function sketchReservesSpace(doc: DesignDocument, node: DesignNode): boolean {
+  try {
+    const { fields } = readSizingFields(doc, node)
+    const item = fields[spelling(fields, 'flexItem')] as {preserveSpaceWhenHidden?: unknown} | undefined
+    return item?.preserveSpaceWhenHidden === true
+  } catch { return false }
+}
+
+export function setSketchReservesSpace(doc: DesignDocument, node: DesignNode, preserveSpaceWhenHidden: boolean) {
+  const { fields, owned } = readSizingFields(doc, node)
+  const key = spelling(fields, 'flexItem')
+  const item = fields[key]
+  if (item !== undefined && (!item || typeof item !== 'object' || Array.isArray(item)))
+    throw new Error('Invalid Sketch stack item')
+  fields[key] = { _class: 'MSImmutableFlexItem', alignSelf: 5, ...item, ignoreLayout: !!node.sizing?.absolute, preserveSpaceWhenHidden }
+  setSketchNodeBinding(doc, node, 'sketchModernLayout', JSON.stringify(fields))
+  writeOwnership(doc, node, owned.add(key))
+}

@@ -1,4 +1,5 @@
-import { nextSketchVariantValue, sketchVariantNames } from './sketch-variants'
+import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
+import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { cloneValue } from './draft'
@@ -46,6 +47,7 @@ export const overrideFields = [
   'effects',
   'radii',
   'cornerStyle',
+  'cornerStyles',
   'autoCorners',
   'smoothing',
   'arc',
@@ -671,9 +673,10 @@ export function defineProperty(
   }
 }
 export function family(d: DesignDocument, componentId: string) {
-  const parent = allParents(d).get(componentId)
-  return parent && d.nodes[parent]?.componentSet ? d.nodes[parent] : undefined
+  const family = variantOwner(d, componentId)
+  return family?.componentSet ? family : undefined
 }
+export { variantMembers } from './sketch-variants'
 export function componentSources(document: DesignDocument) {
   return Object.values(document.nodes).filter(node => node.component && !node.instanceOrigin)
 }
@@ -843,16 +846,19 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
     axis = Object.keys(n.component!.variants)[0] || (sketch ? 'Property 1' : '状态')
   if (!n.mask) delete n.maskChain
   if (sketch) {
-    const values = n.component!.variants
-    const taken = new Set(set.children.map(child => d.nodes[child].component!.variants[axis]))
-    values[axis] = nextSketchVariantValue(values[axis] || 'Value 1', taken)
-    n.name = Object.values(values).join('/')
-    set.children.push(copy)
-    tileSketchSection(d, setId, [copy])
+    if (!retainSketchVariantCopy(d,set,id,copy,page,locale==='en')) {
+      const values = n.component!.variants
+      const taken = new Set(variantMembers(d,set).map(child => d.nodes[child].component!.variants[axis]))
+      values[axis] = nextSketchVariantValue(values[axis] || 'Value 1', taken)
+      n.name = Object.values(values).join('/')
+    }
+    const section = d.nodes[allParents(d).get(id) ?? setId] ?? set
+    section.children.push(copy)
+    tileSketchSection(d, section.id, [copy])
     return copy
   }
   let index = set.children.length + 1
-  while (set.children.some((id) => d.nodes[id].component!.variants[axis] === `变体 ${index}`))
+  while (variantMembers(d,set).some((id) => d.nodes[id].component!.variants[axis] === `变体 ${index}`))
     index++
   n.component!.variants[axis] = `变体 ${index}`
   n.name = `${d.nodes[id].name} / 变体 ${index}`
@@ -866,7 +872,7 @@ export function switchVariant(d: DesignDocument, instanceId: string, axis: strin
     source = d.nodes[n.instance?.componentId || ''],
     set = source && family(d, source.id)
   if (!set) throw new Error('实例没有组件集')
-  const candidates = set.children.filter((id) => d.nodes[id].component!.variants[axis] === value)
+  const candidates = variantMembers(d,set).filter((id) => d.nodes[id].component!.variants[axis] === value)
   if (!candidates.length) throw new Error('没有对应的变体')
   const props = source.component!.variants
   const score = (id: string) =>

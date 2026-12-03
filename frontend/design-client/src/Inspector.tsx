@@ -5,12 +5,13 @@ import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
+import { Settings as DocumentSettings, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
+import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { propertyUnits, dashInUnits, styleUnitDescription } from './property-units'
@@ -47,6 +48,7 @@ import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } fro
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
+import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
 import { VectorCornerFields } from './VectorCornerFields'
@@ -69,6 +71,7 @@ import { addSpatialEffect, PreserveDepthControl, SpatialEffectRow, type SpatialK
 import { frameSizePresetGate } from './frame-presets'
 import type { PencilCap } from './freehand'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
+import { SketchPointControls } from './SketchPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
 import React, { memo, useContext, useEffect, useSyncExternalStore, useRef, useState } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, ImagePlus, Link2, Unlink2, Minimize2, RotateCw, Palette } from 'lucide-react'
@@ -152,6 +155,11 @@ function stillPaint(paint: Paint): Paint {
   if (!paint.video) return paint
   const { video: _video, ...rest } = paint
   return rest
+}
+
+function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
+  const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
+  return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
 }
 
 function PaintEditor({
@@ -263,7 +271,7 @@ function PaintEditor({
         </select></label>
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
-  const inline = figma && !!target && !!editor?.canEditSolidFill(target)
+  const inline = !!target && !!editor?.canEditSolidFill(target)
   const displayInlineColor = (value: string) => {
     const parsed = normalizePaintHex(value.trim())
     return /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(parsed) ? parsed.slice(1).toUpperCase() : parsed
@@ -337,17 +345,17 @@ function PaintEditor({
           </div>
         </details>
       )}
-      {figma ? <details className="paint-options">
+      {figma || inline ? <details className="paint-options">
         <summary>{paintOptionsLabel}</summary>{paintOptions}
       </details> : paintOptions}
       {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
         <>
           {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
             <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
-              value={p.colorInterpolation ?? 'classic'}
+              value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
               onChange={({currentTarget}) => {
                 const mode = currentTarget.value
-                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : undefined })
+                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
               }}>
               <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
               <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
@@ -364,7 +372,7 @@ function PaintEditor({
             role="listbox"
             aria-label={tr('色标')}
             style={{
-              background: `linear-gradient(90deg${p.colorInterpolation ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+              background: `linear-gradient(90deg${p.colorInterpolation && p.colorInterpolation !== 'rgb' ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
             }}
             onPointerDown={event => {
               if ((event.target as Element).closest('button')) return
@@ -394,12 +402,12 @@ function PaintEditor({
               <ColorInput
                 label={`${tr("色标")} ${i + 1}`}
                 value={s.color}
-                onChange={(color) =>
-                  onChange({
-                    ...p,
-                    stops: p.stops.map((s, k) => (k === i ? { ...s, color } : s)),
-                  })
-                }
+                onChange={color => {
+                  const stops = p.stops.map((s, k) => k === i ? { ...s, color } : s)
+                  const colorInterpolation = !figma && (!p.colorInterpolation || p.colorInterpolation === 'rgb')
+                    ? sketchClassicInterpolation(stops) : p.colorInterpolation
+                  onChange({ ...p, stops, colorInterpolation })
+                }}
               />
               <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
                 label={tr("位置 %")}
@@ -628,13 +636,14 @@ function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
 }
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, onOpenDocumentColors, onOpenPageStyles, onOpenPageExport }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenPageStyles, onOpenPageExport }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
   onSelectBlurStop?: (index: number) => void
   onEditBlur?: (index: number | null) => void
   allowSpatial?: boolean
+  allowSourceCanvasColor?: boolean
   onOpenDocumentColors?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
@@ -655,6 +664,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const liveBlur = useSyncExternalStore(editor.subscribeLiveBlur, () => editor.liveBlur)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
+  if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
   if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={ids.map((id) => s.doc.nodes[id]).filter(Boolean)} />
@@ -662,9 +672,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const space = s.doc.colorManagement?.documentSpace
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
     const profile = space === 'display-p3' ? 'Display P3' : space === 'srgb' ? 'sRGB' : (space ?? defaultProfile)
-    const PageColorRow = onOpenDocumentColors ? 'div' : 'label'
+    const sketchColor = !!onOpenDocumentColors || (allowSourceCanvasColor && uiMode === 'sketch' && s.page === s.doc.pages[0].id)
+    const PageColorRow = sketchColor ? 'div' : 'label'
     const page = s.doc.pages.find(p => p.id === s.page)!
-    const canvasColor = onOpenDocumentColors ? sketchPageColor(s.doc, page) : undefined
+    const canvasColor = sketchColor ? sketchPageColor(s.doc, page) : undefined
     const viewOptions = <>
       <label className="check-row">
         <input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />
@@ -679,7 +690,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <aside className={uiMode === 'figma' ? 'inspector page-inspector' : 'inspector'} data-geometry-mode={uiMode} aria-label={tr('页面')}>
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
         {onOpenDocumentColors && <section data-property-section="document">
-          <h3>{tr('文档')}</h3>
+          <h3>{tr('文档')}
+            <button type="button" title={locale === 'en' ? 'Document Settings · ⇧⌘,' : '文档设置 · ⇧⌘,'}
+              aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentColors}><DocumentSettings size={15}/></button>
+          </h3>
           <div className="sketch-document-field">
             <span>{tr('色彩配置文件')}</span>
             <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>
@@ -689,7 +703,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
-          <PageColorRow className={onOpenDocumentColors ? 'sketch-document-field' : 'paint-row'}>
+          <PageColorRow className={sketchColor ? 'sketch-document-field' : 'paint-row'}>
             {canvasColor && <label className="sketch-canvas-switch">
               <input type="checkbox" role="switch" checked={canvasColor.enabled} disabled={s.busy || editor.interactionActive}
                 onChange={event => {
@@ -699,7 +713,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {locale === 'en' ? 'Canvas color' : '添加画布颜色'}
             </label>}
             <ColorInput
-              label={tr(onOpenDocumentColors ? "画布颜色" : "页面背景")}
+              label={tr(sketchColor ? "画布颜色" : "页面背景")}
               value={canvasColor?.color ?? page.background}
               editableHex={!!canvasColor}
               onChange={(color) =>
@@ -709,7 +723,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 })
               }
             />
-            {!onOpenDocumentColors && <span>{tr("画布背景")}</span>}
+            {!sketchColor && <span>{tr("画布背景")}</span>}
           </PageColorRow>
           {onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}
@@ -826,12 +840,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, units)
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
-  const frameEdgeFields = frameEdges ? <div className="geometry-frame-edges">
+  const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && ['vector','rectangle','line','ellipse','star','polygon'].includes(n.kind)
+  const positionFixedByStack = sketchStyles && constraintFlow && !n.sizing?.absolute
+  const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
     <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
     <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label="距画框下边" caption="下"
       value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
-  </div> : null
+  </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => update(node => rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
@@ -995,7 +1011,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const usesSketchRamp = (effect: Effect) => !!(effect.gradientBlur?.sketch || effect.inactiveGradientBlur?.parameters.sketch)
   const nativeBlurSettings = (kind: Effect['kind']) =>
     uiMode === 'figma' ? kind === 'blur' || kind === 'background-blur' : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
-  const activeComponent = n.component || n.componentSet || n.instance
+  const dormant = uiMode === 'sketch' && dormantVariantSet(s.doc,n)
+  const activeComponent = n.component || n.componentSet || n.instance || dormant
   const extraLayerControls = uiMode === 'figma' ? <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
@@ -1023,7 +1040,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'figma' ? <div className="property-selection-title">
           <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
-          !n.component && !n.componentSet && !n.instance && !n.booleanOperation ? (
+          !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
             disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
@@ -1036,7 +1053,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               .map(([target, zh, en]) => <option key={target} value={target}
                 disabled={!canChangeSketchContainer(s.doc, n, constraintParent, target)}>{locale === 'en' ? en : zh}</option>)}
           </select>
-        ) : <span>{n.componentSet ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
+        ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
             <button
@@ -1072,13 +1089,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }}>⋯</button>
         </div>
       </div>
-      {sketchStyles && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
+      {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
+        {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
-            <div className="geometry-position">{positionFields}</div>
+            <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
             {frameEdgeFields}
             {n.kind !== 'section' && <div className="geometry-rotation">{angleField}
               <div className="geometry-actions"><FlipControls editor={editor} /></div>
@@ -1204,6 +1222,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
           </> : undefined} />}
         </section>
+        </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
           <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}

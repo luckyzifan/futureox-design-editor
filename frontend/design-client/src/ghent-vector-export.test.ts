@@ -1,0 +1,150 @@
+import { expect, test } from 'vitest'
+import { blank, node, paint } from './model'
+import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
+import { exportImage, exportPdfVector, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
+
+function fixture() {
+  const doc = blank('Vector trim')
+  const page = doc.pages[0]
+  const frame = node('frame', 12, 16, 64, 64), ink = node('rectangle', 7, 11, 48, 36)
+  frame.fills = []
+  frame.strokes = ink.strokes = []
+  frame.clip = true
+  frame.children = [ink.id]
+  ink.fills = [paint('#ff0000')]
+  doc.nodes[ink.id] = ink
+  doc.nodes[frame.id] = frame
+  page.children = [frame.id]
+  const target = { kind: 'selection' as const, nodeIds: [frame.id] }
+  setSketchExportTrim(doc, frame, true)
+  return { doc, page, frame, ink, target }
+}
+
+test('Sketch SVG trim uses painted geometry, integer document edges and the logical 1x viewport', async () => {
+  const { doc, frame, page, target, ink } = fixture()
+  expect(svgSource(doc, page.id, target, 2).box).toEqual({ x: 19, y: 27, width: 48, height: 36 })
+  for (const scale of [1, 2, 50/64]) {
+    const { blob } = await exportImage(doc, page.id, 'svg', scale, undefined, undefined, target)
+    const svg = await blob.text()
+    expect(svg).toMatch(/width="48" height="36" viewBox="0 0 48 36"/)
+    expect(svg).toContain('translate(-19 -27)')
+    expect(svg).toContain('<path')
+    expect(svg).not.toContain('<image')
+  }
+  frame.transform[4] += 0.7
+  ink.transform[4] = 7.9
+  ink.width = 48.09
+  expect(svgSource(doc, page.id, target).box).toEqual({ x: 20, y: 27, width: 49, height: 36 })
+})
+
+test('disabled, invisible, clipped and omitted frame fills match Sketch vector extents', () => {
+  const { doc, page, target, frame, ink } = fixture()
+  const svg = () => svgSource(structuredClone(doc), page.id, target)
+  ink.opacity = 0
+  expect(svg().box.width).toBe(48)
+  ink.opacity = 1
+  ink.fills[0].visible = false
+  expect(svg().box.width).toBe(0)
+  ink.fills[0].visible = true
+  ink.visible = false
+  expect(svg().box.height).toBe(0)
+  ink.visible = true
+  ink.transform[4] = 52
+  expect(svg().box.width).toBe(12)
+  frame.clip = false
+  expect(svg().box.width).toBe(48)
+  frame.clip = true
+  frame.fills = [paint('#ababab')]
+  setSketchFrameFillIncludedInExport(doc, frame, false)
+  expect(svg().box.width).toBe(64)
+  expect(svg().source).not.toContain('#ababab')
+  setSketchExportTrim(doc, frame, false)
+  expect(svg().box).toEqual({ x: 12, y: 16, width: 64, height: 64 })
+})
+
+test('a vector Fade is one user-space opacity mask around the complete isolated layer', async () => {
+  const { doc, frame, page, target } = fixture()
+  doc.schemaVersion = 38
+  frame.sketchFade = { enabled: true, radial: false, from: [0, .5], to: [1, .5], ellipse: 0,
+    stops: [{ position: 0, alpha: 1 }, { position: .4, alpha: .75 }, { position: 1, alpha: 0 }] }
+  const { source, issues } = svgSource(doc, page.id, target)
+  expect(issues).toEqual([])
+  expect(source).toContain('gradientUnits="userSpaceOnUse" x1="0" y1="32" x2="64" y2="32"')
+  expect(source).toContain(`mask="url(#fade-${frame.id})"`)
+  expect(source).toContain('stop-opacity="0.75"')
+  expect(source).not.toContain('<image')
+  const pdf = await exportImage(doc,page.id,'pdf-vector',1,undefined,undefined,target)
+  const tokens = await pdf.blob.text()
+  expect(pdf.fallback).toBeFalsy()
+  expect(tokens).toContain('/SMask << /S /Luminosity')
+  expect(tokens).toContain('/FunctionType 3')
+  expect(tokens).not.toContain('/Subtype /Image')
+  frame.sketchFade.enabled = false
+  expect(svgSource(structuredClone(doc),page.id,target).source).not.toContain(`id="fade-${frame.id}"`)
+})
+
+test('trim isolates its frame even beside an unrelated schema 38 sibling', async () => {
+  const { doc, page, target } = fixture()
+  const extra = node('rectangle', 150, 130, 32, 32)
+  extra.cornerStyle = 'angled'
+  doc.nodes[extra.id] = extra
+  page.children.push(extra.id)
+  doc.schemaVersion = 38
+  const before = structuredClone(doc)
+  const svg = await (await exportImage(doc, page.id, 'svg', 1, undefined, undefined, target)).blob.text()
+  expect(svg).toContain('viewBox="0 0 48 36"')
+  expect(svg).not.toContain(extra.id)
+  expect(doc).toEqual(before)
+})
+
+test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and vector PDF', async () => {
+  const { doc, page, frame, ink, target } = fixture()
+  doc.schemaVersion = 38
+  const mask = node('rectangle', 8, 8, 48, 48)
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.maskChain = 'start'
+  mask.opacity = 0 // The inactive uniform opacity does not disable a progressive ramp.
+  mask.sketchFade = { enabled: true, radial: false, from: [0,.5], to: [1,.5], ellipse: 0,
+    stops: [{position: 0, alpha: 1}, {position: 1, alpha: 0}] }
+  doc.nodes[mask.id] = mask
+  frame.children.unshift(mask.id)
+  ink.transform[4] = 0
+  ink.transform[5] = 12
+  ink.width = 64
+  ink.height = 24
+  const sibling = {kind:'selection' as const, nodeIds:[ink.id]}
+  const pngBox = () => rasterExportBounds(structuredClone(doc), page.id, sibling)
+  expect(pngBox()).toEqual({x:20,y:28,width:48,height:24})
+  expect(pdfVectorIssues(doc,page.id,target)).toContain('Sketch Fade')
+  expect(svgExportIssues(doc,page.id)).toContain('Sketch Fade')
+  const svg = await (await exportImage(doc, page.id, 'svg', 2, undefined, undefined, sibling)).blob.text()
+  expect(svg).toContain('width="48" height="24" viewBox="0 0 48 24"')
+  expect(svg).not.toContain('<image')
+  expect(svg).not.toContain('mask="url(#fade-')
+  const pdf = await exportPdfVector(doc, page.id, sibling)
+  expect(pdf.fallback).toBeFalsy()
+  expect(await pdf.blob.text()).toContain('/MediaBox [0 0 48 24]')
+  mask.radii[0] = 8
+  expect(pdfVectorIssues(doc, page.id, sibling)).toContain('蒙版')
+  expect(() => svgSource(structuredClone(doc), page.id, sibling)).toThrow('蒙版')
+  mask.radii[0] = 0
+  ink.maskChain = 'break'
+  expect(pngBox().width).toBe(64)
+  delete ink.maskChain
+  mask.maskType = 'outline'
+  expect(pngBox().width).toBe(64)
+  mask.maskType = 'shape'
+  mask.sketchFade.enabled = false
+  expect(pngBox().width).toBe(64)
+  mask.sketchFade.enabled = true
+  page.children = frame.children
+  delete doc.nodes[frame.id]
+  expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
+  frame.transform = [1, 0, 0, 1, 0, 0]
+  frame.children = [ink.id]
+  page.children = [mask.id, frame.id]
+  doc.nodes[frame.id] = frame
+  expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
+  expect(svgSource(structuredClone(doc),page.id,sibling).box).toEqual(pngBox())
+})

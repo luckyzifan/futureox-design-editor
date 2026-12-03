@@ -17,6 +17,7 @@
   background: #e8e8eb;
 }
 .sketch-variant-pills button { background: #f2dffa; color: #a612c5; }
+.sketch-variant-pills [data-missing-value] { border: 1px dashed currentColor; line-height: 15px; background: transparent; }
 .sketch-variant-pills input { width: 132px; background: #fff; color: #252529; }
 .sketch-add-variant {
   position: absolute;
@@ -34,8 +35,35 @@
 .sketch-add-variant:hover { background: #9d00b9; }
 .sketch-variant-axis {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 24px;
   gap: 5px;
   margin: 4px 0;
 }
 .sketch-variant-axis > * { min-width: 0; }
+.sketch-variant-axis span { overflow-wrap: anywhere; }
+.sketch-variant-axis > button.sketch-property-button { padding: 0; }
+.sketch-variant-pills > button.sketch-property-button { margin-left: -3px; }
+.remote-modal.sketch-property-dialog { width: min(326px, 92vw); }
+.sketch-property-dialog > label, .sketch-property-values { display: grid; gap: 6px; }
+.sketch-property-values { overflow-y: auto; max-height: 37vh; margin: 10px 0; }
+.sketch-property-values > div { display: flex; justify-content: space-between; align-items: center; }
+.sketch-edit-variants { width: fit-content; min-width: min(460px, 94vw); max-width: min(900px, 94vw); }
+.sketch-edit-variants-grid { overflow: auto; max-height: 60vh; }
+.sketch-edit-variants-grid table { border-spacing: 8px; min-width: 100%; text-align: left; }
+.sketch-edit-variants-grid input { min-width: 90px; width: 100%; }
+.sketch-edit-variants-grid th { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-edit-variants-grid td[role=status] { white-space: nowrap; color: #ac440b; }
+.sketch-edit-variants-grid details { padding: 7px 9px; border-top: 1px solid var(--border, #ebebed); }
+.sketch-edit-variants-grid summary { cursor: pointer; font-weight: 500; }
+.sketch-variant-switch { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+.sketch-variant-switch input { accent-color: #bd00dd; }
+.editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set]:not(.selected) [data-layer-type-icon] { color: #a113be; }
+.editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set].selected [data-layer-type-icon] { color: inherit; }
+.sketch-template-library { width: calc(100% - 24px); margin: 8px 12px 0; }
+.sketch-frame-template-list button {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; min-height: 26px; padding: 4px 7px; background: transparent; gap: 5px;
+}
+.sketch-frame-template-list button:hover { background: var(--control-bg, #f0f0f2); }
+.sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sketch-frame-template-list button small { flex-shrink: 0; color: var(--muted, #797981); }

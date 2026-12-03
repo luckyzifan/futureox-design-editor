@@ -26,7 +26,8 @@ export function ViewControls({
   const text = useInterfaceText()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const s = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
-  const { locale, uiMode, figmaPropertyLabels } = useInterfacePreferences()
+  const preferences = useInterfacePreferences()
+  const { locale, uiMode, figmaPropertyLabels } = preferences
   const profile = useShortcutProfile()
   const shortcut = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode }
   const sketch = uiMode === 'sketch'
@@ -160,6 +161,11 @@ export function ViewControls({
             }}>{label('网格设置…', 'Grid settings…')}</button>
             <label><input type="checkbox" checked={s.showAuthoredLayout !== false}
               onChange={e => editor.set({ showAuthoredLayout: e.target.checked })} />{label('显示布局', 'Show layout guides')}{profile === 'sketch-like' && shortcut.platform === 'mac' ? '　⌃ L' : ''}</label>
+            {([['sketchOutlines','显示图层选框','Show Layer Selection'],
+              ['sketchHighlights','显示图层高亮','Show Layer Highlight'],
+              ['sketchGuides','显示所有参考线','Show All Guides']] as const).map(([setting,zh,en]) =>
+              <label key={setting}><input type="checkbox" checked={preferences[setting]}
+                onChange={event => interfacePreference.set({ [setting]: event.target.checked })}/>{label(zh,en)}</label>)}
             <label><input type="checkbox" checked={!!s.showOverview}
               onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' ? '　⌃ M' : ''}</label>
             <button type="button" disabled={!s.selection.length || s.doc.nodes[s.selection[0]]?.kind !== 'frame'}

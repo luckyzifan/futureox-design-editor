@@ -1,3 +1,5 @@
+import { variantOwner } from './sketch-variants'
+import type { UiMode } from './interface-preference'
 import type {DesignDocument,DesignNode} from './model'
 import {allParents,scene,type ParentMap} from './geometry'
 export type SelectionQuery='fill'|'stroke'|'effect'|'text'|'font'|'instance'|'properties'|'matching'|'inverse'
@@ -72,10 +74,29 @@ export function shiftMatchingClickTarget(d:DesignDocument,page:string,selected:r
   }
   return shallowId
 }
-export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery):string[]{
+/** In Sketch, subsections organize variant sources. They are outside the
+ * compared layer path, and never broaden the search to another set. */
+function variantMatchingKey(d:DesignDocument,id:string,parents:ParentMap,cache:MatchingKeyCache) {
+  const path:unknown[]=[]
+  let current=id
+  while (true) {
+    const node=d.nodes[current]
+    if (node.component) {
+      const owner=variantOwner(d,current,parents)
+      return owner?.componentSet && path.length ? JSON.stringify(['variant',owner.id,path]) : undefined
+    }
+    const parent=parents.get(current)
+    if (!parent || !d.nodes[parent]) return
+    path.push([node.kind,node.name,twinIndex(d,parent,current,cache)])
+    current=parent
+  }
+}
+export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode):string[]{
   const entries=scene(d,page).filter(e=>!e.locked),ids=new Set(selected)
   if(kind==='inverse')return entries.filter(e=>e.depth===0&&!ids.has(e.id)).map(e=>e.id)
-  const parents=allParents(d),key=(id:string)=>kind==='matching'?hierarchyKey(d,id,parents):signature(d.nodes[id],kind)
+  const parents=allParents(d),cache=createMatchingKeyCache()
+  const key=(id:string)=>kind!=='matching' ? signature(d.nodes[id],kind)
+    : (mode==='sketch' ? variantMatchingKey(d,id,parents,cache) : undefined) ?? hierarchyKey(d,id,parents,cache)
   const keys=new Set(selected.filter(id=>d.nodes[id]).map(key).filter(v=>v!==undefined).map(v=>JSON.stringify(normalized(v))))
   if(!keys.size)return [...selected]
   return entries.filter(e=>{const value=key(e.id);return value!==undefined&&keys.has(JSON.stringify(normalized(value)))}).map(e=>e.id)

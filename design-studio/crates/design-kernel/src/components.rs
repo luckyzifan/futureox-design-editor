@@ -239,6 +239,7 @@ pub const FIELDS: &[&str] = &[
     "effects",
     "radii",
     "cornerStyle",
+    "cornerStyles",
     "autoCorners",
     "smoothing",
     "arc",
@@ -264,6 +265,27 @@ fn valid_key(s: &str) -> bool {
         && !matches!(s, "__proto__" | "constructor" | "prototype")
         && !s.chars().any(char::is_control)
 }
+/// A Sketch variant set can include ordinary nested sections. Sources
+/// under all of them still share one set of axes and one uniqueness check.
+pub(crate) fn variant_members<'a>(doc: &'a Document, set: &Node) -> Result<Vec<&'a Node>, String> {
+    let mut ids: Vec<_> = set.children.iter().rev().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    let mut members = Vec::new();
+    while let Some(id) = ids.pop() {
+        if !seen.insert(id) { return Err("Repeated variant set member".into()); }
+        let child = doc.nodes.get(id).ok_or("Missing variant set member")?;
+        if child.component.is_some() {
+            members.push(child);
+        } else if set.kind == "section" && child.kind == "section" && !child.component_set
+            && child.instance.is_none() && child.instance_origin.is_none() {
+            ids.extend(child.children.iter().rev().map(String::as_str));
+        } else {
+            return Err("Component sets may contain only main components and nested sections".into());
+        }
+    }
+    Ok(members)
+}
+
 pub(crate) fn valid_variant_axis(name: &str) -> bool {
     valid_key(name) && !name.trim().is_empty() && name.len() <= 128
 }
@@ -521,11 +543,8 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
         if n.component_set {
             let mut combinations = BTreeSet::new();
             let mut axes: Option<Vec<String>> = None;
-            for id in &n.children {
-                let c = d.nodes[id]
-                    .component
-                    .as_ref()
-                    .ok_or("Component sets may contain only main components")?;
+            for member in variant_members(d, n)? {
+                let c = member.component.as_ref().expect("variant member");
                 let keys: Vec<_> = c.variants.keys().cloned().collect();
                 if keys.is_empty()
                     || axes.as_ref().is_some_and(|a| a != &keys)

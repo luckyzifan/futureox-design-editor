@@ -1,6 +1,9 @@
 import { useLayoutEffect, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { DEFAULT_LAYERS_WIDTHS, interfacePreference, interfaceText, OFFICIAL_INSPECTOR_WIDTHS, panelWidth, RIGHT_PANEL_MIN, useInterfacePreferences } from './interface-preference'
 
+import { useSketchAppearance } from './sketch-appearance'
+import type { SketchAppearance } from './interface-preference'
+
 export type ShellDensity = 'wide' | 'desk' | 'narrow'
 /** Shared by the browser and Electron. 900 and 1180 match the CSS media queries. */
 export const SHELL_NARROW_QUERY = '(max-width: 900px)'
@@ -25,6 +28,12 @@ export function shellDensityFromWindow(win: Pick<Window, 'innerWidth' | 'matchMe
 /** Document-independent shell preferences: never change editor history or input drafts. */
 export function useAdaptivePanels() {
   const preferences = useInterfacePreferences()
+  const { dark } = useSketchAppearance()
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    if (dark) root.setAttribute('data-sketch-appearance', 'dark')
+    return () => { root.removeAttribute('data-sketch-appearance') }
+  }, [dark])
   const [density, setDensity] = useState<ShellDensity>(() => shellDensityFromWindow(window))
   const narrow = density === 'narrow'
   useEffect(() => {
@@ -105,6 +114,18 @@ export function InterfaceSettings() {
   return <div className="interface-settings settings-card"><h3>{text.interface}</h3>
     <label>{text.language}<select value={preferences.locale} onChange={event => interfacePreference.set({ locale: event.target.value === 'en' ? 'en' : 'zh-CN' })}><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
     <p className="settings-help">{text.languageHelp}</p>
+    {preferences.uiMode === 'sketch' && (['sketchAppearance','sketchCanvas'] as const).map(setting => {
+      const ui = setting === 'sketchAppearance', en = preferences.locale === 'en'
+      const name = ui ? (en ? 'Appearance' : '外观') : (en ? 'Canvas' : '画布')
+      return <label key={setting}>{name}
+        <select data-testid={setting} aria-label={name} value={preferences[setting]}
+          onChange={event => interfacePreference.set({ [setting]: event.target.value as SketchAppearance })}>
+          <option value="system">{ui ? (en ? 'System Default' : '系统默认') : (en ? 'Sketch Default' : 'Sketch 默认')}</option>
+          <option value="light">{en ? 'Light' : '浅色'}</option>
+          <option value="dark">{en ? 'Dark' : '深色'}</option>
+        </select>
+      </label>
+    })}
     <label className="settings-toggle"><input type="checkbox" checked={preferences.reducedMotion} onChange={event => interfacePreference.set({ reducedMotion: event.target.checked })} /><span>{text.motion}</span></label>
     <p className="settings-help">{text.motionHelp}</p>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.rememberViewport} onChange={event => interfacePreference.set({ rememberViewport: event.target.checked })} /><span>{text.rememberViewport}</span></label>

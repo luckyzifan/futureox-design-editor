@@ -5,6 +5,7 @@ import type { LayoutSuggestionPreview } from './layout-suggestions'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits } from './property-units'
 import { layoutGapMinimum } from './interface-layout'
+import { sketchReservesSpace, setSketchReservesSpace } from './sketch-container-sizing'
 import { stackOrder } from './layer-order'
 import type { UiMode } from './interface-preference'
 import { DraftInput } from './DraftInput'
@@ -28,7 +29,7 @@ import { NumberField } from './fields'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import { LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
+import { Maximize, SlidersHorizontal, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
 const alignmentKeys: Record<string, readonly [number, number]> = {
@@ -104,6 +105,7 @@ export function LayoutPanel({
   const relativeItem = frameRelativeItem || (!sizing.absolute &&
     (parent?.layout?.mode === 'horizontal' || parent?.layout?.mode === 'vertical'))
   const sketchMode = uiMode === 'sketch'
+  const stackItem = sketchMode && flow && parent.layout!.mode !== 'grid'
   const justifyValue = (sketchMode ? safeAlignment(layout.justify) : layout.justify) as AutoLayout['justify']
   const alignValue = (sketchMode ? safeAlignment(layout.align) : layout.align) as AutoLayout['align']
   const gapMin = layoutGapMinimum(layout.mode, 'gap', uiMode)
@@ -205,6 +207,8 @@ export function LayoutPanel({
           <button type="button" onClick={() => { setSuggestion(null); setSuggestionError('') }}>{tr("取消")}</button>
         </div>}
       </div>
+  const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed' &&
+    sizing.minWidth === 0.01 && sizing.minHeight === 0.01 && sizing.maxWidth === 1e7 && sizing.maxHeight === 1e7
   const sizingControls = !parent?.graphic && <>
       {(n.kind !== 'text' || (!!geometry && flow)) && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
@@ -223,7 +227,7 @@ export function LayoutPanel({
               if (mode === 'relative' && frameRelativeItem) useFrameRelativeSize(axis)
               else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
             }}>
-              <option value="fixed">{tr("固定")}</option>
+              <option value="fixed">{sketchMode && locale !== "en" ? "已固定" : tr("固定")}</option>
               <option value="hug" disabled={!active && n.kind !== 'text'}>{tr("内容自适应")}</option>
               <option value="fill" disabled={!flow || sizing.absolute}>{tr("填满容器")}</option>
               {(uiMode === 'sketch' && relativeItem || sizing[axis] === 'relative') &&
@@ -239,8 +243,14 @@ export function LayoutPanel({
       })}
       </div>
       </>}
-      <details className="figma-minmax-disclosure">
-        <summary>{tr("最小 / 最大尺寸")}</summary>
+      <details className="figma-minmax-disclosure" key={sketchMode ? n.id + String(minMaxUnavailable) : 'bounds'}>
+        {sketchMode ? <summary aria-label={tr('最小 / 最大尺寸')} aria-disabled={minMaxUnavailable || undefined}
+          title={minMaxUnavailable ? (locale === 'en' ? 'Set a non-fixed width or height to use size limits' :
+            '设置最小/最大尺寸需使用非固定宽度或高度') : tr('最小 / 最大尺寸')}
+          onClick={event => { if (minMaxUnavailable) event.preventDefault() }}>
+          {sketchMode && <Maximize size={14} aria-hidden="true" />}
+          <span>{tr("最小 / 最大尺寸")}</span>
+        </summary> : <summary>{tr("最小 / 最大尺寸")}</summary>}
         <div className="field-grid">
           <UnitNumberField historyLabel="最小宽度" diagnosticFamily={2} unit="length" unitScale={units.x}
             label={tr("最小宽度")}
@@ -538,7 +548,8 @@ export function LayoutPanel({
       </>}
       {flow && (
         <>
-          <label className="check-row">
+          {stackItem && <h4>{locale === 'en' ? 'Stack item' : 'Stack 项目'}</h4>}
+          <label className={stackItem ? 'check-row sketch-stack-switch' : 'check-row'}>
             <input
               type="checkbox"
               aria-label={tr("忽略自动布局")}
@@ -547,7 +558,18 @@ export function LayoutPanel({
                 const absolute = e.currentTarget.checked
                 editor.updateProperties(ids, target => setAbsolutePositioning(target, absolute), '修改响应式尺寸')
               }}
-            />{tr("忽略自动布局（绝对定位）")}</label>
+            />{stackItem ? (locale === 'en' ? 'Ignore stack' : '忽略层叠') : tr("忽略自动布局（绝对定位）")}</label>
+          {stackItem && <label className="check-row sketch-stack-switch">
+            <input type="checkbox" disabled={sizing.absolute || !!n.instanceOrigin || n.locked}
+              checked={sketchReservesSpace(editor.state.doc, n)}
+              onChange={event => {
+                const enabled = event.currentTarget.checked
+                editor.change('隐藏时留白', draft => {
+                  for (const id of ids) setSketchReservesSpace(draft, draft.nodes[id], enabled)
+                })
+              }} />
+            {locale === 'en' ? 'Preserve space when hidden' : '隐藏时留白'}
+          </label>}
           {!sizing.absolute && (
             <>
               <label className="labeled-select">{tr("自身对齐")}<select
@@ -639,7 +661,11 @@ export function LayoutPanel({
           ))}
           </>
           return sketchMode && embedded
-            ? <details className="layout-options"><summary>{tr("父画板尺寸约束")}</summary>{controls}</details>
+            ? <details className="layout-options sketch-more-constraints">
+                <summary title={tr('父画板尺寸约束')} aria-label={tr('父画板尺寸约束')}>
+                  <SlidersHorizontal size={14} aria-hidden="true"/><span>{tr("父画板尺寸约束")}</span>
+                </summary>{controls}
+              </details>
             : <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
         })()
       )}

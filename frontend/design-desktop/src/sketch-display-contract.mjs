@@ -20,8 +20,26 @@ export function admitSketchDisplay(value, expectedOwner, revision=0) {
   for(const id of ids){
     const n=d.nodes[id];require(name(id)&&record(n)&&n.id===id&&Array.isArray(n.children)&&n.children.every(k=>name(k)&&Object.hasOwn(d.nodes,k)))
     require(Array.isArray(n.fills)&&n.fills.length<=16&&Array.isArray(n.strokes)&&n.strokes.length<=16)
+    if (Object.hasOwn(n, 'sketchFade')) {
+      const fade = n.sketchFade
+      const scaled = (v, low, high) => Number.isFinite(v) && v >= low && v <= high
+      const point = p => Array.isArray(p) && p.length === 2 && Array.from(p).every(x => scaled(x, -1000, 1000))
+      require(d.schemaVersion === 38 && record(fade) &&
+        typeof fade.enabled === 'boolean' && typeof fade.radial === 'boolean' &&
+        point(fade.from) && point(fade.to) && Math.hypot(fade.to[0]-fade.from[0], fade.to[1]-fade.from[1]) > 1e-6 &&
+        (fade.ellipse === 0 || scaled(fade.ellipse, 1e-4, 1e4)) &&
+        Array.isArray(fade.stops) && fade.stops.length >= 2 && fade.stops.length <= 64 &&
+        Array.from(fade.stops).every((s, i) => record(s) && scaled(s.alpha, 0, 1) &&
+          scaled(s.position, i ? fade.stops[i-1].position : 0, 1)))
+      hasSchema38Feature = true
+    }
     if (Object.hasOwn(n, 'autoCorners')) {
       require(d.schemaVersion === 38 && n.autoCorners === true)
+      hasSchema38Feature = true
+    }
+    if (Object.hasOwn(n, 'cornerStyles')) {
+      require(d.schemaVersion === 38 && Array.isArray(n.cornerStyles) && n.cornerStyles.length === 4 &&
+        Array.from(n.cornerStyles).every(s => s === null || ['angled','inside-square','inside-arc'].includes(s)))
       hasSchema38Feature = true
     }
     if (Object.hasOwn(n, 'cornerStyle')) {
@@ -40,12 +58,12 @@ export function admitSketchDisplay(value, expectedOwner, revision=0) {
       require(record(paint))
       if (paint.image != null) require(typeof paint.image === 'string' && Object.hasOwn(value.assets, paint.image))
       if (Object.hasOwn(paint, 'colorInterpolation')) {
-        require(d.schemaVersion === 38 && ['oklab', 'oklch'].includes(paint.colorInterpolation))
+        require(d.schemaVersion === 38 && ['rgb','oklab', 'oklch'].includes(paint.colorInterpolation))
         hasSchema38Feature = true
       }
     }
   }
-  // The detached Rust projection emits schema 38 for individual borders, special corners, and perceptual gradients.
+  // The detached Rust projection emits schema 38 for individual borders, special corners, perceptual gradients and Fade.
   require(d.schemaVersion !== 38 || hasSchema38Feature)
   const roots=d.pages[0].children;require(Array.isArray(roots)&&roots.every(id=>Object.hasOwn(d.nodes,id)))
   const seen=new Set();const visit=(id,depth)=>{require(depth<=128&&!seen.has(id));seen.add(id);for(const child of d.nodes[id].children)visit(child,depth+1)}

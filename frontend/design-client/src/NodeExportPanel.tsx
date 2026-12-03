@@ -11,6 +11,7 @@ import {
   sketchExportScale,
   type SketchExportSize,
   hasSubpixelExportBounds,
+  SKETCH_EPS_REASON,
   sketchTrimsExport,
   setSketchExportTrim,
   isSketchFrameFillIncludedInExport,
@@ -146,7 +147,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       const batch = settings.map((setting, i) => {
         const box = setting.format === 'png' ? pngBounds : bounds
         const size = readSketchExportSize(request.document, request.document.nodes[node.id], i)
-        if (setting.format === 'eps' || size.value === 0)
+        if (setting.format === 'eps') throw new Error(SKETCH_EPS_REASON)
+        if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
         const scale = sketchExportScale(size, box)
         const pixels = setting.format === 'svg' || setting.format === 'pdf-vector'
@@ -299,7 +301,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
           onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
         />
-        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option><option value="eps">{tr('EPS（仅 Sketch 往返）')}</option></select>
+        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option>{(figmaMode || setting.format === 'eps') && <option value="eps">{tr('EPS（仅 Sketch 往返）')}</option>}</select>
         <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
           if(commitPendingEdits(editor))update((s,target,doc)=>{
             const idx=s.findIndex(item=>item.id===setting.id)
@@ -348,6 +350,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={busy || (explicit && !selected)} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
     {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={busy || (explicit && !selected)} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}
+    {!figmaMode && node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
     {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
     {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
     {node.exportSettings?.some(s=>s.format==='pdf-vector')&&<p className="muted">{locale === 'en'

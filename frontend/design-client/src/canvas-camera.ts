@@ -65,7 +65,7 @@ export function fitBounds(
   }
 }
 
-// Sketch fits a selection with 25 document points on each side. Applying
+// Sketch fits a page or selection with 25 document points on each side. Applying
 // that margin before scaling also keeps handles on tiny layers accessible.
 export function fitSelectedBounds(bounds: Bounds, size: CanvasSize, mode: 'figma' | 'sketch'): CanvasCamera {
   return mode === 'sketch' ? fitBounds(bounds, size, { padding: 0, worldPadding: 25 }) : fitBounds(bounds, size)

@@ -219,7 +219,7 @@ fn build_box_corners(
     corner_radii: [(f64, f64); 4],
     smoothing: f64,
     bevel_sharp: [Option<(Point, Point)>; 4],
-    style: Option<CornerStyle>,
+    styles: [Option<CornerStyle>; 4],
 ) -> [CornerPiece; 4] {
     let [x0, y0, x1, y1] = box_rect;
     let bw = (x1 - x0).max(0.);
@@ -252,6 +252,7 @@ fn build_box_corners(
     }
 
     std::array::from_fn(|i| {
+        let style = styles[i];
         let (rx, ry) = fitted[i];
         let sharp_pt = match i {
             0 => Point::new(x0, y0),
@@ -392,8 +393,9 @@ fn build_box_corners(
     })
 }
 
-pub(crate) fn cut_corner_path(w: f64, h: f64, radii: [f64; 4], style: CornerStyle) -> Path {
-    let corners = build_box_corners([0., 0., w, h], radii.map(|r| (r,r)), 0., [None; 4], Some(style));
+pub(crate) fn cut_corner_path(w: f64, h: f64, radii: [f64; 4],
+    styles: [Option<CornerStyle>; 4], smoothing: f64) -> Path {
+    let corners = build_box_corners([0., 0., w, h], radii.map(|r| (r,r)), smoothing, [None; 4], styles);
     let mut path = Path::default();
     let mut bias = Vec::new();
     path.commands.push(Command::Move(corners[0].entry));
@@ -518,7 +520,7 @@ pub(crate) fn styled_band_path(
         }
     }
 
-    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp, style);
+    let outer = build_box_corners(out_box, out_radii, smoothing, bevel_sharp, [style; 4]);
     let outer_matches_fill = align == "inside" && dil == 0. && smoothing > 0.;
 
     // When the inner opening collapses along either axis, the entire outer
@@ -554,7 +556,7 @@ pub(crate) fn styled_band_path(
             (rx, ry)
         }
     });
-    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4], style);
+    let inner = build_box_corners(in_box, in_radii, smoothing, [None; 4], [style; 4]);
 
     let mut path = Path::default();
     let mut biases = Vec::new();
@@ -692,7 +694,7 @@ fn dashed_band_contours(
             (base_r[c] + mid_shift[h_side]).max(0.),
         )
     });
-    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4], style);
+    let mid_corners = build_box_corners(mid_box, mid_radii, smoothing, [None; 4], [style; 4]);
 
     let mut guide = Path::default();
     let mut dummy = Vec::new();

@@ -289,12 +289,14 @@ async function digest(value: unknown) {
 export async function publishLibrary(
   document: DesignDocument,
   version: number,
+  includeTemplates = false,
 ): Promise<LibraryPackage> {
   if (!Number.isSafeInteger(version) || version < 1) throw new Error('组件库版本必须为正整数')
   const doc = structuredClone(document),
     nodes: Record<string, DesignNode> = {}
   const roots = Object.values(doc.nodes)
-    .filter((n) => (n.component || n.componentSet) && !n.instanceOrigin)
+    .filter(n => (n.component || n.componentSet || (includeTemplates && n.sketchTemplate) ||
+      (n.kind === 'section' && sketchMetadata(doc)[n.id]?.bindings?.sketchInactiveVariantSpecs)) && !n.instanceOrigin)
     .filter(
       (n) =>
         !Object.values(doc.nodes).some(
@@ -346,9 +348,11 @@ export async function verifyLibrary(value: unknown): Promise<LibraryPackage> {
 /** Explicit local file refresh. The native archive identity and template keys
  * are stable; content hashes determine a new local release. No network watch. */
 export async function prepareSketchLibrary(source: DesignDocument, target: DesignDocument): Promise<LibraryPackage> {
-  if (!Object.values(source.nodes).some(n=>n.component && !n.instanceOrigin)) throw new Error('Sketch 文件中没有可发布的 Symbol')
+  if (!Object.values(source.nodes).some(n=>(n.component || n.sketchTemplate) && !n.instanceOrigin) &&
+      !Object.keys(source.designSystem?.styles ?? {}).length)
+    throw new Error('Sketch 文件中没有组件、模板或共享样式')
   const old = target.designSystem?.libraries[source.id]
-  const candidate = await publishLibrary(source, old?.version ?? 1)
+  const candidate = await publishLibrary(source, old?.version ?? 1, true)
   if (old && candidate.digest !== old.digest) candidate.version = old.version + 1
   return candidate
 }
@@ -460,6 +464,14 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
     for (const [id] of authored) if (source?.[id] !== undefined) {
       const value = structuredClone(source[id])
       if (key==='nodeMetadata') {
+        const fields = (value as SketchNodeMetadata).bindings
+        if (fields?.sketchInactiveVariantSpecs) {
+          // Only the member references move to local node identities. Native
+          // property, value and symbol UUIDs continue to belong to the source.
+          const specs = Object.entries(JSON.parse(fields.sketchInactiveVariantSpecs))
+          if (specs.some(([id]) => !Object.hasOwn(map,id))) throw new Error('组件库变体引用缺失')
+          fields.sketchInactiveVariantSpecs = JSON.stringify(Object.fromEntries(specs.map(([id,spec]) => [map[id],spec])))
+        }
         const prior=(previous?.[map[id]] as SketchNodeMetadata | undefined)?.bindings
         if (prior?.sketchForeignLibraryID) {
           const metadata=value as SketchNodeMetadata;metadata.bindings ??= {}

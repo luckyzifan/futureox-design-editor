@@ -7,6 +7,7 @@ import type { CanvasLabel } from './kernel/gpu/canvas-labels'
 import type { CanvasOverlay } from './kernel/gpu/canvas-overlay'
 import { fitFrameTitle, frameChromeLabel, FRAME_TITLE_SIZE } from './page-frame-chrome'
 import type { UiMode } from './interface-preference'
+import { dormantVariantSet } from './sketch-variants'
 
 export type CanvasOverlayContext = {
   document: DesignDocument
@@ -48,8 +49,10 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const labels: CanvasLabel[] = frameTitles.flatMap(entry => {
     const node = document.nodes[entry.id]
     // Variant pills are interactive DOM controls in Sketch, not texture text.
-    if (input.uiMode === 'sketch' && node.component && document.nodes[entry.parent]?.componentSet &&
-        Object.keys(node.component.variants).length) return []
+    if (input.uiMode === 'sketch' && node.component && [entry.parent, ...entry.ancestors].some(id => {
+      const parent = document.nodes[id]
+      return parent && (parent.componentSet || dormantVariantSet(document, parent))
+    })) return []
     const chrome = frameChromeLabel(node, selectedIds.has(entry.id), input.uiMode)
     const text = input.uiMode === 'figma' && chrome.kind === 'frame-title'
       ? fitFrameTitle(node.name, Math.floor(node.width * zoom) - 4)

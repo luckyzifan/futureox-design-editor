@@ -1,3 +1,4 @@
+import { useInterfacePreferences } from './interface-preference'
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { boardObjects, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
 import { reviewPoint } from './ReviewsPanel'
@@ -74,6 +75,7 @@ export function useUtilityTools(
   displayZoom: number,
 ) {
   const { tr } = useProfessionalDialogText()
+  const { uiMode, sketchComments, sketchResolved } = useInterfacePreferences()
   const drag = useRef<Gesture | null>(null),
     [drawing, setDrawing] = useState<{ tool: Tool; points: Point[] } | null>(null)
   const [preview, setPreview] = useState<ReturnType<typeof boardObjects> | null>(null)
@@ -488,13 +490,15 @@ export function useUtilityTools(
   const pins = (
     <g data-testid="review-pins">
       {(editor.state.doc.reviews || [])
-        .filter((r) => r.pageId === editor.state.page && !r.resolved)
+        .filter(r => r.pageId === editor.state.page && (uiMode === 'sketch' && r.kind === 'comment'
+          ? sketchComments && (!r.resolved || sketchResolved) : !r.resolved))
         .map((r, i) => {
           const p = reviewPoint(editor, r),
             zoom = displayZoom
           return (
             <g
               key={r.id}
+              data-review-resolved={r.resolved || undefined}
               transform={`translate(${p.x} ${p.y}) scale(${1 / zoom})`}
               role="button"
               aria-label={`${tr(r.kind === 'annotation' ? '标注' : '评论')} ${i + 1}`}
@@ -512,7 +516,7 @@ export function useUtilityTools(
             >
               <circle
                 r={12}
-                fill={r.kind === 'annotation' ? '#c46fe6' : '#0d99ff'}
+                fill={r.kind === 'annotation' ? '#c46fe6' : uiMode === 'sketch' ? r.resolved ? '#717179' : '#595bff' : '#0d99ff'}
                 stroke="white"
                 strokeWidth={2}
               />

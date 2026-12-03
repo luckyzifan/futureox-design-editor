@@ -168,7 +168,7 @@ export function SketchStyleSections({
     shadows: true,
     innerShadows: true,
     blur: true,
-    colorAdjust: true,
+    colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
   })
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
@@ -512,7 +512,7 @@ export function SketchStyleSections({
         )}
       </section>
 
-      <SketchFadeSection key={n.id} doc={doc} node={n} update={update} />
+      <SketchFadeSection editor={editor} key={n.id} doc={doc} node={n} update={update} />
 
       <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
         <CollapsibleHeader
@@ -581,6 +581,7 @@ export function SketchStyleSections({
                   const kind = event.currentTarget.value as typeof SKETCH_BLUR_ADD_KINDS[number] | ''
                   if (event.currentTarget.value === 'fade') {
                     update(target => { target.sketchFade = defaultSketchFade() }, '添加淡化')
+                    editor.set({ sketchFadeEdit: { id: n.id, stop: 0 } })
                   } else if (kind) addBlurKind(kind)
                 }}
               >

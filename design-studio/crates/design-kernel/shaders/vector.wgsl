@@ -1289,6 +1289,10 @@ fn sketchPerceptual(left:u32,right:u32,t:f32)->vec4<f32>{
  if(t<=0.){return linearGradientStop(left);}
  if(t>=1.){return linearGradientStop(right);}
  let mode:i32=i32(-u(8).z)-1;
+ if(mode==6){
+  let alpha:f32=mix(gradientStopAlpha(left),gradientStopAlpha(right),t);
+  return vec4<f32>(mix(gradientStop(left).yzw,gradientStop(right).yzw,t)*alpha,alpha);
+ }
  let space:i32=mode/2;
  let a:vec3<f32>=sketchLab(gradientStop(left).yzw,space);
  let b:vec3<f32>=sketchLab(gradientStop(right).yzw,space);

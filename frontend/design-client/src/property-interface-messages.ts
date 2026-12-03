@@ -724,6 +724,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "JPG（Sketch）": "JPG (Sketch)",
   "PDF（矢量）": "PDF (vector)",
   "TIFF（仅 Sketch 往返）": "TIFF (Sketch round-trip only)",
+  'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
   "EPS（仅 Sketch 往返）": "EPS (Sketch round-trip only)",
   "后缀": "Suffix",
   "输出编码": "Output encoding",

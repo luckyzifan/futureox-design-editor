@@ -1,16 +1,18 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { allowSketchLayerRename, dormantVariantSet } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
+import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
 import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
-import { displayedLayerChildren, usesFigmaLayerFlow } from './layer-order'
+import { displayedLayerChildren } from './layer-order'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
-  ChevronsDownUp, List, ListFilter, SquareDashed, Box,
+  ChevronsDownUp, List, ListFilter, SquareDashed, Box, Component as VariantsIcon,
   Plus as PlusGlyph,
   ChevronDown as ChevronDownGlyph,
   ChevronRight as ChevronRightGlyph,
@@ -19,7 +21,6 @@ import {
   Lock as LockGlyph,
   Unlock as UnlockGlyph,
   Frame as FrameGlyph,
-  Focus as FocusGlyph,
   Layers as LayersGlyph,
   Square as SquareGlyph,
   Type as TypeGlyph,
@@ -38,7 +39,6 @@ const EyeOff = memo(EyeOffGlyph)
 const Lock = memo(LockGlyph)
 const Unlock = memo(UnlockGlyph)
 const Frame = memo(FrameGlyph)
-const Focus = memo(FocusGlyph)
 const LayersIcon = memo(LayersGlyph)
 const Square = memo(SquareGlyph)
 const Type = memo(TypeGlyph)
@@ -77,7 +77,7 @@ const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['shape', '形状', 'Shape'],
   ['image', '图像', 'Image'],
   ['group', '编组', 'Group'],
-  ['symbol', '控件', 'Symbol'],
+  ['symbol', '组件', 'Component'],
   ['prototyping', '原型', 'Prototyping'],
   ['exportable', '可导出', 'Exportable'],
 ]
@@ -98,7 +98,7 @@ function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter:
     case 'group':
       return node.kind === 'group' && !node.component && !node.instance && !node.componentSet
     case 'symbol':
-      return !!node.component || !!node.instance || !!node.componentSet
+      return !!node.component || !!node.instance || !!node.componentSet || dormantVariantSet(doc,node)
     case 'prototyping':
       return !!doc.prototype?.interactions?.[node.id]?.length || node.bindings?.sketchSourceHotspot === 'true' || !!node.fixedToViewport
     case 'exportable':
@@ -141,7 +141,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)
-  const figmaFlow = usesFigmaLayerFlow(s.doc, uiMode === 'figma')
+  // Both editors display a stack in visual flow order. Storage can be
+  // reversed to represent first-on-top painting.
+  const visualFlow = true
   const renderSession = editor.sessionGeneration
   const [localTab, setLocalTab] = useState<WorkspaceSection>('layers')
   const rawTab = section || localTab, tabId = useId()
@@ -232,7 +234,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     const target = row && host.contains(row) ? row.dataset.layerId! : null
     const rect = row?.getBoundingClientRect(), node = target ? editor.state.doc.nodes[target] : undefined
     const position = node && rect ? layerDropPosition(container(node), (event.clientY - rect.top) / rect.height) : 'below'
-    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), figmaFlow)
+    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
     setDrop(active.plan ? { id: target, position } : null)
   }
   const endLayerPointer = (event: React.PointerEvent) => {
@@ -307,6 +309,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
           (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
       flushSync(() => openSketchSidebar?.())
       if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
+      else if (action === 'sketch-collapse-layers') collapseAllLayers()
       else if (action === 'sketch-reveal-layer') {
         setSearch('')
         setTypeFilters(new Set())
@@ -376,7 +379,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
   const filterRelated = uiMode === 'sketch' && relatedOnly
   const allRows = useMemo(() => {
-    if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, figmaFlow)
+    if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow)
     const needle = layerQuery.trim().toLocaleLowerCase()
     const roots = s.doc.pages.find(page => page.id === s.page)?.children || []
     const matched: { id: string; depth: number; context: boolean }[] = []
@@ -389,11 +392,11 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       const matchesType = [...typeFilters].some(filter => matchesSketchLayerFilter(s.doc, n, filter))
       const matchesText = !needle || n.name.toLocaleLowerCase().includes(needle)
       if (matchesType && matchesText) matched.push({ id, depth: 0, context: false })
-      displayedLayerChildren(n, n.children, figmaFlow).forEach(visit)
+      displayedLayerChildren(n, n.children, visualFlow).forEach(visit)
     }
     displayedLayerChildren(undefined, roots).forEach(visit)
     return matched
-  }, [activeTypeFilters, expansion, figmaFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
+  }, [activeTypeFilters, expansion, visualFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
   const rows = useMemo(() => {
     if (!filterRelated || !s.selection.length) return allRows
     const parents = editor.parentMap(s.doc)
@@ -484,7 +487,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   function dropPlan(id: string | null, position: LayerDropPosition) {
     const payload = dragged.current
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
-    return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), figmaFlow)
+    return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), visualFlow)
   }
   function collapseAllLayers() {
     const parents = editor.parentMap(s.doc), next = new Map<string, boolean>()
@@ -573,7 +576,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
             const n = s.doc.nodes[id],
               selected = s.selection.includes(id),
               expanded = layerExpanded(n, depth, expansion),
-              Icon =
+              sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
+              Icon = sketchSet ? VariantsIcon :
                 n.component || n.instance || n.componentSet
                   ? Diamond
                   : container(n)
@@ -632,7 +636,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                       if (next && (!expand || next.depth > depth)) choose(next.id, false, false, true)
                     }
                   }
-                  if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor)) setRenaming(id) }
+                  if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     e.stopPropagation()
@@ -656,6 +660,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
                 }}
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
+                data-sketch-variant-set={sketchSet || undefined}
+                data-sketch-template={uiMode === 'sketch' && n.sketchTemplate || undefined}
+                aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
+                  ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
                 data-layer-id={id}
                 draggable={false}
                 onPointerDown={event => {
@@ -707,7 +715,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   if (!hit || !event.currentTarget.contains(hit)) return
                   event.stopPropagation()
                   if (!hit.hasAttribute('data-layer-type-icon')) {
-                    if (commitPendingEdits(editor)) setRenaming(id)
+                    if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id)
                     return
                   }
                   choose(id)
@@ -749,10 +757,11 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     )
                   ) : null}
                 </button>
-                {drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
+                {uiMode === 'sketch' && sketchLayerGlyph(n) ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer aspect={n.height > 0 ? n.width / n.height : 1} /> :
+                drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
                   data-layer-type-icon=""
                   size={13}
-                  color={n.component || n.instance || n.componentSet ? 'var(--workspace-accent)' : undefined}
+                  color={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
                   fill={n.component ? 'currentColor' : 'none'}
                 />}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
@@ -761,7 +770,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null) }} />
-                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor)) setRenaming(id) }}>
+                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
@@ -853,7 +862,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         </div>
         <button type="button" className="sketch-focus-list" aria-label={relatedLabel} aria-pressed={relatedOnly}
           aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={s.busy}
-          onClick={() => setRelatedOnly(value => !value)}><Focus size={16}/></button>
+          onClick={() => setRelatedOnly(value => !value)}><SketchIcon name="focus" size={16}/></button>
       </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}

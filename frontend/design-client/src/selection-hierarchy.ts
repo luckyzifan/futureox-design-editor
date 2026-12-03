@@ -1,3 +1,4 @@
+import { layerFlowOrder } from './layer-order'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -93,7 +94,7 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
   const pageChildren = document.pages.find(item => item.id === page)?.children ?? []
   for (const parent of new Set(roots.map(id => parents.get(id)!))) {
     const children = parent === page ? pageChildren : document.nodes[parent].children
-    const order = forward ? children : [...children].reverse()
+    const order = forward !== layerFlowOrder(document.nodes[parent], true) ? children : [...children].reverse()
     const eligible = order.filter(id => document.nodes[id]?.visible && !document.nodes[id].locked)
     if (!eligible.length) continue
     // Tab visits the previous layer in paint order. When the whole level is

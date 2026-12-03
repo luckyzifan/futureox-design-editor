@@ -21,6 +21,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { desktopBridge } from './desktop'
 
 const messageEnglish: Record<string, string> = {
+  'Sketch 2026 无法生成 EPS。预设已保留，请选择 SVG 或 PDF。': 'Sketch 2026 cannot export EPS. Your preset is preserved. Choose SVG or PDF.',
   '与其他所选预设的文件名冲突，未写入': 'This file name collides with another selected preset, so nothing was written.',
   '批量导出总尺寸超过 6400 万像素，请拆分批次': 'The combined export exceeds 64 million pixels. Split the batch.',
   '已取消导出': 'Export cancelled',

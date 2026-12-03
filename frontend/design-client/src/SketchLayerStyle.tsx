@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link2Off, Plus, Upload } from 'lucide-react'
+import { Link2Off, Plus, Upload, Paintbrush } from 'lucide-react'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
 import { type DesignDocument, type DesignNode, uid } from './model'
@@ -38,7 +38,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     if (canEdit() && updateSketchLayerStyle(editor, id)) setChoosingUpdateTarget(false)
   }
   return <div className="sketch-layer-style" data-testid="sketch-layer-style">
-    <label>{tr('图层样式')}<select aria-label={tr('图层样式')} value={current?.[0] || ''} disabled={!canEdit()}
+    <label>{tr('图层样式')}<Paintbrush size={14} className="style-icon" aria-hidden /><select aria-label={tr('图层样式')} value={current?.[0] || ''} disabled={!canEdit()}
       onChange={event => {
         const id = event.target.value
         if (!id) { detach(); return }

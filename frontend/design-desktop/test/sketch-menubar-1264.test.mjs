@@ -303,16 +303,20 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     maskMode.find(item => item.label === 'Alpha Mask').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha'])
 
-    // Edit > Select Matching carries ⇧⌘M in Sketch mode; Edit > Select exposes Select Children / Select Parent.
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Matching').accelerator, 'CmdOrCtrl+Shift+M')
-    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Inverse').accelerator, undefined)
-    const editSelect = top('Edit').submenu.find(item => item.label === 'Select')
-    assert.ok(editSelect?.submenu, 'Edit > Select')
-    assert.deepEqual(editSelect.submenu.map(item => item.label), ['Select Children', 'Select Parent'])
+    const select = top('Edit').submenu.find(item => item.label === 'Select')?.submenu
+    assert.deepEqual(select.map(item => item.label), [
+      'Select All', 'Select All Including Locked and Hidden', 'Select All Frames and Graphics',
+      'Select Matching Layers', 'Select Next', 'Select Previous', 'Select Children', 'Select Parent',
+      'Select Containing Component', 'Deselect', 'Find Layer',
+    ])
+    assert.equal(select[3].accelerator, 'CmdOrCtrl+Shift+M')
     state.sent = []
-    editSelect.submenu[0].click()
-    editSelect.submenu[1].click()
-    assert.deepEqual(state.sent.map(([, id]) => id), ['select-children', 'select-parent'])
+    for (const item of select) item.click()
+    const expected = ['select-all','select-all-force','select-all-top-level','select-matching',
+      'sketch-select-next','sketch-select-previous','select-children','select-parent',
+      'select-containing-symbol','sketch-deselect','sketch-find-layer']
+    assert.deepEqual(state.sent.map(([, id]) => id), expected)
+    for (const id of expected) assert.equal(allowPreload(id), id)
     assert.equal(allowPreload('select-children'), 'select-children')
     assert.equal(allowPreload('select-parent'), 'select-parent')
 
@@ -382,7 +386,8 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     await state.invoke('set-interface-locale', 'zh-CN')
     assert.deepEqual(
       top('编辑').submenu.find(item => item.label === '选择').submenu.map(item => item.label),
-      ['选择子级', '选择父级'],
+      ['全选','选择包括锁定和隐藏的全部项目','选择所有画框和图形','选择匹配的图层',
+        '选择下一项','选择上一项','选择子级','选择父级','选择包含的组件','取消选择','查找图层'],
     )
     assert.ok(top('排列').submenu.some(item => item.label === '上移'))
     assert.ok(top('图层').submenu.find(item => item.label === '结合').submenu.some(item => item.label === '合并'))

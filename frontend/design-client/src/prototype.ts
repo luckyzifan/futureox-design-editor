@@ -1,3 +1,6 @@
+import { sketchOverlay } from './sketch-overlay'
+import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
+import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
@@ -249,6 +252,8 @@ export type PrototypePendingLink = {
   serial: number
 }
 export type PrototypeState = {
+  /** Self-visibility must preserve a hit region in the Sketch player. */
+  sketchSelfVisibility?: Record<string, boolean>
   /** Preview-session circuit breaker for timer/navigation cycles. Restart preview to reset. */
   eventCount?: number
   current: string
@@ -402,7 +407,7 @@ export function assignFixedToViewport(node: DesignNode, pinned: boolean) {
 /** Split a scrolling frame into a moving view and a pinned overlay.
  * Pinned roots are hidden while the frame scrolls. Ancestors in the overlay
  * lose their own paint so they do not cover the scrolling content. */
-export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false):
+export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false, nested = false):
   { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
   if (!doc.nodes[root]) throw new Error('原型目标已删除')
   const fixed: string[] = []
@@ -410,6 +415,7 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     const node = doc.nodes[id]
     if (!node) return
     if (node.fixedToViewport === true) fixed.push(id)
+    if (nested && node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none') return
     node.children.forEach(visit)
   }
   doc.nodes[root].children.forEach(visit)
@@ -479,7 +485,7 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
   const out: Interaction[] = []
   for (const sourceId of sources) {
     const list = doc.prototype.interactions[sourceId]
-    if (list?.length) out.push(...list)
+    if (list?.length) out.push(...resolveSketchAutoLinks(doc, list, sourceId, id))
   }
   return out
 }
@@ -789,10 +795,22 @@ export function endPrototypeMaintainedTrigger(
   return current
 }
 
-export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string): PrototypeState {
+export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string, sketch = false): PrototypeState {
   const current = defaultPrototypeStart(doc, preferred, pageId)
   if (!current || !doc.nodes[current]) throw new Error('请先创建画板并设置原型起点')
-  return { current, history: [], overlays: [], values: {}, transitionMs: 0 }
+  const state: PrototypeState = { current, history: [], overlays: [], values: {}, transitionMs: 0 }
+  if (sketch && doc.prototype) {
+    for (const node of Object.values(doc.nodes)) {
+      const id = node.id
+      const rule = sketchVisibility(doc, id) ??
+        (node.instanceOrigin && sketchVisibility(doc, node.instanceOrigin.source)) ??
+        (node.instance && sketchVisibility(doc, node.instance.componentId))
+      if (!rule) continue
+      ;(state.sketchSelfVisibility ??= {})[id] = true
+      ;(state.layerVisibility ??= {})[id] = rule.mode === 'show' ? false : doc.nodes[id].visible
+    }
+  }
+  return state
 }
 export function prototypeEvent(
   doc: DesignDocument,
@@ -891,7 +909,10 @@ export function prototypeEvent(
           applyPrototypeMediaCommand(doc, next, id, a)
           break
         case 'set-visibility': {
-          const targetId = a.target!
+          const node = doc.nodes[id]
+          const inherited = next.sketchSelfVisibility?.[id] && isSketchVisibility(a.target!, e) &&
+            (node.instanceOrigin?.source === a.target || node.instance?.componentId === a.target)
+          const targetId = inherited ? id : a.target!
           const currentVisible = next.layerVisibility?.[targetId] ?? prototypeDocument(doc, next).nodes[targetId].visible
           const nextVisible =
             a.value === true || a.value === 'show'
@@ -906,6 +927,14 @@ export function prototypeEvent(
           break
         }
         case 'navigate':
+          // Opening a Sketch overlay is a property of the destination. A
+          // manually chosen preview frame (only) still opens as a screen.
+          if (!only && sketchOverlay(doc, doc.nodes[a.target!])) {
+            if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
+            next.overlays.push(a.target!)
+            ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false })
+            break
+          }
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')
           while ((next.historyTransitions ??= []).length < next.history.length) next.historyTransitions.push({duration:0})
           next.historyTransitions.push({style:a.transitionStyle,duration:next.transitionMs,easing:next.transitionEasing})
@@ -1220,7 +1249,19 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   if (visibilityEntries.length) {
     if (nodes === doc.nodes) nodes = { ...doc.nodes }
     for (const [nodeId, visible] of visibilityEntries) {
-      if (nodes[nodeId]) nodes[nodeId] = { ...nodes[nodeId], visible }
+      const node = nodes[nodeId]
+      if (!node) continue
+      if (!state.sketchSelfVisibility?.[nodeId]) { nodes[nodeId] = { ...node, visible }; continue }
+      const opacity = visible ? node.opacity : 0
+      nodes[nodeId] = { ...node, visible: true, opacity }
+      // The layout kernel rematerializes instances from their source. Carry
+      // this temporary visibility through the same instance override key.
+      const owner = node.instanceOrigin?.owner ?? (node.instance ? nodeId : undefined)
+      if (owner && nodes[owner]?.instance) {
+        const instance = nodes[owner].instance!, key = node.instanceOrigin?.key ?? '$root'
+        const fields = { ...instance.overrides[key], opacity, ...(node.instanceOrigin ? { visible: true } : {}) }
+        nodes[owner] = { ...nodes[owner], instance: { ...instance, overrides: { ...instance.overrides, [key]: fields } } }
+      }
     }
   }
   return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }

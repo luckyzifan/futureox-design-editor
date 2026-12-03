@@ -3,6 +3,8 @@ import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand 
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, defaultLayout, node } from './model'
+import { setSketchReservesSpace, sketchReservesSpace } from './sketch-container-sizing'
+import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { resolveShortcut } from './shortcut-profiles'
 
 const editors: Editor[] = []
@@ -94,4 +96,21 @@ test('Ignore Stack toggles membership in place and ignores a selection outside a
   editor.select([first.id])
   await run(editor, 'sketch-stack-vertical')
   expect(editor.authoredDocument).toBe(current)
+})
+
+test('a hidden Sketch stack item can keep its slot, including when navigating in reversed flow', () => {
+  const { editor, frame, first, second } = sample()
+  editor.change('hide', d => { d.nodes[first.id].visible = false })
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBe(0)
+  editor.change('keep', d => setSketchReservesSpace(d, d.nodes[first.id], true))
+  expect(sketchReservesSpace(editor.state.doc, editor.state.doc.nodes[first.id])).toBe(true)
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBe(10)
+  editor.select([second.id])
+  expect(sketchStackArrowPlan(editor, 'ArrowLeft', false)?.get(frame.id)).toEqual([second.id,first.id])
+  editor.change('reverse', d => { d.nodes[frame.id].layout!.stackingOrder = 'first-on-top' })
+  expect(sketchStackArrowPlan(editor, 'ArrowRight', true)?.get(frame.id)).toEqual([second.id,first.id])
+  expect(sketchStackArrowPlan(editor, 'ArrowDown', true)?.size).toBe(0)
+  editor.undo()
+  editor.undo()
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBe(0)
 })

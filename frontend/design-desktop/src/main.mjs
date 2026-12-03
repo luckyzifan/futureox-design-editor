@@ -63,11 +63,14 @@ import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
+import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
+import { createPrototypeWindow } from './prototype-window.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -450,13 +453,36 @@ register('set-interface-locale', value => {
   rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)
+const prototypeWindow = createPrototypeWindow({
+  session, BrowserWindow, ipcMain, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
+})
+register('prototype-open', prototypeWindow.open, false)
+register('prototype-update', prototypeWindow.update, false)
+register('prototype-close', value => {
+  if (typeof value !== 'string') throw new TypeError('Missing prototype owner')
+  return prototypeWindow.close(value)
+}, false)
 register('set-interface-mode', value => {
   if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
   if (value !== interfaceMode) {
     interfaceMode = value
+    if (value !== 'sketch') prototypeWindow.close()
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
+}, false)
+register('set-sketch-view-options', value => {
+  if (!value || typeof value.commandBar !== 'string' ||
+      !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
+      !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
+    throw new TypeError('Unsupported Sketch view options')
+  if (Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+    const { commandBar, selection, highlight, guides, comments, resolved } = value
+    sketchView = { commandBar, selection, highlight, guides, comments, resolved }
+    if (interfaceMode === 'sketch') rebuildApplicationMenu()
+  }
+  return { status:'ok' }
 }, false)
 register('set-sketch-smart-layout-pause', value => {
   if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')
@@ -1521,9 +1547,13 @@ async function buildWindow() {
   window.webContents.on('will-redirect', (event) => event.preventDefault())
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) void automationBridge.close()
+    if (isMainFrame && !isInPlace) {
+      prototypeWindow.close()
+      void automationBridge.close()
+    }
   })
   window.webContents.on('render-process-gone', () => {
+    prototypeWindow.close()
     void automationBridge.close()
     pluginStorage.clear()
     dirty = true
@@ -1554,6 +1584,7 @@ async function buildWindow() {
     requestRendererClose()
   })
   window.on('closed', () => {
+    prototypeWindow.close()
     designAi.dispose()
     designAgent.dispose()
     externalMcp.dispose()
@@ -1575,6 +1606,9 @@ async function buildWindow() {
   rebuildApplicationMenu = () => {
   const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
   const figmaMenu = interfaceMode === 'figma'
+  const prototypeItems = family => Object.entries(sketchPrototypeMenu)
+    .filter(([, [group]]) => group === family)
+    .map(([id, [, zh, en]]) => ({ id, label: interfaceLocale === 'en' ? en : zh, click: () => sendCommand(id) }))
   const sketchAlignments = [
     ['Left', 'align-left', 'Control+Command+Left'],
     ['Horizontally', 'align-horizontal-center', 'Control+Command+H'],
@@ -1609,11 +1643,24 @@ async function buildWindow() {
       ] : []),
       { label: 'Center Selection', click: () => sendCommand('center-selection') },
       ...(sketchMenu ? [
+        { label: 'Canvas', accelerator: 'Control+1', registerAccelerator: false, click: () => sendCommand('sketch-show-canvas') },
+        { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
           { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
-          { label: 'Find Layer', accelerator: 'Alt+Command+F', registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
+          { label: 'Collapse All Groups', click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
+        ] },
+        { label: 'Canvas', submenu: [
+          { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
+          { label: 'Layer Highlight', type:'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
+          { label: 'All Guides', type:'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
+        ] },
+        { label: 'Comments', submenu: [
+          { label:'Show Comments', type:'checkbox', checked:sketchView.comments, accelerator:'Control+N', registerAccelerator:false,
+            click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
+          { label:'Include Resolved', type:'checkbox', checked:sketchView.resolved, accelerator:'Control+Shift+N', registerAccelerator:false,
+            click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show/Hide UI', accelerator: 'Command+.', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
@@ -1667,7 +1714,11 @@ async function buildWindow() {
           { label: 'New', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new') },
           // Profile-specific page chords belong to the renderer, not a global accelerator.
           { label: 'New Page', click: () => sendCommand('new-page') },
-          { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+          ...(sketchMenu ? [
+            { label: 'Open Workspace Document…', accelerator: 'Command+O', click: () => sendCommand('sketch-open-workspace') },
+            { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
+          ] : []),
+          { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
           { label: 'Open Pending Finder File', click: () => sendCommand('openPending') },
           ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
             { label: 'Clear Recent', role: 'clearRecentDocuments' },
@@ -1688,12 +1739,12 @@ async function buildWindow() {
             click: () => sendCommand('saveAs'),
           },
           ...(interfaceMode === 'sketch' ? [
-            // Native Sketch keeps Command Bar in File; the renderer owns the S key.
-            { label: 'Command Bar', click: () => sendCommand('command-search') },
+            { label: 'Command Bar', registerAccelerator:false,
+              accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
           ] : []),
           { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
           { type: 'separator' },
-          interfaceMode === 'figma' ? { label: 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
+          (figmaMenu || sketchMenu) ? { label: sketchMenu ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
             if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
             else focusedWindow?.close()
           } } : { role: 'close' },
@@ -1710,6 +1761,9 @@ async function buildWindow() {
         { label: 'Copy as PNG', accelerator: 'CmdOrCtrl+Shift+C', click: () => sendCommand('copy-as-png') },
         { label: 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
         { label: 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
+        ...(sketchMenu ? [
+          { id:'sketch-copy-css', label:'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
+        ] : []),
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
         { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
@@ -1722,15 +1776,24 @@ async function buildWindow() {
           { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
         ] : []),
         { type: 'separator' },
-        { label:'Select Matching',accelerator:interfaceMode === 'figma' ? 'CmdOrCtrl+Alt+A' : (sketchMenu ? 'CmdOrCtrl+Shift+M' : undefined),click:()=>sendCommand('select-matching') },
-        // In Sketch the renderer resolves this chord according to the selected preset.
-        { label:'Select Inverse', accelerator: process.platform === 'darwin' && interfaceMode === 'sketch' ? undefined : 'CmdOrCtrl+Shift+A',
-          click:()=>sendCommand('select-inverse') },
-        { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
+        ...(!sketchMenu ? [
+          { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined, click: () => sendCommand('select-matching') },
+          { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A', click: () => sendCommand('select-inverse') },
+          { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
+        ] : []),
         ...(sketchMenu ? [
           { label: 'Select', submenu: [
-            { label: 'Select Children', click: () => sendCommand('select-children') },
-            { label: 'Select Parent', click: () => sendCommand('select-parent') },
+            { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
+            { label: 'Select All Including Locked and Hidden', accelerator: 'Control+Command+A', registerAccelerator: false, click: () => sendCommand('select-all-force') },
+            { label: 'Select All Frames and Graphics', accelerator: 'Shift+Command+A', registerAccelerator: false, click: () => sendCommand('select-all-top-level') },
+            { label: 'Select Matching Layers', accelerator: 'CmdOrCtrl+Shift+M', click: () => sendCommand('select-matching') },
+            { label: 'Select Next', accelerator: 'Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-next') },
+            { label: 'Select Previous', accelerator: 'Shift+Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-previous') },
+            { label: 'Select Children', accelerator: 'Return', registerAccelerator: false, click: () => sendCommand('select-children') },
+            { label: 'Select Parent', accelerator: 'Escape', registerAccelerator: false, click: () => sendCommand('select-parent') },
+            { label: 'Select Containing Component', accelerator: 'Shift+Escape', registerAccelerator: false, click: () => sendCommand('select-containing-symbol') },
+            { label: 'Deselect', accelerator: 'Control+Escape', registerAccelerator: false, click: () => sendCommand('sketch-deselect') },
+            { label: 'Find Layer', accelerator: 'Alt+Command+F', registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
           ] },
           { type: 'separator' },
           { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
@@ -1820,10 +1883,28 @@ async function buildWindow() {
           { label: 'Interaction', submenu: [
             { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
             { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
+            { id: 'sketch-auto-link-right', label: 'Auto Link to Right Frame', click: () => sendCommand('sketch-auto-link-right') },
+            { type: 'separator' },
+            ...prototypeItems('trigger'),
+            { label: interfaceLocale === 'en' ? 'Animation' : '动画', submenu: [
+              ...prototypeItems('animation'),
+              { label: interfaceLocale === 'en' ? 'Slide' : '滑动', submenu: prototypeItems('slide') },
+            ] },
+            { label: interfaceLocale === 'en' ? 'Easing' : '缓动', submenu: prototypeItems('easing') },
+            ...prototypeItems('navigation'),
+          ] },
+          { label: interfaceLocale === 'en' ? 'Scrolling' : '滚动', submenu: [
+            ...prototypeItems('scroll'),
+            { label: interfaceLocale === 'en' ? 'Scroll Viewport' : '滚动视口', submenu: prototypeItems('viewport') },
+            ...prototypeItems('fixed'),
+          ] },
+          { label: interfaceLocale === 'en' ? 'Visibility' : '可见性', submenu: [
+            ...prototypeItems('visibility'), { type: 'separator' }, ...prototypeItems('visibilityTrigger'),
           ] },
           { type: 'separator' },
           { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },
           { label: 'Convert to Hotspot Layer', click: () => sendCommand('convert-to-hotspot') },
+          ...prototypeItems('remove'),
           { label: 'Remove Links', click: () => sendCommand('remove-prototype-links') },
         ],
       }, {

@@ -1,0 +1,105 @@
+import { apply, boxPoints, inverse, multiply, translate, type SceneEntry } from './geometry'
+import { selectionParentBounds } from './canvas-view'
+import type { DesignDocument, Point } from './model'
+
+type Offsets = Record<string, Point>
+type Range = { offset: Point; max: Point }
+const clamp = (value: number, limit: number) => Math.max(0, Math.min(value, limit))
+
+/** A preview-only projection of the kernel's solved layout. Scroll affects
+ * both the displayed document and its hit regions, never the authored file. */
+export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: Offsets, enabled: boolean) {
+  let nodes = doc.nodes
+  const ranges = new Map<string, Range>()
+  function visit(id: string) {
+    const frame = nodes[id]
+    if (!frame?.visible) return
+    const mode = frame.prototypeOverflow
+    if (frame.kind === 'frame' && mode && mode !== 'none') {
+      const max = { x: 0, y: 0 }
+      for (const child of frame.children) {
+        const layer = doc.nodes[child]
+        if (!layer.visible || layer.fixedToViewport) continue
+        const rect = selectionParentBounds(doc, child)
+        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width - frame.width)
+        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height - frame.height)
+      }
+      const offset = { x: clamp(offsets[id]?.x || 0, max.x), y: clamp(offsets[id]?.y || 0, max.y) }
+      ranges.set(id, { max, offset })
+      if (!frame.clip || offset.x || offset.y) {
+        if (nodes === doc.nodes) nodes = { ...nodes }
+        nodes[id] = { ...frame, clip: true }
+        if (offset.x || offset.y) {
+          // Keep solved child positions including fixed items during playback.
+          delete nodes[id].layout
+          for (const child of frame.children) {
+            const layer = nodes[child]
+            if (!layer.fixedToViewport) nodes[child] = {
+              ...layer, transform: multiply(translate(-offset.x, -offset.y), layer.transform),
+            }
+          }
+        }
+      }
+    }
+    frame.children.forEach(visit)
+  }
+  if (enabled) doc.nodes[root]?.children.forEach(visit)
+  return { doc: nodes === doc.nodes ? doc : { ...doc, nodes }, root, ranges }
+}
+
+type View = ReturnType<typeof nestedPrototypeView>
+
+/** Let a wheel or touch gesture bubble outward once the inner frame has
+ * reached its edge. Convert screen deltas to the local axes of each layer. */
+export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[], point: Point, delta: Point, offsets: Offsets) {
+  const table = new Map(entries.map(entry => [entry.id, entry]))
+  const inside = (entry: SceneEntry) => {
+    const layer = view.doc.nodes[entry.id], p = apply(inverse(entry.matrix), point)
+    return p.x >= 0 && p.y >= 0 && p.x <= layer.width && p.y <= layer.height
+  }
+  let parentChain: readonly string[] | undefined
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index], range = view.ranges.get(entry.id)
+    if (!range || parentChain && !parentChain.includes(entry.id) || !inside(entry)) continue
+    const ancestors = entry.ancestors.slice(entry.ancestors.indexOf(view.root) + 1)
+    if (ancestors.some(id => view.doc.nodes[id].clip && !inside(table.get(id)!))) continue
+    parentChain = ancestors
+    const inv = inverse(entry.matrix)
+    const dx = inv[0] * delta.x + inv[2] * delta.y
+    const dy = inv[1] * delta.x + inv[3] * delta.y
+    const old = offsets[entry.id] ?? range.offset
+    const x = clamp(old.x + (dx || (range.max.y ? 0 : dy)), range.max.x)
+    const y = clamp(old.y + dy, range.max.y)
+    if (x !== old.x || y !== old.y) return { id: entry.id, x, y }
+  }
+}
+
+/** Intersect the hit rectangle with every nested viewport in world space,
+ * including rotated and reflected frames, then project into button space. */
+export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, SceneEntry>, entry: SceneEntry, zoom: number) {
+  let polygon: Point[] | undefined
+  for (const id of entry.ancestors) {
+    if (!view.ranges.has(id)) continue
+    const frame = view.doc.nodes[id], matrix = inverse(table.get(id)!.matrix)
+    polygon ??= boxPoints(entry.bounds)
+    for (const distance of [
+      (p: Point) => p.x, (p: Point) => frame.width - p.x,
+      (p: Point) => p.y, (p: Point) => frame.height - p.y,
+    ]) {
+      const kept: Point[] = []
+      for (let i = 0; i < polygon.length; i++) {
+        const a = polygon[i], b = polygon[(i + 1) % polygon.length]
+        const da = distance(apply(matrix, a)), db = distance(apply(matrix, b))
+        if (da >= 0) kept.push(a)
+        if ((da >= 0) !== (db >= 0)) {
+          const t = da / (da - db)
+          kept.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+        }
+      }
+      polygon = kept
+      if (!polygon.length) return 'inset(100%)'
+    }
+  }
+  return polygon && 'polygon(' + polygon.map(p =>
+    (p.x - entry.bounds.x) * zoom + 'px ' + (p.y - entry.bounds.y) * zoom + 'px').join(',') + ')'
+}

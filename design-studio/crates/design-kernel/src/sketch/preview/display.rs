@@ -193,7 +193,7 @@ impl Projection<'_> {
             0 => {}
             1 => {
                 let g = &v["gradient"];
-                p.color_interpolation = crate::scene::GradientInterpolation::from_sketch(g["colorInterpolation"].as_u64());
+                p.color_interpolation = crate::scene::GradientInterpolation::from_sketch(g);
                 let a = point(&g["from"])?;
                 let b = point(&g["to"])?;
                 let delta = b - a;
@@ -300,9 +300,17 @@ impl Projection<'_> {
             // A native rectangle remains rectangular even when Sketch also
             // writes the four canonical points. Vectorizing it here would
             // disable individual border geometry in the detached display.
-            n.radii = [number(v, "fixedRadius", 0.)?; 4];
+            let read_radius = |obj: &Value, key: &str, default: f64| {
+                match obj.get(key) {
+                    None => Ok(default),
+                    Some(v) => v.as_f64().map(crate::interop::sketch_radius)
+                        .filter(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
+                        .ok_or_else(|| Error::Invalid("Sketch radius".into())),
+                }
+            };
+            n.radii = [read_radius(v, "fixedRadius", 0.)?; 4];
             for (radius, p) in n.radii.iter_mut().zip(raw) {
-                *radius = number(p, "cornerRadius", *radius)?;
+                *radius = read_radius(p, "cornerRadius", *radius)?;
             }
             let mut notes = Vec::new();
             crate::interop::sketch_rectangle_style(n, v, &v["style"], &mut notes);
@@ -427,6 +435,11 @@ impl Projection<'_> {
             self.warnings.insert(crate::interop::FADE_WARNING.into());
         }
         n.opacity = number(&style["contextSettings"], "opacity", 1.)?;
+        let context = &style["contextSettings"];
+        n.sketch_fade = crate::sketch_fade::Fade::read(context);
+        if yes(context, "isProgressive", false) && n.sketch_fade.is_none() {
+            self.warnings.insert(crate::interop::FADE_WARNING.into());
+        }
         n.blend = blend(&style["contextSettings"])?;
         for (i, p) in array(style, "fills")
             .iter()
@@ -731,7 +744,13 @@ impl Projection<'_> {
                 let n = self.nodes.get_mut(&id).unwrap();
                 n.mask = true;
                 n.mask_type = Some("alpha".into());
-                if num(&v, "clippingMaskMode", 0.) == 0. {
+                if num(&v, "clippingMaskMode", 0.) == 0. && n.sketch_fade.is_some() {
+                    // The visible shape and the clipped siblings share the
+                    // ramp. Keep the authored paint for the Rust interval
+                    // projection instead of substituting opaque white.
+                    n.mask_type = Some("shape".into());
+                    group.blend = "pass-through".into();
+                } else if num(&v, "clippingMaskMode", 0.) == 0. {
                     n.fills = vec![solid(format!("{id}:clip"), "#ffffff".into())];
                     n.opacity = 1.;
                     n.strokes.clear();

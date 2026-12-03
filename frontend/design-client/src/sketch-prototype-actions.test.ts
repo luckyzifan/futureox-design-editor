@@ -102,3 +102,151 @@ test('Sketch preview honors page, nested selection and multiple start points', a
     expect(start(other.id)).toBe(other.id)
   } finally { editor.dispose() }
 })
+
+test('Ghent automatic links follow reordered frames and fall back below, even after a Sketch round-trip', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { prototypeEvent, initialPrototype } = await import('./prototype')
+  const { prototypeLinks } = await import('./canvas-navigation')
+  const { dispatchEditorCommand } = await import('./editor-commands')
+  const { interfacePreference } = await import('./interface-preference')
+  const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  const { sketchViewport, writeSketchViewport } = await import('./sketch-prototype-viewport')
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.reparent(button.id, frame.id)
+    const third = editor.add('frame', { x: 720, y: 0, width: 320, height: 640 })
+    editor.select([button.id])
+    const before = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'sketch-auto-link-right')
+    const check = (expected: string | undefined) => {
+      const { doc, page } = editor.state
+      expect(prototypeLinks(doc, page)[0]?.targetId).toBe(expected)
+      const result = prototypeEvent(doc, initialPrototype(doc, frame.id), button.id, 'click')
+      expect(result.current).toBe(expected ?? frame.id)
+    }
+    check(other.id)
+    editor.update([other.id], n => { n.transform[4] = 0; n.transform[5] = 700 })
+    check(third)
+    editor.update([third], { visible: false })
+    check(other.id)
+    editor.update([other.id], { visible: false })
+    check(undefined)
+    editor.undo(); editor.undo(); editor.undo(); editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    editor.redo()
+    editor.change('Set viewport', draft => {
+      draft.nodes[frame.id].prototypeOverflow = 'vertical'
+      writeSketchViewport(draft, frame.id, { name: 'Custom', width: 320, height: 420 })
+      draft.prototype!.interactions[button.id][0].trigger = 'mouse-down'
+    })
+    const back = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    expect(sketchViewport(back, back.nodes[frame.id])).toEqual({ name: 'Custom', width: 320, height: 420 })
+    expect(back.nodes[frame.id].height).toBe(640)
+    const result = prototypeEvent(back, initialPrototype(back, frame.id), button.id, 'mouse-down')
+    expect(result.current).toBe(other.id)
+    interfacePreference.set({ uiMode: 'figma' })
+    editor.select([third])
+    const current = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'sketch-auto-link-right')
+    expect(editor.authoredDocument).toBe(current)
+  } finally { interfacePreference.reset(); editor.dispose() }
+})
+
+test('Ghent visibility keeps the same hotspot live when hidden, restores on release, and remains independent of navigation', async () => {
+  const { editor, frame, button, other } = fixture()
+  const { setSketchVisibility, sketchVisibility } = await import('./sketch-visibility')
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { initialPrototype, prototypeDocument, prototypeEvent, endPrototypeMaintainedTrigger } = await import('./prototype')
+  const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  try {
+    editor.reparent(button.id, frame.id)
+    const original = editor.authoredDocument
+    editor.change('Interaction', doc => {
+      setSketchVisibility(doc, button.id, { mode: 'show', trigger: 'both' })
+      setSketchNavigation(doc, [button.id], other.id)
+    })
+    const back = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    expect(sketchVisibility(back, button.id)).toEqual({mode:'show', trigger:'both'})
+    const initial = initialPrototype(back, frame.id, undefined, true)
+    const hidden = prototypeDocument(back, initial).nodes[button.id]
+    expect(hidden.visible).toBe(true)
+    expect(hidden.opacity).toBe(0)
+    for (const trigger of ['while-hovering','while-pressing'] as const) {
+      const shown = prototypeEvent(back, initial, button.id, trigger)
+      expect(prototypeDocument(back, shown).nodes[button.id].opacity).toBe(1)
+      const ended = endPrototypeMaintainedTrigger(back, shown, button.id, trigger)
+      expect(prototypeDocument(back, ended).nodes[button.id].opacity).toBe(0)
+    }
+    expect(prototypeEvent(back, initial, button.id, 'click').current).toBe(other.id)
+    expect(initialPrototype(back, frame.id).sketchSelfVisibility).toBeUndefined()
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(original)
+  } finally { editor.dispose() }
+})
+
+test('Native Sketch menu edits are undoable and leave unrelated visibility reactions intact', async () => {
+  const { editor, frame, button, other } = fixture()
+  const { dispatchEditorCommand, resolveDesktopEditorCommand } = await import('./editor-commands')
+  const { canEditSketchPrototype, sketchPrototypeEditIds } = await import('./sketch-prototype-menu')
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { interfacePreference } = await import('./interface-preference')
+  const { sketchVisibility } = await import('./sketch-visibility')
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.reparent(button.id, frame.id)
+    editor.select([button.id])
+    for (const id of sketchPrototypeEditIds) expect(resolveDesktopEditorCommand(id)).toBe(id)
+    expect(canEditSketchPrototype(editor, 'sketch-trigger-hover')).toBe(false)
+    editor.change('Navigation', doc => setSketchNavigation(doc, [button.id], other.id))
+    await dispatchEditorCommand(editor, 'sketch-trigger-hover')
+    await dispatchEditorCommand(editor, 'sketch-visibility-hide')
+    await dispatchEditorCommand(editor, 'sketch-visibility-both')
+    await dispatchEditorCommand(editor, 'sketch-slide-left')
+    const original = editor.authoredDocument
+    expect(original.prototype?.interactions[button.id][0]).toMatchObject({
+      trigger: 'hover', actions: [{ kind: 'navigate', target: other.id, transitionStyle: 'slide-left', durationMs: 300 }],
+    })
+    await dispatchEditorCommand(editor, 'sketch-remove-interaction')
+    expect(sketchVisibility(editor.authoredDocument, button.id)).toEqual({ mode:'hide', trigger:'both' })
+    expect(editor.authoredDocument.prototype?.interactions[button.id].length).toBe(2)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(original)
+    editor.select([button.id, other.id])
+    expect(canEditSketchPrototype(editor, 'sketch-scroll-horizontal')).toBe(false)
+    await dispatchEditorCommand(editor, 'sketch-scroll-horizontal')
+    expect(editor.authoredDocument).toEqual(original)
+    interfacePreference.set({ uiMode: 'figma' }); editor.select([button.id])
+    await dispatchEditorCommand(editor, 'sketch-trigger-press')
+    expect(editor.authoredDocument).toEqual(original)
+  } finally { interfacePreference.reset(); editor.dispose() }
+})
+
+test('Prototype visibility on an instance affects only that placement and relative links use its own frame', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { setSketchVisibility } = await import('./sketch-visibility')
+  const { initialPrototype, prototypeEvent, prototypeDocument } = await import('./prototype')
+  const { kernelLayout } = await import('./kernel/picking')
+  try {
+    editor.select([button.id])
+    const main = editor.createComponent()
+    editor.update([main], n => { n.transform[4] = 800 })
+    const one = editor.insertComponent(main, { x: 80, y: 75 }, frame.id)
+    const two = editor.insertComponent(main, { x: 80, y: 185 }, frame.id)
+    editor.change('Component interactions', doc => {
+      setSketchNavigation(doc, [button.id], null, true)
+      setSketchVisibility(doc, button.id, { mode:'hide', trigger:'hover' })
+    })
+    const doc = editor.state.doc
+    const first = doc.nodes[one].children[0], second = doc.nodes[two].children[0]
+    const state = initialPrototype(doc, frame.id, undefined, true)
+    expect(prototypeEvent(doc, state, first, 'click').current).toBe(other.id)
+    const hidden = prototypeEvent(doc, state, first, 'while-hovering')
+    expect(hidden.layerVisibility?.[first]).toBe(false)
+    const played = kernelLayout(prototypeDocument(doc, hidden))
+    expect(played.nodes[first].opacity).toBe(0)
+    expect(played.nodes[second].opacity).toBe(1)
+    expect(played.nodes[button.id].opacity).toBe(1)
+    expect(editor.state.doc).toBe(doc)
+  } finally { editor.dispose() }
+})

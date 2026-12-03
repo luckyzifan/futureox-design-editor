@@ -1,4 +1,8 @@
-import { useState } from 'react'
+import { SKETCH_BACK_CURVES, sketchOverlay, setSketchOverlay, type BackgroundInteraction } from './sketch-overlay'
+import { setSketchAnimation, setSketchTrigger } from './sketch-prototype-menu'
+import { SketchScrollControls } from './SketchScrollControls'
+import { isSketchAutoLink } from './sketch-auto-link'
+import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
 import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
 import './sketch-prototyping.css'
@@ -10,6 +14,7 @@ import { isSketchHotspot } from './sketch-hotspot'
 import { usePropertyText } from './property-interface-messages'
 import { DraftInput } from './DraftInput'
 
+const automatic = '__automatic_frame__'
 const previous = '__previous_frame__'
 const visibilityIndex = (event: Interaction | undefined) =>
   event?.actions.findIndex(action => action.kind === 'set-visibility') ?? -1
@@ -53,6 +58,9 @@ const easings: readonly { value: string; zh: string; en: string }[] = [
   { value: 'ease-in', zh: '缓入', en: 'Ease In' },
   { value: 'ease-out', zh: '缓出', en: 'Ease Out' },
   { value: 'ease-in-out', zh: '缓入缓出', en: 'Ease In Out' },
+  { value: SKETCH_BACK_CURVES.in, zh: '缓入回弹', en: 'Ease In Back' },
+  { value: SKETCH_BACK_CURVES.out, zh: '缓出回弹', en: 'Ease Out Back' },
+  { value: SKETCH_BACK_CURVES.both, zh: '缓入缓出回弹', en: 'Ease In Out Back' },
   { value: 'spring', zh: '弹簧', en: 'Spring' },
 ]
 
@@ -65,7 +73,6 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   inline?: boolean
 }) {
   const { locale } = usePropertyText()
-  const [showVisibility, setShowVisibility] = useState(false)
   const english = locale === 'en'
   const layer = selection.length === 1 ? doc.nodes[selection[0]] : undefined
   if (floating && (!layer || layer.kind === 'section' || layer.kind === 'slice')) {
@@ -74,10 +81,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <select aria-label={english ? 'Target' : '目标'} value="" onChange={event => {
         const target = event.currentTarget.value, ids = sketchWireSources(editor)
         if (target && ids.length) editor.change('连接原型画框', draft =>
-          setSketchNavigation(draft, ids, target === previous ? null : target))
+          setSketchNavigation(draft, ids, target === previous || target === automatic ? null : target, target === automatic))
       }}>
         <option value="">{english ? 'None' : '无'}</option>
         <option value={previous}>{english ? 'Previous Frame' : '上一个画框'}</option>
+        <option value={automatic}>{english ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'}</option>
         {sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
           {frames.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
         </optgroup>)}
@@ -103,18 +111,23 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const scrollLabel = english ? 'Scrolling' : '滚动方向'
   const triggerLabel = english ? 'Trigger On' : '触发方式'
   const animationLabel = english ? 'Animation Type' : '动画类型'
-  const durationLabel = english ? 'Duration (ms)' : '时长（毫秒）'
+  const durationUnit = floating ? 1000 : 1
+  const durationLabel = floating ? english ? 'Duration (s)' : '持续时间（秒）' : english ? 'Duration (ms)' : '时长（毫秒）'
   const easingLabel = english ? 'Easing' : '缓动'
   const delayLabel = english ? 'Delay (ms)' : '延迟（毫秒）'
   const maintainScrollLabel = english ? 'Maintain scroll position after click' : '点击后保持滚动位置'
   const fixedLabel = english ? 'Fix position when scrolling' : '滚动时保持固定'
   const addLabel = english ? 'Add interaction' : '新增交互'
   const removeLabel = english ? 'Remove interaction' : '移除交互'
-  const event = primaryInteraction(doc.prototype?.interactions[layer.id])
+  const event = primaryInteraction(doc.prototype?.interactions[layer.id], layer.id)
   const action = navigationAction(event)
+  const overlay = sketchOverlay(doc, layer)
+  const visibility = sketchVisibility(doc, layer.id)
+  const setVisibility = (rule?: SketchVisibility) =>
+    update('修改图层可见性', draft => setSketchVisibility(draft, layer.id, rule))
   const visIdx = visibilityIndex(event)
   const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
-  const target = action?.kind === 'back' ? previous : action?.target ?? ''
+  const target = isSketchAutoLink(action, layer.id) ? automatic : action?.kind === 'back' ? previous : action?.target ?? ''
   const trigger = event?.trigger ?? 'click'
   const animation = action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none'
   const durationDisabled = !action || animation === 'none'
@@ -124,13 +137,13 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const update = (label: string, change: (draft: DesignDocument, event: Interaction | undefined) => void) =>
     editor.change(label, draft => {
       if (!draft.nodes[layer.id] || floating && !sketchWireSources(editor).includes(layer.id)) return
-      change(draft, primaryInteraction(draft.prototype?.interactions[layer.id]))
+      change(draft, primaryInteraction(draft.prototype?.interactions[layer.id], layer.id))
     })
 
   return <>
     {!inline && layer.kind === 'frame' && <section className="sketch-interaction-panel sketch-prototype-frame" aria-label={frameTitle}>
-      <h3>{frameTitle}</h3>
-      <label>{startLabel}<input type="checkbox" aria-label={startLabel} disabled={!canSetPrototypeStart(editor)}
+      {!floating && <h3>{frameTitle}</h3>}
+      <label>{floating ? (english ? 'Use as Start Point' : '设为起点') : startLabel}<input type="checkbox" aria-label={startLabel} disabled={!canSetPrototypeStart(editor)}
         checked={doc.prototype?.startNode === layer.id || !!doc.prototype?.flows?.some(flow => flow.startNode === layer.id)} onChange={event => {
           const enabled = event.currentTarget.checked
           update('设置原型起点', draft => {
@@ -138,7 +151,30 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             setSketchStart(draft, editor.state.page, layer.id, enabled)
           })
         }} /></label>
-      <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
+      {floating && (canSetPrototypeStart(editor) || overlay) && <>
+        <label>{english ? 'Use as Overlay' : '设置为覆盖层'}
+          <input type="checkbox" data-testid="sketch-overlay" disabled={layer.locked} checked={!!overlay}
+            onChange={e => {
+              const enabled = e.target.checked
+              update('设置画框覆盖层', draft => {
+                if (enabled) setSketchStart(draft, editor.state.page, layer.id, false)
+                setSketchOverlay(draft, layer.id, enabled ? 0 : undefined)
+              })
+            }} />
+        </label>
+        {overlay && <label>{english ? 'Interaction' : '交互行为'}
+          <select data-testid="sketch-overlay-background" value={overlay.interaction} disabled={layer.locked}
+            onChange={e => {
+              const behavior = Number(e.target.value) as BackgroundInteraction
+              update('修改覆盖层交互', draft => setSketchOverlay(draft, layer.id, behavior))
+            }}>
+            <option value="0">{english ? 'None' : '无'}</option>
+            <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
+            <option value="2">{english ? 'Allow All' : '允许所有'}</option>
+          </select>
+        </label>}
+      </>}
+      {floating ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
         onChange={event => {
           const overflow = event.currentTarget.value as PrototypeOverflow
           editor.updateProperties([layer.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
@@ -147,7 +183,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         <option value="vertical">{english ? 'Vertical' : '垂直'}</option>
         <option value="horizontal">{english ? 'Horizontal' : '水平'}</option>
         <option value="both">{english ? 'Both axes' : '双向'}</option>
-      </select></label>
+      </select></label>}
     </section>}
     <section className="sketch-interaction-panel" aria-label={title} data-hotspot={hotspot ? 'true' : undefined} data-inline={inline ? 'true' : undefined}>
     <header className="sketch-interaction-header">
@@ -200,46 +236,25 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       onChange={change => {
         const selected = change.currentTarget.value
         update('修改交互', (draft, event) => {
-          if (floating) {
-            setSketchNavigation(draft, [layer.id], selected === previous ? null : selected)
-            return
+          setSketchNavigation(draft, [layer.id], selected === previous || selected === automatic ? null : selected, selected === automatic)
+          if (!floating && !selected && event && !event.actions.length) {
+            const interactions = draft.prototype!.interactions
+            const list = interactions[layer.id]
+            list.splice(list.indexOf(event), 1)
+            if (!list.length) delete interactions[layer.id]
           }
-          const interactions = (draft.prototype ??= { interactions: {} }).interactions
-          const list = interactions[layer.id] ??= []
-          let current = event
-          if (!selected) {
-            if (!current) return
-            const index = navigationIndex(current)
-            if (index >= 0) current.actions.splice(index, 1)
-            if (!current.actions.length) {
-              list.splice(list.indexOf(current), 1)
-              if (!list.length) delete interactions[layer.id]
-            }
-            return
-          }
-          if (selected !== previous && draft.nodes[selected]?.kind !== 'frame') return
-          if (!current) {
-            current = { trigger: 'click', actions: [] }
-            list.push(current)
-          }
-          const index = navigationIndex(current)
-          const old = current.actions[index]
-          const kind = selected === previous ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
-          const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
-          if (kind !== 'back') next.target = selected
-          if (index >= 0) current.actions[index] = next
-          else current.actions.push(next)
         })
       }}>
       <option value="">{english ? 'None' : '无'}</option>
       <option value={previous}>{english ? 'Previous frame' : '上一画框'}</option>
-      {action?.target && doc.nodes[action.target]?.kind !== 'frame' &&
+      <option value={automatic}>{english ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'}</option>
+      {action?.target && target !== automatic && doc.nodes[action.target]?.kind !== 'frame' &&
         <option value={action.target}>{doc.nodes[action.target]?.name ?? action.target}</option>}
       {floating ? sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
         {frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
       </optgroup>) : frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
     </select></label>
-    <label hidden={floating && !action?.target}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
+    <label hidden={target === automatic || floating && !action?.target}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
       disabled={!action?.target} onChange={change => {
         const kind = change.currentTarget.value as 'navigate' | 'overlay'
         update('修改交互打开方式', (_draft, event) => {
@@ -264,12 +279,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         const next = change.currentTarget.value as Interaction['trigger']
         update('修改交互触发', (_draft, event) => {
           if (!event) return
-          event.trigger = next
-          if (next === 'after-delay') event.delayMs ??= 500
-          else delete event.delayMs
-          if (next === 'key') event.key = normalizePrototypeKey(event.key) ?? 'Enter'
-          else delete event.key
-          if (next !== 'while-hovering' && next !== 'while-pressing') delete event.endActions
+          setSketchTrigger(event, next)
         })
       }}>
       {triggers.filter(item => !floating || ['click', 'hover', 'mouse-down', trigger].includes(item.value)).map(item =>
@@ -313,33 +323,23 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action || action.kind === 'overlay') return
-          if (next === 'smart') {
-            delete action.transitionStyle
-            delete action.transitionShouldSmartAnimate
-            return
-          }
-          action.transitionStyle = next
-          if (next === 'none') {
-            delete action.durationMs
-            delete action.easingCurve
-            delete action.transitionShouldSmartAnimate
-          }
+          setSketchAnimation(action, next, floating)
         })
       }}>
       {animations.map(item => <option key={item.value} value={item.value}>{floating && item.value === 'none'
         ? (english ? 'Instant' : '即时') : english ? item.en : item.zh}</option>)}
     </select></label>
-    <label hidden={floating && durationDisabled}>{durationLabel}<DraftInput key={layer.id} editor={editor}
-      type="number" aria-label={durationLabel} min={0} max={10000} step={50}
-      disabled={durationDisabled} placeholder="300"
-      value={String(action?.durationMs ?? '')}
-      validate={raw => validTiming(raw, 10000)}
+    <label hidden={floating && durationDisabled}>{floating ? (english ? 'Duration' : '持续时间') : durationLabel}<DraftInput key={layer.id} editor={editor}
+      type="number" aria-label={durationLabel} min={0} max={10000 / durationUnit} step={50 / durationUnit}
+      disabled={durationDisabled} placeholder={String(300 / durationUnit)}
+      value={action?.durationMs === undefined ? '' : String(action.durationMs / durationUnit)}
+      validate={raw => validTiming(raw, 10000 / durationUnit)}
       onCommit={raw => {
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action) return
           if (raw === '') { delete action.durationMs; return }
-          action.durationMs = Math.round(Number(raw))
+          action.durationMs = Math.round(Number(raw) * durationUnit)
         })
       }} /></label>
     <label hidden={floating && durationDisabled}>{easingLabel}<select aria-label={easingLabel} disabled={durationDisabled}
@@ -358,17 +358,34 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </>}
     {floating && <header className="sketch-interaction-header">
       <h3>{english ? 'Visibility' : '可见性'}</h3>
-      <button type="button" disabled={layer.locked}
-        aria-label={english ? 'Layer visibility' : '图层可见性'}
-        onClick={() => {
-          if (visAction) update('移除显隐动作', (_, current) => {
-            const index = visibilityIndex(current)
-            if (index >= 0) current!.actions.splice(index, 1)
-          })
-          setShowVisibility(!visAction && !showVisibility)
-        }}>{showVisibility || visAction ? '−' : '+'}</button>
+      <button type="button" disabled={layer.locked || canSetPrototypeStart(editor)}
+        aria-label={visibility ? (english ? 'Remove Visibility' : '移除可见性') : (english ? 'Add Visibility' : '添加可见性')}
+        onClick={() => setVisibility(visibility ? undefined : { mode: 'show', trigger: 'hover' })}>
+        {visibility ? '−' : '+'}
+      </button>
     </header>}
-    {(floating ? showVisibility || !!visAction : expanded) && <>
+    {floating && visibility && <>
+      <label>{english ? 'Action' : '操作'}
+        <select aria-label={english ? 'Visibility action' : '可见性操作'} value={visibility.mode}
+          onChange={e => setVisibility({ ...visibility, mode: e.currentTarget.value as SketchVisibility['mode'] })}>
+          <option value="show">{english ? 'Show' : '显示'}</option>
+          <option value="hide">{english ? 'Hide' : '隐藏'}</option>
+          <option value="toggle">{english ? 'Toggle' : '切换可见性'}</option>
+        </select>
+      </label>
+      <label>{english ? 'Trigger' : '触发方式'}
+        <select aria-label={english ? 'Visibility trigger' : '可见性触发方式'}
+          value={visibility.mode === 'toggle' ? 'tap' : visibility.trigger} disabled={visibility.mode === 'toggle'}
+          onChange={e => setVisibility({ ...visibility, trigger: e.currentTarget.value as SketchVisibility['trigger'] })}>
+          {visibility.mode === 'toggle' ? <option value="tap">{english ? 'Tap' : '轻触'}</option> : <>
+            <option value="hover">{english ? 'Hover' : '悬停'}</option>
+            <option value="press">{english ? 'Press' : '按下'}</option>
+            <option value="both">{english ? 'Hover and press' : '悬停和按下'}</option>
+          </>}
+        </select>
+      </label>
+    </>}
+    {(floating ? !!visAction : expanded) && <>
     <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<select aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
       value={visAction?.target ?? ''}
       onChange={change => {

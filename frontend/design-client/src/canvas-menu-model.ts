@@ -13,6 +13,7 @@ import { alignmentAvailability, alignmentCommandIds, alignmentCommands } from '.
 import { canMakeSketchGrid } from './sketch-make-grid'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
+import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { sketchFrameMovePlan } from './sketch-hierarchy-commands'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
@@ -226,6 +227,10 @@ const contextOrder: EditorCommand[] = [
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete',
+  'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'duplicate-behind', 'graphic-selection',
+  'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
+  'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
+  'select-all', 'select-children', 'select-parent', 'select-matching',
   'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
   'paste-properties-no-corners',
   'swap-fills-and-strokes',
@@ -306,6 +311,26 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       disabled: disabled || userPages(editor.state.doc).length < 2 ||
         !pageMoveRoots(editor.state.doc, editor.state.page, selection, editor.parentMap()),
     })
+    const parents = editor.parentMap()
+    const mutable = !disabled && !lockedSelectionIds(editor).length && editor.topSelection().length > 0
+    const nested = selection.some(id => parents.get(id) !== editor.state.page)
+    const node = editor.state.doc.nodes[selection[0]]
+    const add = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) =>
+      available.set(command, { command, group, label: locale === 'en' ? en : zh,
+        shortcut: shortcutLabel(command, { ...context, uiMode }), disabled: disabled || !allowed })
+    add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
+    add('sketch-replace-with-component', '替换为组件…', 'Replace with Component…', canReplaceSketchSelection(editor, 'component'), 'component')
+    add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Attributes', !!selection.length, 'copy-as')
+    add('select-all', '选择全部', 'Select All', !!node, 'selection')
+    add('select-children', '选择子级', 'Select Children', selection.some(id => !!editor.state.doc.nodes[id]?.children.length), 'selection')
+    add('select-parent', '选择父级', 'Select Parent', nested, 'selection')
+    add('graphic-selection', '图形', 'Graphic', commands.canGroup, 'structure')
+    add('duplicate-behind', '在后面复制', 'Duplicate Behind', mutable, 'clipboard')
+    add('sketch-move-up', '到父级', 'To Parent', mutable && nested, 'order')
+    add('sketch-move-to-top', '到画布', 'To Canvas', mutable && nested, 'order')
+    const isStackItem = selection.every(id =>
+      ['horizontal','vertical'].includes(editor.state.doc.nodes[parents.get(id)!]?.layout?.mode ?? ''))
+    if (isStackItem) add('sketch-ignore-stack', '忽略层叠', 'Ignore Stack', mutable, 'layout')
     const pasteStyle = available.get('paste-properties')
     if (pasteStyle) available.set('paste-properties-no-corners', {
       ...pasteStyle, command: 'paste-properties-no-corners',
@@ -343,8 +368,8 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
         ? (locale === 'en' ? 'Open Path' : '开放路径')
         : sketchCommandLabel(command, locale)
       if (!item || (command === 'detach-instance' && item.disabled)) return []
-      const allowed = command === 'bring-forward' ? commands.canBringForward :
-        command === 'send-backward' ? commands.canSendBackward : command === 'ungroup' ? commands.canUngroup :
+      const allowed = command === 'bring-forward' || command === 'bring-to-front' ? commands.canBringForward :
+        command === 'send-backward' || command === 'send-to-back' ? commands.canSendBackward : command === 'ungroup' ? commands.canUngroup :
         command === 'group' || command === 'frame-selection' ? commands.canGroup : !item.disabled
       return [{ ...item, label: label ?? item.label, disabled: !allowed }]
     })

@@ -24,7 +24,7 @@ export function isExcludedRendererPath(relativePath) {
   const base = segments.at(-1) ?? ''
   if (WITHHELD_RENDERER_HTML.includes(base.toLowerCase())) return true
   if (/^licenses(?:\/|$)/i.test(normalized)) return false
-  if (/\.html?$/i.test(base) && normalized !== 'index.html') return true
+  if (/\.html?$/i.test(base) && normalized !== 'index.html' && normalized !== 'prototype.html') return true
   return false
 }
 

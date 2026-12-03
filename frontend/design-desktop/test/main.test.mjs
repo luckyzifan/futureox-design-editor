@@ -1567,7 +1567,11 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       }
       assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
       const sketchFile = state.menu.find(item => item.label === 'File').submenu
-      assert.equal(sketchFile.find(item => item.role === 'close').role, 'close')
+      if (platform === 'darwin') {
+        assert.equal(sketchFile.find(item => item.label === 'Close Document').accelerator, 'CmdOrCtrl+W')
+        assert.equal(sketchFile.find(item => item.label === 'Open Workspace Document…').accelerator, 'Command+O')
+        assert.equal(sketchFile.find(item => item.label === 'Open…').accelerator, 'Shift+Command+O')
+      } else assert.equal(sketchFile.find(item => item.role === 'close').role, 'close')
       const manualSave = sketchFile.find(item => item.label === 'Save')
       assert.equal(manualSave.accelerator, 'CmdOrCtrl+S')
       const duplicateDocument = sketchFile.find(item => item.label === 'Duplicate document')

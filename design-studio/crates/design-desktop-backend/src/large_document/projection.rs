@@ -325,18 +325,55 @@ pub(super) fn sketch_batch_in(s:&Session,locations:&[(usize,usize)],limit:u64,ca
     }
     sketch_roots_in(s,roots,facts,bytes,limit,context,cancel)
 }
+// A placed Ghent variant refers to one master UUID. Import the enclosing
+// set once, including its catalog and subsections, so separate conversion
+// windows agree on the same component definitions. Do not follow other
+// parent types or clone an entire page.
+fn variant_dependency(s:&Session,p:usize,n:usize)->Result<usize>{
+    let part = &s.parts[p];
+    let mut parent = part.index.entries[n].parent;
+    while let Some(i) = parent {
+        let row = &part.index.entries[i];
+        if row.kind != "group" { break }
+        let record = part.index.entry(i, &s.directory)?;
+        let Some(field) = record.fields.iter().find(|f|f.key == "groupBehavior") else {break};
+        if field.value.len() > 8 { break }
+        match serde_json::from_slice::<u64>(&read_span(s,p,field.value)?).ok() {
+            Some(3) => return Ok(i),
+            Some(4) => parent = row.parent,
+            _ => break,
+        }
+    }
+    Ok(n)
+}
+
+fn collect_master_ids(layer:&Value, ids:&mut HashSet<String>) {
+    if layer["_class"] == "symbolMaster" && let Some(id) = layer["symbolID"].as_str() {
+        ids.insert(id.into());
+    }
+    if let Some(items) = layer["layers"].as_array() {
+        for item in items { collect_master_ids(item,ids); }
+    }
+}
+
 fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:u64,limit:u64,context:&SketchContext,cancel:&AtomicBool)->Result<(Document,Vec<String>)> {
     let document = &context.document;
     let RootFacts { symbols, mut images, .. } = facts;
     let mut masters = BTreeMap::new();
     let mut unresolved = symbols;
+    let mut embedded = HashSet::new();
+    if !unresolved.is_empty() {
+        for root in &roots { collect_master_ids(root, &mut embedded); }
+    }
+    let initial_count = embedded.len();
     while let Some(symbol) = unresolved.iter().next().cloned() {
         check_cancel(cancel).map_err(issue)?;
         unresolved.remove(&symbol);
-        if masters.contains_key(&symbol) {
+        if embedded.contains(&symbol) || masters.contains_key(&symbol) {
             continue;
         }
         let found = if let Some((p, n)) = context.symbol(s, &symbol,cancel)? {
+                    let n = variant_dependency(s,p,n)?;
                     let entry = &s.parts[p].index.entries[n];
                     source_bytes = source_bytes.saturating_add(entry.span.len());
                     if source_bytes > limit {
@@ -348,6 +385,10 @@ fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:
                     )
         } else { None };
         if let Some(master) = found {
+            collect_master_ids(&master, &mut embedded);
+            if embedded.len() - initial_count > 512 {
+                return Err(issue("Choose a smaller component dependency working set"));
+            }
             let facts = RootFacts::scan(&master);
             unresolved.extend(facts.symbols); images.extend(facts.images);
             masters.insert(symbol, master);

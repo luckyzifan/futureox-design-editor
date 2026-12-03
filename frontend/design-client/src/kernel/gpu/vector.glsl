@@ -995,6 +995,10 @@ vec4 sketchPerceptual(uint left,uint right,float t){
  if(t<=0.){return linearGradientStop(left);}
  if(t>=1.){return linearGradientStop(right);}
  int mode=int(-u[8].z)-1;
+ if(mode==6){
+  float alpha=mix(gradientStopAlpha(left),gradientStopAlpha(right),t);
+  return vec4(mix(gradientStop(left).yzw,gradientStop(right).yzw,t)*alpha,alpha);
+ }
  int space=mode/2;
  vec3 a=sketchLab(gradientStop(left).yzw,space);
  vec3 b=sketchLab(gradientStop(right).yzw,space);

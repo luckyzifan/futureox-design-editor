@@ -117,7 +117,7 @@ export type SketchFade = {
   stops: { position: number; alpha: number }[]
 }
 export type Paint = {
-  colorInterpolation?: 'oklab' | 'oklch'
+  colorInterpolation?: 'rgb' | 'oklab' | 'oklch'
   id: string
   kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh'
   transform?: Matrix
@@ -141,6 +141,7 @@ export type Paint = {
 }
 export type WidthPoint = { position: number; left: number; right: number }
 export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
+export type CornerStyle = 'angled' | 'inside-square' | 'inside-arc'
 export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'circle' | 'diamond' | 'square' | 'bar'
 export type Stroke = {
   /** Sketch widths per border, clockwise from the top. */
@@ -537,7 +538,8 @@ export type DesignNode = {
   effects: Effect[]
   radii: [number, number, number, number]
   autoCorners?: boolean
-  cornerStyle?: 'angled' | 'inside-square' | 'inside-arc'
+  cornerStyle?: CornerStyle
+  cornerStyles?: [CornerStyle | null, CornerStyle | null, CornerStyle | null, CornerStyle | null]
   smoothing: number
   clip: boolean
   graphic?: boolean
@@ -1192,7 +1194,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     p &&
     ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh'].includes(p.kind) &&
     color.test(p.color) &&
-    (p.colorInterpolation == null || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
+    (p.colorInterpolation == null || p.colorInterpolation === 'rgb' || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
     blendModes.includes(p.blend ?? 'normal') &&
     finite(p.opacity, 0, 1) &&
     finite(p.angle) &&
@@ -1513,6 +1515,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           color.test(e.color),
       ) ||
       (n.autoCorners !== undefined && typeof n.autoCorners !== 'boolean') ||
+      (n.cornerStyles !== undefined && (!Array.isArray(n.cornerStyles) || n.cornerStyles.length !== 4 ||
+        !Array.from(n.cornerStyles).every(style => style === null || ['angled','inside-square','inside-arc'].includes(style)))) ||
       (n.cornerStyle !== undefined && !['angled', 'inside-square', 'inside-arc'].includes(n.cornerStyle)) ||
       !Array.isArray(n.radii) ||
       n.radii.length !== 4 ||

@@ -16,11 +16,10 @@ import { documentPreparationRuntime } from './document-preparation-identity'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { desktopBridge, type LargeDocumentBridge, type LargeDocumentRow, type LargeDocumentPageRange, type LargeDocumentStatus, type DesktopResult } from './desktop'
 import { apply, bounds, boxPoints, SpatialIndex, unionBounds } from './geometry'
-import { sourceNodeEdit,type SourceNodeEdit } from './source-scene-patch'
+import { sourceSceneEdits } from './source-scene-patch'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { validSourceObjectKey } from './source-object-key'
-import { peekChangedNodes } from './document-patch'
 import { BufferedAutosave } from './buffered-autosave'
 
 const admitted=<T,>(result:DesktopResult<T>):T=>{if(result.status!=='ok')throw Error(result.status==='cancelled'?'操作已取消':result.message);return result as T}
@@ -216,17 +215,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
       if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
       return
     }
-    const {nodes:a,...aMeta}=original,{nodes:b,...bMeta}=current
-    const metaKeys=new Set([...Object.keys(aMeta),...Object.keys(bMeta)])
-    const metaIdentical=[...metaKeys].every(key=>Object.is((aMeta as Record<string,unknown>)[key],(bMeta as Record<string,unknown>)[key]))
-    if(!metaIdentical&&JSON.stringify(aMeta)!==JSON.stringify(bMeta))throw Error('此页面会话支持已有图层的属性编辑；结构修改请先撤销，再进入局部对象编辑。')
-    const changes:Record<string,SourceNodeEdit>={}
-    for(const [id,node]of Object.entries(peekChangedNodes(original,current))){
-      if(!node)throw Error('此页面会话支持已有图层的属性编辑；结构修改请先撤销，再进入局部对象编辑。')
-      const before=a[id]
-      if(!before)throw Error('新增图层需要局部对象编辑会话。')
-      const edit=sourceNodeEdit(before,node);if(edit)changes[id]=edit
-    }
+    const changes=sourceSceneEdits(original,current)
     const json=JSON.stringify(changes)
     if(new TextEncoder().encode(json).length>2*1024**2)throw Error('本次修改超过 2 MiB，请减少同时修改的图层。')
     if(Object.keys(changes).length){

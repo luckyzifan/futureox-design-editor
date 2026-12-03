@@ -1,0 +1,87 @@
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { interfacePreference } from './interface-preference'
+import { initializePicking, prepareDocumentJsonForEditing } from './kernel/picking'
+import type { DesignDocument } from './model'
+import { PrototypePlayer } from './PrototypePlayer'
+import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
+import './styles.css'
+import './chrome-polish.css'
+import './sketch-prototyping.css'
+
+declare global {
+  interface Window { prototypeWindow?: PrototypeWindowBridge }
+}
+type Playback = Omit<PrototypeWindowState, 'snapshot'> & { doc: DesignDocument; initial: string; generation: number }
+
+function Preview({ host }: { host: PrototypeWindowBridge }) {
+  // Browser-initiated key events may skip Electron's native accelerator
+  // route. Closing is available even if no player control owns focus.
+  useEffect(() => {
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || event.shiftKey || event.altKey) return
+      const mod = /Mac/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (!(mod && event.code === 'KeyW') && !(event.key === 'Escape' && !event.ctrlKey && !event.metaKey)) return
+      event.preventDefault()
+      event.stopPropagation()
+      void host.close()
+    }
+    window.addEventListener('keydown', dismiss, true)
+    return () => window.removeEventListener('keydown', dismiss, true)
+  }, [host])
+  const current = useRef<string | undefined>(undefined)
+  const [playback, setPlayback] = useState<Playback>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let mounted = true, waiting = false, dirty = true
+    let previous: Playback | undefined
+    async function sync() {
+      dirty = true
+      if (waiting) return
+      waiting = true
+      try {
+        await initializePicking()
+        while (dirty && mounted) {
+          dirty = false
+          const { snapshot, ...value } = await host.read(previous?.revision ?? null)
+          if (!mounted) return
+          const doc = snapshot === undefined ? previous?.doc : prepareDocumentJsonForEditing(snapshot)
+          if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
+          document.title = value.locale === 'en' ? 'Preview' : '预览'
+          interfacePreference.set({ uiMode: 'sketch', locale: value.locale })
+          let target = current.current ?? value.start
+          // Opening honors the explicit start point. Later selection changes
+          // and re-enabling Follow jump to the active frame immediately.
+          if (value.selection && previous && value.follow &&
+              (!previous.follow || value.selection !== previous.selection)) target = value.selection
+          if (doc.nodes[target]?.kind !== 'frame') target = value.start
+          const restart = !previous || previous.revision !== value.revision || target !== current.current
+          current.current = target
+          previous = { ...value, doc, initial: restart ? target : previous!.initial,
+            generation: (previous?.generation ?? 0) + (restart ? 1 : 0) }
+          setPlayback(previous)
+        }
+      } catch (failure) { if (mounted) setError(String(failure)) }
+      finally { waiting = false }
+    }
+    const stop = host.onChange(() => void sync())
+    void sync()
+    return () => { mounted = false; stop() }
+  }, [host])
+  if (error) return <p role="alert">{error}</p>
+  if (!playback) return <progress aria-label="Loading" />
+  return <PrototypePlayer key={playback.generation} sketch document={playback.doc} startNode={playback.initial}
+    nativePreview={{
+      follow: playback.follow, floating: playback.floating,
+      onCurrent: id => { current.current = id },
+      onFollow: enabled => void host.follow(enabled).catch(error => setError(String(error))),
+      onFloating: enabled => void host.floating(enabled).catch(error => setError(String(error))),
+      page: playback.page,
+      onFlag: (id, enabled) => void host.flag(id, playback.page, playback.revision, enabled).catch(error => setError(String(error))),
+      onReveal: id => void host.reveal(id, playback.revision).catch(error => setError(String(error))),
+    }}
+    onClose={() => void host.close()} />
+}
+
+const bridge = window.prototypeWindow
+if (bridge) createRoot(document.getElementById('root')!).render(<Preview host={bridge} />)

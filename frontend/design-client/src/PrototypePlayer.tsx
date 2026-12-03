@@ -11,6 +11,10 @@ import {
   type Interaction,
   type PrototypeMediaRuntime,
 } from './prototype'
+import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
+import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
+import { sketchOverlay } from './sketch-overlay'
+import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
@@ -69,6 +73,7 @@ export function PrototypePlayer({
   document: liveDocument,
   inline = false,
   sketch = false,
+  nativePreview,
   startNode,
   pageId: startPage,
   onClose,
@@ -77,6 +82,12 @@ export function PrototypePlayer({
   document: DesignDocument
   inline?: boolean
   sketch?: boolean
+  nativePreview?: {
+    follow: boolean; floating: boolean; page: string
+    onFlag: (id: string, enabled: boolean) => void
+    onFollow: (enabled: boolean) => void; onFloating: (enabled: boolean) => void
+    onCurrent: (id: string) => void; onReveal: (id: string) => void
+  }
   startNode?: string
   pageId?: string
   onClose: () => void
@@ -84,23 +95,49 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
-  const [displayMode, setDisplayMode] = useState('fit')
+  const [displayMode, setDisplayMode] = useState(() =>
+    nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
+  const native = !!nativePreview
+  const [hideHints, setHideHints] = useState(() => native && sessionStorage.getItem('hide-hints') === 'true')
+  const [hideToolbar, setHideToolbar] = useState(false)
+  useEffect(() => {
+    if (!native) return
+    // Removing the restore-toolbar button returns focus to document.body.
+    // In an independent window display chords belong to the entire surface.
+    const changeMode = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented ||
+          (event.target as HTMLElement)?.matches?.('input:not([type=checkbox]),textarea,[contenteditable=true]')) return
+      const mode = event.shiftKey && event.code === 'Digit0' ? 'fit'
+        : event.shiftKey && event.code === 'Digit1' ? 'width' : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
+      if (mode) { event.preventDefault(); event.stopPropagation(); setDisplayMode(mode) }
+    }
+    window.addEventListener('keydown', changeMode, true)
+    return () => window.removeEventListener('keydown', changeMode, true)
+  }, [native])
+  const [hint, setHint] = useState(0)
+  useEffect(() => {
+    if (!hint) return
+    const timer = window.setTimeout(() => setHint(0), 700)
+    return () => window.clearTimeout(timer)
+  }, [hint])
+  useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
   const [viewport, setViewport] = useState({ width: 900, height: 720 })
   useLayoutEffect(() => {
     if (!sketch) return
     const update = () => setViewport({
-      width: Math.max(1, Math.min(900, window.innerWidth - 64)),
-      height: Math.max(1, Math.min(720, window.innerHeight - 132)),
+      width: Math.max(1, Math.min(native ? 4096 : 900, window.innerWidth - (native ? 0 : 64))),
+      height: Math.max(1, Math.min(native ? 4096 : 720, window.innerHeight - (native ? (hideToolbar ? 0 : 44) : 132))),
     })
     update()
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
-  }, [sketch])
+  }, [sketch, native, hideToolbar])
   const source = inline || sketch ? openingDocument : liveDocument
-  const [state, setState] = useState(() => initialPrototype(source, startNode, startPage)),
+  const [state, setState] = useState(() => initialPrototype(source, startNode, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
+  useLayoutEffect(() => { nativePreview?.onCurrent(state.current) }, [state.current])
   const videoReady = useVideoEncodeAvailable()
   const scroll = useRef<HTMLDivElement>(null),
     snapshot = useRef(source),
@@ -192,7 +229,10 @@ export function PrototypePlayer({
     }
     catch { return { document: settled, error: '' } }
   }, [settled, bakeTarget, progress, bakeSession, state.transitionEasing])
-  const doc = sampled.document
+  const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
+  const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, sketch),
+    [sampled.document, state.current, nestedOffsets, sketch])
+  const doc = nested.doc
   const current = state.current,
     n = doc.nodes[current],
     parents = allParents(doc)
@@ -206,6 +246,7 @@ export function PrototypePlayer({
     entry = entries.find((e) => e.id === current)!
   // An active overlay may live on another page, or become invisible through
   // an interaction on the overlay or an ancestor.
+  const isStart = doc.prototype?.startNode === current || !!doc.prototype?.flows?.some(flow => flow.startNode === current)
   const overlayScenes = new Map([[page.id, entries]])
   const visibleOverlays = state.overlays.flatMap((id, index) => {
     let pageId = id
@@ -219,6 +260,7 @@ export function PrototypePlayer({
     const layer = layers.find(e => e.id === id)
     return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
   })
+  const blocked = visibleOverlays.some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
   const descendants = new Set<string>()
   const visit = (id: string) => {
     descendants.add(id)
@@ -229,13 +271,14 @@ export function PrototypePlayer({
   const overflow = n.prototypeOverflow
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
-  const fitWidth = viewport.width / Math.max(1, frame.width)
+  const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
+  const fitWidth = viewport.width / Math.max(1, screen.width)
   const zoom = sketch
     ? displayMode === 'actual' ? 1 : displayMode === 'width' ? fitWidth
-      : Math.min(1, fitWidth, viewport.height / Math.max(1, frame.height))
+      : Math.min(1, fitWidth, viewport.height / Math.max(1, screen.height))
     : Math.min(1, 900 / Math.max(1, frame.width), overflow === undefined ? 1 : 720 / Math.max(1, frame.height))
-  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(frame.width * zoom))
-  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(frame.height * zoom))
+  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(screen.width * zoom))
+  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(screen.height * zoom))
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
   let contentRight = frame.x + frame.width
@@ -257,9 +300,52 @@ export function PrototypePlayer({
       contentBottom = Math.max(contentBottom, bottom)
     }
   }
-  const contentWidth = (scrollX || sketch) ? Math.ceil((contentRight - frame.x) * zoom) : width
-  const contentHeight = scrollY ? Math.ceil((contentBottom - frame.y) * zoom)
-    : sketch || overflow === undefined ? Math.ceil(frame.height * zoom) : height
+  const contentWidth = scrollX ? Math.max(width, Math.ceil((contentRight - frame.x) * zoom)) :
+    sketch ? Math.ceil(screen.width * zoom) : width
+  const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
+    : sketch || overflow === undefined ? Math.ceil(screen.height * zoom) : height
+  const nestedEntries = nested.ranges.size ? new Map(entries.map(item => [item.id, item])) : undefined
+  const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
+  useLayoutEffect(() => {
+    if (sketch && state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
+    touchPoint.current = null
+  }, [sketch, state.navigation?.serial])
+  useLayoutEffect(() => {
+    const host = scroll.current
+    if (!host || !nested.ranges.size || blocked) return
+    let offsets = nestedOffsets
+    const pan = (x: number, y: number, dx: number, dy: number) => {
+      const rect = host.getBoundingClientRect()
+      const point = { x: frame.x + (x - rect.left + host.scrollLeft) / zoom,
+        y: frame.y + (y - rect.top + host.scrollTop) / zoom }
+      const move = nestedPrototypeScroll(nested, entries, point, { x: dx / zoom, y: dy / zoom }, offsets)
+      if (!move) return false
+      offsets = { ...offsets, [move.id]: { x: move.x, y: move.y } }
+      setNestedOffsets(offsets)
+      return true
+    }
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.defaultPrevented) return
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1
+      const horizontal = event.shiftKey && !event.deltaX
+      if (pan(event.clientX, event.clientY, scale * (horizontal ? event.deltaY : event.deltaX),
+          horizontal ? 0 : scale * event.deltaY)) event.preventDefault()
+    }
+    const touch = (event: TouchEvent) => {
+      const contact = event.touches.length === 1 ? event.touches[0] : null
+      const previous = touchPoint.current
+      touchPoint.current = contact ? { id: contact.identifier, x: contact.clientX, y: contact.clientY } : null
+      if (event.type === 'touchmove' && contact && previous?.id === contact.identifier &&
+          pan(previous.x, previous.y, previous.x - contact.clientX, previous.y - contact.clientY)) event.preventDefault()
+    }
+    const touchTypes = ['touchstart', 'touchmove', 'touchcancel', 'touchend'] as const
+    host.addEventListener('wheel', wheel, { passive: false })
+    for (const name of touchTypes) host.addEventListener(name, touch, { passive: false })
+    return () => {
+      host.removeEventListener('wheel', wheel)
+      for (const name of touchTypes) host.removeEventListener(name, touch)
+    }
+  }, [nested, nestedOffsets, entries, blocked, frame.x, frame.y, height, zoom])
   const slideProgress = prototypeEase(state.transitionEasing, progress)
   const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
     ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'
@@ -354,6 +440,7 @@ export function PrototypePlayer({
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => runPointer({ type: 'move', id, x: event.clientX, y: event.clientY }),
     onPointerUp: () => runPointer({ type: 'up', id }),
+    onPointerCancel: () => runPointer({ type: 'up', id }),
     onClick: () => runPointer({ type: 'click', id }),
   })
   const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
@@ -402,8 +489,8 @@ export function PrototypePlayer({
   // A pinned layer is drawn on a second, unscrolled surface. Its copy in the
   // scrolling view is hidden so the scroll offset never moves it.
   const fixedViews = useMemo(
-    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY) : null,
-    [doc, current, scrollX, scrollY, scrolls],
+    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY, sketch) : null,
+    [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
   const renderedDoc = fixedViews?.main ?? visibleDoc
@@ -459,7 +546,7 @@ export function PrototypePlayer({
     }
   }
   return (
-    <div ref={inline ? null : backdrop} className={inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
+    <div ref={inline ? null : backdrop} className={native ? 'prototype-native' : inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
       if (sketch && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey &&
           !event.nativeEvent.isComposing && !(event.target as HTMLElement).matches('input,select,textarea')) {
         const mode = event.shiftKey && event.code === 'Digit0' ? 'fit' :
@@ -484,7 +571,18 @@ export function PrototypePlayer({
       }
     }}>
       <div className="prototype-player" data-sketch-preview={sketch || undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
-        <header>
+        {hideToolbar && <button type="button" className="prototype-restore-toolbar" data-testid="prototype-restore-toolbar"
+          aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'} onClick={() => setHideToolbar(false)}><Ellipsis size={17}/></button>}
+        <header hidden={hideToolbar}>
+          {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
+            disabled={!state.history.length && !state.overlays.length}
+            onClick={() => dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })}>
+            <ChevronLeft size={17} /></button>}
+          {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
+            disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
+            aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
+            title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
+            onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
           {sketch ? <>
             <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current} onChange={event =>
               dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'navigate', target: event.currentTarget.value, transitionStyle: 'none' }] })
@@ -493,6 +591,10 @@ export function PrototypePlayer({
                 {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
               </optgroup>)}
             </select>
+            {nativePreview && <button type="button" data-testid="prototype-reveal"
+              aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+              title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+              onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16}/></button>}
             <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
               onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
               <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　⇧0</option>
@@ -500,19 +602,39 @@ export function PrototypePlayer({
               <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
             </select>
           </> : <strong>{prototypeTitle(n.name, locale)}</strong>}
-          <button type="button" onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
-            {tr('重新开始')}
+          {nativePreview && <details className="prototype-window-settings">
+            <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17}/></summary>
+            <div>
+              <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
+                onChange={event => nativePreview.onFollow(event.target.checked)} />{locale === 'en' ? 'Follow Selection' : '跟随选择'}</label>
+              <label><input type="checkbox" checked={hideHints} data-testid="prototype-hide-hints"
+                onChange={event => {
+                  sessionStorage.setItem('hide-hints', String(event.target.checked))
+                  setHideHints(event.target.checked)
+                }} />{locale === 'en' ? 'Hide Hotspot Hints' : '隐藏热区提示'}</label>
+              <label><input type="checkbox" checked={hideToolbar} data-testid="prototype-hide-toolbar"
+                onChange={event => {
+                  event.currentTarget.closest('details')!.open = false
+                  setHideToolbar(event.currentTarget.checked)
+                  backdrop.current?.querySelector<HTMLElement>('.prototype-player')?.focus()
+                }} />{locale === 'en' ? 'Hide Toolbar' : '隐藏工具栏'}</label>
+              <label><input type="checkbox" checked={nativePreview.floating} data-testid="prototype-float"
+                onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
+            </div>
+          </details>}
+          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setNestedOffsets({}); setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage, sketch)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
+            {native ? <RotateCcw size={15} /> : tr('重新开始')}
           </button>
-          <button
+          {!native && <button
             type="button"
             onClick={() =>
               dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })
             }
           >
             {tr('返回')}
-          </button>
-          <button ref={closeButton} type="button" onClick={onClose}>
-            {tr('关闭预览')}
+          </button>}
+          <button ref={closeButton} type="button" onClick={onClose} title={tr('关闭预览')} aria-label={tr('关闭预览')}>
+            {native ? <X size={15} /> : tr('关闭预览')}
           </button>
           {!sketch && videoReady && (
             <>
@@ -559,7 +681,11 @@ export function PrototypePlayer({
             </button>
           </div>
         )}
-        <div style={{ position: 'relative' }}>
+        <div data-sketch-hints={native && !hideHints && !!hint || undefined}
+          style={{ position: 'relative', marginTop: hideToolbar ? 'auto' : undefined }}
+          onClick={native ? event => {
+            if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
+          } : undefined}>
           <div
             ref={scroll}
             data-testid="prototype-scroll"
@@ -634,6 +760,7 @@ export function PrototypePlayer({
                       key={e.id}
                       aria-label={doc.nodes[e.id].name || tr('交互区域')}
                       className="prototype-hotspot"
+                      data-prototype-owner={e.id} data-visible={state.layerVisibility?.[e.id]}
                       style={{
                         position: 'absolute',
                         left: (e.bounds.x - frame.x) * zoom,
@@ -641,8 +768,9 @@ export function PrototypePlayer({
                         width: Math.max(1, e.bounds.width * zoom),
                         height: Math.max(1, e.bounds.height * zoom),
                         zIndex: 2,
+                        clipPath: nestedEntries && nestedPrototypeClip(nested, nestedEntries, e, zoom),
                       }}
-                      disabled={visibleOverlays.length > 0 || (!!state.transitionFrom && progress < 1)}
+                      disabled={blocked || (!!state.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
@@ -671,12 +799,13 @@ export function PrototypePlayer({
                     pointerEvents: 'auto',
                     zIndex: 2,
                   }}
-                  disabled={visibleOverlays.length > 0 || (!!state.transitionFrom && progress < 1)}
+                  disabled={blocked || (!!state.transitionFrom && progress < 1)}
                   {...hotspotEvents(e.id)}
                 />
               ))}
           </div>}
           {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
+            const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const left = origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
@@ -686,14 +815,20 @@ export function PrototypePlayer({
             return (
             <div
               key={`${id}-${index}`}
+              data-prototype-overlay={id}
+              onClick={overlay?.interaction === 1 ? event => {
+                if (event.target === event.currentTarget && visibleIndex === visibleOverlays.length - 1)
+                  dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
+              } : undefined}
               style={{
                 position: 'absolute',
                 inset: 0,
                 background: position?.background === false ? 'transparent' : '#0005',
-                zIndex: index + 1,
+                pointerEvents: overlay?.interaction === 2 ? 'none' : 'auto',
+                zIndex: index + (sketch ? 4 : 1),
               }}
             >
-              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleIndex < visibleOverlays.length - 1} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
+              <div style={{ position: 'absolute', left, top, pointerEvents: 'auto' }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleOverlays.slice(visibleIndex + 1).some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
             </div>
           )})}
         </div>

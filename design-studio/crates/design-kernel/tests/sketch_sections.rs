@@ -243,3 +243,40 @@ fn ghent_native_reader_recognizes_the_exported_set_and_adjacent_frame() {
         "Hover"
     );
 }
+
+fn nested_section() -> Value {
+    let mut root = section();
+    let second = root["layers"][0]["layers"][1].take();
+    root["layers"][0]["layers"][1] = json!({
+        "_class": "group", "groupBehavior": 4, "do_objectID":"nested", "name":"More",
+        "groupLayout":{"_class":"MSImmutableSectionGroupLayout"},
+        "frame":{"x":0,"y":0,"width":125,"height":32},"layers":[second]
+    });
+    root
+}
+
+#[test]
+fn nested_sections_share_the_parent_catalog_and_uniqueness_check() {
+    let mut doc = import_sketch_report(&archive(&nested_section()))
+        .unwrap()
+        .document;
+    assert!(doc.nodes["buttons"].component_set);
+    assert_eq!(doc.nodes["nested"].kind, "section");
+    assert_eq!(
+        doc.nodes["b"].component.as_ref().unwrap().variants["State"],
+        "On"
+    );
+    let exported = native(&export_sketch(&doc).unwrap());
+    let nested = &exported["layers"][0]["layers"][1];
+    assert_eq!(nested["groupBehavior"], 4);
+    assert_eq!(nested["layers"][0]["variantSpecs"][STATE], ON);
+    doc.nodes
+        .get_mut("b")
+        .unwrap()
+        .component
+        .as_mut()
+        .unwrap()
+        .variants
+        .insert("State".into(), "Off".into());
+    assert!(doc.validate().unwrap_err().contains("unique"));
+}

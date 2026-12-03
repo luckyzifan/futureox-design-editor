@@ -260,6 +260,8 @@ export type EditorState = {
   alignmentReference?: string
   hover: string | null
   sketchColorHover?: readonly string[]
+  sketchPointSnap?: 0 | 1 | 0.5 | 0.25
+  sketchFadeEdit?: { id: string; stop: number }
   hoverSource: 'canvas' | 'layers' | null
   tool: Tool
   view: View
@@ -726,6 +728,9 @@ export class Editor {
           next.selection.some((id, index) => id !== this.state.selection[index]))))) {
       next.alignmentReference = undefined
     }
+    if (next.sketchFadeEdit && (navigationChanged || next.tool !== 'select' ||
+        next.selection.length !== 1 || next.selection[0] !== next.sketchFadeEdit.id ||
+        !next.doc.nodes[next.sketchFadeEdit.id]?.sketchFade)) next.sketchFadeEdit = undefined
     if (next.sketchColorHover && (navigationChanged || next.doc !== this.state.doc || patch.selection))
       next.sketchColorHover = undefined
     if (next.sketchWire && (navigationChanged || next.doc !== this.state.doc || next.tool !== 'select' ||
@@ -1599,6 +1604,20 @@ export class Editor {
       this.set({ doc: h.doc, selection: h.selection })
     }
   }
+  private pointHistoryState(doc: DesignDocument, page: string, selection: string[]): Partial<EditorState> {
+    const state = this.state
+    const id = selection[0]
+    if (interfacePreference.getSnapshot().uiMode !== 'sketch' || state.tool !== 'vector' ||
+        state.page !== page || selection.length !== 1 || state.selection.length !== 1 ||
+        id !== state.selection[0] || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
+        !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
+    let valid: Set<string>
+    try { valid = new Set(editableNetwork(doc.nodes[id],true).vertices.map(p => p.id)) }
+    catch { return {} } // An unsupported source stays selected outside point edit.
+    const editingVertices = (state.editingVertices ?? []).filter(id => valid.has(id))
+    const editingVertex = state.editingVertex && valid.has(state.editingVertex) ? state.editingVertex : editingVertices[0] ?? null
+    return { tool: 'vector', editingVertices, editingVertex }
+  }
   undo(source: EditorEditEvent['source'] = 'user') {
     if(this.mutationRestriction){this.notify(this.mutationRestriction);return}
     this.repeatedDuplicate = null
@@ -1630,6 +1649,7 @@ export class Editor {
       doc,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
+      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
       version: editIdentity.revision,
       message: `撤销：${h.label}`,
     })
@@ -1669,6 +1689,7 @@ export class Editor {
       doc,
       tool: 'select', commentSelection:undefined, commentDraft:undefined,
       editingVertex: null, editingVertices: [],
+      ...(source === 'user' ? this.pointHistoryState(doc, h.page, h.selection) : {}),
       version: editIdentity.revision,
       message: `重做：${h.label}`,
     })
@@ -2342,7 +2363,7 @@ export class Editor {
         ['__proto__', 'constructor', 'prototype'].includes(name)
       )
         throw new Error('变体属性名称无效')
-      for (const id of set.children) {
+      for (const id of Components.variantMembers(d,set)) {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
         const { uiMode, locale } = interfacePreference.getSnapshot()

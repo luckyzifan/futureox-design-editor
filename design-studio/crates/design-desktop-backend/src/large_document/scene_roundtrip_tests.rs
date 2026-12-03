@@ -1482,3 +1482,178 @@ fn measure_preview_open_snapshot_tiles() {
     assert_eq!(after_meta.len(), meta.len());
     assert_eq!(after_meta.modified().ok(), meta.modified().ok());
 }
+
+fn ghent_variants_page() -> Value {
+    let frame=json!({"x":0,"y":0,"width":32,"height":24});
+    let master=|id:&str,sym:&str,state:&str|json!({"_class":"symbolMaster","name":state,
+        "do_objectID":id,"symbolID":sym,"frame":frame,"layers":[],"variantSpecs":{AXIS:state}});
+    json!({"_class":"page","do_objectID":PAGE,"name":"Sources","layers":[
+        {"_class":"group","do_objectID":SET,"name":"Button","frame":frame,
+         "groupBehavior":3,"groupLayout":{"_class":"MSImmutableSectionGroupLayout"},
+         "variantProperties":[{"_class":"variantProperty","name":"State","do_objectID":AXIS,"values":[
+          {"_class":"variantPropertyValue","do_objectID":OFF,"name":"Off"},
+          {"_class":"variantPropertyValue","do_objectID":ON,"name":"On"}]}],
+         "layers":[master(RECT,SYMA,OFF),{"_class":"group","do_objectID":GROUP,"frame":frame,"name":"More","groupBehavior":4,
+               "layers":[master(OTHER,SYMB,ON)]}]},
+        {"_class":"symbolInstance","do_objectID":USE,"name":"Use","symbolID":SYMA,"frame":frame},
+        {"_class":"rectangle","do_objectID":"cold","name":"Keep","frame":frame}
+    ]})
+}
+const SET:&str="10000000-0000-4000-8000-000000000300";
+const GROUP:&str="10000000-0000-4000-8000-000000000301";
+const AXIS:&str="10000000-0000-4000-8000-000000000302";
+const ON:&str="10000000-0000-4000-8000-000000000303";
+const OFF:&str="10000000-0000-4000-8000-000000000304";
+const USE:&str="10000000-0000-4000-8000-000000000305";
+const SYMA:&str="10000000-0000-4000-8000-000000000306";
+const SYMB:&str="10000000-0000-4000-8000-000000000307";
+
+#[test]
+fn ghent_source_variants_preserve_catalog_and_members_through_history() {
+    let page=ghent_variants_page();
+    let (f, opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    f.call(&opened,"large.scene",json!({"key":key})).unwrap();
+    let result=f.call(&opened,"large.sceneCommit",json!({"key":key,"requestId":"edit-variant",
+        "json":json!({OTHER:{"patch":{"name":"Hovered","component":{"variants":{"State":"Hovered"}}}}}).to_string()})).unwrap();
+    let members=f.export_members(&result,"updated.sketch");
+    let new:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let set=&new["layers"][0];
+    let catalog=&set["variantProperties"][0];
+    assert_eq!(catalog["do_objectID"],AXIS);
+    assert_eq!(catalog["values"][1]["do_objectID"],ON);
+    assert_eq!(catalog["values"][2]["name"],"Hovered");
+    assert_eq!(set["layers"][1]["layers"][0]["variantSpecs"][AXIS],catalog["values"][2]["do_objectID"]);
+    assert_eq!(new["layers"][2],page["layers"][2]);
+    let unchanged=f.snapshot();
+    assert!(f.call(&result,"large.sceneCommit",json!({"key":result["key"],"requestId":"duplicate",
+        "json":json!({OTHER:{"patch":{"component":{"variants":{"State":"Off"}}}}}).to_string()})).is_err());
+    assert_eq!(unchanged,f.snapshot());
+    let undo=f.call(&result,"large.undo",json!({"requestId":"undo-variant"})).unwrap();
+    assert_eq!(f.export_members(&undo,"undo.sketch"),f.members);
+    let redo=f.call(&undo,"large.redo",json!({"requestId":"redo-variant"})).unwrap();
+    assert_eq!(f.export_members(&redo,"redo.sketch"),members);
+}
+
+#[test]
+fn ghent_source_can_activate_partial_variants_and_switch_a_placed_instance() {
+    let mut page = ghent_variants_page();
+    page["layers"][0]["layers"][1]["layers"][0]["variantSpecs"] = json!({});
+    let (f, opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(SET);
+    f.call(&opened,"large.scene",json!({"key":key})).unwrap();
+    let patch = json!({
+        SET:{"patch":{"componentSet":true},"variantCatalog":{"properties":page["layers"][0]["variantProperties"].to_string()}},
+        RECT:{"patch":{"component":{"variants":{"State":"Off"}}}},
+        OTHER:{"patch":{"component":{"variants":{"State":"On"}}}}
+    });
+    let result=f.call(&opened,"large.sceneCommit",json!({"key":key,"requestId":"repair",
+        "json":patch.to_string()})).unwrap();
+    let placed=f.key(USE);
+    f.call(&result,"large.scene",json!({"key":placed})).unwrap();
+    let slot= f.sessions.current.lock().unwrap();
+    let scene=&slot.as_ref().unwrap().scene.as_ref().unwrap().document;
+    assert!(scene.nodes[SET].component_set);
+    let mut instance=serde_json::to_value(&scene.nodes[USE].instance).unwrap();
+    drop(slot);
+    instance["componentId"]=json!(OTHER);
+    let updated=f.call(&result,"large.sceneCommit",json!({"key":placed,"requestId":"switch",
+        "json":json!({USE:{"patch":{"instance":instance}}}).to_string()})).unwrap();
+    let members=f.export_members(&updated,"switched.sketch");
+    let new:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(new["layers"][1]["symbolID"],SYMB);
+    assert_eq!(new["layers"][0]["layers"][1]["layers"][0]["variantSpecs"][AXIS],ON);
+    assert_eq!(new["layers"][2],page["layers"][2]);
+}
+
+#[test]
+fn ghent_page_color_persists_in_partial_source_without_rewriting_cold_roots() {
+    let source=SOURCE_PAGE.replace(r#""name":"source page","#,r#""name":"source page","style":{"_class":"style","unknown":1.2300e+2,
+      "fills":[{"_class":"fill","fillType":0,"isEnabled":false,
+      "color":{"_class":"color","alpha":0.5,"red":1,"green":0.13,"blue":0},
+      "unknownFill":123456789012345678901234}]},"#);
+    let (f, opened)=Fixture::with_metadata(&source,br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":1})).unwrap();
+    let slot=f.sessions.current.lock().unwrap();
+    let doc=&slot.as_ref().unwrap().scene.as_ref().unwrap().document;
+    let working_id=doc.pages[0].id.clone();
+    let color=&doc.design_system.as_ref().unwrap().sketch_containers["sketchPageMetadata"][&working_id]["canvasColor"];
+    assert_eq!(color["enabled"],false);
+    assert!(color["color"].as_str().unwrap().contains("0.13"));
+    drop(slot);
+    let mut patch=json!({"nodes":{RECT:{"patch":{"name":"Warm root"}}},
+        "pageColor":{"pageId":working_id,"background":"#123456","value":{"enabled":true,"color":"#123456"}}});
+    let apply=|v:&Value|f.call(&opened,"large.sceneCommit",json!({"key":key,"requestId":"set-canvas","json":v.to_string()}));
+    let before=f.snapshot();
+    patch["pageColor"]["pageId"]=json!("other");
+    assert!(apply(&patch).is_err());
+    assert_eq!(f.snapshot(),before);
+    patch["pageColor"]["pageId"]=json!(working_id);
+    let updated=apply(&patch).unwrap();
+    let members=f.export_members(&updated,"canvas.sketch");
+    let page=std::str::from_utf8(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(page.contains("1.2300e+2") && page.contains("123456789012345678901234"));
+    assert!(page.contains(r#""privateUnknown": { "bytes":1e+02 }"#));
+    let parsed:Value=serde_json::from_str(page).unwrap();
+    assert_eq!(parsed["style"]["fills"][0]["isEnabled"],true);
+    assert_eq!(parsed["layers"][0]["name"],"Warm root");
+    assert_eq!(parsed["style"]["fills"][0]["color"]["red"].as_f64().unwrap(),18./255.);
+    assert!(apply(&patch).is_err());
+    let undo=f.call(&updated,"large.undo",json!({"requestId":"undo-color"})).unwrap();
+    assert_eq!(f.export_members(&undo,"before.sketch"),f.members);
+    let redo=f.call(&undo,"large.redo",json!({"requestId":"redo-color"})).unwrap();
+    assert_eq!(f.export_members(&redo,"after.sketch"),members);
+    let key=f.key(OTHER);
+    f.call(&redo,"large.scene",json!({"key":key})).unwrap();
+    let slot=f.sessions.current.lock().unwrap();
+    assert_eq!(slot.as_ref().unwrap().scene.as_ref().unwrap().document.pages[0].background,"#123456");
+}
+
+#[test]
+fn source_set_under_an_outer_section_is_not_also_a_dependency_page_root() {
+    let mut page=ghent_variants_page();
+    let set=page["layers"][0].take();
+    page["layers"][0]=json!({"_class":"group","groupBehavior":4,"do_objectID":"outer",
+        "frame":{"x":0,"y":0,"width":100,"height":80},"layers":[set]});
+    let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    f.call(&opened,"large.scene",json!({"key":f.key(PAGE)})).unwrap();
+    let slot=f.sessions.current.lock().unwrap();
+    let doc=&slot.as_ref().unwrap().scene.as_ref().unwrap().document;
+    assert!(doc.nodes[SET].component_set);
+    assert!(doc.pages[1].children.is_empty());
+}
+
+#[test]
+fn ghent_source_cross_set_swap_requires_complete_local_families() {
+    const TARGET:&str = "10000000-0000-4000-8000-000000000801";
+    const SYMBOL:&str = "10000000-0000-4000-8000-000000000802";
+    let mut page=ghent_variants_page();
+    let mut target=page["layers"][0].clone();
+    target["do_objectID"]=json!("second-set");
+    let prop="10000000-0000-4000-8000-000000000803";
+    let value="10000000-0000-4000-8000-000000000804";
+    target["variantProperties"][0]["do_objectID"]=json!(prop);
+    target["variantProperties"][0]["values"].as_array_mut().unwrap().pop();
+    target["variantProperties"][0]["values"][0]["do_objectID"]=json!(value);
+    target["layers"].as_array_mut().unwrap().pop();
+    target["layers"][0]["variantSpecs"]=json!({prop:value});
+    target["layers"][0]["do_objectID"]=json!(TARGET);
+    target["layers"][0]["symbolID"]=json!(SYMBOL);
+    page["layers"].as_array_mut().unwrap().insert(2,target);
+    let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":2})).unwrap();
+    let swap=json!({"key":key,"requestId":"cross-set","json":json!({USE:{"patch":{"instance":{"componentId":TARGET}}}}).to_string()});
+    let snapshot=f.snapshot();
+    assert!(f.call(&opened,"large.sceneCommit",swap.clone()).is_err());
+    assert_eq!(f.snapshot(),snapshot);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":3})).unwrap();
+    let updated=f.call(&opened,"large.sceneCommit",swap).unwrap();
+    let members=f.export_members(&updated,"cross-set.sketch");
+    let saved:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    for index in [0,2,3] { assert_eq!(saved["layers"][index],page["layers"][index]); }
+    assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
+    let undo=f.call(&updated,"large.undo",json!({"requestId":"undo-swap"})).unwrap();
+    assert_eq!(f.export_members(&undo,"undo-swap.sketch"),f.members);
+}

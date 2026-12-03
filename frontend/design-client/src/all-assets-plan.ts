@@ -1,6 +1,6 @@
 import { filename, rasterExportBounds } from './export'
 import { kernelExportPlan } from './kernel/picking'
-import { formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
@@ -57,7 +57,8 @@ export function allAssetPath(
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
-  if (setting.format === 'eps' || size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
+  if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
+  if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
     const target = node.kind === 'slice' ? sliceExportTarget(doc, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }

@@ -225,11 +225,23 @@ impl Engine {
                 .into_iter()
                 .flat_map(|page| page.children.iter().map(String::as_str))
                 .collect();
-            let mask_groups = self.authored_document().into_iter()
-                .flat_map(|source| source.nodes.values())
-                .filter(|node| !page_roots.contains(node.id.as_str()) && crate::sketch_masks::starts(node))
-                .map(|node| crate::repeat::derived_id(&format!("sketch-mask-chain/{}", node.id)))
-                .collect();
+            let mut mask_groups = std::collections::HashSet::new();
+            if let Some(source) = self.authored_document() {
+                for node in source.nodes.values().filter(|n| crate::sketch_masks::starts(n)) {
+                    let id = node.id.as_str();
+                    let faded_shape = node.mask_type.as_deref() == Some("shape")
+                        && crate::sketch_fade::active(node);
+                    // Independent siblings keep the shape's geometric clip,
+                    // even on the page. Only a selected shape contributes
+                    // the shared opacity ramp over the selected paint.
+                    if !page_roots.contains(id) || faded_shape {
+                        mask_groups.insert(crate::repeat::derived_id(&format!("sketch-mask-chain/{id}")));
+                    }
+                    if faded_shape && selected.contains(id) {
+                        mask_groups.insert(crate::sketch_fade::interval_id(id));
+                    }
+                }
+            }
             let mut selection = RegionSelection {
                 doc,
                 selected,

@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-03 Sketch 2026.4.1 的第二轮实窗对照与 #1696 验收](SKETCH_GHENT_FOLLOWUP_1696.zh-CN.md)
 - [2026-12-03 Sketch 2026.4.1 的界面、选区、文件和渲染对照](SKETCH_GHENT_20261203.zh-CN.md)
 - [2026-12-03 统一六阶段分层端到端回归测试流水线验证](FULL_E2E_REGRESSION_PIPELINE_20261203.zh-CN.md)
 - [2026-12-03 多画板变换、缩放准备与阴影的性能和精度](AFFINE_RENDERING_1676_20261203.zh-CN.md)

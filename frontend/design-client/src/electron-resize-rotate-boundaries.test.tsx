@@ -194,7 +194,7 @@ test('Sketch vector keys set the selected anchor mode, and captured double-click
   }
   const base = editor.state.doc
   const current = () => editor.state.doc.nodes[vector.id].network!
-  for (const [digit, mode] of [['1', 'straight'], ['2', 'mirrored'], ['3', 'independent'], ['4', 'asymmetric']] as const) {
+  for (const [digit, mode] of [['1', 'straight'], ['2', 'mirrored'], ['3', 'asymmetric'], ['4', 'independent']] as const) {
     await act(async () => editor.set({ tool: 'vector' }))
     await tap()
     const revision = editor.state.version

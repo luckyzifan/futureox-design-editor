@@ -8,7 +8,34 @@ const INACTIVE_SPECS: &str = "sketchInactiveVariantSpecs";
 
 type Configuration = BTreeMap<String, String>;
 
-fn configurations(layer: &Value) -> Option<Vec<Configuration>> {
+/// Collect native records and resolved editor IDs together. A symbol's own
+/// children are its template, never additional members of its parent set.
+fn member_records<'a>(
+    container: &Node,
+    layer: &'a Value,
+    nodes: &BTreeMap<String, Node>,
+    members: &mut Vec<(String, &'a Value)>,
+) -> bool {
+    let Some(children) = layer["layers"].as_array() else {
+        return container.children.is_empty();
+    };
+    let mut ok = container.children.len() == children.len();
+    for (id, child) in container.children.iter().zip(children) {
+        if child["_class"] == "symbolMaster" {
+            members.push((id.clone(), child));
+        } else if child["_class"] == "group"
+            && child["groupBehavior"] == 4
+            && let Some(section) = nodes.get(id)
+        {
+            ok &= member_records(section, child, nodes, members);
+        } else {
+            ok = false;
+        }
+    }
+    ok
+}
+
+fn configurations(layer: &Value, members: &[(String, &Value)]) -> Option<Vec<Configuration>> {
     let properties = layer["variantProperties"].as_array()?;
     if properties.len() > 16 {
         return None;
@@ -45,7 +72,7 @@ fn configurations(layer: &Value) -> Option<Vec<Configuration>> {
     }
     let mut seen = BTreeSet::new();
     let mut configurations = Vec::new();
-    for master in layer["layers"].as_array()? {
+    for (_, master) in members {
         if master["_class"] != "symbolMaster" || axes.is_empty() {
             return None;
         }
@@ -81,9 +108,12 @@ pub(super) fn import_set(
         .unwrap_or_default();
     set.bindings
         .insert(PROPERTIES.into(), json!(properties).to_string());
-    if let Some(configs) = configurations(layer) {
+    let mut members = Vec::new();
+    if member_records(set, layer, nodes, &mut members)
+        && let Some(configs) = configurations(layer, &members)
+    {
         set.component_set = true;
-        for (id, config) in set.children.iter().zip(configs) {
+        for ((id, _), config) in members.iter().zip(configs) {
             if let Some(master) = nodes.get_mut(id) {
                 master
                     .component
@@ -98,11 +128,7 @@ pub(super) fn import_set(
     // configurations and the editable masters without inventing combinations.
     set.component_set = false;
     let mut specs = Map::new();
-    for (id, child) in set
-        .children
-        .iter()
-        .zip(layer["layers"].as_array().into_iter().flatten())
-    {
+    for (id, child) in &members {
         if let Some(master) = nodes.get_mut(id) {
             if let Some(component) = &mut master.component {
                 component.variants.clear();
@@ -172,38 +198,50 @@ pub(super) fn export(
         return Ok(());
     }
 
+    let (properties, specs) = catalog(doc, node)?;
+    layer.insert("variantProperties".into(), properties);
+    apply_specs(children, &specs);
+    Ok(())
+}
+
+fn apply_specs(children: &mut [Value], specs: &Map<String, Value>) {
+    for child in children {
+        if child["_class"] == "symbolMaster" {
+            let id = child
+                .pointer("/userInfo/com.futureox.design-kernel/originalId")
+                .and_then(Value::as_str)
+                .or_else(|| child["do_objectID"].as_str());
+            if let Some(value) = id.and_then(|id| specs.get(id)).filter(|v| !v.is_null()) {
+                child["variantSpecs"] = value.clone();
+            }
+        } else if child["groupBehavior"] == 4
+            && let Some(nested) = child["layers"].as_array_mut()
+        {
+            apply_specs(nested, specs);
+        }
+    }
+}
+
+/// Single codec for full exports and source property transactions.
+pub(super) fn catalog(doc: &Document, node: &Node) -> Result<(Value, Map<String, Value>)> {
     let invalid =
         || Error::Unsupported("Invalid Sketch variant set. Save the native document.".into());
-    let original = node
-        .bindings
-        .get(PROPERTIES)
+    let original = super::sketch_binding(doc, node, PROPERTIES)
         .map(|raw| serde_json::from_str::<Vec<Value>>(raw))
         .transpose()
         .map_err(|_| invalid())?
         .unwrap_or_default();
-    if let Some(raw) = dormant {
+    if !node.component_set
+        && let Some(raw) = super::sketch_binding(doc, node, INACTIVE_SPECS)
+    {
         let specs: Map<String, Value> = serde_json::from_str(raw).map_err(|_| invalid())?;
-        layer.insert("variantProperties".into(), json!(original));
-        for (id, child) in node.children.iter().zip(children) {
-            if child["_class"] == "symbolMaster"
-                && let Some(spec) = specs.get(id).filter(|v| !v.is_null())
-            {
-                child["variantSpecs"] = spec.clone();
-            }
-        }
-        return Ok(());
+        return Ok((json!(original), specs));
     }
-    let configs = node
-        .children
+    let members = crate::components::variant_members(doc, node).map_err(Error::InvalidDocument)?;
+    let configs: Vec<_> = members
         .iter()
-        .map(|id| {
-            doc.nodes
-                .get(id)
-                .and_then(|n| n.component.as_ref())
-                .map(|c| &c.variants)
-                .ok_or_else(invalid)
-        })
-        .collect::<Result<Vec<_>>>()?;
+        .map(|n| &n.component.as_ref().unwrap().variants)
+        .collect();
     let mut axes = Vec::new();
     for item in &original {
         let name = item["name"].as_str().ok_or_else(invalid)?;
@@ -228,25 +266,20 @@ pub(super) fn export(
             }
         }
     }
-    for (index, config) in configs.iter().enumerate() {
+    let mut result = Map::new();
+    for (member, config) in members.iter().zip(&configs) {
         let mut specs = Map::new();
         for axis in &mut axes {
             let name = config.get(&axis.name).ok_or_else(invalid)?;
             let value = axis.value(name, None);
             specs.insert(axis.id.clone(), json!(value));
         }
-        if let Some(child) = children.get_mut(index) {
-            if child["_class"] != "symbolMaster" {
-                return Err(invalid());
-            }
-            child["variantSpecs"] = Value::Object(specs);
-        }
+        result.insert(member.id.clone(), Value::Object(specs));
     }
     let properties = axes.into_iter().map(|axis| json!({
         "_class":"variantProperty", "do_objectID":axis.id, "name":axis.name, "values":axis.values,
     })).collect();
-    layer.insert("variantProperties".into(), Value::Array(properties));
-    Ok(())
+    Ok((Value::Array(properties), result))
 }
 
 /// Native metadata lists Frames and Symbol Sources inside sections as roots.
@@ -270,4 +303,69 @@ pub(super) fn index(layers: &[Value], roots: &mut Map<String, Value>) {
             _ => {}
         }
     }
+}
+
+/// Compute the whole atomic write list for an existing source set. A member
+/// edit can allocate a new value in its owner's catalog even when the owner
+/// node has no other changes. No caller can request just half of this edit.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sketch_variant_source_changes(
+    before: &Document,
+    after: &Document,
+    set_id: &str,
+) -> Result<BTreeMap<String, (Value, Value)>> {
+    let invalid =
+        || Error::Unsupported("Edit a complete existing variant set in its source page.".into());
+    let owner = |doc: &Document| {
+        doc.nodes.get(set_id).is_some_and(|node| {
+            node.kind == "section"
+                && super::sketch_binding(doc, node, PROPERTIES).is_some()
+                && (node.component_set
+                    || super::sketch_binding(doc, node, INACTIVE_SPECS).is_some())
+        })
+    };
+    if !owner(before) || !owner(after) {
+        return Err(invalid());
+    }
+    let (a, b) = (&before.nodes[set_id], &after.nodes[set_id]);
+    let old_members =
+        crate::components::variant_members(before, a).map_err(Error::InvalidDocument)?;
+    let new_members =
+        crate::components::variant_members(after, b).map_err(Error::InvalidDocument)?;
+    if old_members.len() != new_members.len()
+        || old_members
+            .iter()
+            .zip(&new_members)
+            .any(|(x, y)| x.id != y.id)
+    {
+        return Err(invalid());
+    }
+    let (old_properties, old_specs) = catalog(before, a)?;
+    let (new_properties, new_specs) = catalog(after, b)?;
+    let mut changes = BTreeMap::new();
+    if a != b || old_properties != new_properties {
+        let (mut old, mut new) = super::sketch_layer_edit(before, after, set_id, false)?;
+        old["variantProperties"] = old_properties;
+        new["variantProperties"] = new_properties;
+        changes.insert(set_id.into(), (old, new));
+    }
+    for (old, new) in old_members.into_iter().zip(new_members) {
+        let id = old.id.as_str();
+        if old == new && old_specs.get(id) == new_specs.get(id) {
+            continue;
+        }
+        let mut permitted = old.component.clone().ok_or_else(invalid)?;
+        permitted.variants = new.component.as_ref().ok_or_else(invalid)?.variants.clone();
+        if Some(permitted) != new.component {
+            return Err(invalid());
+        }
+        let (mut x, mut y) = super::sketch_layer_edit(before, after, id, true)?;
+        for (layer, specs) in [(&mut x, &old_specs), (&mut y, &new_specs)] {
+            if let Some(spec) = specs.get(id).filter(|v| !v.is_null()) {
+                layer["variantSpecs"] = spec.clone();
+            }
+        }
+        changes.insert(id.into(), (x, y));
+    }
+    Ok(changes)
 }

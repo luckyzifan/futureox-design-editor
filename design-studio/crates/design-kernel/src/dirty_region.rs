@@ -678,6 +678,18 @@ fn union_box(a: &mut [f64; 4], b: [f64; 4]) {
 fn subtree_bounds_from(doc:&Document,id:&str,matrix:Transform,fonts:Option<&Fonts>,device:bool)->Option<[f64;4]> {
     subtree_bounds_observed(doc,id,matrix,fonts,device,false,&mut|_,_|true)
 }
+/// Render support in the layer's local coordinates, including glyph paths,
+/// stroke joins, all child transforms and effect halos. Avoid an inverse
+/// placement (or a full document clone) for an isolated opacity mask.
+pub(crate) fn local_render_bounds(doc: &Document, node: &Node, fonts: &Fonts) -> Result<[f64;4], String> {
+    let mut local = node.clone();
+    local.transform = Transform::default();
+    let bounds = subtree_bounds_node_observed(doc, &node.id, Transform::default(), Some(fonts),
+        true, false, &mut |_, _| crate::render_cancellation::checkpoint().is_ok(), Some(&local), None);
+    crate::render_cancellation::checkpoint()?;
+    bounds.ok_or_else(|| "Unable to bound opacity mask content".into())
+}
+
 /// Shared conservative geometry oracle for the filter source planner.
 pub(crate) fn render_bounds_map(doc:&Document,roots:&[String],camera:Transform,fonts:&Fonts)
     ->Result<HashMap<String,([f64;4],Transform)>,String> {

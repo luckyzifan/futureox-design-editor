@@ -1125,7 +1125,7 @@ impl<'a> FigExporter<'a> {
             }
         }
 
-        if n.auto_corners || n.corner_style.is_some() {
+        if n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() {
             return Err(Error::Unsupported("FIG export cannot preserve editable cut corner styles".into()));
         }
         // Fills & Strokes
@@ -2972,7 +2972,7 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
         return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Fade".into()));
     }
     if crate::gradient_color::requires_schema38(doc) {
-        return Err(Error::Unsupported("FIG export cannot preserve editable Oklab and Oklch gradients".into()));
+        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch gradient interpolation".into()));
     }
     if doc.design_system.as_ref().is_some_and(|system| !system.sketch_datasets.is_empty())
         || doc.nodes.values().any(|node| node.sketch_data.is_some()) {

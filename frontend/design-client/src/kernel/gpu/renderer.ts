@@ -3861,7 +3861,7 @@ export class GpuRenderer {
         (p.angle * Math.PI) / 180,
         // Negative fit codes apply only to gradients. Match native compositor.rs.
         p.colorInterpolation && [1,2,4,5].includes(kind)
-          ? -(1 + Number(p.colorInterpolation === 'oklch') +
+          ? p.colorInterpolation === 'rgb' ? -7 : -(1 + Number(p.colorInterpolation === 'oklch') +
             (!this.scene.colorManagement ? 0 : this.scene.colorManagement.compositingSpace === 'display-p3' ? 4 : 2))
           : ['cover', 'contain', 'stretch'].indexOf(p.fit),
         stops.length,

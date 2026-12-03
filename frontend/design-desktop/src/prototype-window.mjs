@@ -1,0 +1,173 @@
+import path from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { APP_URL, CSP, isAppResource, record, resourcePath, MAX_DOCUMENT_BYTES } from './security.mjs'
+
+const previewUrl = new URL('prototype.html', APP_URL).href
+const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const revision = value => Number.isSafeInteger(value) && value >= 0
+const validOwner = value => typeof value === 'string' && /^[\da-f-]{36}$/.test(value)
+const snapshotLimit = Math.min(MAX_DOCUMENT_BYTES, 64 * 1024 * 1024)
+
+function checkSnapshot(input, opening) {
+  record(input, ['owner', 'locale', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating'])
+  if (!validOwner(input.owner) || !revision(input.revision) || !['zh-CN', 'en'].includes(input.locale) ||
+      !identifier(input.start) || !identifier(input.page) || input.selection !== null && !identifier(input.selection))
+    throw new Error('Invalid prototype snapshot owner or frame')
+  if (opening && (typeof input.follow !== 'boolean' || typeof input.floating !== 'boolean'))
+    throw new Error('Invalid prototype window preferences')
+  if (opening || input.snapshot !== undefined) {
+    if (typeof input.snapshot !== 'string' || Buffer.byteLength(input.snapshot) > snapshotLimit)
+      throw new Error('Prototype snapshot exceeds the desktop window transfer limit')
+  }
+}
+
+/** No workspace paths, special editor resource routes, storage or network are
+ * shared with the preview. Serve only the production entry and static assets. */
+function bundled(url) {
+  if (!isAppResource(url)) return false
+  const { pathname } = new URL(url)
+  return pathname === '/prototype.html' || pathname === '/fonts/NotoSansSC.ttf' ||
+    pathname === '/kernel/design_kernel_bg.wasm' ||
+    /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
+}
+
+export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWindow, isSketch, root, preload, mime }) {
+  let active, partition
+  function configureSession() {
+    if (partition) return partition
+    const isolated = session.fromPartition('design-prototype')
+    isolated.setPermissionCheckHandler(() => false)
+    isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    isolated.on('will-download', event => event.preventDefault())
+    isolated.webRequest.onBeforeRequest((request, callback) => callback({
+      cancel: !bundled(request.url) && !request.url.startsWith('blob:design-app://app/') && !request.url.startsWith('data:'),
+    }))
+    isolated.protocol.handle('design-app', async request => {
+      if (request.method !== 'GET' || !bundled(request.url)) return new Response(null, { status: 403 })
+      try {
+        const file = await resourcePath(root, request.url)
+        const data = await readFile(file)
+        return new Response(data, { headers: {
+          'Content-Type': mime[path.extname(file)], 'Content-Length': String(data.byteLength),
+          'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff',
+        } })
+      } catch { return new Response(null, { status: 404 }) }
+    })
+    partition = isolated
+    return isolated
+  }
+  function ownerEvent(state, event) {
+    const owner = getWindow()
+    if (owner && owner === state.parent && !owner.isDestroyed() && owner.webContents.mainFrame.url === APP_URL)
+      owner.webContents.send('design-desktop:prototype-event', { owner: state.owner, ...event })
+  }
+  function close(owner) {
+    const state = active
+    if (state && (owner === undefined || owner === state.owner)) {
+      active = undefined
+      state.snapshot = undefined
+      if (!state.child.isDestroyed()) state.child.destroy()
+      ownerEvent(state, { kind: 'closed' })
+    }
+    return { status: 'ok' }
+  }
+  function source(event) {
+    const state = active
+    if (!state || !isSketch() || state.child.isDestroyed() || state.parent !== getWindow() ||
+        event.sender !== state.child.webContents || !event.senderFrame ||
+        event.senderFrame !== state.child.webContents.mainFrame || event.senderFrame.url !== previewUrl)
+      throw new Error('Not the active prototype window')
+    return state
+  }
+  function invalidate(state) {
+    if (state.ready) state.child.webContents.send('design-prototype:changed')
+  }
+  // A single active reader pulls the latest committed snapshot. Invalidations
+  // carry no document data. Selection-only changes reuse the rendered revision.
+  ipcMain.handle('design-prototype:read', (event, last) => {
+    const state = source(event)
+    if (last !== null && !revision(last)) throw new Error('Invalid prototype revision')
+    state.ready = true
+    const { locale, start, page, selection, follow, floating, revision: current } = state
+    return { locale, revision: current, start, page, selection, follow, floating,
+      ...(last !== current ? { snapshot: state.snapshot } : {}) }
+  })
+  ipcMain.handle('design-prototype:action', (event, value) => {
+    const state = source(event)
+    record(value, ['kind', 'enabled', 'id', 'revision', 'page'])
+    if (value.kind === 'follow' || value.kind === 'floating') {
+      if (typeof value.enabled !== 'boolean') throw new Error('Invalid prototype preference')
+      if (value.kind === 'floating') state.child.setAlwaysOnTop(value.enabled)
+      state[value.kind] = value.enabled
+      ownerEvent(state, { kind: 'settings', follow: state.follow, floating: state.floating })
+      invalidate(state)
+    } else if (value.kind === 'flag') {
+      if (value.revision !== state.revision || !identifier(value.id) || value.page !== state.page ||
+          typeof value.enabled !== 'boolean') return
+      ownerEvent(state, { kind: 'flag', id: value.id, revision: state.revision, page: state.page, enabled: value.enabled })
+    } else if (value.kind === 'reveal') {
+      if (value.revision !== state.revision || !identifier(value.id)) return
+      ownerEvent(state, { kind: 'reveal', id: value.id, revision: state.revision })
+      state.parent.show()
+    } else if (value.kind === 'close') close(state.owner)
+    else throw new Error('Unknown prototype action')
+  })
+
+  function update(input) {
+    const state = active
+    if (!state || !isSketch() || input?.owner !== state.owner) return { status: 'cancelled' }
+    checkSnapshot(input, false)
+    if (input.revision < state.revision) return { status: 'cancelled' }
+    if (input.revision > state.revision && !input.snapshot) throw new Error('Missing new prototype document')
+    if (input.revision > state.revision) state.snapshot = input.snapshot
+    Object.assign(state, { locale: input.locale, start: input.start, page: input.page, selection: input.selection, revision: input.revision })
+    invalidate(state)
+    return { status: 'ok' }
+  }
+  async function open(input) {
+    if (!isSketch() || !getWindow()) return { status: 'cancelled' }
+    checkSnapshot(input, true)
+    if (active?.owner === input.owner) {
+      const reply = update(input)
+      if (active.child.isMinimized()) active.child.restore()
+      active.child.show()
+      return reply
+    }
+    close()
+    const child = new BrowserWindow({
+      width: 800, height: 680, minWidth: 340, minHeight: 260, show: false, autoHideMenuBar: true,
+      title: input.locale === 'en' ? 'Preview' : '预览', alwaysOnTop: input.floating,
+      backgroundColor: '#eeeeef', webPreferences: {
+        session: configureSession(), preload, sandbox: true, contextIsolation: true, webSecurity: true,
+        nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
+      },
+    })
+    const state = { ...input, parent: getWindow(), child, ready: false }
+    active = state
+    const contents = child.webContents
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.setIgnoreMenuShortcuts(true)
+    contents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && !input.isComposing && !input.alt && !input.shift &&
+          (process.platform === 'darwin' ? input.meta : input.control) && input.code === 'KeyW') {
+        event.preventDefault()
+        if (active === state) close(state.owner)
+      }
+    })
+    for (const name of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview'])
+      contents.on(name, event => event.preventDefault())
+    child.on('closed', () => { if (active === state) close(state.owner) })
+    contents.on('render-process-gone', () => { if (active === state) close(state.owner) })
+    try {
+      await child.loadURL(previewUrl)
+      if (state !== active) return { status: 'cancelled' }
+      child.show()
+      return { status: 'ok' }
+    } catch (error) {
+      if (state !== active) return { status: 'cancelled' }
+      close(state.owner)
+      throw error
+    }
+  }
+  return { open, update, close }
+}

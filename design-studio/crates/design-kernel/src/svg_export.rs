@@ -266,7 +266,7 @@ impl Writer {
             return Ok(None);
         }
         if paint.color_interpolation.is_some() && matches!(paint.kind.as_str(), "linear"|"radial"|"angular"|"diamond") {
-            return Err("Use PNG to preserve Oklab and Oklch gradients".into());
+            return Err("Use PNG to preserve Sketch gradient interpolation".into());
         }
         if paint.kind == "solid" {
             return Ok(color_attr(&paint.color).map(|(color, alpha)| (color, alpha * paint.opacity)));

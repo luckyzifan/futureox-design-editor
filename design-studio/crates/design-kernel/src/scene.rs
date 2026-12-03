@@ -357,6 +357,10 @@ pub struct Node {
     pub radii: [f64; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<CornerStyle>,
+    /// Native rectangle point styles in visual TL/TR/BR/BL order. Absent
+    /// for uniform corners. A null entry uses the round/smooth profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_styles: Option<Box<[Option<CornerStyle>; 4]>>,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub auto_corners: bool,
     #[serde(default)]
@@ -419,11 +423,22 @@ impl Node {
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum GradientInterpolation { Oklab, Oklch }
+pub enum GradientInterpolation { Rgb, Oklab, Oklch }
 
 impl GradientInterpolation {
-    pub(crate) fn from_sketch(code: Option<u64>) -> Option<Self> {
-        match code {
+    pub(crate) fn from_sketch(g: &serde_json::Value) -> Option<Self> {
+        match g["colorInterpolation"].as_u64() {
+            // Use the distinct straight-channel operator only when it changes
+            // the answer. Opaque and constant-color RGB ramps retain the
+            // existing byte-calibrated fast paths and lower schema floor.
+            Some(0) => {
+                let stops = g["stops"].as_array()?;
+                let first = &stops.first()?["color"];
+                let different_alpha = stops.iter().any(|s| s["color"]["alpha"].as_f64() != first["alpha"].as_f64());
+                let different_color = stops.iter().any(|s| ["red","green","blue"].iter()
+                    .any(|key| s["color"][*key].as_f64() != first[*key].as_f64()));
+                (different_alpha && different_color).then_some(Self::Rgb)
+            }
             Some(1) => Some(Self::Oklab),
             Some(2) => Some(Self::Oklch),
             _ => None,
@@ -1298,6 +1313,7 @@ impl Node {
             && self.corner_radius == other.corner_radius
             && self.radii == other.radii
             && self.corner_style == other.corner_style
+            && self.corner_styles == other.corner_styles
             && self.auto_corners == other.auto_corners
             && self.stroke_weights == other.stroke_weights
             && self.smoothing == other.smoothing
@@ -1653,8 +1669,9 @@ impl Node {
         if matches!(self.kind.as_str(), "slice" | "frame" | "section" | "rectangle")
             && (self.radii.iter().any(|radius| *radius != 0.) || self.smoothing != 0.)
         {
-            let path = if let Some(style) = self.corner_style {
-                crate::individual_stroke::cut_corner_path(self.width, self.height, self.radii, style)
+            let path = if self.corner_styles.is_some() || self.corner_style.is_some() {
+                let styles = self.corner_styles.as_deref().copied().unwrap_or([self.corner_style; 4]);
+                crate::individual_stroke::cut_corner_path(self.width, self.height, self.radii, styles, self.smoothing)
             } else {
                 Path::rectangle(self.width, self.height, self.radii, self.smoothing)
             };
@@ -2189,8 +2206,8 @@ impl Document {
         Ok(())
     }
     fn has_cut_corners(&self) -> bool {
-        self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() ||
-            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("autoCorners"))))
+        self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() ||
+            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("cornerStyles") || ov.contains_key("autoCorners"))))
     }
     pub fn requires_schema38(&self) -> bool {
         self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)

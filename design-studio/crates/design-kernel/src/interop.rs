@@ -18,6 +18,8 @@ use std::io::{Read, Write};
 mod boolean_worksets;
 mod sections;
 #[cfg(not(target_arch="wasm32"))]
+pub use sections::sketch_variant_source_changes;
+#[cfg(not(target_arch="wasm32"))]
 mod source_size;
 
 #[derive(Debug)]
@@ -624,6 +626,15 @@ fn bool_at(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+// The native flex-item flag affects horizontal and vertical stacks only.
+// Keep the original item (including opaque fields) in its Sketch receipt.
+pub(crate) fn sketch_reserves_space(doc: &Document, node: &Node) -> bool {
+    sketch_binding(doc, node, "sketchModernLayout")
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|fields| sketch_layout_value(&fields, "flexItem")
+            .is_some_and(|item| item["preserveSpaceWhenHidden"] == true))
+}
+
 fn sketch_layout_value<'a>(layer: &'a Value, field: &str) -> Option<&'a Value> {
     [format!("__{field}"), format!("_{field}"), field.to_owned()]
         .iter().find_map(|spelling| layer.get(spelling))
@@ -722,20 +733,47 @@ fn sketch_corner_code(node: &Node, point: bool) -> u8 {
 pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
-    if node.auto_corners {
-        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
-    }
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
-        let shape = |i: usize| cut_corner_style(points[i]["cornerStyle"].as_i64().unwrap_or(0), true);
-        let active = node.radii.iter().position(|r| *r > 0.).unwrap_or(0);
-        node.corner_style = shape(active);
-        if node.radii.iter().enumerate().any(|(i,r)| *r > 0. && shape(i) != node.corner_style) {
-            notes.push("mixed-rectangle-corner-styles-not-modeled".into());
+        if points.iter().any(|p| p["cornerStyle"].as_i64().is_some_and(|v| !(0..=4).contains(&v))) {
+            notes.push("unknown-rectangle-point-corner-style".into());
+        }
+        // Native point styles address the corner reached by the outgoing
+        // segment. Radii, in contrast, address the current point.
+        let styles = std::array::from_fn(|i| cut_corner_style(
+            points[(i + 3) % 4]["cornerStyle"].as_i64().unwrap_or(0), true));
+        if styles != [styles[0]; 4] {
+            node.corner_styles = Some(Box::new(styles));
+            // Individual borders follow the common style (not the mixed
+            // point silhouette) in a modern Sketch archive.
+            node.corner_style = cut_corner_style(style["corners"]["style"].as_i64().unwrap_or(0), false);
+        } else {
+            node.corner_style = styles[0];
         }
     }
     if node.corner_style.is_some() {
         node.smoothing = 0.;
     }
+}
+
+/// Sketch archives Max as FLT_MAX (sometimes rounded at JSON's last
+/// decimal place). The editor uses the upper end of its finite radius range.
+/// Normalize only that sentinel. Normal numeric admission stays unchanged.
+pub(crate) const MAX_SKETCH_RADIUS: f64 = 1e7;
+pub(crate) fn sketch_radius(radius: f64) -> f64 {
+    if (radius / f64::from(f32::MAX) - 1.).abs() <= 1e-15 {
+        MAX_SKETCH_RADIUS
+    } else {
+        radius
+    }
+}
+
+fn export_sketch_radius(radius: f64) -> f64 {
+    if radius == MAX_SKETCH_RADIUS { f64::from(f32::MAX) } else { radius }
+}
+
+fn sketch_corner_list(radii: [f64; 4]) -> Vec<f64> {
+    let values = radii.map(export_sketch_radius);
+    if values == [values[0]; 4] { vec![values[0]] } else { values.to_vec() }
 }
 
 /// Frame and Graphic have no curve points. Sketch repeats the compact radius
@@ -748,7 +786,7 @@ fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
     }
     let mut radii = [0.; 4];
     for (i, radius) in radii.iter_mut().enumerate() {
-        *radius = source[i % source.len()].as_f64().filter(|r| (0. ..=1e7).contains(r))?;
+        *radius = source[i % source.len()].as_f64().map(sketch_radius).filter(|r| (0. ..=MAX_SKETCH_RADIUS).contains(r))?;
     }
     Some(radii)
 }
@@ -772,9 +810,6 @@ fn sketch_corner_receipt(corners: &Value) -> Value {
 pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &mut Vec<String>) -> Option<Value> {
     let corners = style.get("corners")?;
     node.auto_corners = sketch_bool(corners.get("prefersConcentric")) == Some(true);
-    if node.auto_corners {
-        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
-    }
     let Some(radii) = sketch_container_radii(corners) else {
         if corners.get("radii").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty())) {
             notes.push("invalid-container-corner-radii".into());
@@ -898,11 +933,19 @@ fn color_alpha(color: &Value) -> f64 {
 }
 
 fn gradient_stop_color(color: &Value, space: ColorSpace) -> String {
+    let resolved = adaptable_resolved(color);
+    let channels = ["red", "green", "blue"].map(|key| f64_at(resolved, key));
     let alpha = color_alpha(color);
-    if alpha == 1. {
+    if alpha == 1. && channels.into_iter().all(|v|
+        (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() <= 1e-15)
+    {
         return color_hex(color);
     }
-    sketch_css_color(color, space, alpha)
+    // Preserve non-byte and extended P3 stop values. The shared admission
+    // path decides whether an authored value is allowed in this profile.
+    let [r,g,b] = channels;
+    let profile = if space == ColorSpace::DisplayP3 { "display-p3" } else { "srgb" };
+    format!("color({profile} {r} {g} {b} / {alpha})")
 }
 
 fn sketch_css_color(color: &Value, space: ColorSpace, alpha: f64) -> String {
@@ -1529,7 +1572,7 @@ pub(crate) fn gradient_paint(
         _ => return None,
     };
     let mut paint = blank_paint(kind);
-    paint.color_interpolation = crate::scene::GradientInterpolation::from_sketch(gradient["colorInterpolation"].as_u64());
+    paint.color_interpolation = crate::scene::GradientInterpolation::from_sketch(gradient);
     if let (Some(from), Some(to)) = (gradient.get("from"), gradient.get("to")) {
         let (mut x, mut y) = point_xy(from);
         let (tx, ty) = point_xy(to);
@@ -1732,6 +1775,8 @@ struct Importer<'a> {
     uuids: BTreeMap<String, String>,
     /// (kernel id, raw flow payload) for layers carrying prototype flows.
     flows: Vec<(String, Value)>,
+    /// Visibility uses its own trigger mask, independent of the navigation flow.
+    visibility: Vec<(String, u8, u8)>,
     /// Node ids whose interactions came from the userInfo payload verbatim
     /// (they must not be double-mapped from a native flow dict).
     has_user_prototype: std::collections::HashSet<String>,
@@ -2647,7 +2692,7 @@ impl<'a> Importer<'a> {
             "rectangle" => {
                 // Shared rectangle corners use radii; cornerRadius belongs to
                 // polygon/star fillets and is invalid on a rectangle.
-                node.radii = [f64_at(layer, "fixedRadius"); 4];
+                node.radii = [sketch_radius(f64_at(layer, "fixedRadius")); 4];
                 if let Some(points) = layer
                     .get("points")
                     .and_then(Value::as_array)
@@ -2655,7 +2700,7 @@ impl<'a> Importer<'a> {
                 {
                     for (radius, point) in node.radii.iter_mut().zip(points) {
                         if point.get("cornerRadius").is_some() {
-                            *radius = f64_at(point, "cornerRadius");
+                            *radius = sketch_radius(f64_at(point, "cornerRadius"));
                         }
                     }
                 }
@@ -2880,6 +2925,14 @@ impl<'a> Importer<'a> {
                         let color = a.get("MSAttributedStringColorAttribute").map(|c| {
                             if from_archive && let Some(value) = c["archiveSrgb"].as_str() {
                                 return value.to_owned();
+                            }
+                            if self.color_space == ColorSpace::Srgb && color_alpha(c) == 1. &&
+                                ["red", "green", "blue"].iter().all(|channel| {
+                                    let v = f64_at(adaptable_resolved(c), channel);
+                                    (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() < 1e-10
+                                })
+                            {
+                                return color_hex(c);
                             }
                             gradient_stop_color(c, self.color_space)
                         });
@@ -3483,6 +3536,34 @@ impl<'a> Importer<'a> {
             node.layout_grid = None;
             node.layout_grids = grids.into();
         }
+        if node.kind == "frame" {
+            use crate::prototype::Overflow;
+            node.prototype_overflow = match layer["prototypeScrolling"].as_i64() {
+                Some(1) => Some(Overflow::Horizontal),
+                Some(2) => Some(Overflow::Vertical),
+                Some(3) => Some(Overflow::Both),
+                _ => None,
+            };
+            if layer["presentationStyle"].as_i64() == Some(1) {
+                let overlay = json!({
+                    "interaction":layer["overlayBackgroundInteraction"].as_u64().unwrap_or(0),
+                    "settings":layer.get("overlaySettings")
+                });
+                node.bindings.insert("sketchOverlay".into(), overlay.to_string());
+            }
+            let viewport = &layer["prototypeViewport"];
+            if layer["prototypeScrollingArea"].as_i64() == Some(1) {
+                if let Some([width, height]) = sketch_point(&viewport["size"])
+                    && (1. ..=100_000.).contains(&width) && (1. ..=100_000.).contains(&height)
+                {
+                    node.bindings.insert("sketchPrototypeViewport".into(), json!({
+                        "width":width,"height":height,"name":viewport["name"].as_str().unwrap_or("Custom")
+                    }).to_string());
+                } else {
+                    import_lossy.push("unsupported-custom-prototype-viewport".into());
+                }
+            }
+        }
         if let Some(overflow) = user_ns.get("prototypeOverflow")
             && let Ok(overflow) = serde_json::from_value(overflow.clone())
         {
@@ -3501,9 +3582,17 @@ impl<'a> Importer<'a> {
         // Prototype flow: any non-hotspot layer with a flow payload becomes
         // a click interaction (03-layer-tree.md: MSImmutableFlowConnection;
         // hotspots keep their raw-layer limited mapping).
-        if let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
+        if !self.has_user_prototype.contains(&id) && let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
         {
             self.flows.push((id.clone(), flow.clone()));
+        }
+        if !self.has_user_prototype.contains(&id) && bool_at(layer, "hasCustomPrototypeVisibility") {
+            match (layer["prototypeVisibility"].as_u64(), layer["prototypeVisibilityTrigger"].as_u64()) {
+                (Some(mode @ (1 | 2)), Some(trigger @ (2 | 4 | 6))) =>
+                    self.visibility.push((id.clone(), mode as u8, trigger as u8)),
+                (Some(4), Some(1)) => self.visibility.push((id.clone(), 4, 1)),
+                _ => import_lossy.push("unsupported-prototype-visibility".into()),
+            }
         }
         if bool_at(layer, "isFlowHome") && self.flow_home.is_none() {
             self.flow_home = Some(id.clone());
@@ -3606,6 +3695,19 @@ impl<'a> Importer<'a> {
                 let mut modeled = Vec::<String>::new();
                 for (spelling,value) in &modern {
                     let key = spelling.trim_start_matches('_');
+                    if key == "flexItem" && stack_item && value.is_object() {
+                        if let Some(ignore) = value["ignoreLayout"].as_bool() {
+                            node.sizing.get_or_insert_with(Default::default).absolute = ignore;
+                            modeled.push(spelling.clone());
+                            if value.get("alignSelf").is_some_and(|v| v != 5)
+                                || value.as_object().unwrap().keys().any(|k| !matches!(k.as_str(),
+                                    "_class" | "ignoreLayout" | "preserveSpaceWhenHidden" | "alignSelf"))
+                            {
+                                import_lossy.push("modern-layout-untranslated-fields-retained".into());
+                            }
+                        }
+                        continue;
+                    }
                     let Some(code) = value.as_u64() else { continue };
                     let axis = key.starts_with("vertical");
                     if key.ends_with("Sizing") {
@@ -4082,7 +4184,7 @@ fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
 
 /// The page's single solid fill is the Sketch canvas color. Its disabled
 /// value remains editable, independent of the current display background.
-pub(crate) fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
+pub fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
     let fill = style.get("fills")?.as_array()?.first()?;
     if fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0 || fill.get("image").is_some() {
         return None;
@@ -4127,6 +4229,15 @@ fn export_sketch_page_color(doc: &Document, authored: &Page, map: &mut Map<Strin
         "_class":"fill", "fillType":0, "isEnabled":active, "color":color,
     }]}));
     Ok(())
+}
+
+/// Narrow source-page adapter. Use the same color-space conversion and
+/// disabled-swatch rules as complete archive export.
+#[cfg(not(target_arch="wasm32"))]
+pub fn sketch_page_style(doc:&Document, page:&Page) -> Result<Option<Value>> {
+    let mut fields=Map::new();
+    export_sketch_page_color(doc,page,&mut fields)?;
+    Ok(fields.remove("style"))
 }
 
 fn sketch_page_metadata(page: &Value) -> Map<String, Value> {
@@ -4632,6 +4743,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
+        visibility: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
         flow_home: None,
     };
@@ -5044,12 +5156,13 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
         let mut notes: Vec<String> = Vec::new();
         let back = payload.get("destinationArtboardID").and_then(Value::as_str)==Some("back");
+        let automatic = payload.get("destinationArtboardID").and_then(Value::as_str)==Some("automatic");
         let destination = payload
             .get("destinationArtboardID")
             .and_then(Value::as_str)
             .map(str::to_ascii_uppercase)
             .and_then(|uuid| importer.uuids.get(&uuid).cloned());
-        if !back && destination.is_none()
+        if !back && !automatic && destination.is_none()
             && payload
                 .get("destinationArtboardID")
                 .and_then(Value::as_str)
@@ -5066,7 +5179,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             "shouldCloseExistingOverlays",
             "overlayRelativePosition",
         ] {
-            if payload.get(field).is_some_and(|v| !v.is_null()) {
+            if payload.get(field).is_some_and(|v| !v.is_null() && v.as_bool() != Some(false)) {
                 notes.push(format!("flow-{field}-unmapped"));
             }
         }
@@ -5076,35 +5189,53 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             // documented archived names.
             notes.push("flow-overlaySettings-position-unmapped".into());
         }
-        let duration_ms = payload
-            .get("transition")
-            .and_then(|t| t.get("duration"))
-            .and_then(Value::as_f64)
+        let modern_duration = payload.get("duration").and_then(Value::as_f64);
+        let duration_ms = modern_duration.or_else(|| payload
+            .get("transition").and_then(|t| t.get("duration")).and_then(Value::as_f64))
             .map(|seconds| (seconds * 1000.).round().clamp(0., 10000.) as u32)
             .unwrap_or(0);
-        let transition_style = if back { None } else if !overlay {
+        let transition_style = if back && modern_duration.is_none() { None } else if !overlay {
             match payload.get("animationType").and_then(Value::as_i64).unwrap_or(-1) {
                 -1=>Some("none".into()), 0=>Some("slide-right".into()), 1=>Some("slide-left".into()),
                 2=>Some("slide-bottom".into()), 3=>Some("slide-top".into()),
+                4=>Some("dissolve".into()), 5=>None,
                 other=>{notes.push(format!("flow-animationType={other}")); None}
             }
         } else { if payload.get("animationType").and_then(Value::as_i64).is_some_and(|v|v!=-1) {notes.push("flow-overlay-animation-unmapped".into());} None };
-        let duration_ms=if transition_style.as_deref()==Some("none") {0} else if duration_ms==0 && transition_style.is_some() {300} else {duration_ms};
-        if destination.is_some() || back {
+        let duration_ms = if modern_duration.is_none() && duration_ms == 0 &&
+            transition_style.as_deref().is_some_and(|style| style != "none") { 300 } else { duration_ms };
+        let trigger = match payload.get("interactionTrigger").and_then(Value::as_i64) {
+            None | Some(1) => "click",
+            Some(2) => "hover",
+            Some(4) => "mouse-down",
+            Some(code) => { notes.push(format!("flow-interactionTrigger={code}")); "click" }
+        };
+        let easing_curve = match payload.get("animationTiming").and_then(Value::as_i64) {
+            None => None,
+            Some(0) => Some("linear".into()),
+            Some(1) => Some("ease-in".into()),
+            Some(2) => Some("ease-out".into()),
+            Some(3) => Some("ease-in-out".into()),
+            Some(4) => Some("cubic-bezier(0.36, 0, 0.66, -0.56)".into()),
+            Some(5) => Some("cubic-bezier(0.34, 1.56, 0.64, 1)".into()),
+            Some(6) => Some("cubic-bezier(0.68, -0.6, 0.32, 1.6)".into()),
+            Some(code) => { notes.push(format!("flow-animationTiming={code}")); None }
+        };
+        if destination.is_some() || back || automatic {
             node.bindings.insert("sketchFlowModeled".into(), "true".into());
             interactions
                 .entry(node_id.clone())
                 .or_default()
                 .push(crate::prototype::Interaction {
-                    trigger: "click".into(),
+                    trigger: trigger.into(),
                     actions: vec![crate::prototype::Action {
                         kind: if back { "back" } else if overlay { "overlay" } else { "navigate" }.into(),
-                        target: destination,
+                        target: if automatic { Some(node_id.clone()) } else { destination },
                         transition_style,
                         transition_preserve_scroll: payload.get("maintainScrollPosition").and_then(Value::as_bool),
-                        value: None,
+                        value: automatic.then(|| json!("sketch-auto-link-right")),
                         duration_ms,
-                        easing_curve: None,
+                        easing_curve,
                         overlay_position: None,
                         ..Default::default()
                     }],
@@ -5123,6 +5254,21 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             );
         }
     }
+    for (id, mode, mask) in &importer.visibility {
+        if !doc.nodes.contains_key(id) { continue }
+        let value = match mode { 1 => "show", 2 => "hide", _ => "toggle" };
+        for (bit, trigger) in [(1, "click"), (2, "while-hovering"), (4, "while-pressing")] {
+            if mask & bit == 0 { continue }
+            interactions.entry(id.clone()).or_default().push(crate::prototype::Interaction {
+                trigger: trigger.into(),
+                actions: vec![crate::prototype::Action {
+                    kind: "set-visibility".into(), target: Some(id.clone()), value: Some(json!(value)),
+                    ..Default::default()
+                }],
+                delay_ms: 0, condition: None, key: None, end_actions: None,
+            });
+        }
+    }
     let start = importer
         .flow_home
         .clone()
@@ -5138,6 +5284,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // newly imported constraints/layouts/components/text styles need 4+,
     // stroke markers 8, slices 10
     let mut version = doc.schema_version.max(1);
+    if doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
+        .flat_map(|e| &e.actions).any(|a| a.easing_curve.is_some())) {
+        version = version.max(12);
+    }
     if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some())) { version = version.max(5); }
     if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.noise.is_some())) { version = version.max(13); }
     if doc.color_management.is_some() {
@@ -5229,7 +5379,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) || doc.requires_schema37() {
         version = version.max(37);
     }
-    if doc.requires_schema38() || doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|l| l.align_content.is_some())) {
+    if doc.requires_schema38() || doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|l| l.align_content.is_some()))
+        || doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
+            .flat_map(|e| &e.actions).any(|a| a.kind == "set-visibility"))
+    {
         version = version.max(38);
     }
     doc.schema_version = version;
@@ -5391,6 +5544,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
+        visibility: Vec::new(),
         has_user_prototype: Default::default(),
         flow_home: None,
     };
@@ -7247,6 +7401,7 @@ fn export_paint(
                 "stops": stops, "gradientType": gradient_type});
             if let Some(mode) = paint.color_interpolation {
                 gradient["colorInterpolation"] = json!(match mode {
+                    crate::scene::GradientInterpolation::Rgb => 0,
                     crate::scene::GradientInterpolation::Oklab => 1,
                     crate::scene::GradientInterpolation::Oklch => 2,
                 });
@@ -8790,6 +8945,10 @@ fn export_prepared_layer(
                 )));
             }
         }
+        if n.sizing_value().absolute && !has_modern_field("flexItem") {
+            layer.insert("flexItem".into(), json!({"_class":"MSImmutableFlexItem","alignSelf":5,
+                "ignoreLayout":true,"preserveSpaceWhenHidden":false}));
+        }
         // Sketch 2025 modern layout fields return verbatim under their
         // original archived spelling (plain/`_`/`__`), overriding the
         // default zeros written above.
@@ -8804,6 +8963,9 @@ fn export_prepared_layer(
                 // explicit Relative/Fill edit still owns the axis when exporting.
                 let changed_dormant_fit = matches!(n.kind.as_str(), "frame" | "group") && key.ends_with("Sizing")
                     && value.as_u64() == Some(1) && current != crate::layout::SizeMode::Fixed;
+                if key == "flexItem" && value.is_object() && (modeled.contains(spelling) || sizing.absolute) {
+                    value["ignoreLayout"] = json!(sizing.absolute);
+                }
                 if modeled.contains(spelling) || changed_dormant_fit {
                     if key.ends_with("Sizing") {
                         value = json!(sizing_code(current));
@@ -9115,7 +9277,7 @@ fn export_prepared_layer(
             if let Some(corners) = original {
                 style.insert("corners".into(), sketch_corner_receipt(&corners));
             } else if n.auto_corners || n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
-                let radii = if n.radii == [n.radii[0]; 4] { vec![n.radii[0]] } else { n.radii.to_vec() };
+                let radii = sketch_corner_list(n.radii);
                 style.insert("corners".into(), json!({
                     "_class":"MSImmutableStyleCorners", "radii":radii,
                     "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
@@ -9130,17 +9292,13 @@ fn export_prepared_layer(
             && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
-            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some()))
+            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() || n.radii.contains(&MAX_SKETCH_RADIUS)))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
             }
             let corner_radii: Vec<f64> = if class == "rectangle" {
-                if n.radii.iter().all(|r| *r == n.radii[0]) {
-                    vec![n.radii[0]]
-                } else {
-                    n.radii.to_vec()
-                }
+                sketch_corner_list(n.radii)
             } else {
                 n.bindings
                     .get("sketchPointCornerRadii")
@@ -9186,14 +9344,21 @@ fn export_prepared_layer(
                 layer.insert(
                     "fixedRadius".into(),
                     json!(if n.radii.iter().all(|r| *r == n.radii[0]) {
-                        n.radii[0]
+                        export_sketch_radius(n.radii[0])
                     } else {
                         0.
                     }),
                 );
-                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| {
+                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii.map(export_sketch_radius)).enumerate().map(|(i,(point, radius))| {
                     let mut entry = json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false});
-                    if n.corner_style.is_some() { entry["cornerStyle"] = json!(sketch_corner_code(n, true)); }
+                    if let Some(styles) = &n.corner_styles {
+                        use crate::scene::CornerStyle::*;
+                        entry["cornerStyle"] = json!(match styles[(i + 1) % 4] {
+                            None => 0, Some(InsideArc) => 1, Some(Angled) => 2, Some(InsideSquare) => 3,
+                        });
+                    } else if n.corner_style.is_some() {
+                        entry["cornerStyle"] = json!(sketch_corner_code(n, true));
+                    }
                     entry
                 }).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));
@@ -10044,18 +10209,52 @@ fn export_prepared_layer(
         {
             note_lossy(&mut lossy, "stack-grid-layout-omitted");
         }
-        // 21 号 P2-11: prototype flows. Sketch's classic model is one click
-        // flow per layer (MSImmutableFlowConnection + MSTransition duration
-        // in seconds + overlaySettings presence marking overlay actions,
-        // fig2sketch sketchformat.prototype). Everything beyond that
-        // (multiple interactions, non-click triggers, easing curves, overlay
-        // positions, conditions) rides userInfo verbatim.
+        // A Ghent layer supports one native navigation reaction plus independent
+        // visibility triggers. Emit an authoritative userInfo copy only for
+        // semantics this native projection cannot represent. Otherwise a stale
+        // private copy would mask subsequent edits made in Sketch itself.
         if let Some(events) = doc.prototype.as_ref().and_then(|p| p.interactions.get(id)) {
-            let mut exported_flow = false;
-            if let Some(first) = events.first()
-                && first.trigger == "click"
+            let mut visibility = None;
+            let mut triggers = 0;
+            let mut modeled = 0;
+            for event in events {
+                if event.condition.is_some() || event.delay_ms != 0 || event.end_actions.is_some() ||
+                    event.actions.len() != 1 { continue }
+                let action = &event.actions[0];
+                if action.kind != "set-visibility" || action.target.as_deref() != Some(id) { continue }
+                let (mode, bit) = match (action.value.as_ref().and_then(Value::as_str), event.trigger.as_str()) {
+                    (Some("show"), "while-hovering") => (1, 2),
+                    (Some("show"), "while-pressing") => (1, 4),
+                    (Some("hide"), "while-hovering") => (2, 2),
+                    (Some("hide"), "while-pressing") => (2, 4),
+                    (Some("toggle"), "click") => (4, 1),
+                    _ => continue,
+                };
+                if visibility.is_some_and(|v| v != mode) {
+                    visibility = None;
+                    modeled = 0;
+                    break;
+                }
+                visibility = Some(mode);
+                let plain = crate::prototype::Action {
+                    kind: "set-visibility".into(), target: action.target.clone(),
+                    value: action.value.clone(), ..Default::default()
+                };
+                if triggers & bit == 0 && event.key.is_none() && action == &plain { modeled += 1; }
+                triggers |= bit;
+            }
+            if let Some(mode) = visibility {
+                layer.insert("hasCustomPrototypeVisibility".into(), json!(true));
+                layer.insert("prototypeVisibility".into(), json!(mode));
+                layer.insert("prototypeVisibilityTrigger".into(), json!(triggers));
+            }
+            let auto = |a: &crate::prototype::Action| a.kind == "navigate" &&
+                a.target.as_deref() == Some(id) && a.value.as_ref().and_then(Value::as_str) == Some("sketch-auto-link-right");
+            if let Some(first) = events.iter().find(|e| e.condition.is_none() &&
+                matches!(e.trigger.as_str(), "click" | "hover" | "mouse-down") &&
+                e.actions.iter().any(|a| matches!(a.kind.as_str(), "back" | "navigate" | "overlay")))
                 && let Some(action) = first.actions.iter().find(|a| {
-                    a.kind == "back" || (matches!(a.kind.as_str(), "navigate" | "overlay")
+                    auto(a) || a.kind == "back" || (matches!(a.kind.as_str(), "navigate" | "overlay")
                         && a.target
                             .as_ref()
                             .is_some_and(|t| doc.nodes.get(t).is_some_and(|n| n.kind == "frame")))
@@ -10065,15 +10264,35 @@ fn export_prepared_layer(
                 flow.insert("_class".into(), json!("MSImmutableFlowConnection"));
                 flow.insert(
                     "destinationArtboardID".into(),
-                    json!(if action.kind=="back" {Some("back".into())} else {action.target.as_deref().map(sketch_id)}),
+                    json!(if auto(action) {Some("automatic".into())} else if action.kind=="back" {Some("back".into())} else {action.target.as_deref().map(sketch_id)}),
                 );
                 flow.insert(
                     "transition".into(),
                     json!({"_class": "MSTransition",
                            "duration": action.duration_ms as f64 / 1000.}),
                 );
-                flow.insert("animationType".into(), json!(match action.transition_style.as_deref() {Some("slide-right")=>0,Some("slide-left")=>1,Some("slide-bottom")=>2,Some("slide-top")=>3,_=>-1}));
-                flow.insert("maintainScrollPosition".into(), json!(action.transition_preserve_scroll.unwrap_or(false)));
+                flow.insert("interactionAction".into(), json!(1));
+                flow.insert("interactionTrigger".into(), json!(match first.trigger.as_str() {
+                    "hover" => 2, "mouse-down" => 4, _ => 1
+                }));
+                flow.insert("duration".into(), json!(action.duration_ms as f64 / 1000.));
+                let timing = match action.easing_curve.as_deref() {
+                    Some("linear") => Some(0), Some("ease-in") => Some(1),
+                    Some("ease-out") => Some(2), Some("ease-in-out") => Some(3),
+                    Some("cubic-bezier(0.36, 0, 0.66, -0.56)") => Some(4),
+                    Some("cubic-bezier(0.34, 1.56, 0.64, 1)") => Some(5),
+                    Some("cubic-bezier(0.68, -0.6, 0.32, 1.6)") => Some(6),
+                    _ => None,
+                };
+                if let Some(code) = timing { flow.insert("animationTiming".into(), json!(code)); }
+                flow.insert("animationType".into(), json!(match action.transition_style.as_deref() {
+                    Some("slide-right")=>0,Some("slide-left")=>1,Some("slide-bottom")=>2,Some("slide-top")=>3,
+                    Some("dissolve")=>4,None if action.kind=="navigate" && action.transition_should_smart_animate!=Some(false)=>5,
+                    _=>-1,
+                }));
+                if let Some(preserve) = action.transition_preserve_scroll {
+                    flow.insert("maintainScrollPosition".into(), json!(preserve));
+                }
                 if action.kind == "overlay" {
                     // The archived overlay position fields are not documented;
                     // the class marker plus the userInfo payload keep the
@@ -10084,29 +10303,29 @@ fn export_prepared_layer(
                     );
                 }
                 layer.insert("flow".into(), Value::Object(flow));
-                exported_flow = true;
-                if action.easing_curve.is_some() {
+                let plain = crate::prototype::Action {
+                    kind: action.kind.clone(), target: action.target.clone(),
+                    value: if auto(action) { action.value.clone() } else { None },
+                    transition_style: action.transition_style.clone(),
+                    transition_preserve_scroll: action.transition_preserve_scroll,
+                    duration_ms: action.duration_ms, easing_curve: action.easing_curve.clone(),
+                    ..Default::default()
+                };
+                if first.actions.len() == 1 && first.delay_ms == 0 && first.key.is_none() &&
+                    first.end_actions.is_none() && action == &plain &&
+                    (action.easing_curve.is_none() || timing.is_some()) &&
+                    (action.kind != "back" || action.transition_style.is_some() && action.target.is_none())
+                {
+                    modeled += 1;
+                }
+                if action.easing_curve.is_some() && timing.is_none() {
                     note_lossy(&mut lossy, "flow-easing-curve-not-in-sketch-flow");
                 }
                 if action.overlay_position.is_some() {
                     note_lossy(&mut lossy, "flow-overlay-position-not-serialized");
                 }
             }
-            let beyond_native = events.len() > 1
-                || events
-                    .iter()
-                    .any(|e| e.trigger != "click" || e.condition.is_some() || e.delay_ms != 0)
-                || events.iter().any(|e| {
-                    e.actions.len() > 1
-                        || e.actions.iter().any(|a| {
-                            !matches!(a.kind.as_str(), "navigate" | "overlay")
-                                || a.easing_curve.is_some()
-                                || (a.transition_style.is_none() && a.duration_ms > 0)
-                                || a.overlay_position.is_some()
-                        })
-                })
-                || !exported_flow;
-            if beyond_native {
+            if modeled != events.len() {
                 note_lossy(&mut lossy, "prototype-interactions-in-userInfo");
                 pending_user_prototype = Some(serde_json::to_value(events).unwrap_or(Value::Null));
             }
@@ -10316,7 +10535,36 @@ fn export_prepared_layer(
             user_info.insert("layoutGrids".into(), json!(&n.layout_grids));
         }
         if let Some(overflow) = n.prototype_overflow {
+            use crate::prototype::Overflow;
+            layer.insert("prototypeScrolling".into(), json!(match overflow {
+                Overflow::None => 0, Overflow::Horizontal => 1, Overflow::Vertical => 2, Overflow::Both => 3
+            }));
             user_info.insert("prototypeOverflow".into(), json!(overflow));
+        }
+        if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchOverlay")
+            && let Ok(overlay) = serde_json::from_str::<Value>(raw)
+            && let Some(interaction @ 0..=2) = overlay["interaction"].as_i64()
+        {
+            layer.insert("presentationStyle".into(), json!(1));
+            layer.insert("overlayBackgroundInteraction".into(), json!(interaction));
+            let settings = if overlay["settings"]["_class"] == "MSImmutableFlowOverlaySettings" {
+                overlay["settings"].clone()
+            } else {
+                json!({"_class":"MSImmutableFlowOverlaySettings","offset":"{0, 0}","overlayType":0,
+                    "sourceAnchor":"{0.5, 0.5}","overlayAnchor":"{0.5, 0.5}"})
+            };
+            layer.insert("overlaySettings".into(), settings);
+        }
+        if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
+            && let Ok(viewport) = serde_json::from_str::<Value>(raw)
+            && let (Some(w), Some(h)) = (viewport["width"].as_f64(), viewport["height"].as_f64())
+            && (1. ..=100_000.).contains(&w) && (1. ..=100_000.).contains(&h)
+        {
+            layer.insert("prototypeScrollingArea".into(), json!(1));
+            layer.insert("prototypeViewport".into(), json!({
+                "_class":"MSImmutablePrototypeViewport","name":viewport["name"].as_str().unwrap_or("Custom"),
+                "size":format!("{{{w}, {h}}}")
+            }));
         }
         if let Some(events) = pending_user_prototype {
             user_info.insert("prototypeInteractions".into(), events);
@@ -10512,6 +10760,13 @@ pub fn export_sketch_layer_edit(
     after: &Document,
     id: &str,
 ) -> Result<(Value, Value)> {
+    sketch_layer_edit(before, after, id, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sketch_layer_edit(
+    before: &Document, after: &Document, id: &str, whole_variant_set: bool,
+) -> Result<(Value, Value)> {
     let old = before
         .nodes
         .get(id)
@@ -10546,7 +10801,7 @@ pub fn export_sketch_layer_edit(
     {
         // Sections, slices and instances have no supported corner carrier.
         Some("radii")
-    } else if old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
+    } else if !whole_variant_set && old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
         && (old.component.as_ref().is_some_and(|c| !c.variants.is_empty())
             || next.component.as_ref().is_some_and(|c| !c.variants.is_empty()))
     {
@@ -13933,12 +14188,9 @@ mod tests {
             Some("ease-in-out"),
             "kernel-native curve travels through userInfo"
         );
-        assert!(
-            lossy_of(back.nodes.get("n2").unwrap())
-                .iter()
-                .any(|n| n.contains("easing-curve")),
-            "easing downgrade must be reported"
-        );
+        assert_eq!(text_layer["flow"]["animationTiming"], 3);
+        assert!(!lossy_of(back.nodes.get("n2").unwrap())
+            .iter().any(|n| n.contains("easing-curve")));
 
         // Foreign native flow (overlay flavor) imports as an overlay action
         // and reports the unmapped overlaySettings position fields.
@@ -14002,6 +14254,125 @@ mod tests {
             ),
         ]);
         write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn ghent_back_easing_and_overlay_interaction_roundtrip() {
+        for code in 0..=2 {
+            let layers = json!([{
+                "_class":"group", "groupBehavior":1, "do_objectID":"frame",
+                "frame":{"_class":"rect","x":0,"y":0,"width":120,"height":80},
+                "presentationStyle":1, "overlayBackgroundInteraction":code,
+                "overlaySettings":{"_class":"MSImmutableFlowOverlaySettings","offset":"{2, 3}",
+                    "overlayAnchor":"{0.5, 0.5}","overlayType":0,"sourceAnchor":"{0.5, 0.5}"},
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"automatic",
+                    "animationType":5,"animationTiming":code+4,"duration":0.3}
+            }]);
+            let doc = import_sketch(&gap_test_files(layers.clone(), json!({}))).unwrap();
+            let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+            let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+            let layer = &page["layers"][0];
+            assert_eq!(layer["presentationStyle"], 1);
+            assert_eq!(layer["overlayBackgroundInteraction"], code);
+            assert_eq!(layer["overlaySettings"], layers[0]["overlaySettings"]);
+            assert_eq!(layer["flow"]["animationTiming"], code + 4);
+        }
+    }
+
+    #[test]
+    fn ghent_native_visibility_stays_independent_of_navigation() {
+        for (mode, trigger, expected) in [(1, 4, vec!["while-pressing"]), (2, 6, vec!["while-hovering", "while-pressing"]), (4, 1, vec!["click"])] {
+            let layers = json!([{
+                "_class":"rectangle","do_objectID":"chip","name":"Chip",
+                "frame":{"_class":"rect","x":0,"y":0,"width":100,"height":40},
+                "hasCustomPrototypeVisibility":true,"prototypeVisibility":mode,"prototypeVisibilityTrigger":trigger,
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"back",
+                    "interactionTrigger":4,"interactionAction":1,"animationType":0,"duration":0.3}
+            }]);
+            let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+            let id = &doc.pages[0].children[0];
+            let events = &doc.prototype.as_ref().unwrap().interactions[id];
+            assert_eq!(events[0].actions[0].kind, "back");
+            assert_eq!(events.iter().skip(1).map(|e| &*e.trigger).collect::<Vec<_>>(), expected);
+            let archive = export_sketch(&doc).unwrap();
+            let files = read_zip(&archive).unwrap();
+            let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+            let node = &page["layers"][0];
+            assert_eq!(node["hasCustomPrototypeVisibility"], true);
+            assert_eq!(node["prototypeVisibility"], mode);
+            assert_eq!(node["prototypeVisibilityTrigger"], trigger);
+            assert_eq!(node["flow"]["interactionTrigger"], 4);
+            let back = import_sketch(&archive).unwrap();
+            assert_eq!(back.prototype.as_ref().unwrap().interactions[id], *events);
+        }
+    }
+
+    #[test]
+    fn ghent_native_edits_take_precedence_for_fully_representable_reactions() {
+        let layers = json!([{
+            "_class":"rectangle","do_objectID":"trigger",
+            "frame":{"_class":"rect","x":0,"y":0,"width":100,"height":40},
+            "hasCustomPrototypeVisibility":true,"prototypeVisibility":2,"prototypeVisibilityTrigger":4,
+            "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"automatic",
+                "interactionTrigger":2,"animationType":4,"animationTiming":2,"duration":0.3}
+        }]);
+        let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+        let mut files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+        let page = files.keys().find(|k| k.starts_with("pages/")).unwrap().clone();
+        let mut body: Value = serde_json::from_slice(&files[&page]).unwrap();
+        let layer = &mut body["layers"][0];
+        layer["flow"]["duration"] = json!(0.6);
+        layer["flow"]["interactionTrigger"] = json!(1);
+        layer["prototypeVisibility"] = json!(1);
+        files.insert(page, serde_json::to_vec(&body).unwrap());
+        let archive = write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        let edited = import_sketch(&archive).unwrap();
+        let events = &edited.prototype.as_ref().unwrap().interactions[&doc.pages[0].children[0]];
+        assert_eq!(events[0].trigger, "click");
+        assert_eq!(events[0].actions[0].duration_ms, 600);
+        assert_eq!(events[1].actions[0].value, Some(json!("show")));
+    }
+
+    #[test]
+    fn ghent_automatic_flow_and_custom_scrolling_roundtrip() {
+        // Minimal values from independent frames saved with Sketch 2026.4.1.
+        let layers = json!([{
+            "_class":"group","groupBehavior":1,"do_objectID":"root","name":"Art",
+            "frame":{"_class":"rect","x":0,"y":0,"width":280,"height":260},
+            "prototypeScrolling":2,"prototypeScrollingArea":1,"isFlowHome":true,
+            "prototypeViewport":{"_class":"MSImmutablePrototypeViewport","name":"Custom","size":"{280, 170}"},
+            "layers":[{
+                "_class":"rectangle","do_objectID":"item","name":"Chip",
+                "frame":{"_class":"rect","x":40,"y":54,"width":110,"height":65},
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"automatic",
+                    "interactionTrigger":2,"interactionAction":1,"animationType":4,
+                    "animationTiming":3,"duration":0.45,"maintainScrollPosition":true}
+            }]
+        }]);
+        let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+        let frame = &doc.nodes[&doc.pages[0].children[0]];
+        assert_eq!(frame.prototype_overflow, Some(crate::prototype::Overflow::Vertical));
+        let chip = &frame.children[0];
+        let event = &doc.prototype.as_ref().unwrap().interactions[chip][0];
+        assert_eq!(event.trigger, "hover");
+        assert_eq!(event.actions[0].value, Some(json!("sketch-auto-link-right")));
+        assert_eq!(event.actions[0].duration_ms, 450);
+        assert_eq!(event.actions[0].transition_style.as_deref(), Some("dissolve"));
+        let archive = export_sketch(&doc).unwrap();
+        let files = read_zip(&archive).unwrap();
+        let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+        let art = &page["layers"][0];
+        assert_eq!(art["prototypeScrolling"], 2);
+        assert_eq!(art["prototypeScrollingArea"], 1);
+        assert_eq!(art["prototypeViewport"]["size"], "{280, 170}");
+        let flow = &art["layers"][0]["flow"];
+        assert_eq!(flow["destinationArtboardID"], "automatic");
+        assert_eq!(flow["interactionTrigger"], 2);
+        assert_eq!(flow["animationType"], 4);
+        assert_eq!(flow["animationTiming"], 3);
+        assert_eq!(flow["duration"], 0.45);
+        let back = import_sketch(&archive).unwrap();
+        assert_eq!(back.prototype.as_ref().unwrap().interactions[chip][0], *event);
     }
 
     #[test]
@@ -14267,7 +14638,18 @@ mod tests {
             .iter()
             .filter(|note| note.as_str() == "export-setting-preserved-without-local-render-support")
             .count();
-        assert_eq!(preserved, 2, "eps and zero-scale tiff only, got {lossy:?}");
+        assert_eq!(preserved, 1, "EPS only. Scale zero with 100w is executable, got {lossy:?}");
+        for (size, kind) in [(0., 1), (12.5, 2), (100., 0)] {
+            let bytes = gap_test_files(json!([{
+                "_class":"rectangle","do_objectID":"n1","frame":{"width":120,"height":90},
+                "exportOptions":{"exportFormats":[{"fileFormat":"tiff","scale":0,
+                    "absoluteSize":size,"visibleScaleType":kind}]}
+            }]), json!({}));
+            let invalid = import_sketch(&bytes).unwrap();
+            assert_eq!(invalid.nodes["n1"].export_settings[0].scale, 0.);
+            assert!(import_lossy_of(&invalid.nodes["n1"]).iter()
+                .any(|note| note == "export-setting-preserved-without-local-render-support"));
+        }
         let again = import_sketch(&export_sketch(&back).unwrap()).unwrap();
         let round_trip: Vec<_> = again.nodes["n1"]
             .export_settings

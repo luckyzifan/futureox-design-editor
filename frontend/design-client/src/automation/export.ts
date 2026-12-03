@@ -133,6 +133,13 @@ function codeOptions(params: Record<string, unknown>, pageId?: string): CodeExpo
  * component materialization and token values remain the source of truth. Every
  * approximation has an explicit fidelity warning instead of a silent fallback. */
 export function exportDesignCode(document: DesignDocument, input: CodeExportOptions = {}) {
+  return generateDesignCode(document, input)
+}
+
+/** The menu and the automation export share the same resolved properties.
+ * Collect declarations before they are bundled with HTML-only selectors. */
+function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
+    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void) {
   const options = codeOptions(input as Record<string, unknown>)
   const source = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
   if (source.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
@@ -430,11 +437,13 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
         decl(`background-size:${layers.map(layer => layer.size).join(',')}`, 'background-position:center', 'background-repeat:no-repeat')
       }
     }
+    let border: string | undefined
     if (stroke?.paint.kind === 'solid') {
       const color = paintCss(stroke.paint, n.id, n.width, n.height)
       if (color.css) {
         const strokeIndex = n.strokes.indexOf(stroke)
         const widthCss = px(stroke.width)
+        border = `border:${widthCss} solid ${color.css}`
         const widthScss = lengthToken(`strokes.${strokeIndex}.width`, stroke.width, 'px')
         const token = color.scss ?? color.css
         if (stroke.align === 'outside') {
@@ -509,6 +518,11 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
       if (scssSession) for (const piece of scssParts) scssDeclarations.push(piece)
       warn('FONT_METRICS', 'HTML uses installed browser fonts; embedded font binaries, native shaping, OpenType features and paragraph metrics are not exported.', n.id)
     }
+    if (collect && rootSet.has(n.id)) {
+      if (n.sketchFade?.enabled) warn('UNSUPPORTED_EFFECT','CSS attributes omit Sketch Fade.',n.id)
+      if (n.textRuns?.length) warn('TEXT_RUNS','CSS attributes omit individually styled text runs.',n.id)
+      collect(n, declarations, border)
+    }
     pushRule(`${selector}{${declarations.join(';')}}`, scssSession ? `${selector}{${scssDeclarations.join(';')}}` : undefined, n.id)
   }
   for (const rule of strokeRules) pushRule(rule.css, rule.scss)
@@ -554,6 +568,36 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
   const result = { format: 'futureox.design-code.v1', language: 'html-css', html, css, ...(scssResult ? { scss: scssResult.scss } : {}), nodeIdMap, assets, warnings, fidelity: 'approximate', sourceDocumentId: document.id, pageId: page.id }
   if (new TextEncoder().encode(JSON.stringify(result)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
   return result
+}
+
+/** Sketch copies appearance attributes for each selected layer. Scene CSS,
+ * generated elements and HTML are unnecessary for clipboard declarations. */
+export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeIds:string[]) {
+  if (!nodeIds.length) throw new Error('Select at least one layer')
+  const blocks: string[] = []
+  const result = generateDesignCode(document,{pageId,nodeIds},(node,declarations,border) => {
+    const lines:string[] = []
+    for (const declaration of declarations) {
+      if (/^(width|height|transform|position|overflow|outline|border-radius|z-index):/.test(declaration) ||
+          declaration === 'opacity:1') continue
+      lines.push(declaration.replace(/^([a-z-]+):/, '$1: ') + ';')
+    }
+    if (border) lines.push(border.replace('border:', 'border: ') + ';')
+    if (node.kind === 'ellipse') lines.push('border-radius: 50%;')
+    else if (node.radii.some(v=>v>0)) {
+      const radii = node.radii.every(n=>n===node.radii[0]) ? [node.radii[0]] : node.radii
+      lines.push('border-radius: '+radii.map(px).join(' ')+';')
+      if (node.cornerStyle) lines.push('corner-shape: '+({
+        angled:'bevel','inside-square':'notch','inside-arc':'scoop',
+      }[node.cornerStyle])+';')
+      else if (node.smoothing) lines.push('/* Smoothing '+number(node.smoothing*100)+'% */')
+    }
+    // Comments may include user-chosen names. Never allow a closing comment
+    // or HTML style boundary to turn a name into executable syntax.
+    const name = node.name.slice(0,256).replaceAll('*/','* /').replace(/[<>\r\n]/g,' ')
+    blocks.push(['/* '+name+' */',...lines].join('\n'))
+  })
+  return {text:blocks.join('\n\n'),warnings:result.warnings.filter(w=>!w.nodeId || nodeIds.includes(w.nodeId))}
 }
 
 /** Vector serialization reuses the existing native SVG path exporter. Unsupported

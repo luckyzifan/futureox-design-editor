@@ -127,6 +127,8 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "组件库版本": "Library version",
   "发布组件库文件": "Publish library file",
   "导入 / 更新组件库": "Import / update library",
+  "Sketch 文件中没有组件、模板或共享样式": "The Sketch file has no components, templates or shared styles",
+  "组件库变体引用缺失": "A variant in the component library is missing",
   "组件库超过 32 MB": "The library exceeds 32 MB",
   "将选中图层设为起点": "Set the selected layer as the start",
   "播放原型": "Play prototype",

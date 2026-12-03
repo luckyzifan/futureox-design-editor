@@ -227,7 +227,7 @@ function scopeFrom(before: DesignDocument, after: DesignDocument, ids: readonly 
     const affectsStackBorder = old.strokes !== next.strokes && parentLayout?.bordersAffectLayout &&
       (parentLayout.mode === 'horizontal' || parentLayout.mode === 'vertical')
     const affectsAutoCorners = index.autoCorners &&
-      (old.cornerStyle !== next.cornerStyle || old.smoothing !== next.smoothing || old.radii !== next.radii)
+      (old.cornerStyle !== next.cornerStyle || old.cornerStyles !== next.cornerStyles || old.smoothing !== next.smoothing || old.radii !== next.radii)
     const geometry = affectsAutoCorners || (forceLayout ?? (geometryChange(old, next) || affectsStackBorder))
     if (geometry) {
       if (subtree(after, id, crossNode)) return

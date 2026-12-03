@@ -1,3 +1,4 @@
+import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelection } from './sketch-replace-selection'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
@@ -73,4 +74,18 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
   return <SketchAssetPicker title={title} searchLabel={en ? 'Search replacements' : '搜索替换项'}
     emptyLabel={en ? 'No replacements found' : '没有匹配的替换项'} confirmLabel={en ? 'Replace' : '替换'}
     candidates={candidates.filter(({ id }) => id !== target.source)} onChoose={replace} onClose={onClose} />
+}
+
+/** Explicit Layer/context menu actions also accept unlinked regular layers.
+ * The contextual Option-Command-R path above remains unchanged. */
+export function SketchSelectionReplacementDialog({editor,target,onClose}:{
+  editor:Editor;target:ReplaceSelection;onClose:()=>void
+}) {
+  const en=useInterfacePreferences().locale==='en'
+  const title=target.kind==='paint' ? (en?'Replace Layer Style':'替换图层样式')
+    : (en?'Replace with Component':'替换为组件')
+  return <SketchAssetPicker title={title} searchLabel={en?'Search replacements':'搜索替换项'}
+    emptyLabel={en?'No replacements found':'没有匹配的替换项'} confirmLabel={en?'Replace':'替换'}
+    candidates={sketchReplacementCandidates(target)}
+    onChoose={id=>replaceSketchSelection(editor,target,id)} onClose={onClose}/>
 }

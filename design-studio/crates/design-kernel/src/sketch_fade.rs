@@ -1,7 +1,9 @@
 //! An authored opacity ramp. Rendering lowers it only after layout, into
 //! the existing private alpha-mask scene. The source node keeps its identity.
 use crate::{
+    font::Fonts,
     interop,
+    math::Transform,
     scene::{Node, Paint},
 };
 use serde::{Deserialize, Serialize};
@@ -48,7 +50,9 @@ impl Fade {
             return None;
         }
         let fade = Self {
-            enabled: context["isProgressive"].as_bool().unwrap_or(false),
+            enabled: context["isProgressive"]
+                .as_bool()
+                .unwrap_or(context["isProgressive"].as_u64() == Some(1)),
             radial: match g["gradientType"].as_u64()? {
                 0 => false,
                 1 => true,
@@ -95,37 +99,98 @@ impl Fade {
     }
 
     pub(crate) fn paint(&self, n: &Node) -> Paint {
-        interop::gradient_paint(
+        let mut paint = interop::gradient_paint(
             &self.gradient(),
             1,
             [n.width, n.height],
             crate::color::ColorSpace::Srgb,
         )
-        .expect("validated linear or radial gradient")
+        .expect("validated linear or radial gradient");
+        if !self.radial {
+            // The gradient's perpendicular lives in layer points, not in the
+            // normalized unit square. A diagonal fade on a wide layer would
+            // otherwise change direction, especially after expanding the mask.
+            let [x, y] = self.from;
+            let dx = self.to[0] - x;
+            let dy = self.to[1] - y;
+            let u = -dy * n.height / n.width;
+            let v = dx * n.width / n.height;
+            paint.transform = Some(Transform([dx, dy, u, v, x - u * 0.5, y - v * 0.5]));
+        }
+        paint
+    }
+
+    /// A fade affects the completed source, including outside borders, text
+    /// overhang, blurs, shadows and overflowing children. Expand only the
+    /// private coverage rectangle; keep the paint anchored to the layer.
+    pub(crate) fn apply_to_mask(
+        &self,
+        doc: &crate::scene::Document,
+        content: &Node,
+        mask: &mut Node,
+        fonts: &Fonts,
+    ) -> Result<(), String> {
+        let mut paint = self.paint(content);
+        mask.width = content.width;
+        mask.height = content.height;
+        if content.effects.iter().any(|e| e.visible)
+            || content
+                .strokes
+                .iter()
+                .any(|s| s.visible && s.align != "inside")
+            || !content.clip && !content.render_children().is_empty()
+            || matches!(content.kind.as_str(), "text" | "path" | "vector")
+            || content.network.is_some()
+            || content.vector_geometry.is_some()
+        {
+            let [left, top, right, bottom] =
+                crate::dirty_region::local_render_bounds(doc, content, fonts)?;
+            let (width, height) = (right - left, bottom - top);
+            if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+                return Err("Unable to bound Sketch Fade".into());
+            }
+            let rebase = Transform([
+                content.width / width,
+                0.,
+                0.,
+                content.height / height,
+                -left / width,
+                -top / height,
+            ]);
+            let transform = rebase.concat(paint.transform.ok_or("Missing Sketch Fade geometry")?);
+            transform.inverse()?;
+            paint.transform = Some(transform);
+            mask.transform = Transform([1., 0., 0., 1., left, top]);
+            mask.width = width;
+            mask.height = height;
+        }
+        mask.fills.push(paint);
+        Ok(())
     }
 }
 
-// Limit projection to bounded contents. A rectangle mask must never
-// silently crop a layer's outer effects or unbounded descendants.
 pub(crate) fn supported(n: &Node) -> bool {
-    !n.mask
-        && n.boolean_operation.is_none()
-        && n.component.is_none()
-        && n.instance.is_none()
+    (!n.mask || matches!(n.mask_type.as_deref(), Some("alpha" | "shape")))
         && n.spatial.is_none()
         && n.repeat.is_none()
         && n.vector_brush.is_none()
-        && n.blend == "normal"
-        && !n.effects.iter().any(|e| e.visible)
-        && !n
-            .strokes
-            .iter()
-            .any(|s| s.visible && s.paint.visible && s.align != "inside")
-        && (matches!(
+        && n.width > 0.
+        && n.height > 0.
+        && matches!(
             n.kind.as_str(),
-            "rectangle" | "rect" | "image" | "ellipse" | "polygon" | "star"
-        ) && n.children.is_empty()
-            || n.kind == "frame" && n.clip)
+            "rectangle"
+                | "rect"
+                | "image"
+                | "ellipse"
+                | "polygon"
+                | "star"
+                | "text"
+                | "path"
+                | "vector"
+                | "group"
+                | "frame"
+                | "line"
+        )
 }
 
 pub(crate) fn active(n: &Node) -> bool {
@@ -134,4 +199,12 @@ pub(crate) fn active(n: &Node) -> bool {
 
 pub(crate) fn content_id(id: &str) -> String {
     crate::repeat::derived_id(&format!("sketch-fade-content/{id}"))
+}
+
+pub(crate) fn mask_id(id: &str) -> String {
+    crate::repeat::derived_id(&format!("sketch-fade-mask/{id}"))
+}
+
+pub(crate) fn interval_id(id: &str) -> String {
+    crate::repeat::derived_id(&format!("sketch-fade-interval/{id}"))
 }

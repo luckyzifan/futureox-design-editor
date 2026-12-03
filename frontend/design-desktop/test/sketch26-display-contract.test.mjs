@@ -18,17 +18,24 @@ function fixture(schemaVersion = 38) {
   return { rect, snapshot, admit: () => admitSketchDisplay(snapshot, owner, 4) }
 }
 
+const fade = { enabled: true, radial: false, from: [0, 0], to: [0, 1], ellipse: 0,
+  stops: [{ position: 0, alpha: 0.5 }, { position: 1, alpha: 0 }] }
 const fields = [
+  ['Fade', (n,v) => { n.sketchFade = v }, [fade],
+    [null, { ...fade, from: [NaN,0] }, { ...fade, to: [0,0] }, { ...fade, ellipse: Infinity },
+      { ...fade, stops: Array(3) }, { ...fade, stops: [...fade.stops].reverse() }]],
   ['side weights', (n, v) => { n.strokes[0].sideWeights = v },
     [[0, 10000, 1.25, 8]], [null, Array(4), [0, 1, 2], [1, 2, 3, 4, 5], [-1, 0, 0, 0], [10001, 0, 0, 0], [0, NaN, 0, 0], [0, 0, Infinity, 0]]],
+  ['mixed corners', (n,v) => { n.cornerStyles = v },
+    [[null, 'angled', 'inside-square', 'inside-arc']], [null,Array(4),['angled'],[0,1,2,3]]],
   ['corner style', (n, v) => { n.cornerStyle = v },
     ['angled', 'inside-square', 'inside-arc'], [null, 2, 'rounded', 'unknown']],
   ['Auto corners', (n, v) => { n.autoCorners = v },
     [true], [null, false, 1, 'true']],
   ['fill interpolation', (n, v) => { n.fills[0].colorInterpolation = v },
-    ['oklab', 'oklch'], [null, 1, 'OKLAB', 'rgb']],
+    ['rgb', 'oklab', 'oklch'], [null, 1, 'OKLAB', 'unknown']],
   ['border interpolation', (n, v) => { n.strokes[0].paint.colorInterpolation = v },
-    ['oklab', 'oklch'], [null, 2, 'other']],
+    ['rgb', 'oklab', 'oklch'], [null, 2, 'other']],
 ]
 
 for (const [name, write, supported, invalid] of fields) {
