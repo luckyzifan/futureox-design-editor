@@ -26,6 +26,8 @@ import type { DesignNode, Point, DesignDocument, Bounds, Matrix } from '../model
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
 import { connectorIntoSubtree, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
+import { immutableDocument } from '../immutable-document'
+import { poseOrigin } from './interaction-document-source'
 
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
@@ -39,7 +41,8 @@ export function pickingPreparationResources() { return ready ? preparationResour
 // Canvas snapshots must not survive a changed main-thread font environment.
 let geometryEpoch: object = {}
 export const pickingGeometryEpoch = () => geometryEpoch
-const spatialViews = new WeakMap<DesignDocument, DesignDocument>()
+type SpatialView = { view: DesignDocument; flatPoseBytes?: number }
+const spatialViews = new WeakMap<DesignDocument, SpatialView>()
 export type SpatialPivotPlane = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]
 type SpatialPatch = Pick<DesignNode, 'visible' | 'transform' | 'vectorGeometry'> &
   { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[] }
@@ -81,8 +84,31 @@ export function kernelSpatialRasterDocument(doc: DesignDocument, selected: reado
 export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   if (doc.schemaVersion < 24 || !ready) return doc
   const cached = spatialViews.get(doc)
-  if (cached) return cached
-  const patches = JSON.parse(spatial_projections_json(JSON.stringify(doc))) as Record<string, SpatialPatch>
+  if (cached) return cached.view
+  const plainJson = !('toJSON' in Object.prototype || 'toJSON' in Array.prototype) &&
+    Object.getPrototypeOf(Array.prototype) === Object.prototype
+  // Both Editor and displayed poses can descend from the same immutable
+  // source. Never infer a transform-only change from IDs or a structural diff.
+  const source = plainJson ? poseOrigin(doc) : undefined
+  const available = source && spatialViews.get(source.document)?.flatPoseBytes
+  if (source && available !== undefined) {
+    const matrices = Object.values(source.transforms)
+    // Charge the whole new field, even when replacing a larger one. Six
+    // finite JSON numbers (at most 25 ASCII bytes each) plus the field name,
+    // brackets and separators fit in 256 bytes. Near the limit use Rust's
+    // exact byte check. The editor's determinant bound is stricter than Rust's.
+    const remaining = available - 256 * matrices.length
+    if (remaining >= 0 && matrices.length > 0 && matrices.every(validNodeTransform)) {
+      spatialViews.set(doc, { view: doc, flatPoseBytes: remaining })
+      return doc
+    }
+  }
+  const patches = JSON.parse(spatial_projections_json(JSON.stringify(doc), plainJson && immutableDocument(doc))) as
+    number | Record<string, SpatialPatch>
+  if (typeof patches === 'number') {
+    spatialViews.set(doc, { view: doc, flatPoseBytes: patches })
+    return doc
+  }
   const view = applySpatialPatches(doc, patches)
   const composed = new Set<string>(), pivots = new Map<string, SpatialPivotPlane>()
   const selections = new Map<string, Point[]>()
@@ -96,8 +122,9 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   composedSpatialRoots.set(doc, composed)
   if (pivots.size) spatialPivotPlanes.set(doc, pivots)
   if (selections.size) spatialSelections.set(doc, selections)
-  spatialViews.set(doc, view)
-  spatialViews.set(view, view)
+  const projected = { view }
+  spatialViews.set(doc, projected)
+  spatialViews.set(view, projected)
   return view
 }
 function applySpatialPatches(doc: DesignDocument, patches: Record<string, SpatialPatch>): DesignDocument {

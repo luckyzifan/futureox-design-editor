@@ -34,7 +34,7 @@ test.each([[false,false],[true,false],[true,true]])('offset shadow streams its f
     create(w:number,h:number):Texture{return {width:w,height:h,bytes:w*h*16,resource:{} as GPUTexture}},clear(){},pass(){}} as unknown as Driver
   const renderer=new GpuRenderer(driver,true,false) as any
   const node={id:'offset-shadow',rect:original,matrix:[64,0,0,64,0,0],children:[],strokes:[],fill:{count:0},fills:[],
-    effects:[{kind:'shadow',radius:fractional?20.000000003:20,x:10,y:15,spread:0,visible:true}],opacity:1,blend:'normal'} as unknown as GpuNode
+    effects:[{kind:'shadow',radius:fractional?20.000000003:20,x:10,y:15,spread:0,visible:true,color:'#235fa0',opacity:.5}],opacity:1,blend:'normal'} as unknown as GpuNode
   if(finiteSolid){node.fill={count:3,first:0,rule:'nonzero',area:{first:0,count:1},rect:{x:-600,y:-900,w:800,h:900}};node.fills=[{kind:'solid',visible:true,color:'#ffffff',opacity:1,blend:'normal',stops:[]} as any]}
   renderer.scene={integratedBlur:true,coherentSamples:true,nodes:{'offset-shadow':node}}
   renderer.frameBudget=1024*1024*1024
@@ -44,7 +44,8 @@ test.each([[false,false],[true,false],[true,true]])('offset shadow streams its f
   renderer.filterKernel=()=>({texture:{prefixRationalUnsupported:true}})
   renderer.exactTentAxis=(src:Surface,_r:number,axis:number,r:Rect,_dst:unknown,_clamp:unknown,_display:unknown,_rows:unknown,channels:number)=>{axes.push({axis,input:{...src.rect},output:{...r},channels});return renderer.acquire(r)}
   renderer.prepareFilterImageTable=async()=>undefined
-  renderer.shadow=(sharp:Surface,blurred:Surface,n:GpuNode)=>{
+  renderer.shadow=(sharp:Surface,blurred:Surface,n:GpuNode,_fx:unknown,fused:boolean,bounded:boolean)=>{
+    expect(fused).toBe(true);expect(!!bounded).toBe(finiteSolid)
     expect(sharp.rect).toEqual(output);expect(n.rect).toEqual(output)
     expect(blurred.rect.x).toBeLessThan(output.x-639);expect(blurred.rect.y).toBeLessThan(output.y-959)
     return renderer.acquire(output)

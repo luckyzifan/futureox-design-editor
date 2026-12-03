@@ -241,10 +241,6 @@ impl LazyRuntime {
                 camera: (view.x, view.y, view.zoom),
                 properties: self.properties.unwrap(),
                 padding,
-                backdrop: crate::fidelity::has_backdrop(
-                    compiler.doc.as_ref().unwrap(),
-                    &query.options,
-                ),
                 stage: directory.stage().into(),
                 stage_children: self.children.as_ref().unwrap().clone(),
                 reserved_bytes: reserved,

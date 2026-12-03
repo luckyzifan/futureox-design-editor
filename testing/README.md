@@ -138,3 +138,42 @@ node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-de
 ```
 
 在每个后端上，先核对提交前取消、收到首块后取消，随后用既有开发测试接口执行实际 GPUDevice 销毁或 WebGL 上下文丢失。切换文档后检查替代设备、编辑、撤销、重做和 PNG 完整像素。
+
+### 变换、缩放和阴影的成对对照
+
+为同一个平台的两个工作树分别构建当前内核与 Electron。以下命令在候选根目录运行。`BASE` 是已构建的对照工作树绝对路径。性能测量期间暂停其他构建和计时。
+
+```sh
+node scripts/run-test.mjs -- bun frontend/design-client/scripts/check-spatial-pose-capacity.mjs
+node scripts/run-test.mjs -- bun frontend/design-client/scripts/benchmark-affine-preparation.mjs "$BASE"
+CANVAS_NESTED_POSE_METRICS=1 node scripts/run-test.mjs -- bun run --cwd frontend/design-client test --maxWorkers=1 --reporter=verbose --disableConsoleIntercept --silent=false src/canvas-nested-pose.test.ts -t replay
+for revision in "$BASE" "$PWD" "$PWD" "$BASE"; do
+  node scripts/run-test.mjs -- bun frontend/design-client/scripts/benchmark-nested-drag.mjs "$revision" 20000
+done
+```
+
+场景包用两份 WASM 交替执行。画布几何对照要在两个工作树中运行同一份 `canvas-nested-pose.test.ts`。窗口回放会在各自独立的配置中打开同一生成器构造的 FD。程序选中嵌套叶子后由 Playwright 向真实窗口派发鼠标动作。可选 `--trace-json` 记录编辑期间整份文档序列化的耗时和 UTF-16 长度。诊断和普通计时应分开。
+
+硬件阴影测试从 Git 读取对照的 GPU 模块与着色器，双方使用同一场景包。省略 `--sampled` 测单平面，添加 `--controls` 测混合、HDR 和高倍分条。
+
+```sh
+node scripts/run-test.mjs -- sh -eu -c '
+  node frontend/design-client/scripts/benchmark-shadow-passes.mjs --baseline "$1" --sampled --output "$FUTUREOX_TEST_RUN_DIR/shadows.json"
+  cat "$FUTUREOX_TEST_RUN_DIR/shadows.json"
+' sh "$(git -C "$BASE" rev-parse HEAD)"
+```
+
+117 的第三个位置参数可指定新的私有 FD 输出路径。生成器将十次真实导入的页面排成三列，验证保存重开后的布局、历史与独立编辑。以下命令在两个桌面重放相同 FD，输出合成画布的哈希，退出时删除原始截图和 FD 副本。也可以给图标、导入和采样测试设置 `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome`。
+
+```sh
+node scripts/run-test.mjs -- sh -eu -c '
+  out="$FUTUREOX_TEST_RUN_DIR"
+  node frontend/design-client/scripts/check-real117-append.mjs "$PWD/testing/fixtures/user-regression-20261109/117.sketch" "$out/import.json" "$out/grid.fd"
+  for name in base candidate; do
+    tree="$PWD"
+    if [ "$name" = base ]; then tree="$1"; fi
+    node frontend/design-desktop/scripts/check-real-canvas-regression.mjs --application="$tree/frontend/design-desktop" --open-only --verify-compositor-pixels --fixture="$out/grid.fd" --output="$out/$name"
+    cat "$out/$name/result.json"
+  done
+' sh "$BASE"
+```

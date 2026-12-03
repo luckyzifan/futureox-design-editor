@@ -4496,7 +4496,7 @@ export class GpuRenderer {
    * weights keep every source texel finite. At integer centers the zero-weight
    * neighbors can therefore only canonicalize signed zero. */
   private boundedShadowLeaf(n: GpuNode, effect: Effect) {
-    if (this.driver.hdr || this.scene.colorManagement || n.children.length || n.mask || n.maskId ||
+    if (this.driver.hdr || n.children.length || n.mask || n.maskId ||
         n.passthrough || n.captureReplay || n.textureReplay || n.sourceFilterField ||
         n.effects.some(fx => fx.visible && fx !== effect))
       return false
@@ -4509,6 +4509,22 @@ export class GpuRenderer {
       paint.kind === 'solid' && paint.blend === 'normal' && unit(paint.opacity) && boundedColor(paint.color)
     return unit(effect.opacity) && boundedColor(effect.color) && n.fills.every(solid) &&
       n.strokes.every(stroke => solid(stroke.paint))
+  }
+  /** One solid over transparent area coverage stays in [0,1] in each phase.
+   * So do the quarter-weight resolve, normalized tent and fractional alpha
+   * sample. Mode 50 may canonicalize the centre directly instead of shading
+   * three more neighbours just to propagate nonfinite values. Check the
+   * actual working colors and bound the shifted sampler coordinates too. */
+  private boundedSampleShadow(n: GpuNode, fx: Effect) {
+    if (this.driver.name !== 'webgpu' || !this.driver.managed || !this.scene.coherentSamples || !this.scene.integratedBlur ||
+        this.scene.nodes[n.id] !== n || this.scene.densePaint?.sources?.[n.id] !== undefined ||
+        this.scene.interactionRetained || this.driver.sourceSoftEffects || this.driver.gestureSoftEffects ||
+        n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.previewSource ||
+        !n.fill.area || !n.fills[0].visible || n.fills[0].constantColor && n.fills[0].constantColor !== n.fills[0].color ||
+        fx.shadowKnockout || fx.spread !== 0 || fx.gradientBlur || (fx.blend ?? 'normal') !== 'normal') return false
+    const [a, b, c, d] = n.matrix
+    return Math.abs(a * fx.x + c * fx.y) <= 1048576 && Math.abs(b * fx.x + d * fx.y) <= 1048576 &&
+      this.boundedShadowLeaf(n, fx)
   }
   private shadow(source: Surface, blurredAlpha: Surface, n: GpuNode, fx: Effect, composite = false, boundedCorners = false, second?:{effect:Effect;alpha:Surface}) {
     return this.run(composite ? 50 : 6, n.rect, second ? [source,blurredAlpha,second.alpha] : [source,blurredAlpha], (u) => {
@@ -6557,6 +6573,7 @@ export class GpuRenderer {
     if (!reusable || !this.horizontalFilters.stage(reusable.lease, reusable.key, reusable.image, horizontal))
       this.release(horizontal)
     const sharpNode=shadow?{...n,rect:output,fills:n.fills.map(p=>({...p}))}:undefined
+    const boundedCorners = shadow && exactBlendLattice([output, blurred.rect]) && this.boundedSampleShadow(n, effects[0])
     const sharedMerges: { destination: Surface; mask?: Surface; result: Surface }[] = []
     const shareResolvedMerge = !shadow && this.scene.coherentSamples &&
       fullSampleCoverage(n.fill, this.scene.curves, targets[0].rect)
@@ -6576,7 +6593,7 @@ export class GpuRenderer {
         await this.reclaimForSurface(output)
         this.checkFrameCurrent()
         const sharp=this.filterSource(n,output,i)
-        source=this.shadow(sharp,blurred,sharpNode,effects[0],true)
+        source=this.shadow(sharp,blurred,sharpNode,effects[0],true,boundedCorners)
         this.release(sharp)
       }
       await this.reclaimForSurface(destination.rect)
@@ -7779,6 +7796,7 @@ export class GpuRenderer {
         if (resolved !== blurred) this.release(resolved)
         if (silhouette !== resolved && silhouette !== blurred) this.release(silhouette)
         if (alpha !== silhouette && alpha !== blurred) this.release(alpha)
+        const singleCorner = boundedCorners || !coverage.value && this.boundedSampleShadow(n, fx)
         const outputs: Surface[] = [],
           shared = new Map<Texture, Surface>()
         for (let index = 0; index < planes.length; index++) {
@@ -7794,7 +7812,7 @@ export class GpuRenderer {
             const fxBlend = fx.blend ?? 'normal'
             if (!fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && !separateShape && this.optimized && this.driver.managed && !this.driver.displayMath && this.driver.exactShadowOver &&
                 exactBlendLattice([n.rect, plane.rect, alphaSource.rect])) {
-              next = this.shadow(plane, alphaSource, n, fx, true, boundedCorners)
+              next = this.shadow(plane, alphaSource, n, fx, true, singleCorner)
             } else {
               const shadow = this.shadow(separateShape || fx.shadowKnockout ? shape : plane, alphaSource, n, fx)
               if (inner) {
@@ -9681,7 +9699,7 @@ export class GpuRenderer {
           ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
           : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
         const fxBlend = fx.blend ?? 'normal'
-        const fused = this.optimized && this.driver.exactShadowOver && this.driver.managed && !this.driver.displayMath &&
+        const fused = this.optimized && this.driver.exactShadowOver && this.driver.managed && !this.driver.displayMath && !this.scene.colorManagement &&
           !fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && (!inner || silhouette === layer) &&
           exactBlendLattice([n.rect, layer.rect, blur.rect]) &&
           (!inner || containsRect(n.rect, layer.rect) && containsRect(layer.rect, n.rect)) && this.boundedShadowLeaf(n, fx)

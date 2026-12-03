@@ -20,9 +20,9 @@ vi.mock('./geometry', async original => {
       return actual.scene(...args)
     },
     SpatialIndex: class extends actual.SpatialIndex {
-      constructor(entries: ReturnType<typeof actual.scene>) {
+      constructor(...args: ConstructorParameters<typeof actual.SpatialIndex<import('./geometry').SceneEntry>>) {
         work.indexes++; if (work.failIndex) throw new Error('index build failure')
-        super(entries)
+        super(...args)
       }
     },
   }
@@ -438,4 +438,44 @@ test('screen poses from a mutable document see unrelated in-place edits', () => 
   const displayed = store.displayedScene(next, page.id)!
   exact(displayed.entries, actual.scene(next, page.id))
   expect(displayed.entry(b.id)).not.toBe(previous.entry(b.id))
+})
+
+test('posed curves update every ancestor union exactly and leave the previous index intact', () => {
+  const { doc, nested, group, a, vector } = fixture()
+  const e = makeEditor(blank()), store = new CanvasSceneSnapshots()
+  e.load(doc)
+  const base = e.state.doc, page = e.state.page
+  store.begin(e, e.sessionGeneration, page, true)
+  const initial = store.currentScene(base, page)
+  void initial.index
+  const next = interactionPatchedDocument(base, { [vector.id]: { transform: [-.875, .25, -.5, 1.125, 331.125, -1.75] } })
+  work.failIndex = true
+  expect(() => store.displayedScene(next, page)).toThrow('index build failure')
+  work.failIndex = false
+  const shown = store.displayedScene(next, page)!
+  expect(shown.entry(a.id)).toBe(initial.entry(a.id))
+  for (const id of [nested.id, group.id]) expect(shown.entry(id)?.bounds).not.toEqual(initial.entry(id)?.bounds)
+  verify(e, store, next)
+})
+
+test('a spatial projection retains the entire affected root rebuild for a nested pose', () => {
+  const doc = blank(), page = doc.pages[0]
+  const frame = node('frame', 0, 0, 300, 200), leaf = node('rectangle', 60, 80, 100, 60)
+  const sibling = node('rectangle', 20, 0, 40, 80)
+  doc.schemaVersion = 24
+  frame.clip = false
+  frame.spatial = { perspective: { distance: 540, visible: true } }
+  leaf.spatial = { pose: { rotateX: 30, rotateY: 25, rotateZ: 0, depth: 40, origin: [.5, .5],
+    backfaceVisible: true, visible: true } }
+  frame.children = [leaf.id, sibling.id]
+  page.children = [frame.id]
+  doc.nodes = { [frame.id]: frame, [leaf.id]: leaf, [sibling.id]: sibling }
+  const e = makeEditor(blank()), store = new CanvasSceneSnapshots()
+  e.load(doc)
+  store.begin(e, e.sessionGeneration, page.id, true)
+  const initial = store.currentScene(e.state.doc, page.id)
+  const next = interactionPatchedDocument(e.state.doc, { [leaf.id]: { transform: [1, 0, 0, 1, 99, 40] } })
+  const shown = store.displayedScene(next, page.id)!
+  expect(shown.entry(sibling.id)).not.toBe(initial.entry(sibling.id))
+  exact(shown.entries, actual.scene(structuredClone(next), page.id))
 })

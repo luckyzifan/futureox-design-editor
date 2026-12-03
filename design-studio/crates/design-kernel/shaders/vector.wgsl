@@ -28,7 +28,8 @@ fn add64(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{let lo=a.x+b.x;return vec2<u32>(lo,
 fn negate64(a:vec2<u32>)->vec2<u32>{let lo=~a.x+1u;return vec2<u32>(lo,~a.y+select(0u,1u,lo==0u));}
 fn timesCoordinate(a:vec2<u32>,b:i32)->vec2<u32>{let k=u32(abs(b));let product=wideMultiply(a.x,k);let value=vec2<u32>(product.x,product.y+a.y*k);if(b<0){return negate64(value);}return value;}
 fn unpack64(words:vec4<f32>)->vec2<u32>{let w=vec4<u32>(words);return vec2<u32>(w.x|(w.y<<16u),w.z|(w.w<<16u));}
-fn highestBit(input:u32)->u32{var v=input;var n=0u;if(v>=65536u){v=v>>16u;n=n+16u;}if(v>=256u){v=v>>8u;n=n+8u;}if(v>=16u){v=v>>4u;n=n+4u;}if(v>=4u){v=v>>2u;n=n+2u;}if(v>=2u){n=n+1u;}return n;}
+// Bit zero preserves highestBit(0) == 0 without changing any nonzero index.
+fn highestBit(input:u32)->u32{return firstLeadingBit(input|1u);}
 // IEEE binary32 basic operations with integer guard/round/sticky bits.
 // Goldberg, Exactly Rounded Operations; no driver reassociation or FMA.
 fn shiftJam(value:u32,shift:u32)->u32{
@@ -56,7 +57,11 @@ fn addRN(a:f32,b:f32)->f32{
  var sum=ma+mb;
  if(((aa^bb)&0x80000000u)!=0u){sum=ma-mb;if(sum==0u){return 0.;}}
  if(sum>=0x8000000u){sum=shiftJam(sum,1u);exponent=exponent+1;}
- else{for(var i=0;i<26&&sum<0x4000000u&&exponent>1;i=i+1){sum=sum<<1u;exponent=exponent-1;}}
+ else if(sum<0x4000000u){
+  // Restore the leading one at bit 26 or stop at the subnormal boundary.
+  let shift=min(26u-highestBit(sum),u32(exponent-1));
+  sum=sum<<shift;exponent=exponent-i32(shift);
+ }
  return packRN(sign,sum,exponent);
 }
 fn mulRN(a:f32,b:f32)->f32{
@@ -69,7 +74,8 @@ fn mulRN(a:f32,b:f32)->f32{
  var ea=i32(max(ae,1u));var eb=i32(max(be,1u));
  let sa=23u-highestBit(ma);let sb=23u-highestBit(mb);
  ma=ma<<sa;mb=mb<<sb;ea=ea-i32(sa);eb=eb-i32(sb);
- let product=wideMultiply(ma,mb);let top=32u+highestBit(product.y);let shift=top-26u;
+ // Both nonzero mantissas now have bit 23 set. The product starts at 46 or 47.
+ let product=wideMultiply(ma,mb);let top=46u+(product.y>>15u);let shift=top-26u;
  let sig=(product.x>>shift)|(product.y<<(32u-shift))|select(0u,1u,(product.x&((1u<<shift)-1u))!=0u);
  return packRN(sign,sig,ea+eb-127+i32(top)-46);
 }

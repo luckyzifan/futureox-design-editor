@@ -68,7 +68,7 @@ function recorder() {
       assert.ok(live.has(target)); assert.ok(!inputs.includes(target))
       for (const input of inputs) assert.ok(live.has(input) && values.has(input))
       const expression = { mode: uniforms[16], inputs: inputs.map(input => values.get(input)) }
-      passes.push({ expression, scalar: !!target.scalarCoverage })
+      passes.push({ expression, scalar: !!target.scalarCoverage, shadowVariant: uniforms[40] })
       values.set(target, expression)
       pending.add(target)
       for (const input of inputs) pending.add(input)
@@ -204,6 +204,38 @@ test('exact shadow-over still feeds the second drop shadow the pre-shadow alpha'
     assert.equal(h.renderer.busy.size, 0)
     assertPool(h.renderer)
   } finally { await dispose(h) }
+})
+
+test('four isolated solid samples use one shadow corner only with bounded working colors and offsets', async () => {
+  const cases = [
+    ['outer', () => {}, 1],
+    ['inner', h => { h.n.effects[0].kind = 'inner-shadow' }, 1],
+    ['image', h => { h.n.fills[0].kind = 'image' }],
+    ['group', h => { h.n.children.push('child') }],
+    ['tint', h => { h.n.tint = h.n.fills[0] }],
+    ['retained', h => { h.renderer.scene.interactionRetained = true }],
+    ['dense', h => { h.renderer.scene.densePaint = { sources: { leaf: 0 } } }],
+    ['hdr', h => { h.rec.driver.hdr = true }],
+    ['extended', h => { h.renderer.scene.colors['#ffffff'][0] = 2 }],
+    ['nonfinite', h => { h.renderer.scene.colors['#235fa0'] = [NaN, 0, 0, 1] }],
+    ['offset', h => { h.n.effects[0].x = 2 ** 90 }],
+  ]
+  for (const [name, configure, expected = 0] of cases) {
+    const h = setup([effect('shadow', { x: -1.125, y: 2.25 })])
+    h.rec.driver.exactShadowOver = true
+    h.n.fill.area = { first: 0, count: 1 }
+    h.n.fills.push({ kind: 'solid', color: '#ffffff', opacity: .6, visible: true, blend: 'normal' })
+    h.renderer.scene.colorManagement = { documentSpace: 'srgb' }
+    h.renderer.scene.colors = { '#ffffff': [-0, 1, 1, .75] }
+    configure(h)
+    try {
+      const output = await h.renderer.applySampleEffects(h.n, h.planes, {})
+      assert.deepEqual(shadowsOf(h, 50).map(pass => pass.shadowVariant), Array(4).fill(expected), name)
+      h.renderer.release(...output)
+      assert.equal(h.renderer.busy.size, 0)
+      assertPool(h.renderer)
+    } finally { await dispose(h) }
+  }
 })
 
 test('the single-plane painter blurs the pre-shadow layer for every later drop shadow', async () => {

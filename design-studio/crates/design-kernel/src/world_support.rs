@@ -148,33 +148,24 @@ impl WorldSupport {
         // HashMap capacity stays resident. Keep the original conservative
         // charge (including removed key bytes) until this owner is retired.
     }
-/// A pure translation moves a node and every descendant. Drop those
-    /// certificates and the ancestor unions. Untouched siblings keep the
-    /// bounds built for this page, so the next camera does not walk them
-    /// again. Missing entries are unknown and are prepared, never drawn from
-    /// the pre-move position.
-    pub(crate) fn invalidate_rigid_translation<'a>(
+    /// An affine pose or translation changes the entire subtree and
+    /// its ancestor unions. Missing certificates take the ordinary geometry
+    /// path. Borrow the descendant IDs, even for large instance placements.
+    pub(crate) fn invalidate_transforms<'a>(
         &mut self,
         doc: &Document,
         ids: impl Iterator<Item = &'a String>,
         parents: &impl crate::render_index::ParentLookup,
     ) {
         for id in ids {
-            let mut stack = vec![id.clone()];
-            while let Some(current) = stack.pop() {
-                self.entries.remove(&current);
-                if let Some(node) = doc.nodes.get(&current) {
-                    stack.extend(node.children.iter().cloned());
-                }
+            self.invalidate_leaf_transforms(std::iter::once(id), parents);
+            if let Some(node) = doc.nodes.get(id) {
+                self.invalidate_subtrees(doc, node.render_children().iter().map(String::as_str));
             }
-            parents.for_each_ancestor(id, |ancestor| {
-                self.entries.remove(ancestor);
-            });
         }
     }
-    /// A translated page root changes support only inside its render subtree.
-    /// Missing certificates fall back to ordinary device geometry preparation.
-    pub(crate) fn invalidate_translated_roots<'a>(&mut self, doc: &'a Document, roots: impl Iterator<Item = &'a str>) {
+    /// Walk the same render children used when building the index.
+    pub(crate) fn invalidate_subtrees<'a>(&mut self, doc: &'a Document, roots: impl Iterator<Item = &'a str>) {
         let mut pending: Vec<_> = roots.collect();
         while let Some(id) = pending.pop() {
             self.entries.remove(id);
@@ -346,7 +337,7 @@ mod tests {
         let query = Rect::new(0, 0, 64, 64);
         assert!(support.culls("leaf", Transform::default(), query));
         let bytes = support.bytes();
-        support.invalidate_translated_roots(&doc, std::iter::once("root"));
+        support.invalidate_subtrees(&doc, std::iter::once("root"));
         assert!(!support.culls("root", Transform::default(), query));
         assert!(!support.culls("leaf", Transform::default(), query));
         assert!(support.culls("cold", Transform::default(), query));
