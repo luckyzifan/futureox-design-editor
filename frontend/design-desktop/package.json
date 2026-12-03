@@ -14,6 +14,7 @@
     "test": "node --test test/*.test.mjs",
     "test:preparation": "node --test test/runtime/preparation-runtime.test.mjs",
     "test:smoke": "node ../../scripts/run-test.mjs -- node scripts/smoke.mjs",
+    "test:e2e-regression": "node ../../scripts/run-test.mjs -- node test/check-e2e-product-regression.mjs",
     "test:canvas-interaction": "node ../../scripts/run-test.mjs -- node scripts/check-canvas-interaction.mjs",
     "package:native": "bun run build && node scripts/package.mjs && bun run verify:package",
     "install:runtime": "node node_modules/electron/install.js",

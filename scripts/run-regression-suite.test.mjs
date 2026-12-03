@@ -1,0 +1,161 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { runRegressionSuite } from './run-regression-suite.mjs'
+
+function makeBufferStream() {
+  let text = ''
+  return {
+    write(chunk) {
+      text += String(chunk)
+    },
+    get text() {
+      return text
+    },
+  }
+}
+
+const SAMPLE_STAGES = [
+  {
+    id: 'stage-static',
+    boundary: 'static',
+    tiers: ['fast', 'standard', 'full'],
+    prerequisites: ['req/wasm.bin'],
+    commands: [{ cwd: '.', cmd: 'fake-static', args: ['--check'] }],
+  },
+  {
+    id: 'stage-e2e',
+    boundary: 'electron_e2e',
+    tiers: ['standard', 'full'],
+    prerequisites: ['req/dist-manifest.json'],
+    commands: [{ cwd: '.', cmd: 'fake-electron', args: ['--e2e'] }],
+  },
+]
+
+test('run-regression-suite: --help and --list require no prerequisites and execute nothing', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-suite-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let calls = 0
+  const out = makeBufferStream()
+  const err = makeBufferStream()
+
+  const helpCode = await runRegressionSuite(['--help'], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: [],
+    spawnImpl: () => { calls += 1; return { status: 0 } },
+    stdout: out,
+    stderr: err,
+  })
+  assert.equal(helpCode, 0)
+  assert.match(out.text, /Does not install dependencies/)
+  assert.equal(calls, 0)
+
+  const listOut = makeBufferStream()
+  const listCode = await runRegressionSuite(['--list'], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: [],
+    spawnImpl: () => { calls += 1; return { status: 0 } },
+    stdout: listOut,
+    stderr: err,
+  })
+  assert.equal(listCode, 0)
+  assert.match(listOut.text, /stage-static\tstatic/)
+  assert.match(listOut.text, /stage-e2e\telectron_e2e/)
+  assert.equal(calls, 0)
+})
+
+test('run-regression-suite: rejects unknown flags and missing prerequisites with exit code 2', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-suite-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const unknownErr = makeBufferStream()
+  const unknownCode = await runRegressionSuite(['--bogus'], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: [],
+    stdout: makeBufferStream(),
+    stderr: unknownErr,
+  })
+  assert.equal(unknownCode, 2)
+  assert.match(unknownErr.text, /unknown argument/)
+
+  const missErr = makeBufferStream()
+  const missCode = await runRegressionSuite(['--tier=fast'], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: [],
+    stdout: makeBufferStream(),
+    stderr: missErr,
+  })
+  assert.equal(missCode, 2)
+  assert.match(missErr.text, /missing prerequisite: req\/wasm\.bin/)
+})
+
+test('run-regression-suite: marks unselected stages NOT_RUN and detects fixture SHA-256 drift', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-suite-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, 'req'), { recursive: true })
+  await writeFile(path.join(root, 'req/wasm.bin'), 'wasm')
+  await writeFile(path.join(root, 'fixture.fig'), 'immutable-bytes')
+  const jsonOut = path.join(root, 'report.json')
+
+  const okCode = await runRegressionSuite(['--tier=fast', `--json-out=${jsonOut}`], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: ['fixture.fig'],
+    spawnImpl: () => ({ status: 0 }),
+    stdout: makeBufferStream(),
+    stderr: makeBufferStream(),
+  })
+  assert.equal(okCode, 0)
+  const report = JSON.parse(await readFile(jsonOut, 'utf8'))
+  assert.equal(report.counts.passed, 1)
+  assert.equal(report.counts.notRun, 1)
+  assert.equal(report.stages.find(s => s.id === 'stage-e2e').status, 'NOT_RUN')
+  assert.equal(report.fixturesUnchanged, true)
+
+  // Now simulate a buggy test mutating a guarded read-only fixture
+  const driftErr = makeBufferStream()
+  const driftCode = await runRegressionSuite(['--tier=fast'], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: ['fixture.fig'],
+    spawnImpl: () => {
+      writeFileSync(path.join(root, 'fixture.fig'), 'mutated!')
+      return { status: 0 }
+    },
+    stdout: makeBufferStream(),
+    stderr: driftErr,
+  })
+  assert.equal(driftCode, 1)
+  assert.match(driftErr.text, /guarded read-only fixture SHA-256 drifted/)
+})
+
+test('run-regression-suite: propagates stage failure and marks subsequent stages NOT_RUN', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-suite-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, 'req'), { recursive: true })
+  await writeFile(path.join(root, 'req/wasm.bin'), 'wasm')
+  await writeFile(path.join(root, 'req/dist-manifest.json'), '{}')
+  const jsonOut = path.join(root, 'fail-report.json')
+
+  const code = await runRegressionSuite(['--tier=standard', `--json-out=${jsonOut}`], {
+    root,
+    stages: SAMPLE_STAGES,
+    guardedFixtures: [],
+    spawnImpl: cmd => ({ status: cmd === 'fake-static' ? 19 : 0 }),
+    stdout: makeBufferStream(),
+    stderr: makeBufferStream(),
+  })
+  assert.equal(code, 19)
+  const report = JSON.parse(await readFile(jsonOut, 'utf8'))
+  assert.equal(report.overallStatus, 'FAILED')
+  assert.equal(report.stages[0].status, 'FAILED')
+  assert.equal(report.stages[1].status, 'NOT_RUN')
+  assert.equal(report.stages[1].reason, 'aborted_after_earlier_stage_failure')
+})
