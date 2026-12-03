@@ -3546,7 +3546,11 @@ impl<'a> Importer<'a> {
         let mut children = Vec::new();
         if let Some(layers) = layer.get("layers").and_then(Value::as_array) {
             for child in layers {
-                children.push(self.layer_in_library(child, inside_artboard || class == "artboard", child_stack, library_copy, child_frame));
+                let child_id = self.layer_in_library(child, inside_artboard || class == "artboard", child_stack, library_copy, child_frame);
+                if node.graphic && let Some(member) = self.nodes.get_mut(&child_id) && member.constraints.is_none() {
+                    member.bindings.insert("sketchGraphicReferenceOnly".into(), "true".into());
+                }
+                children.push(child_id);
             }
         }
         let reverse_archive = node.layout.as_ref().and_then(|layout| layout.stacking_order)
@@ -3772,8 +3776,40 @@ fn sketch_layer_flags(layer: &Value) -> Map<String, Value> {
     flags
 }
 
+const SKETCH_PADDING_SIDES: [&str; 4] = ["topPadding", "rightPadding", "bottomPadding", "leftPadding"];
+
+fn sketch_padding_value(value: &Value) -> bool {
+    value.as_f64().is_some_and(|n| (0.0..=100_000.0).contains(&n))
+}
+
+fn sketch_padding_selection(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|mode| *mode <= 2)
+}
+
+fn store_sketch_container_options(layer: &Value, node: &Node, flags: &mut Map<String, Value>) {
+    if !matches!(layer["_class"].as_str(), Some("group" | "artboard" | "canvasFrame" | "frame")) {
+        return;
+    }
+    if node.kind == "frame" && let Some(code @ 0..=2) = layer["clippingBehavior"].as_i64() {
+        flags.insert("clippingBehavior".into(), json!(code));
+    }
+    if let Some(selection) = sketch_padding_selection(&layer["paddingSelection"]) {
+        flags.insert("paddingSelection".into(), json!(selection));
+    }
+    // Active stack padding is already authored in Layout. A freeform container
+    // still owns these native values after Sketch removes the stack solver.
+    if layer["groupLayout"]["_class"].as_str() != Some("MSImmutableFlexGroupLayout") {
+        for key in SKETCH_PADDING_SIDES {
+            if let Some(value) = layer.get(key).filter(|v| sketch_padding_value(v)) {
+                flags.insert(key.into(), value.clone());
+            }
+        }
+    }
+}
+
 fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
-    let flags = sketch_layer_flags(layer);
+    let mut flags = sketch_layer_flags(layer);
+    store_sketch_container_options(layer, node, &mut flags);
     if flags.get("isFixedToViewport").and_then(Value::as_bool) == Some(true) {
         node.fixed_to_viewport = Some(true);
     }
@@ -3852,9 +3888,42 @@ fn retain_sketch_user_json(files: &BTreeMap<String, Vec<u8>>, containers: &mut B
     }
 }
 
+fn apply_sketch_container_options(layer: &mut Map<String, Value>, node: &Node, flags: &Map<String, Value>) {
+    if !matches!(layer.get("_class").and_then(Value::as_str), Some("group" | "artboard" | "canvasFrame" | "frame")) {
+        return;
+    }
+    if node.kind == "frame"
+        && let Some(code @ 0..=2) = flags.get("clippingBehavior").and_then(Value::as_i64)
+        && (code != 2) == node.clip
+    {
+        // Default and explicit clipping are both effective on a frame. Preserve
+        // the distinction until an authored change makes the source code stale.
+        layer.insert("clippingBehavior".into(), json!(code));
+    }
+    let active = layer.get("groupLayout").and_then(|v| v.get("_class")).and_then(Value::as_str) == Some("MSImmutableFlexGroupLayout");
+    if !active {
+        for key in SKETCH_PADDING_SIDES {
+            if let Some(value) = flags.get(key).filter(|v| sketch_padding_value(v)) {
+                layer.insert(key.into(), value.clone());
+                layer.entry("groupLayout").or_insert_with(|| json!({"_class":"MSImmutableFreeformGroupLayout"}));
+            }
+        }
+    }
+    if let Some(selection) = flags.get("paddingSelection").and_then(sketch_padding_selection) {
+        let compatible = !active || node.layout.as_ref().is_some_and(|layout| {
+            let [top, right, bottom, left] = layout.padding;
+            selection == 2 || top == bottom && left == right && (selection == 1 || top == left)
+        });
+        if compatible {
+            layer.insert("paddingSelection".into(), json!(selection));
+        }
+    }
+}
+
 fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &Node) {
     let Some(raw) = node.bindings.get("sketchLayerFlags") else { return };
     let Ok(flags) = serde_json::from_str::<Map<String, Value>>(raw) else { return };
+    apply_sketch_container_options(layer, node, &flags);
     let class = layer.get("_class").and_then(Value::as_str).unwrap_or("").to_owned();
     if class == "group" && node.kind == "group" {
         if flags.get("groupBehavior").and_then(Value::as_i64) == Some(0) {
@@ -8000,7 +8069,10 @@ fn export_prepared_layer(
         };
         // P1-7: constraints → resizingConstraint bits (63 = Sketch's
         // measured default "free" value and must not re-import as a rule).
-        if let Some(c) = &n.constraints {
+        if let Some(c) = &n.constraints
+            && !(n.bindings.get("sketchGraphicReferenceOnly").is_some_and(|flag| flag == "true")
+                && c.horizontal == crate::layout::Anchor::Start && c.vertical == crate::layout::Anchor::Start)
+        {
             let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, n);
             let receipt = LegacyConstraintReceipt::from_node(doc, n);
             let [legacy_x, legacy_y] = receipt.as_ref().map_or([None; 2], |source| {
@@ -8059,11 +8131,17 @@ fn export_prepared_layer(
         if let Some(fields) = &modern_layout {
             for (spelling, value) in fields {
                 let mut value=value.clone();
-                if modeled.contains(spelling) {
-                    let key=spelling.trim_start_matches('_'); let vertical=key.starts_with("vertical");
+                let key = spelling.trim_start_matches('_');
+                let vertical = key.starts_with("vertical");
+                let sizing = n.sizing_value();
+                let current = if vertical { sizing.height } else { sizing.width };
+                // An unmodeled Fit on a freeform container is dormant. A subsequent
+                // explicit Relative/Fill edit still owns the axis when exporting.
+                let changed_dormant_fit = matches!(n.kind.as_str(), "frame" | "group") && key.ends_with("Sizing")
+                    && value.as_u64() == Some(1) && current != crate::layout::SizeMode::Fixed;
+                if modeled.contains(spelling) || changed_dormant_fit {
                     if key.ends_with("Sizing") {
-                        let z=n.sizing_value(); let mode=if vertical {z.height}else{z.width};
-                        value=json!(sizing_code(mode));
+                        value = json!(sizing_code(current));
                     } else if key.ends_with("Pins") {
                         value = json!(n.constraints.as_ref().map_or(0, |constraints| {
                             pin_code(if vertical { constraints.vertical } else { constraints.horizontal })

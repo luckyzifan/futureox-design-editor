@@ -1,25 +1,47 @@
-import { containerContentBounds } from './commands/selection-command'
+import { containerContentBounds, SelectionCommandError } from './commands/selection-command'
+import { applyLayoutRemove, prepareLayoutRemove } from './commands/layout-command'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
 import { hasSketchSmartLayout } from './page-edit-scope'
 import { frameCropPatches } from './selection-properties'
-import { readSketchNodeBinding } from './SketchSmartLayoutEditor'
+import { readSketchSmartLayoutDirection, rebaseSketchSmartLayout } from './SketchSmartLayoutEditor'
+import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { suspendSketchContainerFit } from './sketch-container-sizing'
 import type { DesignDocument, DesignNode } from './model'
 
 type ContainerType = 'frame' | 'graphic' | 'group'
 const names = { frame: ['画框', 'Frame'], graphic: ['图形', 'Graphic'], group: ['编组', 'Group'] } as const
 const typeOf = (n: DesignNode): ContainerType => n.graphic ? 'graphic' : n.kind === 'group' ? 'group' : 'frame'
 
-function automaticName(doc: DesignDocument, layer: DesignNode, type: ContainerType) {
-  const flags = readSketchNodeBinding(doc, layer, 'sketchLayerFlags')
-  if (flags) {
-    try { if (JSON.parse(flags)?.nameIsFixed === true) return false }
-    catch { return false }
-  }
-  // A custom name authored in the editor is meaningful even without Sketch source flags.
-  return names[type].some(name => name === layer.name) || type === 'frame' && ['画板', 'Artboard'].includes(layer.name)
+function readLayerFlags(doc: DesignDocument, node: DesignNode): Record<string, unknown> | undefined {
+  const raw = readSketchNodeBinding(doc, node, 'sketchLayerFlags')
+  if (raw === undefined) return {}
+  try {
+    const flags: unknown = JSON.parse(raw)
+    if (flags && typeof flags === 'object' && !Array.isArray(flags)) return flags as Record<string, unknown>
+  } catch { /* An invalid source binding cannot be rewritten losslessly. */ }
+}
+
+function automaticName(layer: DesignNode, type: ContainerType, flags: Record<string, unknown>) {
+  // Custom document names stay meaningful even without a Sketch source flag.
+  return flags.nameIsFixed !== true && (names[type].some(name => name === layer.name) ||
+    type === 'frame' && ['画板', 'Artboard'].includes(layer.name))
+}
+
+function clippingCode(source: DesignNode, flags: Record<string, unknown>) {
+  const code = flags.clippingBehavior
+  if ((code === 0 || code === 1 || code === 2) && (source.kind === 'group' || (code !== 2) === source.clip)) return code
+  return source.kind === 'group' ? 0 : source.clip ? 1 : 2
+}
+
+function captureStackPadding(source: DesignNode, flags: Record<string, unknown>) {
+  const [top, right, bottom, left] = source.layout!.padding
+  const paired = top === bottom && right === left, mode = flags.paddingSelection
+  const valid = mode === 2 || paired && (mode === 1 || mode === 0 && top === right)
+  Object.assign(flags, { topPadding: top, rightPadding: right, bottomPadding: bottom, leftPadding: left,
+    paddingSelection: valid ? mode : paired ? 1 : 2 })
 }
 
 export function changeSketchContainerType(editor: Editor, target: ContainerType) {
@@ -34,19 +56,28 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   const ids = roots.filter(id => typeOf(doc.nodes[id]) !== target)
   if (!ids.length) return
   const en = locale === 'en'
-  if (ids.some(id => doc.nodes[id].clip && (target === 'group' || doc.nodes[id].kind === 'group'))) {
-    editor.notify(en ? 'A clipped group cannot yet reopen with its original type in a Sketch file.' : '当前 Sketch 导入器无法将剪裁编组按原类型重新打开。')
-    return
-  }
+  const stacks = ids.filter(id => {
+    const mode = doc.nodes[id].layout?.mode
+    return mode === 'horizontal' || mode === 'vertical'
+  })
+  const flagsById = new Map(ids.map(id => [id, readLayerFlags(doc, doc.nodes[id])]))
   if (ids.some(id => {
     const n = doc.nodes[id]
-    return n.layout && n.layout.mode !== 'none' || hasSketchSmartLayout(doc, n) ||
+    return !flagsById.get(id) || n.layout?.mode === 'grid' ||
+      hasSketchSmartLayout(doc, n) && readSketchSmartLayoutDirection(doc, n) === 'none' ||
       target === 'group' && (n.sketchTemplate || n.layoutGrid || n.layoutGrids?.length || n.prototypeOverflow || n.spatial?.perspective || n.spatial?.preserve3d)
   })) {
     editor.notify(en ? 'This container uses layout or frame properties that cannot be preserved by this conversion.' : '此转换无法保留容器现有的布局或画框属性。')
     return
   }
-
+  let remove: ReturnType<typeof prepareLayoutRemove> | undefined
+  try {
+    if (stacks.length) remove = prepareLayoutRemove(doc, stacks, { fresh: true })
+  } catch (error) {
+    if (!(error instanceof SelectionCommandError)) throw error
+    editor.notify(error.message)
+    return
+  }
   // Sketch materializes a group's content bounds when changing it into a frame
   // or graphic. In the opposite direction it retains the authored frame, and
   // the layer-list/selection geometry derives its visible bounds from the children.
@@ -61,15 +92,50 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     for (const [child, patch] of Object.entries(rebased)) patches.set(child, patch)
   }
   editor.change('转换容器类型', draft => {
+    if (remove) {
+      applyLayoutRemove(draft, remove)
+      // Sketch bakes the arranged rectangle but keeps each child's declared
+      // sizing for later reuse, including Fill on a now-freeform child.
+      for (const id of remove.changedIds) {
+        for (const childId of doc.nodes[id].children) {
+          const sizing = doc.nodes[childId].sizing
+          if (sizing) draft.nodes[childId].sizing = { ...sizing }
+        }
+      }
+    }
     for (const [id, patch] of patches) Object.assign(draft.nodes[id], patch)
     for (const id of ids) {
-      const n = draft.nodes[id]
-      if (automaticName(doc, doc.nodes[id], typeOf(doc.nodes[id]))) n.name = names[target][en ? 1 : 0]
+      const n = draft.nodes[id], source = doc.nodes[id], flags = flagsById.get(id)!
+      const code = clippingCode(source, flags)
+      if (automaticName(source, typeOf(source), flags)) n.name = names[target][en ? 1 : 0]
+      if (source.layout?.mode === 'horizontal' || source.layout?.mode === 'vertical') {
+        captureStackPadding(source, flags)
+        suspendSketchContainerFit(draft, n, source)
+      }
+      if (target === 'graphic' || source.graphic) {
+        for (const childId of n.children) {
+          const child = draft.nodes[childId]
+          if (target === 'graphic' && !doc.nodes[childId].constraints) {
+            setSketchNodeBinding(draft, child, 'sketchGraphicReferenceOnly', 'true')
+          } else if (source.graphic && readSketchNodeBinding(doc, doc.nodes[childId], 'sketchGraphicReferenceOnly') === 'true') {
+            // The Graphic solver creates these two references to scale its children.
+            // Discard only its default anchors when the Graphic no longer owns them.
+            if (child.constraints?.horizontal === 'start' && child.constraints.vertical === 'start') delete child.constraints
+            deleteSketchNodeBinding(draft, child, 'sketchGraphicReferenceOnly')
+          }
+        }
+      }
+      flags.clippingBehavior = code
+      if (target === 'group') flags.groupBehavior = 0
+      else delete flags.groupBehavior
+      setSketchNodeBinding(draft, n, 'sketchLayerFlags', JSON.stringify(flags))
       n.kind = target === 'group' ? 'group' : 'frame'
+      n.clip = target !== 'group' && code !== 2
       if (target === 'graphic') {
         n.graphic = true
         if (draft.schemaVersion < 23) draft.schemaVersion = 23
       } else delete n.graphic
+      if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
     }
   }, roots)
 }

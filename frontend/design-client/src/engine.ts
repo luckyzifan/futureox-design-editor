@@ -5,6 +5,7 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
 import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
@@ -2065,6 +2066,7 @@ export class Editor {
             ) as InferredHierarchyNode | null
             applyInferredHierarchyToFrame(doc, target.id, tree)
           }
+          restoreSketchContainerFit(doc, target)
         })
         if (result.status === 'rejected') throw new Error(result.message)
         return result
