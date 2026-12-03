@@ -3,7 +3,7 @@ import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
-import type { ComponentInstance, DesignDocument, DesignNode } from './model'
+import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
@@ -282,7 +282,7 @@ export type PrototypeState = {
   maintainedInteractions?: Record<string, { trigger: PrototypeTrigger; endActions: PrototypeAction[] }[]>
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
-  overlayPositions?: (OverlayPosition | undefined)[]
+  overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
   scrollRequest?: number
@@ -932,7 +932,7 @@ export function prototypeEvent(
           if (!only && sketchOverlay(doc, doc.nodes[a.target!])) {
             if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
             next.overlays.push(a.target!)
-            ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false })
+            ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false, sketchSource: id })
             break
           }
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')

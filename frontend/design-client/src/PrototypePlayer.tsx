@@ -13,12 +13,12 @@ import {
 } from './prototype'
 import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
-import { sketchOverlay } from './sketch-overlay'
+import { layoutSketchOverlay, overlayAlignment, sketchOverlay } from './sketch-overlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
-import { uid, type DesignDocument, type DesignNode } from './model'
+import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
@@ -367,6 +367,12 @@ export function PrototypePlayer({
       const next = reduce(state)
       if (next === state) return
       previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
+      // Remember the rendered anchor when the opening link belongs to
+      // an overlay which the same interaction removes.
+      if (sketch) for (const position of next.overlayPositions ?? []) {
+        if (position?.sketchSource && !position.sketchAnchor)
+          position.sketchAnchor = overlayAnchor(position.sketchSource)
+      }
       setState(next)
       setError('')
     } catch (e) {
@@ -493,6 +499,27 @@ export function PrototypePlayer({
     [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
+  // Layout in design units. A trigger may live in the scrolling content, a
+  // pinned subtree, or a previously positioned overlay on another page.
+  const placed: { layer: typeof visibleOverlays[number]; x: number; y: number }[] = []
+  const overlayAnchor = (id: string): Bounds | undefined => {
+    for (let i = placed.length - 1; i >= 0; i--) {
+      const { layer, x, y } = placed[i]
+      const hit = layer.layers.find(item => item.id === id && (item.id === layer.id || item.ancestors.includes(layer.id)))
+      if (hit) return { ...hit.bounds, x: x + hit.bounds.x - layer.box.x, y: y + hit.bounds.y - layer.box.y }
+    }
+    const bounds = descendants.has(id) && entries.find(e => e.id === id)?.bounds
+    if (bounds) return { ...bounds,
+      x: bounds.x - frame.x - (fixedIds.has(id) ? 0 : scrollPosition.left / zoom),
+      y: bounds.y - frame.y - (fixedIds.has(id) ? 0 : scrollPosition.top / zoom) }
+  }
+  if (sketch) for (const layer of visibleOverlays) {
+    const position = state.overlayPositions?.[layer.index]
+    if (!position?.sketchSource) continue
+    const anchor = overlayAnchor(position.sketchSource) ?? position.sketchAnchor
+    const align = overlayAlignment(sketchOverlay(doc, doc.nodes[layer.id])?.settings)
+    placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
+  }
   const renderedDoc = fixedViews?.main ?? visibleDoc
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
@@ -808,9 +835,10 @@ export function PrototypePlayer({
             const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
-            const left = origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
+            const anchored = placed.find(p => p.layer.index === index)
+            const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
-            const top = origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
+            const top = anchored ? anchored.y * zoom : origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
               ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
             return (
             <div
