@@ -28,9 +28,12 @@ await withGhentWindow(async ({ page, app, canvas, expect, client, scratch, press
     app.evaluate(
       ({ BrowserWindow }, [dest, cancel]) => {
         globalThis.saved = new Promise(resolve => {
-          const deadline=setTimeout(()=>resolve('timeout'),25000)
+          const deadline = setTimeout(() => resolve('timeout'), 25000)
           BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
-            item.once('done', (_, status) => {clearTimeout(deadline);resolve(status)})
+            item.once('done', (_, status) => {
+              clearTimeout(deadline)
+              resolve(status)
+            })
             item.setSavePath(dest)
             if (cancel) item.cancel()
           })
@@ -48,7 +51,7 @@ await withGhentWindow(async ({ page, app, canvas, expect, client, scratch, press
   const settled = () =>
     expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本', { timeout: 60000 })
   const inputs = localLibraries()
-  for (const key of ['consumer', 'a']) await writeFile(file(key), inputs[key])
+  for (const key of ['consumer', 'a', 'b']) await writeFile(file(key), inputs[key])
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file('consumer'))
   await expect(root(208)).toBeVisible({ timeout: 60000 })
   await settled()
@@ -56,12 +59,13 @@ await withGhentWindow(async ({ page, app, canvas, expect, client, scratch, press
   if (await notice.isVisible()) await notice.click()
   await root(208).click()
   const edit = button('在组件库中编辑')
-  const sourceMenu=()=>app.evaluate(({Menu})=>{
-    const item=Menu.getApplicationMenu()?.getMenuItemById('sketch-edit-source')
-    return item && [item.label,item.enabled]
-  })
+  const sourceMenu = () =>
+    app.evaluate(({ Menu }) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById('sketch-edit-source')
+      return item && [item.label, item.enabled]
+    })
   await expect(edit).toBeDisabled()
-  await expect.poll(sourceMenu).toEqual(['在组件库中编辑',false])
+  await expect.poll(sourceMenu).toEqual(['在组件库中编辑', false])
   await press('Meta+Enter')
   await expect(root(208)).toHaveAttribute('aria-selected', 'true')
   const register = async name => {
@@ -74,10 +78,16 @@ await withGhentWindow(async ({ page, app, canvas, expect, client, scratch, press
     await tools.locator('.dialog-close-btn').click()
     await settled()
   }
-  await register('a')
+  const locate = page.locator('.sketch-source-actions input[type=file]')
+  await locate.setInputFiles(file('b'))
+  await expect(page.getByText(/与当前组件库标识不匹配/).first()).toBeVisible()
+  await expect(edit).toBeDisabled()
+  await locate.setInputFiles(file('a'))
+  await expect(edit).toBeEnabled({ timeout: 30000 })
+  await settled()
   await root(208).click()
   await expect(edit).toBeEnabled()
-  await expect.poll(sourceMenu).toEqual(['在组件库中编辑',true])
+  await expect.poll(sourceMenu).toEqual(['在组件库中编辑', true])
   await shot('library-instance')
   await press('Meta+Enter')
   const save = button('存储并更新组件库…')
@@ -142,15 +152,15 @@ await withGhentWindow(async ({ page, app, canvas, expect, client, scratch, press
   await register('a')
   await root(8).click()
   await expect(button('编辑组件')).toBeVisible()
-  const latest=await exportConsumer('AfterRefresh')
-  const current=latest.pages.find(p=>p.name==='Library Symbols').layers.find(n=>n.do_objectID===id(8))
-  assert.equal(current.symbolID,id(14))
-  assert.ok(current.overrideValues.some(o=>o.value==='Ada'))
+  const latest = await exportConsumer('AfterRefresh')
+  const current = latest.pages.find(p => p.name === 'Library Symbols').layers.find(n => n.do_objectID === id(8))
+  assert.equal(current.symbolID, id(14))
+  assert.ok(current.overrideValues.some(o => o.value === 'Ada'))
   function checkForeign(n) {
-    if(n._class==='symbolMaster')assert.notEqual(n.symbolID,current.symbolID)
+    if (n._class === 'symbolMaster') assert.notEqual(n.symbolID, current.symbolID)
     n.layers?.forEach(checkForeign)
   }
-  for(const link of latest.doc.foreignVariantSets??[])checkForeign(link.variantSet)
+  for (const link of latest.doc.foreignVariantSets ?? []) checkForeign(link.variantSet)
   console.log('PASS second release remains independent of localized sources after native reopen')
   assert.deepEqual(await readFile(file('a')), Buffer.from(inputs.a))
   assert.deepEqual(await readFile(file('consumer')), Buffer.from(inputs.consumer))

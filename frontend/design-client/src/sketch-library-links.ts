@@ -25,7 +25,12 @@ export function registerLibrarySource(editor: Editor, lib: string, file: File, w
   const key = address(doc, lib)
   files.delete(key)
   files.set(key, { file, workingId })
-  if (files.size > 32) files.delete(files.keys().next().value!)
+  let retained = Array.from(files.values()).reduce((n, value) => n + value.file.size, 0)
+  while (files.size > 1 && (files.size > 32 || retained > 64 * 1024 * 1024)) {
+    const first = files.keys().next().value!
+    retained -= files.get(first)!.file.size
+    files.delete(first)
+  }
   sources.set(editor, files)
 }
 export const librarySource = (editor: Editor, lib: string) =>
