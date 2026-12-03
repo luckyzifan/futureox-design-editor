@@ -2964,6 +2964,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if(id){result=backgroundTileResult(id,color);undelivered=result;reportRasterProgress()}
               }
               let cameraFallback = false
+              let compileBudgetFailed = false
               if (result) { await ahead.drain(); certifiedHits++ }
               else try {
                 const waiting = performance.now()
@@ -3005,6 +3006,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // must not bypass the same recovery as a GPU allocation error.
                 if (!/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(String(error)) &&
                     !isAnalyticProgramBudget(error) && !isScenePathBudget(error)) throw error
+                compileBudgetFailed = true
               }
               const verifyMs = performance.now() - compileStarted + speculativeSavedMs, cached = !!result
               terminalDiagnostics.record('cache',{requestId:request.id,tileIndex,cached,reasonCode:cached?0:disableExactCache?3:request.debug?.disableCertifiedTileReuse?4:5,generation,fillGeneration})
@@ -3046,7 +3048,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   import.meta.env.DEV && request.debug?.forceFirstTileBudgetFailure === true,
                   prepareForTile(tile), !request.readback, canvasDisplayFilters, canvasMath, reportRasterProgress,
                   () => tileFence(false) !== 'cancel' && tileCurrent(), hydrateImages, filterBatchLease, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius,
-                    draws=>reportWorkProgress(2,draws),displayBackpressure,sourceDetailDisplay && tile.zoom>=2,sourceDetailDisplay)
+                    draws=>reportWorkProgress(2,draws),displayBackpressure,sourceDetailDisplay && tile.zoom>=2,sourceDetailDisplay,packetWait?.controller.signal,compileBudgetFailed)
                 if (result.gpuTile && preparedScene && renderIntent==='canvas' && channel==='canvas' && !request.sourceSnapshot &&
                     !request.png && !request.readback && !exportFormat && !canvasDisplayFilters && !canvasMath && !canvasTentRadius &&
                     !canvasImageSource && !canvasMaterialSource && !renderOptions.animation && !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview)
@@ -3862,6 +3864,7 @@ async function renderTiledPreview(
   sourceDetailTile=false,
   sourceImageDisplay=false,
   abortSignal?: AbortSignal,
+  wholeRegionBudgetFailed = false,
 ) {
   const regionChannel=activeLane
   const tileCost = createTileCostDiagnostics(terminalDiagnostics.enabled)
@@ -3888,11 +3891,11 @@ async function renderTiledPreview(
   const managedOutput = !!(executionPolicy?.hdrCompositing && color)
   const admissionKey=JSON.stringify(activeLane) + "/" + JSON.stringify([laneState.documentGeneration,laneState.resourceGeneration,options.pageId,options.view.zoom,
     options.rasterProfile,options.interactiveEffects,backend,managedOutput,canvasDisplayFilters,boundedDisplayLimit,canvasMaterialSource,canvasMath,canvasTentRadius,referenceGpu,
-    !!preparedScene?.zoomFocusNode])
+    !!preparedScene?.zoomFocusNode,crop?[crop.x,crop.y,crop.width,crop.height]:null])
   let admission=regionAdmissions.get(admissionKey)
   if(!admission){
     admission=new PreviewAdmission();regionAdmissions.set(admissionKey,admission)
-    if(regionAdmissions.size>16)regionAdmissions.delete(regionAdmissions.keys().next().value!)
+    if(regionAdmissions.size>64)regionAdmissions.delete(regionAdmissions.keys().next().value!)
   }
   const start = performance.now(),
     nodes = new Set<string>()
@@ -4031,7 +4034,7 @@ async function renderTiledPreview(
   const recoverySide = Math.min(tileSide, sourceImageDisplay ? TILE_SIDE + 2 : MAX_PREVIEW_TILE_SIDE)
   const width = crop?.width ?? options.width, height = crop?.height ?? options.height
   let skipFailedRegion = (recoverySide === tileSide || width <= recoverySide && height <= recoverySide) &&
-    /GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(presentationFailure)
+    (wholeRegionBudgetFailed || /GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(presentationFailure))
   const rasterize = async (tile: import('./preview-tiles').PreviewTile) => {
       let bitmap: ImageBitmap | undefined
       try {

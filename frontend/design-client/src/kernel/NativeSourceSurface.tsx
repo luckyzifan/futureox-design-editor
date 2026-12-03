@@ -484,6 +484,7 @@ export function NativeSourceSurface(props:Props){
         // After input stops, keep replacing the coarse backing region by
         // region wherever the still-resident tiles cover the whole viewport.
         const settledDetail=!moving&&exact&&refining&&!source.materialKeys&&!source.viewportSubset &&
+          !(backing && !previewCameraScaleWithinLimit(backing.view.zoom, p.view.zoom)) &&
           (zoomingIn||pipelineFullSource&&translationFollow)
         const wantSharper=(moving&&continuousZoom&&zoomingIn||settledDetail)&&backing&&bitmapContext&&!focal&&!planIsNative
         const promoted=wantSharper?(refining?sharperCoverageFrame(cache.values(),backingTiles,p.view,p):zoomInFramePastPlan(cache.values(),backingTiles,p.view,p,raster.scale)):undefined

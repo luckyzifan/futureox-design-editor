@@ -394,7 +394,9 @@ impl Walk<'_> {
         let domain = self.legacy.intersect(p.bounds);
         let output = demand.intersect(domain);
         if output.empty() { return Some(None); }
-        let visible: Vec<_> = n.effects.iter().filter(|e| e.visible).collect();
+        let visible: Vec<_> = n.effects.iter()
+            .filter(|e| e.visible && !crate::fidelity::sketch_gaussian_identity(self.doc, n, e))
+            .collect();
         if !n.render_children().is_empty() {
             if !visible.is_empty() { return None; }
             let input = self.list(n.render_children(), output, domain, solid_frame_interior(n, p))?;
@@ -1028,5 +1030,47 @@ mod tests {
             }
         }
         assert!(used_patch_groups);
+    }
+
+    #[test]
+    fn moderate_halo_below_16m_cap_at_3200_zoom_shrinks_to_bounded_analytic_regions() {
+        let leaf_doc = json!({"schemaVersion":20,"id":"d-leaf","name":"3200 cliff leaf",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["card"]}],
+            "nodes":{
+                "card":{"id":"card","kind":"rectangle","width":80,"height":60,
+                    "fills":[{"kind":"solid","color":"#2358ab"}],
+                    "effects":[{"kind":"shadow","radius":10,"x":0,"y":0,"color":"#000000","opacity":0.5}]}
+            }});
+        let mut engine = crate::Engine::new();
+        engine.load_document(&leaf_doc.to_string()).unwrap();
+        let viewport = Rect::new(400, 300, 514, 514);
+        let mut request = json!({"pageId":"p","width":514,"height":514,"view":{"x":0.,"y":0.,"zoom":64.},
+            "rasterProfile":"analytic","gpuViewport":viewport,"gpuAnalyticRegions":false});
+        let legacy = engine.compile_gpu_request(&request.to_string()).unwrap();
+        assert!(legacy.extent.pixels() > 4_000_000 && legacy.extent.pixels() < MAX_SURFACE_PIXELS);
+        assert!(legacy.nodes["card"].analytic_region.is_none());
+
+        request["gpuAnalyticRegions"] = json!(true);
+        let regional = engine.compile_gpu_request(&request.to_string()).unwrap();
+        assert_eq!(regional.extent, viewport.expand(2));
+        assert!(regional.nodes["card"].analytic_region.is_some());
+
+        let group_doc = json!({"schemaVersion":20,"id":"d-group","name":"3200 cliff group",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["title"]}],
+            "nodes":{
+                "title":{"id":"title","kind":"group","width":120,"height":60,"blend":"normal","children":["ink"],
+                    "effects":[{"kind":"shadow","radius":10,"x":0,"y":0,"color":"#3264ff","opacity":0.8}]},
+                "ink":{"id":"ink","kind":"ellipse","width":90,"height":30,"blend":"normal",
+                    "fills":[{"kind":"solid","color":"#112233"}]}
+            }});
+        engine.load_document(&group_doc.to_string()).unwrap();
+        request["gpuAnalyticRegions"] = json!(false);
+        let legacy_group = engine.compile_gpu_request(&request.to_string()).unwrap();
+        assert!(legacy_group.extent.pixels() > 4_000_000 && legacy_group.extent.pixels() < MAX_SURFACE_PIXELS);
+
+        request["gpuAnalyticRegions"] = json!(true);
+        let regional_group = engine.compile_gpu_request(&request.to_string()).unwrap();
+        assert_eq!(regional_group.extent, viewport.expand(2));
+        assert!(regional_group.nodes["title"].analytic_region.is_some());
     }
 }

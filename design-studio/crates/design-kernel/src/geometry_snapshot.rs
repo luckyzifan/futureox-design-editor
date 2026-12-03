@@ -232,6 +232,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     if matrix.0.iter().any(|v| !v.is_finite() || v.abs() > 1e12) {
         return Err("Composed transform exceeds precision budget".into());
     }
+    let same_wide = enclosing.filter(|wide| !wide.support_culled && wide.matrix == matrix);
     if FRAME && let Some(hit) = reuse.as_deref().and_then(|cache| cache.get(n, matrix, guard)) {
         account_segments(segments, hit.segments)?;
         let bounds = hit.bounds;
@@ -285,8 +286,14 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                 // device halo. The box already misses the guard; add that
                 // reach before skipping the branch.
                 if bounds.expand(padding).intersect(guard).empty() {
-                    let reach = subtree_effect_halo(doc, n, matrix);
-                    if bounds.expand(padding.saturating_add(reach)).intersect(guard).empty() {
+                    let wide_culled = same_wide.is_some_and(|wide| {
+                        wide.fill_program_bounds.empty()
+                            && n.render_children()
+                                .iter()
+                                .find(|cid| doc.nodes.get(*cid).is_some_and(|c| c.visible))
+                                .is_some_and(|cid| enclosing_geometry.is_some_and(|map| !map.contains_key(cid)))
+                    });
+                    if wide_culled || bounds.expand(padding.saturating_add(subtree_effect_halo(doc, n, matrix))).intersect(guard).empty() {
                         if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bounds); }
                         prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
                             fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
@@ -375,71 +382,105 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         );
         return Ok(Rect::default());
     }
-    let mut fill = {
-        let _span = crate::drag_profile::Span::fill_flatten();
-        fill_path.flatten_for_fill(
-            matrix,
-            if compatible {
-                0.0001220703125
-            } else {
-                0.015625
-            },
-            guard,
-            compatible,
-        )?
-    };
-    crate::drag_profile::add_fill_points(fill.iter().map(|contour| contour.points.len()).sum());
-    // Analytic Sketch text uses a FreeType mask. Figma profiles keep the
-    // outlines; WASM has no FreeType and also keeps them.
-    if !compatible {
-        #[cfg(not(target_arch = "wasm32"))]
-        let span_mask = _span_source.and_then(|source| crate::font_splash::device_mask_from_layout(source, fonts, matrix));
-        #[cfg(target_arch = "wasm32")]
-        let span_mask = None;
-        if let Some(mask) = span_mask.or_else(|| crate::font_splash::sketch_device_mask(n, fonts, matrix)) {
-            fill = mask;
-        }
-    }
-    let mut bound = Rect::from_points(fill.iter().flat_map(|p| p.points.iter().copied()));
-    let fill_program_bounds=bound.expand(1);
-    let mut strokes = Vec::new();
-    let mut stroke_program_bounds=Vec::new();
-    for s in &n.strokes {
-        if !s.visible || s.width <= 0. {
-            strokes.push(Arc::new(Vec::new()));
-            stroke_program_bounds.push(Rect::default());
-            continue;
-        }
-        let stroke_tol = if compatible {
-            0.0009765625 / scale
+    let wide_built = same_wide.filter(|wide| !wide.fill_program_bounds.empty());
+    let guard_independent_fill = _span_source.is_none()
+        && fill_path.commands.iter().all(|c| {
+            !matches!(
+                c,
+                crate::path::Command::Quad(..)
+                    | crate::path::Command::Cubic(..)
+                    | crate::path::Command::SmoothCorner(..)
+            )
+        });
+    let (fill, mut bound, fill_program_bounds) = if let Some(wide) = wide_built.filter(|_| guard_independent_fill) {
+        let bound = if wide.fill.is_empty() {
+            Rect::default()
         } else {
-            0.125 / scale
+            wide.fill_program_bounds.expand(-1)
         };
-        let local = local_strokes.get_with_network(
-            &paths[id],
-            n.network.as_deref(),
-            s,
-            stroke_tol.min(1.),
-            stroke_tol,
-        )?;
-        let outline = {
-            let _span = crate::drag_profile::Span::stroke_transform();
-            let mut outline = (*local).clone();
-            for c in &mut outline {
-                for p in &mut c.points {
-                    *p = matrix.point(*p);
-                }
+        (Arc::clone(&wide.fill), bound, wide.fill_program_bounds)
+    } else {
+        let mut fill = {
+            let _span = crate::drag_profile::Span::fill_flatten();
+            fill_path.flatten_for_fill(
+                matrix,
+                if compatible {
+                    0.0001220703125
+                } else {
+                    0.015625
+                },
+                guard,
+                compatible,
+            )?
+        };
+        crate::drag_profile::add_fill_points(fill.iter().map(|contour| contour.points.len()).sum());
+        // Analytic Sketch text uses a FreeType mask. Figma profiles keep the
+        // outlines; WASM has no FreeType and also keeps them.
+        if !compatible {
+            #[cfg(not(target_arch = "wasm32"))]
+            let span_mask = _span_source.and_then(|source| crate::font_splash::device_mask_from_layout(source, fonts, matrix));
+            #[cfg(target_arch = "wasm32")]
+            let span_mask = None;
+            if let Some(mask) = span_mask.or_else(|| crate::font_splash::sketch_device_mask(n, fonts, matrix)) {
+                fill = mask;
             }
-            outline
-        };
-        crate::drag_profile::add_stroke_points(outline.iter().map(|contour| contour.points.len()).sum());
-        let stroke_bounds=Rect::from_points(
-            outline.iter().flat_map(|c| c.points.iter().copied()),
-        );
-        bound=bound.union(stroke_bounds);stroke_program_bounds.push(stroke_bounds.expand(1));
-        strokes.push(Arc::new(outline));
-    }
-    if crate::individual_stroke::active_weights(n).is_some() && !n.strokes.is_empty() {
+        }
+        let bound = Rect::from_points(fill.iter().flat_map(|p| p.points.iter().copied()));
+        let fill_program_bounds = bound.expand(1);
+        (Arc::new(fill), bound, fill_program_bounds)
+    };
+    let individual_strokes = crate::individual_stroke::active_weights(n).is_some();
+    let (mut strokes, mut stroke_program_bounds) = if let Some(wide) = wide_built
+        .filter(|wide| !individual_strokes && wide.strokes.len() == n.strokes.len() && wide.stroke_program_bounds.len() == n.strokes.len())
+    {
+        for (outline, &sb) in wide.strokes.iter().zip(&wide.stroke_program_bounds) {
+            if !outline.is_empty() {
+                bound = bound.union(sb.expand(-1));
+            }
+        }
+        (wide.strokes.clone(), wide.stroke_program_bounds.clone())
+    } else {
+        let mut strokes = Vec::new();
+        let mut stroke_program_bounds = Vec::new();
+        for s in &n.strokes {
+            if !s.visible || s.width <= 0. {
+                strokes.push(Arc::new(Vec::new()));
+                stroke_program_bounds.push(Rect::default());
+                continue;
+            }
+            let stroke_tol = if compatible {
+                0.0009765625 / scale
+            } else {
+                0.125 / scale
+            };
+            let local = local_strokes.get_with_network(
+                &paths[id],
+                n.network.as_deref(),
+                s,
+                stroke_tol.min(1.),
+                stroke_tol,
+            )?;
+            let outline = {
+                let _span = crate::drag_profile::Span::stroke_transform();
+                let mut outline = (*local).clone();
+                for c in &mut outline {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                outline
+            };
+            crate::drag_profile::add_stroke_points(outline.iter().map(|contour| contour.points.len()).sum());
+            let stroke_bounds = Rect::from_points(
+                outline.iter().flat_map(|c| c.points.iter().copied()),
+            );
+            bound = bound.union(stroke_bounds);
+            stroke_program_bounds.push(stroke_bounds.expand(1));
+            strokes.push(Arc::new(outline));
+        }
+        (strokes, stroke_program_bounds)
+    };
+    if individual_strokes && !n.strokes.is_empty() {
         crate::individual_stroke::prepare_device_strokes(
             n,
             matrix,
@@ -451,7 +492,10 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             &mut stroke_program_bounds,
         )?;
     }
-    let fill_bounds = crate::bounds::path_bounds(fill_path, matrix);
+    let fill_bounds = wide_built.map_or_else(
+        || crate::bounds::path_bounds(fill_path, matrix),
+        |wide| wide.fill_bounds,
+    );
     let own = bound;
     let mut child_bounds = Rect::default();
     #[cfg(not(target_arch = "wasm32"))]
@@ -499,7 +543,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             leaf_guard_bounds,
             fill_bounds,
             matrix,
-            fill: Arc::new(fill),
+            fill,
             fill_program_bounds,
             strokes,
             stroke_program_bounds,
@@ -593,5 +637,104 @@ mod early_support_tests {
         assert_eq!(paths, 0, "descendant geometry was built");
         assert!(prepared["frame"].fill.is_empty());
         assert!(prepared["frame"].bounds.empty());
+    }
+    #[test]
+    fn enclosing_guard_reuses_straddling_polygons_strokes_and_offscreen_clipped_frames_bit_identically() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 16,
+            "id": "d-enclosing",
+            "name": "enclosing reuse",
+            "pages": [{"id": "p", "name": "p", "children": ["distant_frame", "straddle_rect", "straddle_ellipse", "straddle_curve"], "background": "#ffffff"}],
+            "nodes": {
+                "distant_frame": {
+                    "id": "distant_frame", "kind": "frame", "width": 120, "height": 90, "clip": true,
+                    "transform": [1., 0., 0., 1., 6000., 6000.],
+                    "children": ["distant_child"],
+                    "effects": [{"kind": "shadow", "visible": true, "radius": 6, "x": 2, "y": 3, "color": "#000000"}]
+                },
+                "distant_child": {
+                    "id": "distant_child", "kind": "rectangle", "width": 50, "height": 40,
+                    "fills": [{"kind": "solid", "color": "#ff0000"}],
+                    "effects": [{"kind": "blur", "visible": true, "radius": 8, "color": "#000000"}]
+                },
+                "straddle_rect": {
+                    "id": "straddle_rect", "kind": "rectangle", "width": 40, "height": 30,
+                    "transform": [1., 0., 0., 1., -4., -3.],
+                    "fills": [{"kind": "solid", "color": "#114488"}],
+                    "strokes": [
+                        {"visible": true, "width": 2., "align": "center", "paint": {"kind": "solid", "color": "#222222"}},
+                        {"visible": false, "width": 4., "align": "inside", "paint": {"kind": "solid", "color": "#999999"}}
+                    ]
+                },
+                "straddle_ellipse": {
+                    "id": "straddle_ellipse", "kind": "ellipse", "width": 36, "height": 28,
+                    "transform": [1., 0., 0., 1., 2., 1.],
+                    "fills": [{"kind": "solid", "color": "#228844"}],
+                    "strokes": [{"visible": true, "width": 1.5, "align": "outside", "paint": {"kind": "solid", "color": "#111111"}}]
+                },
+                "straddle_curve": {
+                    "id": "straddle_curve", "kind": "vector", "width": 50, "height": 40,
+                    "fills": [{"kind": "solid", "color": "#882244"}],
+                    "strokes": [{"visible": true, "width": 1.25, "align": "center", "paint": {"kind": "solid", "color": "#333333"}}],
+                    "vectorGeometry": {"fillRule": "nonzero", "fill": [{"move": [0., 0.]}, {"cubic": [12., -6., 38., 46., 50., 40.]}, {"line": [0., 40.]}, "close"]}
+                }
+            }
+        })).unwrap();
+        let fonts = Fonts::new();
+        let camera = Transform([64., 0., 0., 64., 0., 0.]);
+        let wide_guard = Rect::new(-512, -512, 3072, 3072);
+        let tile_guard = Rect::new(0, 0, 514, 514);
+
+        let mut wide_paths = HashMap::new();
+        let mut wide_strokes = Default::default();
+        let mut wide = HashMap::new();
+        let mut wide_segments = 0;
+        for root in &doc.pages[0].children {
+            prepare_node_geometry_indexed(
+                root, camera, (&doc, &fonts, wide_guard, false),
+                &mut wide_paths, &mut wide_strokes, &mut wide, &mut wide_segments, None, None,
+            ).unwrap();
+        }
+        assert!(!wide_paths.contains_key("distant_child"));
+
+        let mut reused = HashMap::new();
+        let mut reused_segments = 0;
+        for root in &doc.pages[0].children {
+            prepare_node_geometry_indexed(
+                root, camera, (&doc, &fonts, tile_guard, false),
+                &mut wide_paths, &mut wide_strokes, &mut reused, &mut reused_segments, None, Some(&wide),
+            ).unwrap();
+        }
+        assert!(!wide_paths.contains_key("distant_child"));
+        assert!(Arc::ptr_eq(&reused["straddle_rect"].fill, &wide["straddle_rect"].fill));
+        assert!(Arc::ptr_eq(&reused["straddle_rect"].strokes[0], &wide["straddle_rect"].strokes[0]));
+        assert!(Arc::ptr_eq(&reused["straddle_ellipse"].fill, &wide["straddle_ellipse"].fill));
+        assert!(Arc::ptr_eq(&reused["straddle_curve"].strokes[0], &wide["straddle_curve"].strokes[0]));
+
+        let mut fresh_paths = HashMap::new();
+        let mut fresh_strokes = Default::default();
+        let mut fresh = HashMap::new();
+        let mut fresh_segments = 0;
+        for root in &doc.pages[0].children {
+            prepare_node_geometry_indexed(
+                root, camera, (&doc, &fonts, tile_guard, false),
+                &mut fresh_paths, &mut fresh_strokes, &mut fresh, &mut fresh_segments, None, None,
+            ).unwrap();
+        }
+        assert_eq!(reused_segments, fresh_segments);
+        assert_eq!(reused.len(), fresh.len());
+        for (id, expected) in &fresh {
+            let actual = &reused[id];
+            assert_eq!(actual.bounds, expected.bounds, "bounds mismatch on {id}");
+            assert_eq!(serde_json::to_vec(&actual.fill_bounds).unwrap(), serde_json::to_vec(&expected.fill_bounds).unwrap(), "fill_bounds mismatch on {id}");
+            assert_eq!(actual.fill_program_bounds, expected.fill_program_bounds, "fill_program_bounds mismatch on {id}");
+            assert_eq!(actual.stroke_program_bounds, expected.stroke_program_bounds, "stroke_program_bounds mismatch on {id}");
+            assert_eq!(actual.halo, expected.halo, "halo mismatch on {id}");
+            assert_eq!(actual.segments, expected.segments, "segments mismatch on {id}");
+            assert_eq!(serde_json::to_vec(&*actual.fill).unwrap(), serde_json::to_vec(&*expected.fill).unwrap(), "fill mismatch on {id}");
+            for (s_idx, (sa, sb)) in actual.strokes.iter().zip(&expected.strokes).enumerate() {
+                assert_eq!(serde_json::to_vec(&**sa).unwrap(), serde_json::to_vec(&**sb).unwrap(), "stroke {s_idx} mismatch on {id}");
+            }
+        }
     }
 }

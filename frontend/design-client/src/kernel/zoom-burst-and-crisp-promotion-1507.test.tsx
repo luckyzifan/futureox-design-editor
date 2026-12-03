@@ -678,3 +678,123 @@ test.each([
     host.remove()
   }
 })
+
+test.each([32, 256])('settled jump from 100% directly to %sx holds partial tiles off intermediate composites and swaps the crisp cohort atomically', async targetZoom => {
+  navHarness.enabled = true
+  navHarness.dpr = 2
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  const { ProgressiveSurfaceImpl } = await import('./ProgressiveSurface')
+
+  const doc = blank('High-zoom atomic handoff')
+  const board = node('frame', 0, 0, 800, 600)
+  doc.nodes[board.id] = board
+  doc.pages[0].children = [board.id]
+  const pageId = doc.pages[0].id
+  const width = 512, height = 512
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const latestComposite = () => navHarness.composites.at(-1)!
+
+  const renderAt = async (view: { x: number; y: number; zoom: number }, commandCamera = false) => {
+    await act(async () => {
+      root.render(React.createElement(ProgressiveSurfaceImpl, {
+        document: doc,
+        pageId,
+        width,
+        height,
+        view,
+        commandCamera,
+        grid: false,
+        rasterProfile: 'analytic',
+        backend: 'webgpu',
+        onFallback: message => { throw new Error(message) },
+      }))
+    })
+  }
+
+  try {
+    const baseView = { x: 0, y: 0, zoom: 1 }
+    await renderAt(baseView, true)
+    await vi.waitFor(() => expect(navHarness.pending.length).toBeGreaterThanOrEqual(1))
+    let gpuId = 900
+    while (navHarness.pending.some(p => !p.settled)) {
+      for (const job of navHarness.pending.filter(p => !p.settled)) {
+        await act(async () => {
+          for (const tile of job.options.tileViewport ?? []) {
+            job.progress?.({ ...tile, gpuTile: gpuId++, bytes: new Uint8Array(0), backend: 'webgpu', milliseconds: 1, cached: false })
+          }
+          job.resolve({ bytes: new Uint8Array(0), backend: 'webgpu', milliseconds: 1, compileMs: 1 })
+        })
+      }
+    }
+    await renderAt(baseView, true)
+    await act(async () => {
+      for (const item of latestComposite().items) latestComposite().onReady(item.tile.key, item.tile.serial, false)
+    })
+    await renderAt(baseView, true)
+    const baseGpuIds = latestComposite().items.filter((i: any) => i.active).map((i: any) => i.tile.gpuTile)
+    expect(baseGpuIds.length).toBeGreaterThanOrEqual(4)
+    const device = { client: navHarness.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 }
+    await act(async () => {
+      latestComposite().onPresented({
+        ids: baseGpuIds,
+        view: baseView,
+        width,
+        height,
+        dpr: 2,
+        interaction: false,
+        preview: false,
+      }, latestComposite().presentation, device)
+    })
+    await renderAt(baseView, true)
+
+    // Jump directly from 100% (zoom=1) to 3200% or 25600% (commandCamera settled jump).
+    const beforeHigh = navHarness.pending.length
+    const highView = { x: 0, y: 0, zoom: targetZoom }
+    await renderAt(highView, true)
+    await vi.waitFor(() =>
+      expect(navHarness.pending.slice(beforeHigh).some(j => (j.options.tileViewport?.length ?? 0) >= 4)).toBe(true),
+    )
+    const highBatch = navHarness.pending.slice(beforeHigh).find(j => (j.options.tileViewport?.length ?? 0) >= 4)!
+    const onscreen = highBatch.options.tileViewport.filter((t: any) => !t.prefetch)
+    expect(onscreen.length).toBeGreaterThanOrEqual(4)
+
+    // Deliver the first N-1 high-zoom tiles one by one: none should activate as partial patchwork!
+    const highGpuIds: number[] = []
+    for (let i = 0; i < onscreen.length - 1; i++) {
+      const tile = onscreen[i]
+      const id = gpuId++
+      highGpuIds.push(id)
+      await act(async () => {
+        highBatch.progress?.({ ...tile, gpuTile: id, bytes: new Uint8Array(0), backend: 'webgpu', milliseconds: 1, cached: false })
+      })
+      const imported = latestComposite().items.find((item: any) => item.tile.gpuTile === id)!.tile
+      await act(async () => {
+        latestComposite().onReady(imported.key, imported.serial, false)
+      })
+      const activeHigh = latestComposite().items.filter((item: any) => item.active && item.tile.zoom === targetZoom * 2)
+      expect(activeHigh).toHaveLength(0)
+    }
+
+    // Deliver the final onscreen tile: the entire crisp high-zoom cohort activates atomically together!
+    const lastTile = onscreen[onscreen.length - 1]
+    const lastId = gpuId++
+    highGpuIds.push(lastId)
+    await act(async () => {
+      highBatch.progress?.({ ...lastTile, gpuTile: lastId, bytes: new Uint8Array(0), backend: 'webgpu', milliseconds: 1, cached: false })
+      highBatch.resolve({ bytes: new Uint8Array(0), backend: 'webgpu', milliseconds: 1, compileMs: 1 })
+    })
+    const lastImported = latestComposite().items.find((item: any) => item.tile.gpuTile === lastId)!.tile
+    await act(async () => {
+      latestComposite().onReady(lastImported.key, lastImported.serial, false)
+    })
+    const activeIds = latestComposite().items.filter((item: any) => item.active).map((item: any) => item.tile.gpuTile)
+    expect(new Set(activeIds)).toEqual(new Set(highGpuIds))
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})

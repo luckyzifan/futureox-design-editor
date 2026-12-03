@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-03 3200%–25600% 跨倍率直跳精修收敛与整屏原子交接验证](HIGH_ZOOM_3200_25600_SETTLE_AND_HANDOFF_20261203.zh-CN.md)
 - [2026-12-03 统一六阶段分层端到端回归测试流水线验证](FULL_E2E_REGRESSION_PIPELINE_20261203.zh-CN.md)
 - [2026-12-03 多画板变换、缩放准备与阴影的性能和精度](AFFINE_RENDERING_1676_20261203.zh-CN.md)
 - [2026-12-03 连续滚轮缩放可见帧率、焦点清晰垫层、Products 单步编辑收敛与 #131 六宫格 3200% 验证](CONTINUOUS_ZOOM_FPS_CLARITY_AND_SETTLE_20261203.zh-CN.md)

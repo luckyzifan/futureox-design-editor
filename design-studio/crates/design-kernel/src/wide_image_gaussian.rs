@@ -61,7 +61,7 @@ pub(crate) fn plan(doc: &Document, n: &Node, matrix: Transform, output: Rect) ->
     let effect = effects.next()?;
     if effects.next().is_some() || effect.kind != "gaussian-blur" || effect.gradient_blur.is_some() { return None; }
     let sigma = effect.radius * matrix.max_scale();
-    if sigma <= 1024. || !rectangle(n) { return None; }
+    if sigma <= 256. || !rectangle(n) { return None; }
     let radii = crate::effects::gaussian_box_radii_for_lattice(sigma).ok()?;
     let support = output_support(radii) + 2;
     let inv = matrix.inverse_composed(output).ok()?;
@@ -400,5 +400,29 @@ mod tests {
         let actual = pixels(plan, Transform([150.6, 0., 0., -150.6, -10_000., 10_000.]),
             [140., 140.], [32, 31], &paint, &color.repeat(32*31), None).unwrap();
         assert!(actual.chunks_exact(4).all(|pixel| pixel == color));
+    }
+
+    #[test]
+    fn zoom_3200_projects_separable_bitmap_gaussian_without_4k_strip_surfaces() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 18, "id": "d", "name": "d",
+            "pages": [{"id":"p", "name":"p", "background":"#ffffff", "children":["bitmap"]}],
+            "nodes": {"bitmap": {
+                "id":"bitmap", "kind":"rectangle", "width":1920, "height":1080, "blend":"normal",
+                "fills":[{"kind":"image", "color":"#000000", "image":"data:image/png;base64,AA==", "fit":"cover"}],
+                "effects":[{"kind":"gaussian-blur", "color":"#000000", "radius":9.564871788024902}]
+            }}
+        })).unwrap();
+        let node = &doc.nodes["bitmap"];
+        for scale in [32., 64.] {
+            let camera = Transform([-scale, 0., 0., scale, 1920. * scale, 0.]);
+            let output = Rect::new((960. * scale) as i32 - 257, (540. * scale) as i32 - 257, 514, 514);
+            let projected = plan(&doc, node, camera, output).expect("separable bitmap Gaussian at 3200%");
+            assert_eq!(projected.output, output);
+            assert_eq!(
+                projected.radii,
+                crate::effects::gaussian_box_radii_for_lattice(9.564871788024902 * scale).unwrap()
+            );
+        }
     }
 }

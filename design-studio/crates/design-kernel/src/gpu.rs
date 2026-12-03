@@ -2676,7 +2676,7 @@ impl Compiler<'_> {
         if rect.empty() {
             return Ok(rect);
         }
-        let full_gaussian=if self.gaussian_regions&&!omit_filter&&!has_inactive_gaussian&&source_filter_field.is_none()&&analytic_region.is_none() {requested.and_then(|output|gaussian_region_plan(n,matrix,output.intersect(rect)))}else{None};
+        let full_gaussian=if self.gaussian_regions&&!omit_filter&&!has_inactive_gaussian&&source_filter_field.is_none()&&analytic_region.is_none()&&wide_image_gaussian.is_none() {requested.and_then(|output|gaussian_region_plan(n,matrix,output.intersect(rect)))}else{None};
         let reduced=if source_filter_field.is_none()&&self.gaussian_reduction>1&&self.doc.color_management.as_ref().is_some_and(|c|c.document_space==crate::color::ColorSpace::Srgb) {
             let candidate=if self.gaussian_regions&&!omit_filter {
                 requested.and_then(|output|gaussian_region_plan_above(n,matrix,output.intersect(rect),128.))
@@ -2894,12 +2894,11 @@ impl Compiler<'_> {
                 effects: n
                     .effects
                     .iter()
-                    .filter(|e| e.visible && if let Some(region) = &analytic_region {
+                    .filter(|e| e.visible && !crate::fidelity::sketch_gaussian_identity(self.doc, n, e) && if let Some(region) = &analytic_region {
                         !(region.omit_shadow && e.kind == "shadow" && e.effective_blend() == "normal")
                     } else {
                         !(opaque_coverage && e.kind == "shadow" && e.effective_blend() == "normal") &&
                             !(omit_backdrop && e.kind == "background-blur") && !omit_filter
-                            && !crate::fidelity::sketch_gaussian_identity(self.doc, n, e)
                     })
                     .cloned()
                     .map(|mut e| {
@@ -3710,12 +3709,20 @@ impl Engine {
                         } else {
                             let mut local = HashMap::new();
                             let mut segments = 0usize;
+                            let window_encloses = i64::from(window.x) <= i64::from(guard.x)
+                                && i64::from(window.y) <= i64::from(guard.y)
+                                && i64::from(window.x) + i64::from(window.w) >= i64::from(guard.x) + i64::from(guard.w)
+                                && i64::from(window.y) + i64::from(window.h) >= i64::from(guard.y) + i64::from(guard.h);
+                            let enclosing_geometry = (window_encloses && cull_revision.is_some()
+                                && self.camera_prepare.as_ref().is_some_and(|cache| {
+                                    !cache.incomplete && cache.cull_revision == cull_revision
+                                })).then_some(wide.as_ref());
                             for root in &page.children {
                                 crate::geometry_snapshot::prepare_node_geometry_indexed(
                                     root, camera, (doc, &self.fonts, guard, compatible),
                                     &mut self.paths, &mut self.local_strokes, &mut local, &mut segments,
                                     world_support.as_deref(),
-                                    None,
+                                    enclosing_geometry,
                                 )?;
                             }
                             let rebuilt = Arc::new(local);
@@ -3749,7 +3756,28 @@ impl Engine {
             && options.raster_profile == crate::fidelity::RasterProfile::Analytic
             && doc.color_management.is_none() && options.pixel_preview.is_none() && options.animation.is_none()
             && !properties.has_zoom && metadata.noise_guard.is_none();
-        let analytic_repair = analytic_tile && extent.pixels() > 16_777_216;
+        let has_large_gaussian_region = unmanaged_tile && analytic_regions && !compatible && !properties.has_zoom
+            && prepared.iter().any(|(id, p)| {
+                let n = &doc.nodes[id];
+                n.visible && n.opacity > 0.
+                    && !wide_image_gaussians.contains_key(id)
+                    && gaussian_region_plan(n, p.matrix, viewport.intersect(p.bounds)).is_some()
+            });
+        if !regional_foreground && has_large_gaussian_region {
+            // A focus crop can fit the whole-surface pixel budget while still
+            // requiring the regional operator's wider sigma domain; prefer it
+            // whenever no active backdrop affects this viewport.
+            let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
+            if page.children.iter().all(|id| foreground_region_supported(
+                doc, id, viewport, &prepared, coherent, true, unmanaged_tile, false, analytic_tile))
+            {
+                regional_foreground = true;
+                extent = viewport.expand(2);
+                painter_support = None;
+            }
+        }
+        let analytic_repair = analytic_tile
+            && extent.pixels() > viewport.expand(2).pixels().saturating_mul(4).max(1_048_576);
         let root_background = (!options.transparent && !options.grid && !options.checkerboard)
             .then_some(page.background.as_str());
         let analytic = analytic_repair
@@ -3759,15 +3787,7 @@ impl Engine {
             extent = plan.root;
             painter_support = None;
             regional_foreground = false;
-        } else if !regional_foreground && (analytic_repair || unmanaged_tile && (extent.pixels() > 16_777_216
-            || analytic_regions && !compatible && !properties.has_zoom && prepared.iter().any(|(id, p)| {
-                let n = &doc.nodes[id];
-                n.visible && n.opacity > 0.
-                    && gaussian_region_plan(n, p.matrix, viewport.intersect(p.bounds)).is_some()
-            })))
-        {
-            // A small focus crop can fit the whole-surface pixel budget while
-            // still requiring the regional operator's wider sigma domain.
+        } else if !regional_foreground && (analytic_repair || unmanaged_tile && extent.pixels() > 16_777_216) {
             let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
             let proved = page.children.iter().all(|id| foreground_region_supported(
                 doc, id, viewport, &prepared, coherent, true, unmanaged_tile, false, analytic_tile));
