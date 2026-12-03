@@ -5140,7 +5140,7 @@ impl Painter<'_> {
         // quantizes that composite again; the second UNORM step moves the
         // frozen Chrome export by one code. Paint it directly so the existing
         // blend quantizes once. Authored opacity is unchanged.
-        if mask_id.is_none() && self.direct_partial_gradient(n, m) {
+        if mask_id.is_none() && self.compatible && crate::figma_gradient::direct_partial_leaf(n, m, self.profile) {
             for sample in 0..4 {
                 self.sample = Some(sample);
                 for paint in n.fills.iter().filter(|paint| paint.visible) {
@@ -6851,31 +6851,6 @@ impl Painter<'_> {
             && paint.blend == "normal"
             && paint.opacity == 1.
             && crate::figma_gradient::supported(paint, prepared.matrix)
-    }
-    fn direct_partial_gradient(&self, n: &Node, matrix: Transform) -> bool {
-        if !self.compatible || !self.profile.is_device_export() {
-            return false;
-        }
-        if n.kind != "rectangle"
-            || n.opacity != 1.
-            || n.blend != "normal"
-            || n.mask
-            || n.boolean_operation.is_some()
-            || !n.children.is_empty()
-            || n.effects.iter().any(|effect| effect.visible)
-            || crate::individual_stroke::node_has_visible_stroke(n)
-        {
-            return false;
-        }
-        let mut visible = n.fills.iter().filter(|paint| paint.visible);
-        let Some(paint) = visible.next() else {
-            return false;
-        };
-        visible.next().is_none()
-            && paint.blend == "normal"
-            && paint.opacity > 0.
-            && paint.opacity < 1.
-            && crate::figma_gradient::supported(paint, matrix)
     }
     fn paint_group_directly(&self, n: &Node, layer: Rect) -> bool {
         let bytes = layer

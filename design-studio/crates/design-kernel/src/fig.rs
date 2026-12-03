@@ -1541,7 +1541,7 @@ impl FigImporter {
                 if let Ok(bytes) = self.image_bytes(p) {
                     paint.image = Some(crate::interop::image_data_uri_public(bytes).into());
                 }
-                // Native ImageScaleMode: STRETCH=0, FIT=1, FILL=2, TILE=3, CROP.
+                // v106 has STRETCH=0, FIT=1, FILL=2, TILE=3. Older writers also named CROP.
                 let scale_mode = str_of(p, "imageScaleMode");
                 paint.fit = match scale_mode {
                     Some("STRETCH" | "CROP") => "stretch".into(),
@@ -1781,7 +1781,10 @@ impl FigImporter {
             untranslated.push(format!("maskType={mt}"));
         }
         if kind == "frame" {
-            node.clip = !bool_of(change, "frameMaskDisabled").unwrap_or(false);
+            node.clip = bool_of(change, "frameMaskDisabled").map_or_else(
+                || bool_of(change, "clipsContent").unwrap_or(true),
+                |disabled| !disabled,
+            );
             if let Some(value) = change.get("layoutGrids") {
                 let (grids, incomplete) = properties::layout_grids(value);
                 node.layout_grids = grids.into();
@@ -1797,9 +1800,13 @@ impl FigImporter {
             node.export_settings = settings.into();
             if incomplete { untranslated.push("exportSettings(partial)".into()); }
         }
-        if let Some(behavior) = str_of(change, "scrollBehavior").filter(|value| *value != "SCROLLS") {
+        if let Some(behavior) = str_of(change, "scrollBehavior").filter(|value| !matches!(*value, "SCROLLS" | "SCROLLS_WITH_PARENT")) {
             node.bindings.insert("figScrollBehavior".into(), behavior.into());
-            untranslated.push(format!("scrollBehavior={behavior} retained as non-executable source metadata"));
+            if matches!(behavior, "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME" | "FIXED_WHEN_SCROLLING") {
+                node.fixed_to_viewport = Some(true);
+            } else {
+                untranslated.push(format!("scrollBehavior={behavior} retained as non-executable source metadata"));
+            }
         }
 
         // corners: per-corner radii with the scalar as fallback (TS :557-563).
@@ -5175,7 +5182,7 @@ pub fn document_from_canvas(
     }) {
         version = version.max(21);
     }
-    if doc.requires_schema37() {
+    if doc.requires_schema37() || doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) {
         version = version.max(37);
     }
     if doc.nodes.values().any(|n| {
@@ -8163,6 +8170,10 @@ mod tests {
             let rgba = engine.render(&opts).unwrap();
             let center = &rgba[(10 * 20 + 10) * 4..(10 * 20 + 10) * 4 + 4];
             assert_eq!(center, &[255, 255, 0, 255], "cropped bottom-right quadrant must be yellow");
+            let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+            engine.load_document(&serde_json::to_string(&reopened).unwrap()).unwrap();
+            let options = crate::renderer::RenderOptions { page_id: reopened.pages[0].id.clone(), ..opts };
+            assert_eq!(engine.render(&options).unwrap(), rgba, "the entire cropped region survives .fig export");
         }
 
         #[test]

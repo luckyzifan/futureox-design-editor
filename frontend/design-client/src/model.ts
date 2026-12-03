@@ -717,7 +717,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
     ? { texture: { noiseSize: [8, 8] as [number, number], clipToShape: true } }
     : {}),
 })
-const names: Record<Kind, string> = {
+export const defaultNodeNames: Readonly<Record<Kind, string>> = {
   slice: '切片',
   frame: '画板',
   section: '分区',
@@ -734,7 +734,7 @@ export function node(kind: Kind, x = 0, y = 0, width = 160, height = 120): Desig
   return {
     id: uid(),
     kind,
-    name: names[kind],
+    name: defaultNodeNames[kind],
     transform: [1, 0, 0, 1, x, y],
     width,
     height,
@@ -1400,7 +1400,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !n ||
       n.id !== id ||
       !uuid.test(id) ||
-      !Object.hasOwn(names, n.kind) ||
+      !Object.hasOwn(defaultNodeNames, n.kind) ||
       !validNodeTransform(n.transform) ||
       // Import admission follows Rust's positive f64 extent contract. UI
       // resize minimums must not reject thin source groups/components.

@@ -2663,7 +2663,8 @@
                       "end",
                       "stretch",
                       "unsafe-center",
-                      "unsafe-end"
+                      "unsafe-end",
+                      "baseline"
                     ]
                   },
                   "columns": {
@@ -3052,7 +3053,8 @@
                       "end",
                       "stretch",
                       "unsafe-center",
-                      "unsafe-end"
+                      "unsafe-end",
+                      "baseline"
                     ]
                   },
                   "columns": {
@@ -3471,7 +3473,8 @@
                             "end",
                             "stretch",
                             "unsafe-center",
-                            "unsafe-end"
+                            "unsafe-end",
+                            "baseline"
                           ]
                         },
                         "columns": {
@@ -3860,7 +3863,8 @@
                             "end",
                             "stretch",
                             "unsafe-center",
-                            "unsafe-end"
+                            "unsafe-end",
+                            "baseline"
                           ]
                         },
                         "columns": {
@@ -7318,7 +7322,8 @@
                           "end",
                           "stretch",
                           "unsafe-center",
-                          "unsafe-end"
+                          "unsafe-end",
+                          "baseline"
                         ]
                       },
                       "columns": {
@@ -8986,7 +8991,8 @@
                       "end",
                       "stretch",
                       "unsafe-center",
-                      "unsafe-end"
+                      "unsafe-end",
+                      "baseline"
                     ]
                   },
                   "columns": {
@@ -9613,7 +9619,8 @@
                       "end",
                       "stretch",
                       "unsafe-center",
-                      "unsafe-end"
+                      "unsafe-end",
+                      "baseline"
                     ]
                   },
                   "columns": {
@@ -10270,7 +10277,8 @@
                             "end",
                             "stretch",
                             "unsafe-center",
-                            "unsafe-end"
+                            "unsafe-end",
+                            "baseline"
                           ]
                         },
                         "columns": {
@@ -10897,7 +10905,8 @@
                             "end",
                             "stretch",
                             "unsafe-center",
-                            "unsafe-end"
+                            "unsafe-end",
+                            "baseline"
                           ]
                         },
                         "columns": {
@@ -14299,7 +14308,8 @@
                           "end",
                           "stretch",
                           "unsafe-center",
-                          "unsafe-end"
+                          "unsafe-end",
+                          "baseline"
                         ]
                       },
                       "columns": {
@@ -18919,7 +18929,7 @@
           "advertised": true
         }
       ],
-      "limitation": "Shared explicit horizontal/vertical add/remove for ordinary nodes; UI inference, grid intent and pointer-handle inference remain separate. Instances, responsive ancestors and derived batch layout edits reject."
+      "limitation": "Shared explicit horizontal/vertical add/remove for ordinary nodes; UI inference, grid intent and pointer-handle inference remain separate. A nested fixed-size ordinary frame can change its internal layout. Other edits under responsive ancestors, instance-internal edits, and derived batch layout edits reject."
     },
     {
       "action": "smartSelection",

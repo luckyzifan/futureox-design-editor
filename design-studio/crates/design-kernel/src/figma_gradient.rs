@@ -16,17 +16,25 @@ use crate::figma_sampling::{
 use crate::texture_noise::{self, SineMode};
 use crate::{
     math::{Point, Rect, Transform},
-    scene::Paint,
+    scene::{Node, Paint},
 };
 use std::fmt;
 
-/// Exact normalized axis matrices are another encoding of these angles.
+/// Exact normalized axis and diagonal matrices can encode the same scalar gradient.
 /// Keep authored matrices intact; only the sampling plan reads this value.
 pub(crate) fn canonical_angle(paint: &Paint) -> Option<f64> {
     match paint.transform {
         None if paint.angle.is_finite() && paint.angle.rem_euclid(45.) == 0. => Some(paint.angle),
         Some(m) if m.0 == [1., 0., 0., 1., 0., 0.] => Some(0.),
         Some(m) if m.0 == [0., 1., -1., 0., 1., 0.] => Some(90.),
+        Some(m) if paint.kind == "linear" => {
+            // The stored matrix maps gradient (t, s) to node (u, v). For
+            // u = t + c*s + x and v = t - c*s - x, t is exactly (u + v)/2.
+            // The perpendicular handle does not affect a linear gradient.
+            let [a, b, c, d, x, y] = m.0;
+            (a == 1. && b == 1. && c == -d && x == -y && x.is_finite() && m.inverse().is_ok())
+                .then_some(45.)
+        }
         _ => None,
     }
 }
@@ -43,6 +51,21 @@ pub fn supported(paint: &Paint, matrix: Transform) -> bool {
         && matrix.0[2] == 0.
         && matrix.0[0] > 0.
         && matrix.0[3] > 0.
+}
+
+/// The measured device export blends a single partially opaque gradient on
+/// this leaf directly into its backdrop, with one UNORM quantization.
+pub(crate) fn direct_partial_leaf(node: &Node, matrix: Transform, profile: crate::fidelity::RasterProfile) -> bool {
+    if !profile.is_device_export() || node.kind != "rectangle" || node.opacity != 1.
+        || node.blend != "normal" || node.mask || node.boolean_operation.is_some()
+        || !node.children.is_empty() || node.effects.iter().any(|effect| effect.visible)
+        || crate::individual_stroke::node_has_visible_stroke(node)
+    {
+        return false;
+    }
+    let mut visible = node.fills.iter().filter(|paint| paint.visible);
+    let Some(paint) = visible.next() else { return false };
+    visible.next().is_none() && paint.opacity > 0. && paint.opacity < 1. && supported(paint, matrix)
 }
 
 pub fn from_paint(paint: &Paint) -> Result<LinearGradient, String> {

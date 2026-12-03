@@ -93,6 +93,7 @@ export type SourceFilterField={factor:number;effectIndex:number;sharpHalo:number
 export type BoxRegion = { input: Rect; output: Rect; axes: { output: Rect; radius: number; axis: 0 | 1 }[] }
 export type BackdropRegion = BoxRegion & { uniformSource?: string; baseColor?: string; sourcePatch?: Rect; tiles?: BoxRegion[] }
 export type GpuNode = {
+  directPartialGradient?: boolean
   analyticRegion?: { output: Rect; effects: { output: Rect; filter: BoxRegion; smallGaussianSigma?: number }[]; backdrop?: BackdropRegion }
   /** Adjacent consumer sees this lens's ordinary paints without its optics. */
   opticalPrefixNext?:string

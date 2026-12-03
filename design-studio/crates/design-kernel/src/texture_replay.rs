@@ -138,6 +138,28 @@ fn plain(node: &Node) -> bool {
         && node.smoothing == 0.
         && node.strokes.iter().all(|s| !s.visible || s.width <= 0.)
 }
+// A .fig may store an sRGB byte channel as a normalized binary32 value.
+// Keep authored colors untouched. Only an exactly equivalent byte color
+// belongs in the derived replay plan consumed by all three render backends.
+fn normalize_byte_stop(color: &mut String) {
+    use crate::color::{ColorSpace, parse};
+    if !color.starts_with("color(") {
+        return;
+    }
+    let Ok((ColorSpace::Srgb, rgb, 1.)) = parse(color, ColorSpace::Srgb) else {
+        return;
+    };
+    let bytes = rgb.map(|v| (v * 255.).round() as u8);
+    if rgb
+        .into_iter()
+        .zip(bytes)
+        .all(|(v, byte)| v == f64::from(byte) / 255. || v == f64::from(f32::from(byte) / 255.))
+    {
+        let [r, g, b] = bytes;
+        *color = format!("#{r:02x}{g:02x}{b:02x}");
+    }
+}
+
 fn supported_paint(p: &Paint) -> bool {
     if !p.visible
         || p.opacity != 1.
@@ -197,14 +219,18 @@ pub fn recipe(
     // Validate the original gradient first, then preserve the existing solid
     // shortcut without changing authored document data or adding dither.
     let mut source_paint = paints[0].clone();
-    // These two normalized paint matrices have exact axis semantics. Preserve
-    // the authored matrix in the document; canonicalize only the capture plan.
+    // Normalize equivalent gradient coordinates only in the local capture plan.
     if source_paint.transform.is_some() {
         let Some(angle) = crate::figma_gradient::canonical_angle(&source_paint) else {
             return Ok(None);
         };
         source_paint.angle = angle;
         source_paint.transform = None;
+    }
+    if source_paint.kind == "linear" {
+        for stop in &mut source_paint.stops {
+            normalize_byte_stop(&mut stop.color);
+        }
     }
     if !supported_paint(&source_paint) {
         return Ok(None);
