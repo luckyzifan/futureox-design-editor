@@ -1297,9 +1297,25 @@ pub fn srgb_icc_profile() -> Result<Vec<u8>, String> {
     canonical_icc(&moxcms::ColorProfile::new_srgb())
 }
 
+/// Full-range Display P3 RGB uses H.273 codes 12/13/0/1. The moxcms
+/// 0.8.1 default instead tags cinema P3 and a limited-range YCC matrix.
+/// ColorSync honors that tag even inside an ICCBased PDF transparency group.
+/// Keep ICC and PNG cICP consistent. See ICC.1:2022 §10.3 and
+/// <https://www.w3.org/TR/png-3/#11cICP>, example 4.
+fn display_p3_profile() -> moxcms::ColorProfile {
+    let mut profile = moxcms::ColorProfile::new_display_p3();
+    profile.cicp = Some(moxcms::CicpProfile {
+        color_primaries: moxcms::CicpColorPrimaries::Smpte432,
+        transfer_characteristics: moxcms::TransferCharacteristics::Srgb,
+        matrix_coefficients: moxcms::MatrixCoefficients::Identity,
+        full_range: true,
+    });
+    profile
+}
+
 /// Canonical Display P3 profile. Same fixed timestamp as the sRGB profile.
 pub fn display_p3_icc_profile() -> Result<Vec<u8>, String> {
-    canonical_icc(&moxcms::ColorProfile::new_display_p3())
+    canonical_icc(&display_p3_profile())
 }
 
 /// 8-bit unmanaged export. Anything else still needs a managed document.
@@ -1403,7 +1419,7 @@ pub fn encode_color_png(
     let profile = match output.space {
         ColorSpace::Srgb | ColorSpace::LinearSrgb => Some(moxcms::ColorProfile::new_srgb()),
         ColorSpace::DisplayP3 | ColorSpace::LinearP3 => {
-            Some(moxcms::ColorProfile::new_display_p3())
+            Some(display_p3_profile())
         }
         ColorSpace::Rec2020 | ColorSpace::LinearRec2020 => Some(moxcms::ColorProfile::new_bt2020()),
         ColorSpace::A98 => Some(moxcms::ColorProfile::new_adobe_rgb()),
@@ -2240,6 +2256,11 @@ mod tests {
         assert!(p3_px[0] < 255 && p3_px[1] > 0 && p3_px[2] > 0, "{p3_px:?}");
         let jpeg = crate::export_formats::transcode(&p3, "jpeg", 1.).unwrap();
         let profile = display_p3_icc_profile().unwrap();
+        let tag = moxcms::ColorProfile::new_from_slice(&profile).unwrap().cicp.unwrap();
+        let codes = [tag.color_primaries as u8, tag.transfer_characteristics as u8,
+            tag.matrix_coefficients as u8, u8::from(tag.full_range)];
+        assert_eq!(codes, [12, 13, 0, 1]);
+        assert!(p3.windows(8).any(|w| &w[..4] == b"cICP" && w[4..] == codes));
         assert!(jpeg.windows(profile.len()).any(|window| window == profile.as_slice()));
         let srgb_jpeg = crate::export_formats::transcode(&srgb, "jpeg", 1.).unwrap();
         let srgb_profile = srgb_icc_profile().unwrap();
