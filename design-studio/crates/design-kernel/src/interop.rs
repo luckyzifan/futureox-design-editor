@@ -14285,7 +14285,18 @@ mod tests {
             .iter()
             .filter(|note| note.as_str() == "export-setting-preserved-without-local-render-support")
             .count();
-        assert_eq!(preserved, 2, "eps and zero-scale tiff only, got {lossy:?}");
+        assert_eq!(preserved, 1, "EPS only. Scale zero with 100w is executable, got {lossy:?}");
+        for (size, kind) in [(0., 1), (12.5, 2), (100., 0)] {
+            let bytes = gap_test_files(json!([{
+                "_class":"rectangle","do_objectID":"n1","frame":{"width":120,"height":90},
+                "exportOptions":{"exportFormats":[{"fileFormat":"tiff","scale":0,
+                    "absoluteSize":size,"visibleScaleType":kind}]}
+            }]), json!({}));
+            let invalid = import_sketch(&bytes).unwrap();
+            assert_eq!(invalid.nodes["n1"].export_settings[0].scale, 0.);
+            assert!(import_lossy_of(&invalid.nodes["n1"]).iter()
+                .any(|note| note == "export-setting-preserved-without-local-render-support"));
+        }
         let again = import_sketch(&export_sketch(&back).unwrap()).unwrap();
         let round_trip: Vec<_> = again.nodes["n1"]
             .export_settings
