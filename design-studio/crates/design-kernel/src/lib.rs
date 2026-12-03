@@ -724,11 +724,23 @@ mod wasm {
         super::validate_document_json(json).map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
-    pub fn spatial_projections_json(json: &str) -> Result<String, JsValue> {
+    pub fn spatial_projections_json(json: &str, allow_flat_pose: Option<bool>) -> Result<String, JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
         let doc: scene::Document = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         doc.validate().map_err(|e| JsValue::from_str(&e))?;
         let projections = crate::spatial::projections(&doc).map_err(|e| JsValue::from_str(&e))?;
+        // An immutable picking source can ask for the remaining wire bytes
+        // instead of an empty map. Exclude transform-dependent validation:
+        // projection, repeated/instanced geometry and animated transforms.
+        // A local affine edit still has to pass the node transform contract.
+        if allow_flat_pose == Some(true)
+            && projections.is_empty()
+            && doc.animations.is_empty()
+            && !crate::repeat::has_repeats(&doc)
+            && !crate::components::has_components(&doc)
+        {
+            return Ok((capacity::document_byte_limit() - json.len()).to_string());
+        }
         serde_json::to_string(&projections).map_err(|e| JsValue::from_str(&e.to_string()))
     }
     #[wasm_bindgen]
