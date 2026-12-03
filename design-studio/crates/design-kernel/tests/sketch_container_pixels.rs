@@ -439,3 +439,48 @@ fn concentric_reflows_after_placement_and_exports_the_resolved_corner() {
 fn native_auto_corner_pixels() {
     native_pixels("concentric", &auto_corners(), false);
 }
+
+fn rounded_individual_borders() -> Vec<u8> {
+    // The last rectangle is a uniform control in the same Ghent archive.
+    let layers = [(0, true), (1, true), (2, true), (1, false)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (position, individual))| {
+            let mut n = rectangle(10 + index as u32, 8 + index as i32 * 64, 8);
+            n["style"]["fills"] = json!([]);
+            n["style"]["borders"] =
+                json!([border(position, 8, individual.then_some([0, 2, 4, 6]))]);
+            n["style"]["corners"] =
+                json!({"_class":"MSImmutableStyleCorners","radii":[16],"style":0});
+            for p in n["points"].as_array_mut().unwrap() {
+                p["cornerRadius"] = json!(16);
+            }
+            n
+        })
+        .collect();
+    archive(layers)
+}
+
+#[test]
+fn rounded_individual_borders_export_both_point_and_style_radii() {
+    use futureox_design_kernel::interop::read_zip_public;
+    let doc = import_sketch_report(&rounded_individual_borders())
+        .unwrap()
+        .document;
+    let files = read_zip_public(&export_sketch(&doc).unwrap()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    for i in 0..3 {
+        let n = &page["layers"][i];
+        assert_eq!(n["points"][0]["cornerRadius"].as_f64(), Some(16.));
+        assert_eq!(n["style"]["corners"]["_class"], "MSImmutableStyleCorners");
+        assert_eq!(n["style"]["corners"]["style"], 0);
+        assert_eq!(n["style"]["corners"]["radii"][0].as_f64(), Some(16.));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_rounded_individual_border_pixels() {
+    native_pixels("rounded-borders", &rounded_individual_borders(), false);
+}

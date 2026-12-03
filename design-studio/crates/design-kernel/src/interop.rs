@@ -9009,7 +9009,13 @@ fn export_prepared_layer(
                 }));
             }
         }
-        if (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
+        // In modern archives Sketch paints an individual border from the
+        // style's radius list, even on a rectangle whose fill still uses
+        // point radii. Older Sketch migrations supplied this missing carrier.
+        let rounded_border = class == "rectangle" && n.radii != [0.; 4]
+            && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
+        if rounded_border
+            || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
             || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some()))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
