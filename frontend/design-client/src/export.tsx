@@ -7,7 +7,7 @@ import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
-import { boundedVectorColors } from './export-metadata'
+import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
@@ -461,6 +461,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
     const n = doc.nodes[id]
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (p3 && !boundedVectorColors(n)) issues.add('线性光广色域/HDR 合成')
+    if (hasExtendedSketchPreview(doc,n)) issues.add('扩展 sRGB 预览')
     // CSS Color 4 can preserve a P3 literal, but SVG does not specify an
     // encoded P3 blend space for backdrop-dependent operations.
     if (p3 && (!['normal','pass-through'].includes(n.blend) || unsupportedMaskBlend(doc,n)))
@@ -850,6 +851,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
     doc = cachedProjectSlice(doc, pageId, target)
     const issues = pdfVectorIssues(doc, pageId, target)
+    if (issues.includes('扩展 sRGB 预览'))
+      throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
     if (issues.includes('线性光广色域/HDR 合成'))
       throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
     if (issues.length) {

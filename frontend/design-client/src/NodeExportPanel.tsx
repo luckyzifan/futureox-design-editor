@@ -73,8 +73,12 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   const hasVectorPreset = !!node.exportSettings?.some(s => s.format === 'pdf-vector')
   const p3Svg = !figmaMode && editor.state.doc.colorManagement?.compositingSpace === 'display-p3' &&
     node.exportSettings?.some(s=>s.format==='svg')
+  const extendedPreview = vectorIssues.includes('扩展 sRGB 预览')
   const colorNotice = !figmaMode && hasSettings && (
-    vectorIssues.includes('线性光广色域/HDR 合成')
+    extendedPreview
+      ? (en ? 'Sketch keeps the original extended sRGB values. Raster exports clip to the SDR preview.'
+        : 'Sketch 文件保留原始扩展 sRGB 分量。位图导出会裁切为 SDR 预览值。')
+      : vectorIssues.includes('线性光广色域/HDR 合成')
       ? (en ? 'For HDR or linear-light compositing, choose an output encoding and export PNG or bitmap PDF.'
         : 'HDR 或线性光合成需要选择输出编码，再导出 PNG 或位图 PDF。')
       : editor.state.doc.colorManagement?.compositingSpace === 'display-p3' && selected === 'srgb'
@@ -83,7 +87,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           : '矢量 PDF 保留文档色彩配置，请选择 Display P3。')
         : undefined
   )
-  const blocked = busy || (explicit && !selected) || ((hasVectorPreset || !!p3Svg) && !!colorNotice)
+  const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
+  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])

@@ -334,3 +334,16 @@ test('rotated uniform Sketch rounded masks preserve the native SVG rect and its 
   delete mask.maskChain
   expect(output()).not.toContain('rx="6"')
 })
+test('an extended sRGB source is never silently flattened by vector output',async()=>{
+  const {sketchColors,colorId}=await import('../scripts/sketch-color-fixture')
+  const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
+  const doc=JSON.parse(import_sketch_json(sketchColors(1))).document
+  const page=colorId(2), id=colorId(6), target={kind:'selection' as const,nodeIds:[id]}
+  expect(svgExportIssues(doc,page)).toContain('扩展 sRGB 预览')
+  await expect(exportPdfVector(doc,page,target)).rejects.toThrow('扩展 sRGB')
+  await expect(exportImage(doc,page,'svg',1,undefined,undefined,target)).rejects.toThrow('扩展 sRGB')
+  const changed=structuredClone(doc)
+  changed.nodes[id].fills[0].color='color(srgb 0.9 0 0.625 / 1)'
+  expect(pdfVectorIssues(changed,page,target)).toEqual([])
+  await exportImage(changed,page,'svg',1,undefined,undefined,target)
+})

@@ -4,6 +4,7 @@ import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
 export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
@@ -375,6 +376,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   let opacityGroup = false, dependentBlend = false, transparentRamp = false, gradientStroke = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
+    if (hasExtendedSketchPreview(doc,n)) issues.add('扩展 sRGB 预览')
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (orderedSketchMask(n) || n.sketchFade?.enabled || n.children.some(id => orderedSketchMask(doc.nodes[id]))) opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
@@ -457,6 +459,23 @@ function nodeColors(node: DesignNode): string[] {
 
 export function boundedVectorColors(node: DesignNode) {
   return nodeColors(node).every(color=>boundedSdr(color,true))
+}
+
+/** The native source keeps extended channels separately from a bounded
+ * sRGB preview. A replacement RGB or paint ID makes that record inactive. */
+export function hasExtendedSketchPreview(doc:DesignDocument,node:DesignNode) {
+  return node.fills.some(p=>{
+    if (!p.visible || !p.id || p.kind!=='solid' || !p.color.startsWith('color(srgb ')) return false
+    const raw=readSketchNodeBinding(doc,node,'sketchExtendedFill.'+p.id)
+    if (!raw) return false
+    try {
+      const {space,channels}=JSON.parse(raw)
+      if (space!=='srgb') return false
+      const model=/^color\(srgb (\S+) (\S+) (\S+) \/ 1\)$/.exec(p.color)
+      return !!model && Array.isArray(channels) && channels.length===3 &&
+        channels.every((value,i)=>Number.isFinite(value) && Number(model[i+1])===Math.max(0,Math.min(1,value)))
+    } catch { return true }
+  })
 }
 
 /** True when this subtree cannot reuse the top bar's ordinary sRGB encoding

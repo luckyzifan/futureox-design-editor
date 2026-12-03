@@ -78,8 +78,11 @@ try {
   const open=async file=>{
     await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
     const notice=page.locator('.import-notice')
-    await expect(notice).toContainText('扩展 RGB',{timeout:60000})
-    await expect(notice.locator('details')).toHaveAttribute('open')
+    await expect(notice).toBeVisible({timeout:60000})
+    if(!pdfMode && !svgMode){
+      await expect(notice).toContainText('扩展 RGB')
+      await expect(notice.locator('details')).toHaveAttribute('open')
+    }
     await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:60000})
     await notice.getByRole('button',{name:'关闭导入提示'}).click()
   }
@@ -224,6 +227,15 @@ try {
     await open(out)
     await row(6).click()
     await expect(field).toHaveValue('50')
+    if(space===1) {
+      await expect(panel).toContainText('原始扩展 sRGB')
+      await expect(format.locator('option[value=pdf-vector]')).toBeDisabled()
+      await format.selectOption('svg')
+      await expect(preview).toBeDisabled()
+      await shortcut('Meta+z')
+      await expect(format).toHaveValue('png')
+      await expect(preview).toBeEnabled()
+    }
     assert.equal(hash(await readFile(source)),before)
     console.log('PASS extended RGB, editable opacity, history, fractional stops and native reopen',space,hash(manifest))
   }
