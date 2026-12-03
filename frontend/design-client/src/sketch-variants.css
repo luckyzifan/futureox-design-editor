@@ -51,3 +51,11 @@
 .sketch-variant-switch input { accent-color: #bd00dd; }
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set]:not(.selected) [data-layer-type-icon] { color: #a113be; }
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set].selected [data-layer-type-icon] { color: inherit; }
+.sketch-template-library { width: calc(100% - 24px); margin: 8px 12px 0; }
+.sketch-frame-template-list button {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; min-height: 26px; padding: 4px 7px; background: transparent; gap: 5px;
+}
+.sketch-frame-template-list button:hover { background: var(--control-bg, #f0f0f2); }
+.sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sketch-frame-template-list button small { flex-shrink: 0; color: var(--muted, #797981); }

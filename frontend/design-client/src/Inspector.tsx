@@ -11,6 +11,7 @@ import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
+import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { propertyUnits, dashInUnits, styleUnitDescription } from './property-units'
@@ -662,6 +663,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const liveBlur = useSyncExternalStore(editor.subscribeLiveBlur, () => editor.liveBlur)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editor.updateProperties(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
+  if (sketchStyles && s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
   if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={ids.map((id) => s.doc.nodes[id]).filter(Boolean)} />

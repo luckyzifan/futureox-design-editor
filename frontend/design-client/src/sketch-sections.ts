@@ -1,3 +1,4 @@
+import { dormantVariantSet, variantOwner } from './sketch-variants'
 import type { Editor } from './engine'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { interactivePath } from './selection-hierarchy'
@@ -81,7 +82,8 @@ export function sketchSectionCoversViewport(doc: DesignDocument, id: string, par
 export function sketchTemplateSection(editor: Editor): string | undefined {
   const { doc, page, selection, view } = editor.state, parents = editor.parentMap()
   const path = (id: string) => interactivePath(doc, page, id, false, parents)
-    .filter(id => doc.nodes[id].kind === 'section' && !doc.nodes[id].componentSet)
+    .filter(id => doc.nodes[id].kind === 'section' && !doc.nodes[id].componentSet &&
+      !dormantVariantSet(doc,doc.nodes[id]) && !variantOwner(doc,id,parents))
   if (selection.length) {
     const paths = selection.map(path)
     return paths[0].reverse().find(id => paths.every(ids => ids.includes(id)))
@@ -93,7 +95,7 @@ export function sketchTemplateSection(editor: Editor): string | undefined {
   const covering = (ids: string[]): string | undefined => {
     for (let i = ids.length - 1; i >= 0; i--) {
       const node = doc.nodes[ids[i]]
-      if (node.kind !== 'section' || node.locked || !node.visible || node.componentSet) continue
+      if (node.kind !== 'section' || node.locked || !node.visible || node.componentSet || dormantVariantSet(doc,node)) continue
       const inner = covering(node.children)
       if (inner) return inner
       if (sketchSectionCoversViewport(doc, node.id, parents, view, size)) return node.id

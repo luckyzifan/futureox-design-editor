@@ -1,3 +1,4 @@
+import { SketchTemplateBrowser } from './SketchTemplateBrowser'
 import { SquareDashed } from 'lucide-react'
 import { useState } from 'react'
 import type { Editor } from './engine'
@@ -12,7 +13,7 @@ export function GraphicTemplatePanel({ editor }: { editor: Editor }) {
   return <aside className="inspector graphic-template-panel" aria-label={tr('图形模板')}>
     <div className="panel-tabs"><b>{tr('图形模板')}</b></div>
     <div className="inspector-scroll">
-      <section>
+      <SketchTemplateBrowser editor={editor} graphic><section>
         <h3>{tr('图标')}</h3>
         <div className="graphic-template-list">
           {iconSizes.map(size => <button key={size} type="button" aria-label={`${size}×${size}`}
@@ -25,7 +26,7 @@ export function GraphicTemplatePanel({ editor }: { editor: Editor }) {
           </button>)}
         </div>
         {error && <p role="alert">{tr(error)}</p>}
-      </section>
+      </section></SketchTemplateBrowser>
     </div>
   </aside>
 }

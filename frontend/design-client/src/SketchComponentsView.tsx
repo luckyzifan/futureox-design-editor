@@ -1,15 +1,13 @@
 import { Component, Frame, LayoutGrid, List, Paintbrush, Plus, Search, SquareDashed, SwatchBook, Type } from 'lucide-react'
 import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
-import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
+import { placeSketchTemplate } from './sketch-templates'
 import { sketchComponentEntries } from './sketch-variants'
 import { validColor } from './color'
 import { emptySystem, variableValue } from './design-system'
 import { cloneValue } from './draft'
-import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
-import { framePlacementRight } from './frame-presets'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
-import { defaultTextStyle, paint, uid, type DesignDocument, type DesignNode, type Effect, type Point, type TextStyle } from './model'
+import { defaultTextStyle, paint, uid, type DesignDocument, type Effect, type Point, type TextStyle } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
@@ -67,18 +65,6 @@ function placementPoint(editor: Editor): Point {
   } catch {
     return { x: 100, y: 100 }
   }
-}
-
-function collectSubgraph(doc: DesignDocument, rootId: string): Record<string, DesignNode> {
-  const nodes: Record<string, DesignNode> = {}
-  const stack = [rootId]
-  while (stack.length) {
-    const current = stack.pop()!
-    if (nodes[current] || !doc.nodes[current]) continue
-    nodes[current] = doc.nodes[current]
-    for (const child of doc.nodes[current].children) stack.push(child)
-  }
-  return nodes
 }
 
 export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert }: {
@@ -249,41 +235,8 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     }
   }
 
-  const insertTemplate = (templateId: string) => {
-    if (!activeEditor || !canMutate()) return
-    const source = activeEditor.authoredDocument.nodes[templateId]
-    if (!source) return
-    let createdId = ''
-    const section = sketchTemplateSection(activeEditor)
-    const result = activeEditor.change('置入画框模板', draft => {
-      const template = draft.nodes[templateId]
-      if (!template) return
-      const subgraph = collectSubgraph(draft, templateId)
-      const pageId = activeEditor.state.page
-      let nextX = template.transform[4] + template.width + 64
-      try {
-        const right = framePlacementRight(draft, pageId)
-        if (Number.isFinite(right)) nextX = right + 64
-      } catch {}
-      const dup = duplicateGraph(draft, { nodes: subgraph, roots: [templateId], document: draft }, { page: pageId })
-      createdId = dup.roots[0]
-      const placed = draft.nodes[createdId]
-      if (placed) {
-        delete placed.sketchTemplate
-        if (section) {
-          const page = draft.pages.find(item => item.id === pageId)!
-          page.children.splice(page.children.indexOf(createdId), 1)
-          draft.nodes[section].children.push(createdId)
-          placed.transform = [1, 0, 0, 1, 0, 0]
-          tileSketchSection(draft, section, [createdId])
-        } else placed.transform = [1, 0, 0, 1, nextX, template.transform[5]]
-      }
-    })
-    if (result.status === 'committed' && createdId) {
-      activeEditor.select([createdId])
-      activeEditor.set({ tool: 'select' })
-      returnToCanvas()
-    }
+  const insertTemplate = (templateId:string) => {
+    if (activeEditor && canMutate() && placeSketchTemplate(activeEditor,templateId)) returnToCanvas()
   }
 
   const openCreateColor = () => {

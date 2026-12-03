@@ -1,5 +1,5 @@
 // Reduced from Sketch 2026.4.1 Group.VariantSet with a Group.Section child.
-import { zipSync, strToU8 } from 'fflate'
+import { zipSync, unzipSync, strFromU8, strToU8 } from 'fflate'
 export const variantId = (n:number) => '16000000-0000-4000-8000-'+String(n).padStart(12,'0')
 const id = variantId
 const box = (x:number,y:number,width:number,height:number) => ({_class:'rect',x,y,width,height})
@@ -51,4 +51,23 @@ export function variantFixture(conflict = true, updated = false, extraRoots = 0)
   }
   return zipSync(Object.fromEntries(Object.entries(files).map(([key,value])=>[key,strToU8(JSON.stringify(value))])),
     {mtime:new Date(2026,0,1)})
+}
+
+/** Library containing only frame and graphic templates, no Symbol masters. */
+export function templateFixture(updated=false) {
+  const files=unzipSync(variantFixture(false))
+  const doc=JSON.parse(strFromU8(files['document.json']))
+  doc.do_objectID=id(81)
+  files['document.json']=strToU8(JSON.stringify(doc))
+  const page='pages/'+id(2)+'.json'
+  const root=JSON.parse(strFromU8(files[page]))
+  root.layers=[
+    {_class:'group',name:'Card',do_objectID:id(82),groupBehavior:1,isTemplate:true,
+      frame:box(0,0,updated?150:100,64),horizontalRulerData:{_class:'rulerData',base:0,guides:[14.5]},
+      layers:[{_class:'rectangle',do_objectID:id(83),name:'Logo',frame:box(4,4,28,28)}]},
+    {_class:'group',name:'Badge',do_objectID:id(84),groupBehavior:2,isTemplate:true,
+      frame:box(190,0,36,36),layers:[{_class:'oval',do_objectID:id(85),name:'Dot',frame:box(4,4,28,28)}]},
+  ]
+  files[page]=strToU8(JSON.stringify(root))
+  return zipSync(files,{mtime:new Date(2026,0,1)})
 }

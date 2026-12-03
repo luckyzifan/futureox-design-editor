@@ -67,3 +67,31 @@ test('updating a local Sketch library retains nested section, source IDs, instan
     expect(editor.authoredDocument.nodes[library.nodeMap[id(5)]].fills[0].color).toBe('#00ffff')
   } finally { editor.dispose();interfacePreference.reset() }
 })
+
+test('local template-only libraries provide editable frame and graphic copies independent of refresh',async()=>{
+  const { templateFixture } = await import('../scripts/ghent-variant-fixture')
+  const { placeSketchTemplate,sketchTemplates } = await import('./sketch-templates')
+  const editor = new Editor(blank())
+  interfacePreference.set({uiMode:'sketch'})
+  const load=async(updated:boolean)=>{
+    const doc=validateDocument(JSON.parse(import_sketch_json(templateFixture(updated))).document)
+    const library=await prepareSketchLibrary(doc,editor.authoredDocument)
+    expect(editor.change('Install',draft=>installLibrary(draft,library)).status).toBe('committed')
+    return library.id
+  }
+  try{
+    const key=await load(false)
+    const [{node:card,library}] = sketchTemplates(editor.authoredDocument,false)
+    expect(library).toBe(key)
+    const [{node:badge}] = sketchTemplates(editor.authoredDocument,true)
+    const copy=placeSketchTemplate(editor,card.id)!
+    const mark=placeSketchTemplate(editor,badge.id)!
+    expect(editor.authoredDocument.nodes[copy].guides?.[0].position).toBe(14.5)
+    expect(editor.authoredDocument.nodes[copy].sketchTemplate).toBeFalsy()
+    expect(editor.authoredDocument.nodes[mark].graphic).toBe(true)
+    expect(editor.authoredDocument.nodes[mark].children[0]).not.toBe(badge.children[0])
+    await load(true)
+    expect(editor.authoredDocument.nodes[card.id].width).toBe(150)
+    expect(editor.authoredDocument.nodes[copy].width).toBe(100)
+  }finally{editor.dispose();interfacePreference.reset()}
+})
