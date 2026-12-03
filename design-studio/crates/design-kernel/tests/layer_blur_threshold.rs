@@ -150,7 +150,7 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p5-2x",
-            378,
+            124,
             1,
         ),
         (
@@ -168,7 +168,7 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p25-4x",
-            705,
+            221,
             1,
         ),
         (
@@ -198,7 +198,7 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-1",
-            114,
+            52,
             1,
         ),
         (
@@ -362,12 +362,28 @@ fn translucent_overlay_composites_once_on_the_rounded_blur() {
     let stacked = render_figma(blur_scene(true), 128, 128, 1., false);
     let center = pixel(&blur_only, 128, 63, 64);
     assert_eq!(center, [213, 213, 213, 255]);
-    // 50% red over the blur, in the same UNORM8 source-over the painter uses.
-    let expected = over_half_red(center);
+    // Direct leaf paint opacity 0.5 matches WebGPU solidPaintOver (mode 35).
+    let expected = over_half_red_paint(center);
     assert_eq!(pixel(&stacked, 128, 63, 64), expected);
     // A second composite of the blur under the red would not match this.
-    let double = over_half_red(over_half_red(center));
+    let double = over_half_red_paint(over_half_red_paint(center));
     assert_ne!(expected, double);
+
+    // Node-level 50% opacity (mode 29) retains the Q16 UNORM8 blend weight.
+    let mut node_opacity_scene = blur_scene(true);
+    node_opacity_scene["nodes"]["veil"]["opacity"] = json!(0.5);
+    node_opacity_scene["nodes"]["veil"]["fills"][0]["opacity"] = json!(1.0);
+    let node_stacked = render_figma(node_opacity_scene, 128, 128, 1., false);
+    assert_eq!(pixel(&node_stacked, 128, 63, 64), over_half_red(center));
+}
+
+fn over_half_red_paint(dst: [u8; 4]) -> [u8; 4] {
+    let src = [0.5_f32, 0., 0., 0.5];
+    let factor = 1. - src[3];
+    std::array::from_fn(|c| {
+        let value = (f32::from(dst[c]) / 255.).mul_add(factor, src[c]);
+        futureox_design_kernel::figma_sampling::encode_unorm8(value.clamp(0., 1.))
+    })
 }
 
 fn blur_scene(overlay: bool) -> serde_json::Value {
@@ -631,7 +647,7 @@ fn root_blur_references_do_not_grow() {
                 "color": "#172033", "opacity": 0.25}]
         });
     }
-    assert_eq!(root_gap(radii, "blur-radii.png"), (2714, 2));
+    assert_eq!(root_gap(radii, "blur-radii.png"), (2663, 2));
 }
 
 #[test]

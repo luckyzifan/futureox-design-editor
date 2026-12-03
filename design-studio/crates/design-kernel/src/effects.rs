@@ -990,17 +990,25 @@ fn opaque_black_straight(pixel: Pixel) -> [u8; 4] {
     [unorm_byte(pixel.0[0]), unorm_byte(pixel.0[1]), unorm_byte(pixel.0[2]), 255]
 }
 
+/// Straight RGBA8 of a pure-black premultiplied layer pixel `[0, 0, 0, a]`
+/// after source-over onto opaque white.
+fn opaque_white_black_alpha_straight(pixel: Pixel) -> [u8; 4] {
+    let v = 255_u8.saturating_sub(unorm_byte(pixel.0[3]));
+    [v, v, v, 255]
+}
+
 pub(crate) struct FalseHalfMean {
     x: i32,
     y: i32,
     means: [f64; 4],
+    samples: [[f64; 4]; 4],
     single_rounded: [[u8; 4]; 4],
 }
 
 /// Unrounded 2×2 means for pairs inside the source support expanded by the
 /// tent reach. Reads `source` only, so the byte blur can run afterwards
-/// without a second surface on the compositing budget. Direct samples are
-/// O(radius²); a wide support stays on the byte average.
+/// without a second surface on the compositing budget. Uniform neighborhoods
+/// are skipped in `O(1)` so `2×`/`4×` exports evaluate only boundary pairs.
 pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<FalseHalfMean> {
     let radius = f64::from(radius as f32);
     let rect = source.rect;
@@ -1025,11 +1033,46 @@ pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<False
     if region.empty() {
         return Vec::new();
     }
-    let pair_start = |edge: i32| edge + edge.rem_euclid(2);
-    let pairs = ((region.h as usize + 1) / 2).saturating_mul((region.w as usize + 1) / 2);
-    if pairs.saturating_mul(reach.max(0) as usize).saturating_mul(reach.max(0) as usize) > 100_000 {
-        return Vec::new();
+    let w = rect.w.max(0) as usize;
+    let h = rect.h.max(0) as usize;
+    let span = (2 * reach + 2).max(1) as usize;
+    // Mark top-left `(rx, ry)` cells in `source` whose complete `span × span`
+    // in-bounds block has identical pixels; those pairs cannot vary under a tent.
+    let mut uniform_block = vec![false; w * h];
+    if w >= span && h >= span {
+        let mut v_run = vec![0_u32; w];
+        let mut prev_color = vec![[0_f32; 4]; w];
+        for ry in 0..h {
+            let row = &source.pixels[ry * w..(ry + 1) * w];
+            let mut h_run = 0_usize;
+            for rx in 0..w {
+                let p = row[rx].0;
+                h_run = if rx > 0 && p == row[rx - 1].0 { h_run + 1 } else { 1 };
+                if rx + 1 < span {
+                    continue;
+                }
+                let start_rx = rx + 1 - span;
+                if h_run >= span {
+                    v_run[start_rx] =
+                        if ry > 0 && v_run[start_rx] > 0 && prev_color[start_rx] == p {
+                            v_run[start_rx] + 1
+                        } else {
+                            1
+                        };
+                    prev_color[start_rx] = p;
+                } else {
+                    v_run[start_rx] = 0;
+                }
+                if ry + 1 >= span && v_run[start_rx] as usize >= span {
+                    let start_ry = ry + 1 - span;
+                    uniform_block[start_ry * w + start_rx] = true;
+                }
+            }
+        }
     }
+    let pair_start = |edge: i32| edge + edge.rem_euclid(2);
+    let step_cost = (reach.max(1) as usize).saturating_mul(reach.max(1) as usize);
+    let mut work = 0_usize;
     let mut means = Vec::new();
     let mut y = pair_start(region.y);
     while y + 1 < region.bottom() {
@@ -1040,28 +1083,42 @@ pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<False
                 && rect.index(x, y + 1).is_some()
                 && rect.index(x + 1, y + 1).is_some()
             {
-                let samples = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
-                    .map(|(px, py)| unrounded_tent_pixel(source, radius, px, py));
-                if samples.iter().flatten().all(|value| value.is_finite()) {
-                    let mut average = [0.0; 4];
-                    for sample in samples {
-                        for channel in 0..4 {
-                            average[channel] += sample[channel] * 255.0 * 0.25;
-                        }
+                let sx = x - reach - rect.x;
+                let sy = y - reach - rect.y;
+                let in_uniform = sx >= 0
+                    && sy >= 0
+                    && (sx as usize) + span <= w
+                    && (sy as usize) + span <= h
+                    && uniform_block[sy as usize * w + sx as usize];
+                if !in_uniform {
+                    work = work.saturating_add(step_cost);
+                    if work > 500_000 {
+                        return Vec::new();
                     }
-                    let non_uniform = samples[1..].iter().any(|sample| {
-                        (0..4).any(|channel| (sample[channel] - samples[0][channel]).abs() > 1.0e-6)
-                    });
-                    if non_uniform {
-                        let single_rounded = samples.map(|sample| {
-                            opaque_black_straight(Pixel(sample.map(|value| value as f32)))
+                    let samples = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                        .map(|(px, py)| unrounded_tent_pixel(source, radius, px, py));
+                    if samples.iter().flatten().all(|value| value.is_finite()) {
+                        let mut average = [0.0; 4];
+                        for sample in samples {
+                            for channel in 0..4 {
+                                average[channel] += sample[channel] * 255.0 * 0.25;
+                            }
+                        }
+                        let non_uniform = samples[1..].iter().any(|sample| {
+                            (0..4).any(|channel| (sample[channel] - samples[0][channel]).abs() > 1.0e-6)
                         });
-                        means.push(FalseHalfMean {
-                            x,
-                            y,
-                            means: average,
-                            single_rounded,
-                        });
+                        if non_uniform {
+                            let single_rounded = samples.map(|sample| {
+                                opaque_black_straight(Pixel(sample.map(|value| value as f32)))
+                            });
+                            means.push(FalseHalfMean {
+                                x,
+                                y,
+                                means: average,
+                                samples,
+                                single_rounded,
+                            });
+                        }
                     }
                 }
             }
@@ -1073,13 +1130,14 @@ pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<False
 }
 
 /// Pairs whose per-pixel byte rounding invented a half the unrounded tent
-/// does not have. The layer bytes stay as they are: a later overlay, clip,
-/// or split coverage still composites with those samples. The export 2×2
-/// uses the returned straight color only when the plane still shows this pair.
+/// does not have, or whose unrounded mean sits on an exact half-code broken by
+/// Figma's Pass-2 folded Q19 dither. The layer bytes stay as they are: a later
+/// overlay, clip, or split coverage still composites with those samples.
 pub(crate) fn figma_false_half_fixes(
     means: &[FalseHalfMean],
     quantized: &Surface,
-) -> Vec<crate::fidelity::FalseHalfFix> {
+    profile: RasterProfile,
+) -> Result<Vec<crate::fidelity::FalseHalfFix>, String> {
     let mut fixes = Vec::new();
     for sample in means {
         let coords = [
@@ -1104,11 +1162,39 @@ pub(crate) fn figma_false_half_fixes(
             quantized_pixels[2],
             quantized_pixels[3],
         ];
+        let varied = quantized_pixels.iter().any(|pixel| pixel.0 != quantized_pixels[0].0);
+        if !varied {
+            continue;
+        }
+        let black_alpha_only = quantized_pixels
+            .iter()
+            .all(|p| p.0[0] == 0.0 && p.0[1] == 0.0 && p.0[2] == 0.0)
+            && sample.means[0] == 0.0
+            && sample.means[1] == 0.0
+            && sample.means[2] == 0.0;
+        if black_alpha_only && exact_byte_half(sample.means[3]) {
+            let expected = quantized_pixels.map(opaque_white_black_alpha_straight);
+            let current = crate::fidelity::export_pair_straight(expected);
+            let mut dithered = [[0_u8; 4]; 4];
+            for (idx, ((px, py), raw)) in coords.into_iter().zip(sample.samples).enumerate() {
+                let dp = figma_dithered_pixel(Pixel(raw.map(|v| v as f32)), px, py, profile)?;
+                dithered[idx] = opaque_white_black_alpha_straight(dp);
+            }
+            let output = crate::fidelity::export_pair_straight(dithered);
+            if output != current {
+                fixes.push(crate::fidelity::FalseHalfFix {
+                    x: sample.x,
+                    y: sample.y,
+                    expected,
+                    output,
+                });
+            }
+            continue;
+        }
         let rows = quantized_pixels[0].0 == quantized_pixels[2].0
             && quantized_pixels[1].0 == quantized_pixels[3].0;
         let half = unorm_byte(quantized_pixels[0].0[0]) % 2 != unorm_byte(quantized_pixels[1].0[0]) % 2;
-        let varied = quantized_pixels.iter().any(|pixel| pixel.0 != quantized_pixels[0].0);
-        if !varied || (rows && !half) {
+        if rows && !half {
             continue;
         }
         let expected = quantized_pixels.map(opaque_black_straight);
@@ -1121,10 +1207,17 @@ pub(crate) fn figma_false_half_fixes(
             && current[3] == 255;
         // White columns are the measured layer-blur contract. A colored pair
         // can move one channel the other way, so it keeps the byte average.
-        if !gray || sample.means.iter().any(|mean| exact_byte_half(*mean)) {
+        if !gray {
             continue;
         }
-        let output = if rows || (f64::from(current[0]) - sample.means[0]).abs() > 0.75 {
+        let output = if sample.means.iter().any(|mean| exact_byte_half(*mean)) {
+            let mut dithered = [[0_u8; 4]; 4];
+            for (idx, ((px, py), raw)) in coords.into_iter().zip(sample.samples).enumerate() {
+                let dp = figma_dithered_pixel(Pixel(raw.map(|v| v as f32)), px, py, profile)?;
+                dithered[idx] = opaque_black_straight(dp);
+            }
+            crate::fidelity::export_pair_straight(dithered)
+        } else if rows || (f64::from(current[0]) - sample.means[0]).abs() > 0.75 {
             [
                 half_up_byte(sample.means[0]),
                 half_up_byte(sample.means[1]),
@@ -1150,7 +1243,7 @@ pub(crate) fn figma_false_half_fixes(
             });
         }
     }
-    fixes
+    Ok(fixes)
 }
 
 // Shadow inputs have zero RGB. The one-channel specialization uses exactly
@@ -2031,7 +2124,7 @@ pub(crate) fn shadow_alpha_output_grid(
         }
         alpha = filtered;
     }
-    upsample_alpha_pairs(&alpha, surface.rect)
+    upsample_alpha_pairs(&alpha, surface)
 }
 
 fn shadow_alpha_plane(surface: &Surface, spread: f64, inner: bool) -> Result<Surface, String> {
@@ -2119,15 +2212,40 @@ fn downsample_alpha_pairs(alpha: &Surface) -> Result<Surface, String> {
     Ok(half)
 }
 
-fn upsample_alpha_pairs(half: &Surface, rect: Rect) -> Result<Surface, String> {
+fn upsample_alpha_pairs(half: &Surface, silhouette: &Surface) -> Result<Surface, String> {
+    let rect = silhouette.rect;
     let mut out = half.new_like(rect)?;
     if rect.empty() {
         return Ok(out);
     }
     for y in rect.y..rect.bottom() {
         crate::render_cancellation::checkpoint()?;
+        let oy = y.div_euclid(2);
+        let py = oy * 2;
         for x in rect.x..rect.right() {
-            let value = half.at(x.div_euclid(2), y.div_euclid(2)).0[3];
+            let ox = x.div_euclid(2);
+            let px = ox * 2;
+            let a00 = alpha_byte(silhouette.at(px, py));
+            let a10 = alpha_byte(silhouette.at(px + 1, py));
+            let a01 = alpha_byte(silhouette.at(px, py + 1));
+            let a11 = alpha_byte(silhouette.at(px + 1, py + 1));
+            let x_symmetric = a00 == a10 && a01 == a11;
+            let y_symmetric = a00 == a01 && a10 == a11;
+            let value = if x_symmetric && y_symmetric {
+                half.at(ox, oy).0[3]
+            } else {
+                let sx = if x_symmetric {
+                    f64::from(ox) + 0.5
+                } else {
+                    (f64::from(x) + 0.5) * 0.5
+                };
+                let sy = if y_symmetric {
+                    f64::from(oy) + 0.5
+                } else {
+                    (f64::from(y) + 0.5) * 0.5
+                };
+                half.sample_rgba8(sx, sy).0[3]
+            };
             let index = out.rect.index(x, y).expect("upsampled shadow grid");
             out.pixels[index].0[3] = value;
         }
@@ -3368,7 +3486,12 @@ mod figma_layer_half_up_tests {
         }
         let radius = 1.0039999485015869;
         let quantized = portable_tent_blur_edge(&source, radius, false).unwrap();
-        let fixes = figma_false_half_fixes(&figma_false_half_means(&source, radius), &quantized);
+        let fixes = figma_false_half_fixes(
+            &figma_false_half_means(&source, radius),
+            &quantized,
+            RasterProfile::Figma,
+        )
+        .unwrap();
         let at = |x: i32| {
             fixes.iter().find(|fix| fix.x == x && fix.y == 4).map(|fix| fix.output)
         };

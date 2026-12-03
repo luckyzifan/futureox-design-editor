@@ -167,10 +167,10 @@ fn partial_opacity_linear_gradient_matches_frozen_chrome_png() {
         "linear-gradient {linear:?}"
     );
     // The fixed PNGs are unchanged. Wider layer blurs preserve intermediate
-    // coverage and interior backdrop samples use the measured device dither.
-    // The complete pinned-corpus run verifies every changed output separately.
+    // coverage, exact half-code tent pairs resolve with Pass-2 folded Q19
+    // dither across 1x/2x/4x, and interior backdrop samples use device dither.
     assert_eq!(
-        others_sha, "0f0c04b82118af7215da5b986a4d9e280365d0db9692e7264e00c30645d18a29",
+        others_sha, "fb4cd7d437d2bcbc1131f702590ca994787a28662736b5e334e1abc524a7ade3",
         "other frozen figma references moved"
     );
 }

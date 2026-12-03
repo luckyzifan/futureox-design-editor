@@ -459,7 +459,17 @@ fn region_correlated_samples(doc: &crate::scene::Document, page_index: usize, pr
         // this region. A filter whose conservative hull misses the export
         // must not switch the sample graph of unrelated geometry.
         let blocks = node.effects.iter().any(|effect| {
-            effect.visible && !matches!(effect.kind.as_str(), "blur" | "shadow" | "inner-shadow" | "background-blur" | "glass")
+            effect.visible
+                && !matches!(
+                    effect.kind.as_str(),
+                    "blur"
+                        | "shadow"
+                        | "inner-shadow"
+                        | "background-blur"
+                        | "glass"
+                        | "texture"
+                        | "noise"
+                )
         }) && effect_can_change_export(doc, id, matrix, export, scale);
         let mut supported = !blocks;
         for child in &node.children {
@@ -2546,5 +2556,129 @@ mod tests {
 
         // Whole-page rendering (including the active page-root mask on `masked-ellipse`) and node state stay intact.
         assert_eq!(engine.render(&page_options).unwrap(), before_page);
+    }
+
+    #[test]
+    fn figma_texture_and_noise_region_png_preserve_correlated_samples_and_match_full_render() {
+        let texture_doc = json!({
+            "schemaVersion": 5,
+            "id": "texture-44-50",
+            "name": "texture",
+            "rasterProfile": "figma",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["frame"]}],
+            "nodes": {
+                "frame": {
+                    "id": "frame",
+                    "kind": "frame",
+                    "width": 128,
+                    "height": 128,
+                    "clip": true,
+                    "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1}],
+                    "children": ["a"]
+                },
+                "a": {
+                    "id": "a",
+                    "kind": "rectangle",
+                    "transform": [1, 0, 0, 1, 20, 20],
+                    "width": 88,
+                    "height": 88,
+                    "fills": [{
+                        "kind": "linear",
+                        "color": "#4477dd",
+                        "angle": 45,
+                        "opacity": 1,
+                        "stops": [
+                            {"offset": 0, "color": "#4477dd"},
+                            {"offset": 1, "color": "#dd7744"}
+                        ]
+                    }],
+                    "effects": [{
+                        "kind": "texture",
+                        "radius": 2,
+                        "amount": 0,
+                        "opacity": 1,
+                        "color": "#000000",
+                        "texture": {"noiseSize": [8, 8], "clipToShape": true}
+                    }],
+                    "opacity": 1
+                }
+            }
+        });
+        let mut engine = Engine::new();
+        engine.load_document(&texture_doc.to_string()).unwrap();
+        for scale in [1., 2.] {
+            let side = (128. * scale) as u32;
+            let expected = engine
+                .render(
+                    &engine
+                        .parse_options(json!({
+                            "pageId": "p",
+                            "width": side,
+                            "height": side,
+                            "view": {"x": 0, "y": 0, "zoom": scale},
+                            "transparent": true,
+                            "grid": false,
+                            "rasterProfile": "figma"
+                        }))
+                        .unwrap(),
+                )
+                .unwrap();
+            let region = image::load_from_memory(
+                &engine
+                    .render_region_png(&RegionRequest {
+                        page_id: "p".into(),
+                        bounds: ExportBounds { x: 0., y: 0., width: 128., height: 128. },
+                        scale,
+                        node_ids: Some(vec!["frame".into()]),
+                        raster_profile: None,
+                        color_output: None,
+                    })
+                    .unwrap(),
+            )
+            .unwrap()
+            .into_rgba8();
+            assert_eq!(region.as_raw(), &expected, "texture 44:50 region PNG scale {scale}x");
+        }
+
+        let mut noise_doc = texture_doc;
+        noise_doc["nodes"]["a"]["effects"] = json!([{
+            "kind": "noise",
+            "radius": 0,
+            "amount": 0,
+            "opacity": 0.5,
+            "color": "#000000",
+            "noise": {"mode": "monotone", "density": 0.4, "noiseSize": [2, 2], "seed": 7}
+        }]);
+        engine.load_document(&noise_doc.to_string()).unwrap();
+        let expected_noise = engine
+            .render(
+                &engine
+                    .parse_options(json!({
+                        "pageId": "p",
+                        "width": 128,
+                        "height": 128,
+                        "view": {"x": 0, "y": 0, "zoom": 1},
+                        "transparent": true,
+                        "grid": false,
+                        "rasterProfile": "figma"
+                    }))
+                    .unwrap(),
+            )
+            .unwrap();
+        let region_noise = image::load_from_memory(
+            &engine
+                .render_region_png(&RegionRequest {
+                    page_id: "p".into(),
+                    bounds: ExportBounds { x: 0., y: 0., width: 128., height: 128. },
+                    scale: 1.,
+                    node_ids: Some(vec!["frame".into()]),
+                    raster_profile: None,
+                    color_output: None,
+                })
+                .unwrap(),
+        )
+        .unwrap()
+        .into_rgba8();
+        assert_eq!(region_noise.as_raw(), &expected_noise, "noise region PNG 1x");
     }
 }
