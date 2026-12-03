@@ -75,7 +75,14 @@ try {
   }
   const close = async p => {
     await p.bringToFront()
-    await Promise.all([p.waitForEvent('close'), p.keyboard.press('Meta+w')])
+    // keyDown destroys the native window; Chromium can reject keyUp once
+    // the target is gone. Only accept that result after observing 'close'.
+    const [, keyError] = await Promise.all([
+      p.waitForEvent('close'),
+      p.keyboard.press('Meta+w').catch(error => error),
+    ])
+    assert.ok(p.isClosed())
+    if (keyError && !keyError.message.includes('Target page, context or browser has been closed')) throw keyError
     await page.bringToFront()
   }
   const p = await open(c)

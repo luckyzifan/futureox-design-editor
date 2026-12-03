@@ -94,7 +94,14 @@ try {
     return player
   }
   const closePreview = async player => {
-    await Promise.all([player.waitForEvent('close'), player.keyboard.press('Escape')])
+    // keyDown destroys the native window; Chromium can reject keyUp once
+    // the target is gone. Only accept that result after observing 'close'.
+    const [, keyError] = await Promise.all([
+      player.waitForEvent('close'),
+      player.keyboard.press('Escape').catch(error => error),
+    ])
+    assert.ok(player.isClosed())
+    if (keyError && !keyError.message.includes('Target page, context or browser has been closed')) throw keyError
     await page.bringToFront()
   }
   await closePreview(await openPreview(targetFrame))
