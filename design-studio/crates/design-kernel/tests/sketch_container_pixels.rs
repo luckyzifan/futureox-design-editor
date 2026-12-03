@@ -668,3 +668,95 @@ fn native_max_radius_is_reversible_and_propagates_without_overflow() {
         1e7
     );
 }
+
+// Identify the native AA operator independently. A byte-exact CoreGraphics
+// reference does not license changing the editor's path precision. Record the
+// CPU residual over every pixel separately, including antialiased edges.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL 238420, swift and scripts/run-test.mjs"]
+fn rounded_rectangle_quartz_and_kernel_alpha_comparison() {
+    use std::{fs, path::PathBuf, process::Command};
+    let tool = std::env::var_os("SKETCHTOOL").unwrap();
+    let version = Command::new(&tool).arg("--version").output().unwrap();
+    assert!(
+        version.status.success() && String::from_utf8_lossy(&version.stdout).contains("238420")
+    );
+    let dir = PathBuf::from(std::env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap()).join("corner-aa");
+    fs::create_dir(&dir).unwrap();
+    let bytes = archive(
+        [4, 6, 8, 12, 16, 20, 24, 32]
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut layer = rectangle(10 + i as u32, 4 + 72 * i as i32, 4);
+                layer["frame"]["width"] = json!(64);
+                layer["frame"]["height"] = json!(64);
+                layer["style"]["corners"] =
+                    json!({"_class":"MSImmutableStyleCorners","radii":[r],"style":0});
+                for point in layer["points"].as_array_mut().unwrap() {
+                    point["cornerRadius"] = json!(r);
+                }
+                layer
+            })
+            .collect(),
+    );
+    let file = dir.join("round.sketch");
+    fs::write(&file, &bytes).unwrap();
+    let result = Command::new(tool)
+        .args(["export", "pages"])
+        .arg(file)
+        .args(["--bounds=0,0,576,72", "--scales=1,2", "--formats=png"])
+        .arg(format!("--output={}", dir.display()))
+        .status()
+        .unwrap();
+    assert!(result.success());
+    let swift =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sketch_corner_aa.swift");
+    assert!(
+        Command::new("/usr/bin/swift")
+            .arg(swift)
+            .arg(&dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut engine = Engine::new();
+    let doc = import_sketch_report(&bytes).unwrap().document;
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    for (scale, name) in [(1, "Control.png"), (2, "Control@2x.png")] {
+        let native = image::open(dir.join(name)).unwrap().into_rgba8();
+        assert_eq!(native.dimensions(), (576 * scale, 72 * scale));
+        compare_bytes(
+            native.as_raw(),
+            &fs::read(dir.join(format!("quartz{scale}.rgba"))).unwrap(),
+        );
+        let png = engine
+            .render_region_png(
+                &serde_json::from_value(json!({
+                    "pageId":id(2),"scale":scale,"bounds":{"x":0,"y":0,"width":576,"height":72}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let cpu = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(cpu.dimensions(), native.dimensions());
+        let mut counts = [0usize; 2];
+        let mut max = 0;
+        for (a, b) in native.pixels().zip(cpu.pixels()) {
+            let delta = a[3].abs_diff(b[3]);
+            counts[0] += usize::from(delta > 0);
+            counts[1] += usize::from(delta > 16);
+            max = max.max(delta);
+        }
+        eprintln!(
+            "Sketch vs Quartz byte-equal {scale}x. CPU alpha different={} gt16={} max={max}",
+            counts[0], counts[1]
+        );
+        // Keep the independently observed defects visible as they shrink.
+        assert!(counts[1] <= if scale == 1 { 128 } else { 102 });
+        assert!(max <= 43);
+    }
+}
