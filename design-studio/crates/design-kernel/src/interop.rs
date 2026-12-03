@@ -2002,9 +2002,10 @@ impl<'a> Importer<'a> {
         });
         let id = renamed.as_ref().unwrap_or(&source_id).clone();
         let clipping = layer.get("clippingBehavior").and_then(Value::as_i64);
-        let modern_frame = class == "group"
-            && (matches!(layer.get("groupBehavior").and_then(Value::as_i64), Some(1 | 2))
-                || clipping == Some(1));
+        let behavior = layer.get("groupBehavior").and_then(Value::as_i64);
+        // Pre-Frames artboards and Symbol sources have their own layer classes.
+        // A plain group can retain clippingBehavior=1 without clipping its children.
+        let modern_frame = class == "group" && matches!(behavior, Some(1 | 2));
         let kind = if modern_frame { "frame" } else { kind_for_class(class) };
         let mut node = crate::facet::sample_node(&id, kind);
         if renamed.is_some() {
@@ -3728,11 +3729,21 @@ fn sketch_archived_field(layer: &Value, key: &str, keep_zero: bool) -> Option<(S
     None
 }
 
-/// Layer switches Sketch stores beside geometry. Only non-default values are
-/// kept, so export of an ordinary layer still writes the historical defaults.
+/// Source-only layer switches, including the dormant clipping mode on a Group.
 fn sketch_layer_flags(layer: &Value) -> Map<String, Value> {
     let class = layer.get("_class").and_then(Value::as_str).unwrap_or("");
     let mut flags = Map::new();
+    // Sketch retains the previous clipping mode after a Frame becomes a Group.
+    // The Group still paints and picks descendants outside its stored frame.
+    let behavior = layer.get("groupBehavior");
+    if class == "group" && behavior.is_none_or(|value| value.as_i64() == Some(0)) {
+        if let Some(value) = behavior {
+            flags.insert("groupBehavior".into(), value.clone());
+        }
+        if let Some(code @ 0..=2) = layer["clippingBehavior"].as_i64() {
+            flags.insert("clippingBehavior".into(), json!(code));
+        }
+    }
     if sketch_bool(layer.get("nameIsFixed")) == Some(true) {
         flags.insert("nameIsFixed".into(), json!(true));
     }
@@ -3845,6 +3856,14 @@ fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &Node) {
     let Some(raw) = node.bindings.get("sketchLayerFlags") else { return };
     let Ok(flags) = serde_json::from_str::<Map<String, Value>>(raw) else { return };
     let class = layer.get("_class").and_then(Value::as_str).unwrap_or("").to_owned();
+    if class == "group" && node.kind == "group" {
+        if flags.get("groupBehavior").and_then(Value::as_i64) == Some(0) {
+            layer.insert("groupBehavior".into(), json!(0));
+        }
+        if let Some(code @ 0..=2) = flags.get("clippingBehavior").and_then(Value::as_i64) {
+            layer.insert("clippingBehavior".into(), json!(code));
+        }
+    }
     if flags.get("nameIsFixed").and_then(Value::as_bool) == Some(true) {
         layer.insert("nameIsFixed".into(), json!(true));
     }
