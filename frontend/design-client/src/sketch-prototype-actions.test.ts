@@ -220,3 +220,33 @@ test('Native Sketch menu edits are undoable and leave unrelated visibility react
     expect(editor.authoredDocument).toEqual(original)
   } finally { interfacePreference.reset(); editor.dispose() }
 })
+
+test('Prototype visibility on an instance affects only that placement and relative links use its own frame', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { setSketchVisibility } = await import('./sketch-visibility')
+  const { initialPrototype, prototypeEvent, prototypeDocument } = await import('./prototype')
+  const { kernelLayout } = await import('./kernel/picking')
+  try {
+    editor.select([button.id])
+    const main = editor.createComponent()
+    editor.update([main], n => { n.transform[4] = 800 })
+    const one = editor.insertComponent(main, { x: 80, y: 75 }, frame.id)
+    const two = editor.insertComponent(main, { x: 80, y: 185 }, frame.id)
+    editor.change('Component interactions', doc => {
+      setSketchNavigation(doc, [button.id], null, true)
+      setSketchVisibility(doc, button.id, { mode:'hide', trigger:'hover' })
+    })
+    const doc = editor.state.doc
+    const first = doc.nodes[one].children[0], second = doc.nodes[two].children[0]
+    const state = initialPrototype(doc, frame.id, undefined, true)
+    expect(prototypeEvent(doc, state, first, 'click').current).toBe(other.id)
+    const hidden = prototypeEvent(doc, state, first, 'while-hovering')
+    expect(hidden.layerVisibility?.[first]).toBe(false)
+    const played = kernelLayout(prototypeDocument(doc, hidden))
+    expect(played.nodes[first].opacity).toBe(0)
+    expect(played.nodes[second].opacity).toBe(1)
+    expect(played.nodes[button.id].opacity).toBe(1)
+    expect(editor.state.doc).toBe(doc)
+  } finally { editor.dispose() }
+})

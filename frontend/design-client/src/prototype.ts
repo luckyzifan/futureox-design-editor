@@ -1,5 +1,5 @@
 import { sketchOverlay } from './sketch-overlay'
-import { sketchVisibility } from './sketch-visibility'
+import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
@@ -799,10 +799,13 @@ export function initialPrototype(doc: DesignDocument, preferred?: string, pageId
   const current = defaultPrototypeStart(doc, preferred, pageId)
   if (!current || !doc.nodes[current]) throw new Error('请先创建画板并设置原型起点')
   const state: PrototypeState = { current, history: [], overlays: [], values: {}, transitionMs: 0 }
-  if (sketch) {
-    for (const id of Object.keys(doc.prototype?.interactions ?? {})) {
-      const rule = sketchVisibility(doc, id)
-      if (!rule || !doc.nodes[id]) continue
+  if (sketch && doc.prototype) {
+    for (const node of Object.values(doc.nodes)) {
+      const id = node.id
+      const rule = sketchVisibility(doc, id) ??
+        (node.instanceOrigin && sketchVisibility(doc, node.instanceOrigin.source)) ??
+        (node.instance && sketchVisibility(doc, node.instance.componentId))
+      if (!rule) continue
       ;(state.sketchSelfVisibility ??= {})[id] = true
       ;(state.layerVisibility ??= {})[id] = rule.mode === 'show' ? false : doc.nodes[id].visible
     }
@@ -906,7 +909,10 @@ export function prototypeEvent(
           applyPrototypeMediaCommand(doc, next, id, a)
           break
         case 'set-visibility': {
-          const targetId = a.target!
+          const node = doc.nodes[id]
+          const inherited = next.sketchSelfVisibility?.[id] && isSketchVisibility(a.target!, e) &&
+            (node.instanceOrigin?.source === a.target || node.instance?.componentId === a.target)
+          const targetId = inherited ? id : a.target!
           const currentVisible = next.layerVisibility?.[targetId] ?? prototypeDocument(doc, next).nodes[targetId].visible
           const nextVisible =
             a.value === true || a.value === 'show'
@@ -1243,9 +1249,19 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   if (visibilityEntries.length) {
     if (nodes === doc.nodes) nodes = { ...doc.nodes }
     for (const [nodeId, visible] of visibilityEntries) {
-      if (nodes[nodeId]) nodes[nodeId] = state.sketchSelfVisibility?.[nodeId]
-        ? { ...nodes[nodeId], visible: true, opacity: visible ? nodes[nodeId].opacity : 0 }
-        : { ...nodes[nodeId], visible }
+      const node = nodes[nodeId]
+      if (!node) continue
+      if (!state.sketchSelfVisibility?.[nodeId]) { nodes[nodeId] = { ...node, visible }; continue }
+      const opacity = visible ? node.opacity : 0
+      nodes[nodeId] = { ...node, visible: true, opacity }
+      // The layout kernel rematerializes instances from their source. Carry
+      // this temporary visibility through the same instance override key.
+      const owner = node.instanceOrigin?.owner ?? (node.instance ? nodeId : undefined)
+      if (owner && nodes[owner]?.instance) {
+        const instance = nodes[owner].instance!, key = node.instanceOrigin?.key ?? '$root'
+        const fields = { ...instance.overrides[key], opacity, ...(node.instanceOrigin ? { visible: true } : {}) }
+        nodes[owner] = { ...nodes[owner], instance: { ...instance, overrides: { ...instance.overrides, [key]: fields } } }
+      }
     }
   }
   return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }
