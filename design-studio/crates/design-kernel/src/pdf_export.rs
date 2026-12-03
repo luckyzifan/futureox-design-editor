@@ -41,6 +41,8 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 #[path="pdf_fade.rs"]
 mod fade;
+#[path="pdf_gradient.rs"]
+mod gradient;
 
 /// Acrobat's 14400-unit default user-space bound still applies to pages.
 const MAX_SIDE_POINTS: f64 = 14400.;
@@ -252,11 +254,8 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
             }
         }
     }
-    use crate::scene::GradientInterpolation;
     for paint in node.fills.iter().filter(|p| p.visible) {
-        if matches!(paint.kind.as_str(),"linear"|"radial"|"angular"|"diamond") &&
-            paint.color_interpolation.is_some_and(|m| m != GradientInterpolation::Rgb
-                || !matches!(paint.kind.as_str(),"linear"|"radial")) {
+        if matches!(paint.kind.as_str(),"angular"|"diamond") && paint.color_interpolation.is_some() {
             return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
         }
     }
@@ -292,7 +291,7 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
     if !fill.commands.is_empty() {
         for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
             if matches!(paint.kind.as_str(), "linear" | "radial")
-                && (paint.color_interpolation == Some(GradientInterpolation::Rgb) || pdf.in_mask || pdf.encoded_p3)
+                && (paint.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
                 && !paint.stops.is_empty()
             {
                 fade::write_gradient(pdf, doc, fonts, node, paint, layer_opacity, &fill, evenodd)?;

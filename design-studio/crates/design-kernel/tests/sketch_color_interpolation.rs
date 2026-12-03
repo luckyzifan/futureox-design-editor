@@ -933,9 +933,11 @@ fn classic_rgb_transparent_gradients_are_vector_color_and_alpha_shadings() {
     use futureox_design_kernel::pdf_export::encode_pdf_vector;
     for profile in [1, 2] {
         let mut doc = interop::import_sketch_report(&multi_stop(profile)).unwrap().document;
-        // Other interpolation modes cannot be represented by a two-endpoint
-        // PDF function. They must fail explicitly, never approximate RGB.
-        assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("interpolation"));
+        let all=encode_pdf_vector(&doc,&id(2),192.,64.,None).unwrap();
+        let source=String::from_utf8_lossy(&all);
+        assert_eq!(source.matches("/FunctionType 4").count(),4);
+        assert!(source.contains(" cos ") && source.contains(" sin "));
+        assert!(!source.contains("/Subtype /Image"));
         for n in [11, 12] { doc.nodes.get_mut(&id(n)).unwrap().visible = false; }
         let bytes = encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
         let pdf = String::from_utf8_lossy(&bytes);
@@ -1005,4 +1007,34 @@ fn sketch_fade_blends_the_complete_mask_interval_in_document_space() {
     assert_eq!(pdf.matches("/BM /Multiply /SMask").count(),4);
     assert_eq!(pdf.matches("/BM /Difference /SMask").count(),4);
     assert!(!pdf.contains("/Subtype /Image"));
+}
+
+#[test]
+#[ignore="Requires macOS Quartz, SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn quartz_perceptual_and_vibrant_pdf_matches_native_multi_stop_gradient_pixels() {
+    let dir=PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    let reader=dir.join("pdf-read");
+    let helper=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../frontend/design-desktop/test/ghent-pdf-compare.swift");
+    assert!(Command::new("swiftc").arg(helper).arg("-o").arg(&reader).status().unwrap().success());
+    for (cs,profile) in [(1,"srgb"),(2,"display-p3")] {
+        let input=multi_stop(cs);
+        let reference=native_region(&format!("pdf-{profile}"),&input,1,192,64);
+        let doc=interop::import_sketch_report(&input).unwrap().document;
+        let path=dir.join(format!("gradients-{cs}.pdf"));
+        fs::write(&path,futureox_design_kernel::pdf_export::encode_pdf_vector(&doc,&id(2),192.,64.,None).unwrap()).unwrap();
+        let result=Command::new(&reader).arg(&path).args([profile,"192","64"]).output().unwrap();
+        assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout.len(),192*64*4);
+        let mut worst=[0;3];
+        for (x,y,p) in reference.enumerate_pixels() {
+            let at=(192*y+x) as usize*4;
+            let index=x as usize / 64;
+            for c in 0..4 {
+                let native=if c==3 {p[c]}else{((u32::from(p[c])*u32::from(p[3])+127)/255) as u8};
+                worst[index]=worst[index].max(native.abs_diff(result.stdout[at+c]));
+            }
+        }
+        eprintln!("{profile} Classic, Perceptual, Vibrant PDF vs native premultiplied max {worst:?}");
+        assert!(worst.iter().all(|d|*d<=8));
+    }
 }

@@ -389,11 +389,12 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       const stroke = !n.fills.includes(p)
       if (stroke) gradientStroke = true
       if (p.colorInterpolation) {
-        if (p.colorInterpolation !== 'rgb' || stroke) issues.add('Sketch gradient interpolation')
+        if (stroke) issues.add('Sketch gradient interpolation')
         else opacityGroup = true
       }
       if (n.width <= 0 || n.height <= 0) transparentRamp = true
-      if (p.colorInterpolation === 'rgb') continue
+      // Sketch's three explicit interpolation modes use independent alpha.
+      if (p.colorInterpolation) continue
       // Straight and premultiplied interpolation agree if either color
       // or alpha is constant. This includes single-color alpha masks.
       const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))

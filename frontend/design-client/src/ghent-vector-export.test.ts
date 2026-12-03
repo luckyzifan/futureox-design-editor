@@ -244,10 +244,15 @@ test('Classic transparent stops remain vector paint; unsupported interpolation s
   expect(bytes).toContain('/C0 [1 0 0] /C1 [0 1 0]')
   expect(bytes).not.toContain('/Subtype /Image')
   for (const mode of ['oklab','oklch'] as const) {
-    const unsupported = structuredClone(doc)
-    unsupported.nodes[ink.id].fills[0].colorInterpolation = mode
-    expect(pdfVectorIssues(unsupported,page.id,target)).toContain('Sketch gradient interpolation')
-    expect(svgExportIssues(unsupported,page.id)).toContain('扩展渐变或图片裁切')
+    const perceptual = structuredClone(doc)
+    perceptual.nodes[ink.id].fills[0].colorInterpolation = mode
+    expect(pdfVectorIssues(perceptual,page.id,target)).toEqual([])
+    const pdf = await exportPdfVector(perceptual,page.id,target)
+    expect(pdf.fallback).toBeFalsy()
+    const functions = await pdf.blob.text()
+    expect(functions).toContain('/FunctionType 4')
+    expect(functions).not.toContain('/Subtype /Image')
+    expect(svgExportIssues(perceptual,page.id)).toContain('扩展渐变或图片裁切')
   }
 })
 

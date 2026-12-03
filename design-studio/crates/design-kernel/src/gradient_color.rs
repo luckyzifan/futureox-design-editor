@@ -20,10 +20,15 @@ fn to_lab([r, g, b]: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn to_rgb([light, a, b]: [f64; 3]) -> [f64; 3] {
-    let l = (light + 0.3963377774 * a + 0.2158037573 * b).powi(3);
-    let m = (light - 0.1055613458 * a - 0.0638541728 * b).powi(3);
-    let s = (light - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+pub(crate) fn lab_to_cones([light, a, b]: [f64; 3]) -> [f64; 3] {
+    [
+        light + 0.3963377774 * a + 0.2158037573 * b,
+        light - 0.1055613458 * a - 0.0638541728 * b,
+        light - 0.0894841775 * a - 1.2914855480 * b,
+    ]
+}
+
+pub(crate) fn cones_to_rgb([l, m, s]: [f64; 3]) -> [f64; 3] {
     [
         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
         -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
@@ -88,10 +93,9 @@ impl Ramp {
         })))
     }
 
-    pub(crate) fn sample(&self, left: usize, right: usize, t: f32) -> Pixel {
-        let t = f64::from(t);
-        let (mut a, la) = self.colors[left];
-        let (mut b, ra) = self.colors[right];
+    pub(crate) fn endpoints(&self, left: usize, right: usize) -> ([f64; 3], [f64; 3]) {
+        let mut a = self.colors[left].0;
+        let mut b = self.colors[right].0;
         if self.mode == GradientInterpolation::Oklch {
             // Near-neutral stops borrow the chromatic stop's hue.
             if a[1] < 0.000004 {
@@ -106,6 +110,13 @@ impl Ramp {
                 b[2] += TAU;
             }
         }
+        (a, b)
+    }
+
+    pub(crate) fn sample(&self, left: usize, right: usize, t: f32) -> Pixel {
+        let t = f64::from(t);
+        let (a, b) = self.endpoints(left, right);
+        let (la, ra) = (self.colors[left].1, self.colors[right].1);
         let mut lab = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
         if self.mode == GradientInterpolation::Oklch {
             let (sin, cos) = lab[2].sin_cos();
@@ -117,7 +128,7 @@ impl Ramp {
                 [lab[0] * alpha, lab[1] * alpha, lab[2] * alpha, alpha].map(|n| n as f32),
             );
         }
-        let linear = to_rgb(lab);
+        let linear = cones_to_rgb(lab_to_cones(lab).map(|v| v.powi(3)));
         let rgb = match self.space {
             None => linear.map(|x| color::srgb_encode(x.clamp(0., 1.))),
             Some(settings) => settings.linear_srgb_to_working(linear),
