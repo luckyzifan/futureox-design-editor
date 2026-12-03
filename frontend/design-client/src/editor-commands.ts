@@ -28,7 +28,7 @@ import { changeSketchContainerType } from './sketch-container-commands'
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
-import { fitBounds, fitSelectedBounds, zoomAt, zoomStep } from './canvas-camera'
+import { fitSelectedBounds, zoomAt, zoomStep } from './canvas-camera'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
 import { allParents, around, apply, bounds, inverse, multiply, unionBounds, worldMatrix } from './geometry'
@@ -216,7 +216,7 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
   const box = unionBounds(entries.map(entry => entry.bounds))
   const inset = sketchToolbarInset(uiMode)
   const available = { ...size, height: size.height - inset }
-  const view = onlySelection ? fitSelectedBounds(box, available, uiMode) : fitBounds(box, available)
+  const view = fitSelectedBounds(box, available, uiMode)
   editor.setViewFromCommand({ ...view, y: view.y + inset })
 }
 

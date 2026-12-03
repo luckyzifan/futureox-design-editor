@@ -8,6 +8,7 @@ import {renderExecutionPolicy} from './kernel/client'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { selectionSizeLabel } from './selection-size-label'
+import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { canUseSketchFade } from './SketchFadeSection'
@@ -2426,13 +2427,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           }, '微移矢量节点'))
         } else if (!editor.state.selection.length) {
           // Mac Figma: Arrow and Shift+Arrow with nothing selected do not pan.
-        } else if (editor.topSelection().length) nudge.step(e, '微移图层', () => editor.transformSelection(
-          translate(
-            e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0,
-            e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0,
-          ),
-          '微移图层',
-        ))
+        } else if (editor.topSelection().length) {
+          const stackMove = mode === 'sketch' ? sketchStackArrowPlan(editor, e.key, e.shiftKey) : undefined
+          if (stackMove) {
+            if (stackMove.size) nudge.step(e, '调整层叠顺序', () => editor.change('调整层叠顺序', draft => {
+              for (const [id, children] of stackMove) draft.nodes[id].children = children
+            }))
+            return
+          }
+          nudge.step(e, '微移图层', () => editor.transformSelection(
+            translate(
+              e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0,
+              e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0,
+            ),
+            '微移图层',
+          ))
+        }
       }
     }
     const up = (e: KeyboardEvent) => {
@@ -5029,10 +5039,20 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   const entry = chromeScene.entry(id)
                   const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
                   if (!corners?.length) return null
-                  return <polygon key={id} data-testid="sketch-selection-parent" data-node-id={id}
-                    points={corners.map(point => `${point.x},${point.y}`).join(' ')}
-                    fill="none" stroke={selectionColor} strokeDasharray="3 3" strokeWidth="1"
-                    vectorEffect="non-scaling-stroke" pointerEvents="none" />
+                  const parent = chromeDocument.nodes[id]
+                  const layout = parent.layout
+                  const stack = layout?.mode === 'horizontal' || layout?.mode === 'vertical'
+                  const [top, right, bottom, left] = layout?.padding ?? [0, 0, 0, 0]
+                  return <g key={id} fill="none" strokeDasharray="3 3" pointerEvents="none">
+                    <polygon data-testid="sketch-selection-parent" data-node-id={id}
+                      points={corners.map(point => `${point.x},${point.y}`).join(' ')}
+                      stroke={selectionColor} strokeDasharray="3 3" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                    {stack && !parent.spatial && layout.padding.some(v => v > 0) &&
+                      <rect data-testid="sketch-stack-inset" x={left} y={top}
+                        width={Math.max(0, parent.width-left-right)} height={Math.max(0, parent.height-top-bottom)}
+                        transform={`matrix(${entry!.matrix.join(' ')})`} stroke="#e677bd" strokeWidth="0.6"
+                        vectorEffect="non-scaling-stroke" />}
+                  </g>
                 })
               })()}
               {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {

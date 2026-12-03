@@ -12,6 +12,7 @@ const phrases: Record<string, string> = {
   "评论内容": "Comment",
   "· 已解决": "· Resolved",
   "重新打开": "Reopen",
+  "调整层叠顺序": "Reorder stack items",
   "标为已解决": "Mark as resolved",
   "删除评论": "Delete comment",
   "评论正文": "Comment",
