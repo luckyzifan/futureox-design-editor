@@ -334,7 +334,6 @@ try {
   await menu('sketch-remove-interaction', () => expect(choice(/链接到|Link to/)).toHaveCount(0))
   await shortcut('Meta+z')
   await expect(choice(/链接到|Link to/)).toHaveValue('__automatic_frame__')
-  assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
   await select(c)
   const size = async (axis, value) => {
     const field = shell.locator(`.inspector input[aria-label="${axis}"]`)
@@ -347,6 +346,8 @@ try {
   await expect(popup.getByRole('checkbox', { name: /起点|Start point/ })).toBeDisabled()
   await select(a)
   await getTarget().selectOption(c)
+  await menu('sketch-trigger-toggle', () => expect(choice(/^(触发方式|Trigger On)$/)).toHaveValue('toggle-on-tap'))
+  assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
   await choice(/^(触发方式|Trigger On)$/).selectOption('click')
   await choice(/动画类型|Animation Type/).selectOption('none')
   for (const value of ['0','1','2']) {

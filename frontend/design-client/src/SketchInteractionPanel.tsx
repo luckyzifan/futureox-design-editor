@@ -278,17 +278,23 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value="overlay">{english ? 'Overlay' : '覆盖层'}</option>
     </select></label>
     <label>{triggerLabel}<select aria-label={triggerLabel} disabled={!action && !visAction}
-      value={trigger}
+      value={destination && trigger === 'click' && linkOptions?.toggle ? 'toggle-on-tap' : trigger}
       onChange={change => {
-        const next = change.currentTarget.value as Interaction['trigger']
-        update('修改交互触发', (_draft, event) => {
+        const toggle = change.currentTarget.value === 'toggle-on-tap'
+        const next = toggle ? 'click' : change.currentTarget.value as Interaction['trigger']
+        update('修改交互触发', (draft, event) => {
           if (!event) return
+          const link = draft.nodes[layer.id]
+          if (toggle || sketchFlowOverlay(draft, link)?.toggle)
+            setSketchFlowOverlay(draft, link, { ...sketchFlowOverlay(draft, link), toggle })
           setSketchTrigger(event, next)
         })
       }}>
       {triggers.filter(item => !floating || ['click', 'hover', 'mouse-down', trigger].includes(item.value)).map(item =>
         <option key={item.value} value={item.value}>{floating && item.value === 'click' ? (english ? 'Tap' : '轻触')
-          : floating && item.value === 'mouse-down' ? (english ? 'Press' : '按下') : english ? item.en : item.zh}</option>)}
+          : floating && item.value === 'mouse-down' ? (english ? 'Press' : '按下')
+          : floating && item.value === 'hover' ? (english ? 'Hover' : '悬停') : english ? item.en : item.zh}</option>)}
+      {destination && <option value="toggle-on-tap">{english ? 'Toggle on Tap' : '点按切换'}</option>}
     </select></label>
     {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} readOnly value={event?.key?.startsWith('Gamepad:') ? '' : (event?.key || 'Enter')}
       onKeyDown={change => {

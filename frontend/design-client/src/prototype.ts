@@ -284,7 +284,8 @@ export type PrototypeState = {
   maintainedInteractions?: Record<string, { trigger: PrototypeTrigger; endActions: PrototypeAction[] }[]>
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
-  overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion }) | undefined)[]
+  overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
+    sketchHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
   scrollRequest?: number
@@ -776,6 +777,13 @@ export function endPrototypeMaintainedTrigger(
   id: string,
   trigger: 'while-hovering' | 'while-pressing',
 ): PrototypeState {
+  // The same hover/press trigger navigates permanently to a screen, but
+  // presents a Sketch overlay only for the lifetime of that gesture.
+  if (state.sketch) {
+    const slot = state.overlayPositions?.findIndex(p => p?.sketchSource === id && p.sketchHold === trigger) ?? -1
+    if (slot >= 0) state = { ...state, overlays: state.overlays.filter((_, i) => i !== slot),
+      overlayPositions: state.overlayPositions!.filter((_, i) => i !== slot) }
+  }
   const recorded = state.maintainedInteractions?.[id]?.filter(entry => entry.trigger === trigger)
   const fallback = !recorded?.length
     ? effectivePrototypeInteractions(prototypeDocument(doc, state), id)
@@ -908,13 +916,23 @@ export function prototypeEvent(
       if (a.kind === 'media' && a.target && !doc.nodes[a.target])
         throw new Error('原型目标已删除')
       const openSketchOverlay = () => {
-        if (next.sketch && sketchFlowOverlay(doc, doc.nodes[id])?.closeExisting === true) {
+        const options = next.sketch ? sketchFlowOverlay(doc, doc.nodes[id]) : undefined
+        const toggle = trigger === 'click' && options?.toggle === true
+        const hold = trigger === 'hover' ? 'while-hovering' : trigger === 'mouse-down' ? 'while-pressing' : undefined
+        const index = next.overlays.findIndex((target, i) =>
+          target === a.target && next.overlayPositions?.[i]?.sketchSource === id)
+        if (index !== -1 && toggle) {
+          next.overlays.splice(index, 1); next.overlayPositions!.splice(index, 1)
+          return
+        }
+        if (index !== -1 && hold) return
+        if (options?.closeExisting === true) {
           next.overlays = []; next.overlayPositions = []
         }
         if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
         next.overlays.push(a.target!)
         ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
-          ...(next.sketch && { sketchSource: id, motion: {
+          ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
             style: a.transitionStyle ?? 'dissolve', duration: next.transitionMs,
             easing: next.transitionEasing, serial: next.eventCount ?? 0,
           } }),

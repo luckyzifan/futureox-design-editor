@@ -31,7 +31,7 @@ export function SketchPrototypePopup({ editor, armed, english, preview, close }:
             if (!commitPendingEdits(editor)) return
             editor.change('重置覆盖层位置', draft => {
               const link = draft.nodes[source.id]
-              if (link) setSketchFlowOverlay(draft, link, { closeExisting: sketchFlowOverlay(draft, link)?.closeExisting })
+              if (link) setSketchFlowOverlay(draft, link, { ...sketchFlowOverlay(draft, link), settings: undefined })
             })
           }}><RotateCcw size={15} /></button>}
       <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!preview}

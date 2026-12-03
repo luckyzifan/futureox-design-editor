@@ -78,7 +78,7 @@ export function layoutSketchOverlay(alignment: SketchOverlayAlignment, viewport:
   }
 }
 
-type FlowOverlay = { settings?: Record<string, unknown>; closeExisting?: boolean }
+type FlowOverlay = { settings?: Record<string, unknown>; closeExisting?: boolean; toggle?: boolean }
 export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefined): FlowOverlay | undefined {
   if (!node) return
   const origin = node.instanceOrigin?.source ?? node.instance?.componentId
@@ -88,7 +88,7 @@ export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefi
 }
 
 export function setSketchFlowOverlay(doc: DesignDocument, node: DesignNode, value?: FlowOverlay) {
-  if (!value?.settings && !value?.closeExisting) deleteSketchNodeBinding(doc, node, flowKey)
+  if (!value?.settings && !value?.closeExisting && !value?.toggle) deleteSketchNodeBinding(doc, node, flowKey)
   else setSketchNodeBinding(doc, node, flowKey, JSON.stringify(value))
 }
 

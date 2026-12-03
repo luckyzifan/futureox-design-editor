@@ -1,5 +1,6 @@
 // Imported Sketch 2026 overlay anchors in the independent Electron preview.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { crc32, deflateSync } from 'node:zlib'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -73,6 +74,17 @@ for (const [i, [boxes]] of layouts.entries()) {
   entries['document.json'].pages.push({ _class: 'MSJSONFileReference', _ref_class: 'MSImmutablePage', _ref: key })
   entries[key + '.json'] = { _class: 'page', do_objectID: id(n), name: 'Layout ' + i, layers: [start, ...targets] }
 }
+const triggers = [['Toggle', 1, 2], ['Hover', 2, 1], ['Press', 4, 1]].map(([label, interactionTrigger, interactionAction], i) => {
+  const chip = link(72 + i, label, rect(26 + 88 * i, 32, 64, 36), 75)
+  Object.assign(chip.flow, { interactionTrigger, interactionAction })
+  return chip
+})
+const controls = frame(71, 'Controls', rect(0, 0, 320, 240), color(.92, .96, 1), triggers)
+const modal = { ...frame(75, 'Message', rect(420, 0, 90, 48), color(.2, .7, .55)),
+  presentationStyle: 1, overlayBackgroundInteraction: 0 }
+entries['document.json'].pages.push({ _class: 'MSJSONFileReference', _ref_class: 'MSImmutablePage', _ref: 'pages/' + id(70) })
+entries['pages/' + id(70) + '.json'] = { _class: 'page', do_objectID: id(70), name: 'Gestures', layers: [controls, modal] }
+
 // One valid 512 × 512 RGBA bitmap. In the Sketch archive 48 placements
 // reference one resource. The editable JSON has one data URI per placement.
 function largeSketch() {
@@ -168,6 +180,23 @@ try {
     await expect(picker.locator('option:checked')).toHaveText('Frame ' + i + '-' + index)
   }
   console.log('PASS automatic navigation across ' + layouts.length + ' overlapping frame layouts')
+  await picker.selectOption({ label: 'Controls' })
+  const control = name => player.locator('.prototype-hotspot').and(player.getByRole('button', { name, exact: true }))
+  await control('Toggle').click()
+  await expect(overlays).toHaveCount(1)
+  await expect(control('Press')).toBeDisabled()
+  await control('Toggle').click()
+  await expect(overlays).toHaveCount(0)
+  await control('Hover').hover()
+  await expect(overlays).toHaveCount(1)
+  await player.mouse.move(2, 2)
+  await expect(overlays).toHaveCount(0)
+  await control('Press').hover()
+  await player.mouse.down()
+  await expect(overlays).toHaveCount(1)
+  await player.mouse.up()
+  await expect(overlays).toHaveCount(0)
+  console.log('PASS toggle on tap, hover and press on modal overlays')
   const sourcePreview = await player.evaluate(async () => (await window.prototypeWindow.read(null)).snapshot)
   const preview = JSON.parse(sourcePreview)
   assert(!Object.values(preview.nodes).some(layer => layer.name === 'Scratch'))
@@ -201,6 +230,7 @@ try {
   await popup.getByTestId('overlay-back').click()
   await choose('Home')
   await canvas.focus(); await page.keyboard.press('Enter')
+  await popup.getByRole('combobox', { name: /^(触发方式|Trigger On)$/ }).selectOption('toggle-on-tap')
   await check(/关闭现有的覆盖层|Close Existing/).check()
   await popup.getByTestId('overlay-link-options').click()
   await expect(x).toHaveValue('3')
@@ -252,12 +282,19 @@ try {
   await page.locator('.editor-header button.brand').click()
   await page.getByRole('button', { name: /导出 Sketch（兼容格式）|Export Sketch \(compatibility\)/ }).click()
   await downloaded
+  if (process.env.SKETCHTOOL) {
+    const native = (...args) => execFileSync(process.env.SKETCHTOOL, args, { timeout: 60000 })
+    assert.match(native('--version').toString(), /2026\.4\.1 \(238420\)/)
+    native('migrate', written) // Sketch opens and rewrites this disposable export.
+    console.log('PASS native Sketch migration of the edited overlay sample')
+  }
   const exported = unzipSync(await readFile(written))
   const sheets = Object.keys(exported).filter(k => k.startsWith('pages/')).map(k => JSON.parse(strFromU8(exported[k])))
   const layers = sheets.find(sheet => sheet.name === 'Flows').layers
   const owner = layers.find(l => l.name === 'Menu'), route = layers.find(l => l.name === 'Home').layers[0].flow
   const tint = owner.style.fills.find(f => f.layeringType === 2), blur = owner.style.blurs.find(b => b.layeringType === 2)
   assert.equal(route.shouldCloseExistingOverlays, true)
+  assert.equal(route.interactionAction, 2)
   assert.equal(route.overlaySettings.offset, '{16, 24}')
   assert.equal(owner.overlaySettings.overlayType, 1)
   assert.equal(owner.overlaySettings.offset, '{3, 4}')

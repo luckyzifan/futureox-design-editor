@@ -6,7 +6,7 @@ import type { DesignDocument } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeTransitionStyle } from './prototype'
 import { outerPrototypeFrame } from './prototype-flows'
 import { normalizePrototypeKey } from './prototype-triggers'
-import { SKETCH_BACK_CURVES } from './sketch-overlay'
+import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport, writeSketchViewport } from './sketch-prototype-viewport'
@@ -79,6 +79,7 @@ export function canEditSketchPrototype(editor: Editor, command: SketchPrototypeE
     }
     const { action } = navigation(doc, id)
     if (!action) return false
+    if (command === 'sketch-trigger-toggle') return !!action.target && !!sketchOverlay(doc, doc.nodes[action.target])
     if (category === 'remove' || category === 'trigger') return true
     if (category === 'easing') return action.kind === 'navigate' && action.transitionStyle !== 'none'
     return action.kind === 'navigate'
@@ -100,7 +101,12 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
   editor.change(entries[command][1], doc => {
     for (const id of ids) {
       const node = doc.nodes[id], { event, action } = navigation(doc, id)
+      if (entries[command][0] === 'trigger') {
+        const options = sketchFlowOverlay(doc, node), toggle = command === 'sketch-trigger-toggle'
+        if (toggle || options?.toggle) setSketchFlowOverlay(doc, node, { ...options, toggle })
+      }
       switch (command) {
+        case 'sketch-trigger-toggle':
         case 'sketch-trigger-tap': setSketchTrigger(event!, 'click'); break
         case 'sketch-trigger-hover': setSketchTrigger(event!, 'hover'); break
         case 'sketch-trigger-press': setSketchTrigger(event!, 'mouse-down'); break
@@ -145,6 +151,7 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
           break
         }
         case 'sketch-remove-interaction': {
+          setSketchFlowOverlay(doc, node)
           const interactions = doc.prototype!.interactions
           event!.actions.splice(sketchNavigationIndex(event), 1)
           if (!event!.actions.length && !event!.endActions?.length) {
