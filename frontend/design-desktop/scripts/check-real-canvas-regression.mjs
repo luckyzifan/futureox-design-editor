@@ -28,7 +28,9 @@ const measureRevisit = args.includes('--measure-workspace-revisit')
 assert.ok(!measureRevisit || secondFixture, 'Workspace measurement requires a second file')
 const wfpExport = args.includes('--wfp-export')
 if (wfpExport) assert.ok(openOnly && !secondFixture && !option('material'), 'Run the WFP export with --open-only')
-assert.ok(fixture && path.isAbsolute(fixture) && /\.(fig|sketch)$/i.test(fixture), 'Supply a real, absolute .fig or .sketch file')
+const fdOverview = openOnly && /\.fd$/i.test(fixture)
+assert.ok(fixture && path.isAbsolute(fixture) && (/\.(fig|sketch)$/i.test(fixture) || fdOverview),
+  'Supply an absolute .fig or .sketch file, or .fd with --open-only')
 assert.ok(path.isAbsolute(application) && (!requestedOutput || path.isAbsolute(requestedOutput)))
 assert.ok(!secondFixture || (openOnly && !option('material') && path.isAbsolute(secondFixture) && /\.fig$/i.test(secondFixture)))
 assert.ok(!measureBoardRelease || (!openOnly && option('layer')), 'Board release requires an editable root layer')
@@ -165,7 +167,13 @@ try {
   if (openOnly) {
     const opened = await authored()
     assert.ok(opened.nodeCount > 0 && opened.pageCount > 0, 'The importer did not publish a document')
-    await record('open', { nodes: opened.nodeCount, pages: opened.pageCount, ...await ready(), pixelHash: await shot('open') })
+    if (fdOverview) {
+      await page.getByLabel('缩放与视图设置').click()
+      await page.getByRole('button', { name: /适合全部/ }).click()
+    }
+    const frame = await ready()
+    await record('open', { nodes: opened.nodeCount, pages: opened.pageCount, ...frame, pixelHash: await shot('open'),
+      ...(fdOverview ? { roots: opened.roots.length, view: (await authored()).view } : {}) })
     if (wfpExport) {
       stage = 'export edited WFP icon library'
       const board = page.locator('.layer-row').filter({ has: page.locator('.layer-name[title="WFP Humanitarian Icon"]') })
