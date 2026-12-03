@@ -93,7 +93,8 @@ try {
   await canvas.focus()
   await page.keyboard.press('ControlOrMeta+1')
   const visible = await canvas.boundingBox()
-  const fit = (visible.width - 80) / 368
+  // Ghent applies a margin of 25 document points on each edge, before scaling.
+  const fit = visible.width / (368 + 50)
   await expect.poll(async () => Number(await canvas.locator('.kernel-presentation')
     .getAttribute('data-camera-zoom'))).toBeCloseTo(fit, 4)
 
