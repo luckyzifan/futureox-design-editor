@@ -20,6 +20,7 @@ const {unzipSync,strFromU8}=client('fflate')
 const executablePath=createRequire(path.join(desktop,'package.json'))('electron')
 const expect=assertions.configure({timeout:30000})
 const tool=process.env.SKETCHTOOL
+const svgMode=process.argv.includes('--svg')
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
@@ -92,13 +93,75 @@ try {
       assert.equal(g.stops[2].color.alpha,0)
     }
   }
-  for(const space of [1,2]){
+  const panel=inspector.getByRole('region',{name:'图层导出设置'})
+  const format=panel.getByLabel('导出格式 1',{exact:true})
+  const encoding=panel.getByLabel('图层导出输出编码',{exact:true})
+  const preview=panel.getByRole('button',{name:'预览并导出此图层'})
+  const asset=async(name,dest)=>{
+    await preview.click()
+    await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件',{timeout:30000})
+    await download(dest,()=>panel.getByRole('link',{name,exact:true}).click())
+  }
+  const svg=async(source,n)=>{
+    await row(n).click()
+    await format.selectOption('svg')
+    await encoding.selectOption('srgb')
+    await expect(preview).toBeDisabled()
+    await encoding.selectOption('display-p3')
+    await expect(panel).toContainText('CSS Color 4')
+    const dest=path.join(scratch.root,'Ours'+n+'.svg'),name='Paint'+n+'.svg'
+    await asset(name,dest)
+    const actual=await readFile(dest,'utf8')
+    assert.ok(!actual.includes('<image') && actual.includes('<path'))
+    assert.ok(actual.includes(n===3?'0.214123456789':'0.844987654321'))
+    execFileSync(tool,['export','layers',source,'--item='+id(n),'--formats=svg','--output='+scratch.root],{timeout:60000})
+    const native=await readFile(path.join(scratch.root,name),'utf8')
+    for(const data of [actual,native])assert.match(data,/color\(display-p3 /)
+    const diff=await page.evaluate(async pair=>{
+      const images=await Promise.all(pair.map(async text=>{
+        const url=URL.createObjectURL(new Blob([text],{type:'image/svg+xml'}))
+        try {
+          const image=new Image()
+          image.src=url
+          await image.decode()
+          if(image.width!==128 || image.height!==32)throw Error('Unexpected SVG dimensions')
+          const ctx=new OffscreenCanvas(128,32).getContext('2d',{colorSpace:'display-p3'})
+          if(ctx.getContextAttributes().colorSpace!=='display-p3')throw Error('P3 canvas unavailable')
+          ctx.drawImage(image,0,0)
+          return ctx.getImageData(0,0,128,32,{colorSpace:'display-p3'}).data
+        }finally{URL.revokeObjectURL(url)}
+      }))
+      const [a,b]=images
+      let worst=0
+      for(let i=0;i<a.length;i+=4){
+        worst=Math.max(worst,Math.abs(a[i+3]-b[i+3]))
+        for(let c=0;c<3;c++)worst=Math.max(worst,
+          Math.abs(Math.round(a[i+c]*a[i+3]/255)-Math.round(b[i+c]*b[i+3]/255)))
+      }
+      if(!a[3] || !b[3])throw Error('Missing painted pixels')
+      return {worst,first:Array.from(a.slice(0,4))}
+    },[actual,native])
+    console.log('P3 SVG vs native SVG on the same P3 canvas',n,diff)
+    assert.ok(diff.worst<=3)
+  }
+  for(const space of svgMode?[2]:[1,2]){
     const source=path.join(scratch.root,'Input'+space+'.sketch')
     await writeFile(source,sketchColors(space))
     execFileSync(tool,['migrate',source],{timeout:60000})
     const before=hash(await readFile(source))
     await color(source,space,.75)
     await open(source)
+    if(svgMode){
+      for(const n of [7,3])await svg(source,n)
+      await row(6).click()
+      await format.selectOption('svg')
+      await encoding.selectOption('display-p3')
+      await expect(preview).toBeDisabled()
+      await expect(panel).toContainText('HDR')
+      assert.equal(hash(await readFile(source)),before)
+      console.log('PASS bounded Display P3 vector SVG and extended-color guard',hash(manifest))
+      continue
+    }
     await row(6).click()
     const field=inspector.locator('input[aria-label="填充不透明度"]')
     await expect(field).toHaveValue('75')

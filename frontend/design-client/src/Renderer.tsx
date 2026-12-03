@@ -103,9 +103,22 @@ function svgColor(value: string) {
 // Preserve the straight RGB of a fully transparent color stop. SVG
 // interpolates stop-color and stop-opacity separately.
 function svgStop(value: string) {
-  const parts = /^(color\(srgb\s+[^/]+)\/([^)]*)\)$/.exec(value)
+  const parts = /^(color\((?:srgb|display-p3)\s+[^/]+)\/([^)]*)\)$/.exec(value)
   return parts ? {stopColor:svgColor(parts[1].trimEnd()+')'), stopOpacity:Number(parts[2])}
     : {stopColor:svgColor(value)}
+}
+// Hex in a Sketch P3 document denotes P3 components, whereas SVG treats
+// bare hex as sRGB. Leave explicit profile coordinates untouched.
+function svgP3Node(node: DesignNode): DesignNode {
+  const color = (value:string) => /^#[0-9a-f]{6}$/i.test(value)
+    ? 'color(display-p3 '+[1,3,5].map(i=>parseInt(value.slice(i,i+2),16)/255).join(' ')+')' : value
+  const paint = (p:Paint) => ({...p,color:color(p.color),
+    stops:p.stops.map(stop=>({...stop,color:color(stop.color)}))})
+  return {
+    ...node, fills:node.fills.map(paint),
+    strokes:node.strokes.map(s=>({...s,paint:paint(s.paint)})),
+    textRuns:node.textRuns?.map(run=>run.color ? {...run,color:color(run.color)} : run),
+  }
 }
 const color = (p: Paint, id: string) => (p.kind === 'solid' ? svgColor(p.color) : `url(#${id})`)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
@@ -426,7 +439,8 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
     <>
       <defs>
         {visible.map(({ id, ancestors, matrix }) => {
-          const n = outlineMaskForRendering(doc.nodes[id],ancestors.some(id=>doc.nodes[id].mask&&doc.nodes[id].maskType==='outline'))
+          const original = outlineMaskForRendering(doc.nodes[id],ancestors.some(id=>doc.nodes[id].mask&&doc.nodes[id].maskType==='outline'))
+          const n = exporting && doc.colorManagement?.compositingSpace==='display-p3' ? svgP3Node(original) : original
           const background = n.effects.find(
             (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
           )

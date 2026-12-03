@@ -382,7 +382,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
-    if (encodedP3 && nodeColors(n).some(c => !boundedSdr(c, true)))
+    if (encodedP3 && !boundedVectorColors(n))
       issues.add('线性光广色域/HDR 合成')
     const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
     for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
@@ -452,6 +452,10 @@ function nodeColors(node: DesignNode): string[] {
   for (const effect of node.effects) colors.push(effect.color)
   for (const run of node.textRuns || []) if (run.color) colors.push(run.color)
   return colors
+}
+
+export function boundedVectorColors(node: DesignNode) {
+  return nodeColors(node).every(color=>boundedSdr(color,true))
 }
 
 /** True when this subtree cannot reuse the top bar's ordinary sRGB encoding

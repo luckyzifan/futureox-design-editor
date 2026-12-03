@@ -269,3 +269,33 @@ test('ordered SVG masks use their local viewport for distant page coordinates', 
   expect(issues).toEqual([])
   expect(source).toMatch(/<mask id="mask-[^"]+" maskUnits="userSpaceOnUse" x="234567" y="-123456" width="64" height="64"/)
 })
+
+test('encoded Sketch P3 exports straight SVG colors and opacity without quantizing the stops',async()=>{
+  const {doc,page,ink,target}=fixture()
+  doc.schemaVersion=38
+  doc.rasterProfile='figma'
+  doc.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+  ink.fills=[{...paint('#ff0000'),kind:'linear',colorInterpolation:'rgb',stops:[
+    {offset:0,color:'#ff0000'},
+    {offset:.5,color:'color(display-p3 0.214123456789 0.75 0.3 / 0.7)'},
+    {offset:1,color:'color(display-p3 0 0 1 / 0)'},
+  ]}]
+  const original=structuredClone(doc)
+  expect(svgExportIssues(doc,page.id)).toEqual([])
+  const asset=await exportImage(doc,page.id,'svg',1,{space:'display-p3',toneMap:'clip'},undefined,target)
+  const svg=await asset.blob.text()
+  expect(svg).toContain('stop-color="color(display-p3 1 0 0)"')
+  expect(svg).toContain('stop-color="color(display-p3 0.214123456789 0.75 0.3)" stop-opacity="0.7"')
+  expect(svg).toContain('stop-color="color(display-p3 0 0 1)" stop-opacity="0"')
+  expect(svg).not.toContain('<image')
+  expect(doc).toEqual(original)
+  await expect(exportImage(doc,page.id,'svg',1,{space:'srgb',toneMap:'clip'},undefined,target)).rejects.toThrow('Display P3')
+  for(const unsupported of ['color(display-p3 -0.01 0 1)','color(display-p3 0 1.00001 0)']) {
+    const hdr=structuredClone(doc)
+    hdr.nodes[ink.id].fills[0].stops[0].color=unsupported
+    expect(svgExportIssues(hdr,page.id)).toContain('线性光广色域/HDR 合成')
+  }
+  const blend=structuredClone(doc)
+  blend.nodes[ink.id].blend='multiply'
+  expect(svgExportIssues(blend,page.id)).toContain('Display P3 混合效果')
+})
