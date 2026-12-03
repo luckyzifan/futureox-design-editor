@@ -74,7 +74,7 @@ pub(super) fn export(
         if let Some(map) = entry["remoteToLocalIDMap"].as_object_mut() {
             for local in map.values_mut() {
                 if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
-                    *local = json!(sketch_id(&n.id));
+                    *local = json!(exported_layer_id(doc,&n.id));
                 }
             }
         }

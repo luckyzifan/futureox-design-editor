@@ -358,11 +358,81 @@ export async function prepareSketchLibrary(source: DesignDocument, target: Desig
 }
 type SketchNodeMetadata = { bindings?: Record<string,string>; styleRefs?: Record<string,string> }
 function sketchMetadata(d: DesignDocument) { return (d.designSystem?.sketchContainers?.nodeMetadata || {}) as Record<string,SketchNodeMetadata> }
+
+function descendants(doc:DesignDocument,root:DesignNode) {
+  const out:DesignNode[]=[]
+  const visit=(id:string)=>{
+    const child=doc.nodes[id]
+    if(!child || child.instanceOrigin) return
+    out.push(child)
+    child.children.forEach(visit)
+  }
+  root.children.forEach(visit)
+  return out
+}
+
+type NativeLayer = {do_objectID:string; groupBehavior?:number; layers?:NativeLayer[];
+  userInfo?:{'com.futureox.design-kernel'?:{originalId?:string}}}
+function libraryIdentityMap(root:NativeLayer, map:Record<string,string>) {
+  const ids:Record<string,string>=Object.create(null)
+  const visit=(n:NativeLayer)=>{
+    const key=n.userInfo?.['com.futureox.design-kernel']?.originalId ?? n.do_objectID
+    if(!Object.hasOwn(map,key))return
+    if(Object.hasOwn(ids,n.do_objectID))throw Error('组件库包含重复图层 ID')
+    ids[n.do_objectID]=map[key]
+    n.layers?.forEach(visit)
+  }
+  visit(root)
+  return ids
+}
+
+/** The real library snapshot is captured only on explicit library import. */
+function installedSource(fields:Record<string,string>,p:LibraryPackage,map:Record<string,string>) {
+  const original:NativeLayer=JSON.parse(fields.sketchLibrarySource)
+  const set=original.groupBehavior===3
+  const key=set?'sketchForeignVariantSetRaw':'sketchForeignSymbolRaw'
+  const previous=fields[key] ? JSON.parse(fields[key]) : {}
+  const libraryID=fields.sketchForeignLibraryID || p.id.toUpperCase()
+  if(libraryID.toUpperCase()!==p.id.toUpperCase())throw Error('组件与所选库的 ID 不一致')
+  fields.sketchForeignLibraryID=libraryID
+  const ids=libraryIdentityMap(original,map)
+  fields[key]=JSON.stringify({
+    ...previous,
+    _class:set?'MSImmutableForeignVariantSet':'MSImmutableForeignSymbol',
+    do_objectID:previous.do_objectID || uid().toUpperCase(),libraryID,sourceLibraryName:p.name,
+    [set?'originalVariantSet':'originalMaster']:original,remoteToLocalIDMap:ids,
+  })
+  delete fields.sketchLibrarySource
+  return ids
+}
 /** Adopt only embedded foreign symbols whose native symbol ID matches the
  * explicitly selected local source. Never match by visible name or position. */
 function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSystem['libraries'][string] | undefined {
   const localMeta=sketchMetadata(doc), sourceMeta=sketchMetadata(p.document), nodeMap:Record<string,string>={}, roots:string[]=[]
+  // Foreign variants have one library record on the entire set. Resolve
+  // remote IDs in its scoped map, never across unrelated components.
+  for (const local of Object.values(doc.nodes)) {
+    const fields=localMeta[local.id]?.bindings
+    if(!fields?.sketchForeignVariantSetRaw || fields.sketchForeignLibraryID?.toUpperCase()!==p.id.toUpperCase())continue
+    const foreign=JSON.parse(fields.sketchForeignVariantSetRaw)
+    const root=foreign.originalVariantSet as NativeLayer|undefined
+    if(!root?.do_objectID)throw Error('组件库缺少原始变体集 ID')
+    const source=Object.values(p.document.nodes).find(n=>n.id.toUpperCase()===root.do_objectID.toUpperCase())
+    if(!source)continue
+    if(nodeMap[source.id] || source.kind!=='section')throw Error('组件库变体集 ID 冲突')
+    roots.push(local.id)
+    nodeMap[source.id]=local.id
+    const children=descendants(doc,local)
+    const mapping=new Map(Object.entries(foreign.remoteToLocalIDMap??{}).map(([id,local])=>[id.toUpperCase(),String(local)]))
+    for(const child of descendants(p.document,source)) {
+      const wire=child.id.toUpperCase(),mapped=mapping.get(wire)?.toUpperCase() ?? wire
+      const matches=children.filter(n=>n.id.toUpperCase()===mapped)
+      if(matches.length>1 || mapping.has(wire) && !matches.length)throw Error('组件库子图层 ID 映射不可用')
+      if(matches.length)nodeMap[child.id]=matches[0].id
+    }
+  }
   for (const source of Object.values(p.document.nodes).filter(n=>n.component && !n.instanceOrigin)) {
+    if(nodeMap[source.id])continue
     const symbol=sourceMeta[source.id]?.bindings?.symbolID
     if (!symbol) continue
     const matches=Object.values(doc.nodes).filter(n=>n.component && localMeta[n.id]?.bindings?.sketchForeignLibraryID && localMeta[n.id]?.bindings?.symbolID?.toUpperCase()===symbol.toUpperCase())
@@ -371,7 +441,6 @@ function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSy
     const local=matches[0];roots.push(local.id);nodeMap[source.id]=local.id
     let remote:Record<string,string>={}
     try {remote=JSON.parse(localMeta[local.id].bindings?.sketchForeignSymbolRaw || '{}').remoteToLocalIDMap || {}} catch {throw new Error('外部 Symbol 身份映射损坏')}
-    const descendants=(d:DesignDocument,n:DesignNode):DesignNode[]=>{const out:DesignNode[]=[];const visit=(id:string)=>{const x=d.nodes[id];if(!x||x.instanceOrigin)return;out.push(x);x.children.forEach(visit)};n.children.forEach(visit);return out}
     const localChildren=descendants(doc,local)
     for(const child of descendants(p.document,source)){
       const key=child.componentKey||child.id, remoteKey=Object.keys(remote).find(k=>k.toUpperCase()===key.toUpperCase())
@@ -381,6 +450,7 @@ function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSy
       if(matches.length===1)nodeMap[child.id]=matches[0].id
     }
   }
+  if(new Set(Object.values(nodeMap)).size!==Object.keys(nodeMap).length)throw Error('组件库图层 ID 映射不唯一')
   return roots.length ? {name:p.name,version:0,digest:'',componentIds:roots,nodeMap} : undefined
 }
 /** Import immutable releases with stable local IDs; normal component resolution
@@ -460,6 +530,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
     const previous = s.sketchContainers?.[key] as Record<string,unknown> | undefined
     if (!source && !previous) continue
     const next = {...previous}
+    const native = new Map<string,string>()
     for (const id of Object.values(old?.nodeMap || {})) delete next[id]
     for (const [id] of authored) if (source?.[id] !== undefined) {
       const value = structuredClone(source[id])
@@ -475,10 +546,21 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
         const prior=(previous?.[map[id]] as SketchNodeMetadata | undefined)?.bindings
         if (prior?.sketchForeignLibraryID) {
           const metadata=value as SketchNodeMetadata;metadata.bindings ??= {}
-          for (const k of ['sketchForeignLibraryID','sketchForeignSymbolRaw']) if(prior[k]) metadata.bindings[k]=prior[k]
+          for (const k of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw']) if(prior[k]) metadata.bindings[k]=prior[k]
+        }
+        if(fields?.symbolID && prior?.symbolID)fields.symbolID=prior.symbolID
+        if(fields?.sketchLibrarySource) {
+          for (const [remote,local] of Object.entries(installedSource(fields,p,map))) {
+            if(native.has(local)) throw Error('组件库图层 ID 映射不唯一')
+            native.set(local,remote)
+          }
         }
       }
       next[map[id]] = value
+    }
+    for (const [local,wire] of native) {
+      const entry = (next[local] ??= {}) as SketchNodeMetadata
+      ;(entry.bindings ??= {}).sketchInstalledWireID=wire
     }
     ;(s.sketchContainers ??= {})[key] = next
   }

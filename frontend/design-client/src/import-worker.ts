@@ -90,9 +90,9 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
     let cacheKey: string | undefined
     if (format === 'sketch' || format === 'sketch-library') {
       await initializeKernelModule()
-      const { import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+      const { import_sketch_json, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      result = JSON.parse(import_sketch_json(bytes))
+      result = JSON.parse(format==='sketch-library' ? import_sketch_library_json(bytes) : import_sketch_json(bytes))
       if (format !== 'sketch-library') result.document.id = uid()
       result.document.name = name || result.document.name
     } else if (format === 'pdf') {

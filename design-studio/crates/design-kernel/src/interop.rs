@@ -8531,6 +8531,13 @@ fn exported_symbol_id(doc: &Document, id: &str) -> String {
         .unwrap_or_else(|| if master.component.is_some() { sketch_id(id) } else { id.to_owned() })
 }
 
+/// Sketch rebuilds installed masters from the library's original snapshot
+/// on reopen. Use its real wire IDs for both the cached layers and override
+/// paths. Local editor IDs stay in originalId and in the FD library map.
+fn exported_layer_id(doc:&Document,id:&str)->String {
+    sketch_id(doc.nodes.get(id).and_then(|n|sketch_binding(doc,n,"sketchInstalledWireID")).unwrap_or(id))
+}
+
 fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, owner: Option<&'a Node>) -> Option<String> {
     let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = component.to_owned();
@@ -8556,7 +8563,7 @@ fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, ow
             }
         }
         let node = found?;
-        native.push(sketch_id(&node.id));
+        native.push(exported_layer_id(doc,&node.id));
         if index + 1 < parts.len() {
             let instance = node.instance.as_ref()?;
             scope = effective_symbol_swap(&placements, &parts, index, None)
@@ -8817,7 +8824,7 @@ fn export_prepared_layer(
         }
     }
     layer.insert("_class".into(), json!(if class == "hotspot" { "MSImmutableHotspotLayer" } else { class }));
-    layer.insert("do_objectID".into(), json!(sketch_id(id)));
+    layer.insert("do_objectID".into(), json!(exported_layer_id(doc,id)));
     // Canonical base field set every real Sketch layer carries (the
     // unarchiver constructs these via initWithUnarchiver: even when default).
     layer.insert("booleanOperation".into(), json!(-1));
@@ -10585,6 +10592,9 @@ fn export_prepared_layer(
         }
         if let Some(instance) = &n.instance {
             let mut instance_val = serde_json::to_value(instance).unwrap_or(Value::Null);
+            if doc.nodes.get(&instance.component_id).and_then(|master|sketch_binding(doc,master,"sketchInstalledWireID")).is_some() {
+                instance_val["componentId"]=json!(exported_symbol_id(doc,&instance.component_id));
+            }
             externalize_userinfo_data_images(&mut instance_val, images);
             user_info.insert("instance".into(), instance_val);
             if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
@@ -10806,7 +10816,7 @@ fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages, covered:&B
         }
         if let Some(map)=entry.get_mut("remoteToLocalIDMap").and_then(Value::as_object_mut) {
             for local in map.values_mut() {
-                if let Some(n)=local.as_str().and_then(|id|doc.nodes.get(id)) { *local=json!(sketch_id(&n.id)); }
+                if let Some(n)=local.as_str().and_then(|id|doc.nodes.get(id)) { *local=json!(exported_layer_id(doc,&n.id)); }
             }
         }
         if !entry.contains_key("symbolPrivate") {
