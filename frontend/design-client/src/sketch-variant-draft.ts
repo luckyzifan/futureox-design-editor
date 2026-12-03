@@ -1,8 +1,9 @@
 import type { Editor } from './engine'
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { interactivePath } from './selection-hierarchy'
+import { allParents } from './geometry'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
-import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, variantMembers } from './sketch-variants'
+import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, toggleVariantValues, variantMembers } from './sketch-variants'
 
 type NamedId = { do_objectID: string; name: string; _class?: string }
 type Property = NamedId & { values: NamedId[] }
@@ -87,6 +88,29 @@ export function variantIssues(draft: VariantDraft) {
     if (counts.get(JSON.stringify(values))! > 1) return 'duplicate'
     return undefined
   })
+}
+
+/** Sketch keeps the same combination when copying a multi-property or
+ * toggle variant. Store that temporary conflict exactly like a conflicting
+ * native import. Every master remains addressable by its component ID. */
+export function retainSketchVariantCopy(doc:DesignDocument,set:DesignNode,source:string,copy:string,page:string,english:boolean) {
+  const draft = readVariantDraft(doc,set)
+  if (!draft) throw Error(english ? 'Cannot read this variant catalog safely.' : '无法安全读取此变体集的属性。')
+  if (draft.properties.length<=1 && !toggleVariantValues(draft.properties[0]?.values.map(v=>v.name) ?? [])) return false
+  const parents = allParents(doc)
+  const selected = draft.rows.find(row=>row.id===source)
+  if (set.kind!=='section' || !set.componentSet || !selected || variantIssues(draft).some(Boolean) ||
+      draft.rows.some(row=>!interactivePath(doc,page,row.id,false,parents).length))
+    throw Error(english ? 'Make the complete variant set editable before adding a copy.' : '请确保整个变体集可编辑后再添加副本。')
+  const rows = [...draft.rows,{id:copy,values:selected.values}]
+  const values = draft.properties.map(p=>new Map(p.values.map(v=>[v.name,v.do_objectID])))
+  const specs = Object.fromEntries(rows.map(row=>[row.id,Object.fromEntries(draft.properties.map((p,i)=>
+    [p.do_objectID,values[i].get(row.values[i])!]))]))
+  setSketchNodeBinding(doc,set,SKETCH_VARIANT_PROPERTIES,JSON.stringify(draft.properties))
+  setSketchNodeBinding(doc,set,SKETCH_INACTIVE_SPECS,JSON.stringify(specs))
+  set.componentSet = false
+  for (const row of rows) doc.nodes[row.id].component!.variants = {}
+  return true
 }
 
 /** Match values by their native identity. Swapping or renaming two labels

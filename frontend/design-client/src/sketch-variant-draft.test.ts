@@ -132,3 +132,39 @@ test('editing a property swaps labels by UUID, keeps every linked source and rej
     expect(editor.authoredDocument.nodes[id(8)].instance!.componentId).toBe(id(4))
   } finally {editor.dispose()}
 })
+
+test.each(['toggle','multi'])('copying a %s variant retains native values until the conflict is resolved',async mode=>{
+  const {matchingVariantFixture}=await import('../scripts/ghent-variant-fixture')
+  const doc=validateDocument(JSON.parse(import_sketch_json(matchingVariantFixture())).document)
+  const editor=new Editor(doc), root=id(3)
+  const draft=()=>readVariantDraft(editor.authoredDocument,editor.authoredDocument.nodes[root])!
+  interfacePreference.set({uiMode:'sketch'})
+  try {
+    let setup=draft()
+    if (mode==='toggle') setup.properties[0].values.splice(2)
+    else setup=editVariantProperty(setup,{...newProperty('Size'),values:[newValue('Small')]})!
+    expect(commitVariantDraft(editor,root,editor.authoredDocument,setup)).toBe(true)
+    const original=editor.authoredDocument, originalSet=native(original)
+    const copy=editor.addVariant(id(5))
+    expect(editor.authoredDocument.nodes[copy]?.component?.variants).toEqual({})
+    expect(editor.authoredDocument.nodes[root].componentSet).toBeFalsy()
+    expect(variantIssues(draft())).toEqual([undefined,'duplicate','duplicate'])
+    const written=native(editor.authoredDocument)
+    expect(written.groupBehavior).toBe(3)
+    expect(written.variantProperties).toEqual(originalSet.variantProperties)
+    const [existing,duplicate]=written.layers[1].layers
+    expect(existing.symbolID).toBe(id(15))
+    expect(duplicate.symbolID).not.toBe(existing.symbolID)
+    expect(duplicate.variantSpecs).toEqual(existing.variantSpecs)
+    expect(editor.authoredDocument.nodes[id(8)].instance!.componentId).toBe(id(4))
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(original)
+    editor.redo()
+    const fix=draft()
+    const index=mode==='toggle' ? 0 : 1
+    fix.rows[2].values[index]='Other'
+    expect(commitVariantDraft(editor,root,editor.authoredDocument,fix)).toBe(true)
+    editor.switchVariant(id(8),fix.properties[index].name,'Other')
+    expect(editor.authoredDocument.nodes[id(8)].instance!.componentId).toBe(copy)
+  } finally {editor.dispose();interfacePreference.reset()}
+})

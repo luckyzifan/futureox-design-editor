@@ -5,7 +5,7 @@ import type { DesignNode, DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { readVariantDraft, variantIssues, commitVariantDraft, unusedVariantEntries, type VariantDraft } from './sketch-variant-draft'
+import { readVariantDraft, variantIssues, commitVariantDraft, unusedVariantEntries, newProperty, newValue, editVariantProperty, type VariantDraft } from './sketch-variant-draft'
 import './sketch-variants.css'
 
 export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNode}) {
@@ -46,6 +46,7 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
   const [properties,setProperties] = useState(draft.properties)
   const [needsProperty,setNeedsProperty] = useState(!!draft.needsProperty)
   const [newName,setNewName] = useState(label('属性 1','Property 1'))
+  const [extra,setExtra] = useState('')
   const issues = variantIssues({properties,rows})
   const {unusedProperties,unusedValues} = unusedVariantEntries({properties,rows})
   const unused = new Set(unusedValues)
@@ -91,6 +92,17 @@ export function EditVariants({editor,base,setId,draft,close,focusCell}:{
         {properties.map((p,k)=><datalist key={p.do_objectID} id={uid+'-'+k}>
           {p.values.map(v=><option key={v.do_objectID} value={v.name}/>)}
         </datalist>)}
+        {issues.includes('duplicate') && properties.length<16 && <div className="component-actions">
+          <input aria-label={label('新增属性名称','New property name')} placeholder={label('新增属性名称','New property name')}
+            value={extra} onChange={e=>setExtra(e.currentTarget.value)} />
+          <button type="button" disabled={!extra.trim() || properties.some(p=>p.name===extra.trim())}
+            onClick={()=>{
+              const property={...newProperty(extra.trim()),values:[newValue(label('值 1','Value 1'))]}
+              const added=editVariantProperty({rows,properties},property)
+              if(!added){ setError(label('属性名称无效。','Enter a valid property name.')); return }
+              setRows(added.rows); setProperties(added.properties); setExtra(''); setError('')
+            }}>{label('添加属性','Add Property')}</button>
+        </div>}
         {!!unusedProperties.length && <details>
           <summary>{label('未使用的属性','Unused Properties')} ({unusedProperties.length})</summary>
           <p>{unusedProperties.map(i=>properties[i].name).join(', ')}</p>

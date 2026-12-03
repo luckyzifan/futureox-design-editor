@@ -1,4 +1,5 @@
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
+import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { cloneValue } from './draft'
@@ -845,10 +846,12 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
     axis = Object.keys(n.component!.variants)[0] || (sketch ? 'Property 1' : '状态')
   if (!n.mask) delete n.maskChain
   if (sketch) {
-    const values = n.component!.variants
-    const taken = new Set(variantMembers(d,set).map(child => d.nodes[child].component!.variants[axis]))
-    values[axis] = nextSketchVariantValue(values[axis] || 'Value 1', taken)
-    n.name = Object.values(values).join('/')
+    if (!retainSketchVariantCopy(d,set,id,copy,page,locale==='en')) {
+      const values = n.component!.variants
+      const taken = new Set(variantMembers(d,set).map(child => d.nodes[child].component!.variants[axis]))
+      values[axis] = nextSketchVariantValue(values[axis] || 'Value 1', taken)
+      n.name = Object.values(values).join('/')
+    }
     const section = d.nodes[allParents(d).get(id) ?? setId] ?? set
     section.children.push(copy)
     tileSketchSection(d, section.id, [copy])

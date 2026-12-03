@@ -81,6 +81,8 @@ export function ComponentPanel({
   if (variantRoot && !variantRoot.componentSet) return <section className="component-panel">
     <h3>{variantRoot.name}</h3>
     <SketchVariantEditor key={variantRoot.id} editor={editor} owner={variantRoot}/>
+    <p className="muted">{locale==='en' ? 'Resolve variant issues to switch instances. Existing links are preserved.'
+      : '解决变体问题后即可切换实例。现有链接会保留。'}</p>
     {target?.instance && <button onClick={() => editor.goToMain(target.id)}>{tr('定位主组件')}</button>}
   </section>
   if (!n.component && !n.componentSet && !owner && !definition)
