@@ -1,0 +1,36 @@
+import { emptySystem } from './design-system'
+import type { DesignDocument, DesignNode } from './model'
+
+export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
+  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  const value = node.bindings?.[key] ?? metadata?.[node.id]?.bindings?.[key]
+  return typeof value === 'string' ? value : undefined
+}
+
+export function setSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string, value: string) {
+  if (node.bindings) {
+    delete node.bindings[key]
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  const system = (document.designSystem ??= emptySystem())
+  const containers = (system.sketchContainers ??= {})
+  const nodeMetadata = (containers.nodeMetadata ??= {}) as Record<string, { bindings?: Record<string, string> }>
+  const entry = (nodeMetadata[node.id] ??= {})
+  entry.bindings = { ...entry.bindings, [key]: value }
+  if (document.schemaVersion < 4) document.schemaVersion = 4
+}
+
+export function deleteSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string) {
+  if (node.bindings) {
+    delete node.bindings[key]
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  if (metadata?.[node.id]?.bindings) {
+    delete metadata[node.id].bindings![key]
+    if (!Object.keys(metadata[node.id].bindings!).length) delete metadata[node.id].bindings
+    if (!Object.keys(metadata[node.id]).length) delete metadata[node.id]
+  }
+}

@@ -1,3 +1,4 @@
+import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode } from '../model'
 import { equalValue } from '../document-patch'
 import { indexSelection, assertUnlocked, assertStructuralParent, SelectionCommandError,
@@ -123,6 +124,7 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   if (plan.wrapper && plan.wrap) applySelectionWrap(doc, plan.wrap, plan.wrapper)
   const target = doc.nodes[plan.target]
   target.kind = 'frame'; target.layout = plan.layout; target.children = [...plan.childOrder]
+  restoreSketchContainerFit(doc, target)
 }
 export interface LayoutRemovePlan { pageId: string; ids: string[]; changedIds: string[] }
 export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[], state: SelectionGeometryState): LayoutRemovePlan {

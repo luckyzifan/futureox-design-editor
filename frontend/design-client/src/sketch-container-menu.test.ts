@@ -67,14 +67,15 @@ test('a loose frame keeps authored bounds when converted to a graphic or group',
   }
 })
 
-test('clipped-group archives and active stacks keep their existing model until their format semantics are supported', async () => {
+test('frame-only prototype scrolling and grid layout remain intact when a conversion cannot retain them', async () => {
   const { editor, parent } = sample('frame', true)
+  editor.update([parent.id], n => { n.prototypeOverflow = 'vertical' })
   const before = editor.authoredDocument
   await dispatchEditorCommand(editor, 'sketch-container-group')
   expect(editor.authoredDocument).toBe(before)
-  expect(editor.state.message).toMatch(/clip/i)
-  editor.update([parent.id], n => { n.clip = false; n.layout = { ...defaultLayout(), mode: 'horizontal' } })
-  const stack = editor.authoredDocument
+  expect(editor.state.message).toMatch(/frame properties/i)
+  editor.update([parent.id], n => { delete n.prototypeOverflow; n.layout = { ...defaultLayout(), mode: 'grid' } })
+  const grid = editor.authoredDocument
   await dispatchEditorCommand(editor, 'sketch-container-graphic')
-  expect(editor.authoredDocument).toBe(stack)
+  expect(editor.authoredDocument).toBe(grid)
 })

@@ -1,5 +1,6 @@
-import { buildSmartLayoutModelJson, readSketchNodeBinding, setSketchNodeBinding } from './sketch-smart-layout-baseline'
-export { readSketchNodeBinding } from './sketch-smart-layout-baseline'
+import { buildSmartLayoutModelJson } from './sketch-smart-layout-baseline'
+import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+export { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -37,20 +38,6 @@ type RawInferred = {
   maxSize?: unknown
 }
 
-function deleteSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string) {
-  if (node.bindings) {
-    delete node.bindings[key]
-    if (!Object.keys(node.bindings).length) delete node.bindings
-  }
-  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
-    Record<string, { bindings?: Record<string, unknown> }> | undefined
-  if (metadata?.[node.id]?.bindings) {
-    delete metadata[node.id].bindings![key]
-    if (!Object.keys(metadata[node.id].bindings!).length) delete metadata[node.id].bindings
-    if (!Object.keys(metadata[node.id]).length) delete metadata[node.id]
-  }
-}
-
 export function readSketchSmartLayoutDirection(
   document: DesignDocument,
   node: DesignNode,
@@ -70,6 +57,17 @@ export function readSketchSmartLayoutDirection(
   }
 }
 
+/** Rebuild measurements after rebasing a group without rewriting its source direction or limits. */
+export function rebaseSketchSmartLayout(document: DesignDocument, node: DesignNode) {
+  const direction = readSketchSmartLayoutDirection(document, node)
+  const spec = smartLayoutDirections.find(entry => entry.id === direction)
+  const raw = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
+  if (!raw || spec?.axis === undefined || spec.anchor === undefined) return
+  const archived = JSON.parse(raw) as RawInferred
+  const limit = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+  setSketchNodeBinding(document, node, 'sketchSmartLayout',
+    buildSmartLayoutModelJson(document, node, spec.axis, spec.anchor, limit(archived.minSize), limit(archived.maxSize)))
+}
 export function applySketchSmartLayoutDirection(
   document: DesignDocument,
   node: DesignNode,
