@@ -839,12 +839,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, units)
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
-  const frameEdgeFields = frameEdges ? <div className="geometry-frame-edges">
+  const positionFixedByStack = sketchStyles && constraintFlow && !n.sizing?.absolute
+  const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
     <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
     <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label="距画框下边" caption="下"
       value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
-  </div> : null
+  </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => update(node => rotateNode(node, nodeDegreesForFigmaAngle(v), selectionLocalBounds(editor.state.doc, node.id)))} />
@@ -1092,7 +1093,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
-            <div className="geometry-position">{positionFields}</div>
+            <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
             {frameEdgeFields}
             {n.kind !== 'section' && <div className="geometry-rotation">{angleField}
               <div className="geometry-actions"><FlipControls editor={editor} /></div>

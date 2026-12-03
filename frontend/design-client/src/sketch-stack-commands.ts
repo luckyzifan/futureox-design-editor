@@ -1,3 +1,4 @@
+import { sketchReservesSpace } from './sketch-container-sizing'
 import { displayedLayerChildren } from './layer-order'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
@@ -63,7 +64,8 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
   for (const id of stacks) {
     const parent = doc.nodes[id]
     if (parent.instance || parent.instanceOrigin || horizontal !== (parent.layout!.mode === 'horizontal')) continue
-    const items = parent.children.filter(child => doc.nodes[child].visible && !doc.nodes[child].sizing?.absolute)
+    const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
+      (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
     const slots = new Set(items)
     let order = displayedLayerChildren(parent, items, true)
     if (towardEnd) order.reverse()

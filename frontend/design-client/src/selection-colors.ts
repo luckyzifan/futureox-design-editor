@@ -64,3 +64,34 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
     at[last] = color
   }
 }
+
+// A stop or text run has no independent opacity field. Never change the
+// whole gradient, a variable, or a shared style on behalf of one swatch.
+function opacityTarget(node: DesignNode, use: ColorUse) {
+  if (use.linked || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
+  const [channel, index, tail] = use.path.split('.')
+  if (channel === 'effects' && tail === 'color') return node.effects[Number(index)]
+  const paint = channel === 'fills' ? node.fills[Number(index)]
+    : channel === 'strokes' ? node.strokes[Number(index)]?.paint : undefined
+  if (paint?.kind === 'solid') return paint
+}
+
+export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor): number | 'mixed' | undefined {
+  let value: number | 'mixed' | undefined
+  for (const use of group.uses) {
+    const target = opacityTarget(doc.nodes[use.id], use)
+    if (!target) return
+    value = value === undefined || value === target.opacity ? target.opacity : 'mixed'
+  }
+  return value
+}
+
+export function updateSelectionColorOpacity(node: DesignNode, group: SelectionColor, value: number) {
+  if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error('Invalid opacity')
+  for (const use of group.uses) {
+    if (use.id !== node.id) continue
+    const target = opacityTarget(node, use)
+    if (!target || target.color.toLowerCase() !== group.color.toLowerCase()) throw new Error('选区颜色位置已变化')
+    target.opacity = value
+  }
+}

@@ -634,7 +634,7 @@ fn flex(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&Fonts>) -> Resu
         .filter(|id| {
             let c = &doc.nodes[*id];
             let sizing = c.sizing_value();
-            let included = c.visible && !sizing.absolute;
+            let included = !sizing.absolute && (c.visible || crate::interop::sketch_reserves_space(doc, c));
             relative_axes[0] |= included && sizing.width == SizeMode::Relative;
             relative_axes[1] |= included && sizing.height == SizeMode::Relative;
             included

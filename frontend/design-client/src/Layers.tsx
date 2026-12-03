@@ -757,7 +757,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     )
                   ) : null}
                 </button>
-                {uiMode === 'sketch' && sketchLayerGlyph(n) ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer /> :
+                {uiMode === 'sketch' && sketchLayerGlyph(n) ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer aspect={n.height > 0 ? n.width / n.height : 1} /> :
                 drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
                   data-layer-type-icon=""
                   size={13}

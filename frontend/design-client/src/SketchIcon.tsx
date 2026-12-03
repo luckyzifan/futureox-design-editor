@@ -23,9 +23,14 @@ export function sketchLayerGlyph(node: DesignNode) {
   if (node.graphic) return 'graphic'
   if (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'ellipse') return node.kind
 }
-export function SketchIcon({ name, size = 20, layer = false }: { name: keyof typeof glyphs; size?: number; layer?: boolean }) {
+export function SketchIcon({ name, size = 20, layer = false, aspect = 1 }: {
+  name: keyof typeof glyphs; size?: number; layer?: boolean; aspect?: number
+}) {
+  const width = Math.max(2, Math.min(20, 20 * aspect))
+  const height = Math.max(2, Math.min(20, 20 / aspect))
   return <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth={1.8}
     data-sketch-glyph={name} data-layer-type-icon={layer || undefined} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-    {glyphs[name]}
+    {layer && name === 'rectangle' ? <rect x={12 - width/2} y={12 - height/2} width={width} height={height}/> :
+      layer && name === 'ellipse' ? <ellipse cx={12} cy={12} rx={width/2} ry={height/2}/> : glyphs[name]}
   </svg>
 }

@@ -30,6 +30,8 @@
   }
   .editor-header .header-divider { display: none; }
   .canvas-workspace { grid-row: 1 / 4; }
+  &:not(.chrome-hide-layers,.chrome-hidden,.chrome-minimized) .editor-workspace > .canvas-workspace { margin-left: 1px; }
+  &:not(.chrome-hide-inspector,.chrome-hidden,.chrome-minimized) .editor-workspace > .canvas-workspace { margin-right: 1px; }
   .canvas-workspace:has(.source-document-status) { grid-row: 3; }
   .canvas-workspace:not(:has(.source-document-status)) .import-notice { top: 64px; }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
@@ -466,7 +468,7 @@
   .sketch-style-disclosure { color: var(--workspace-muted); font-size: 11px; }
   .sketch-style-header button { min-height: 19px; }
   .sketch-style-row:has(.paint-color-row[data-inline-solid]) .sketch-style-header { min-height: 22px; }
-  .sketch-style-check, .sketch-fade-row input[type=checkbox] {
+  .sketch-style-check, .sketch-fade-row input[type=checkbox], .sketch-stack-switch input[type=checkbox] {
     appearance: none; width: 19px; height: 12px; border: 0; margin: 0; position: relative;
     border-radius: 8px; background: #a6a6ac; cursor: pointer;
     &:checked { background: #595bff; }
@@ -531,4 +533,57 @@
 @keyframes sketch-dismiss-feedback { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .editor-shell[data-ui-mode=sketch] > footer[data-dismiss=true] { animation-duration: 1ms; }
+}
+
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector {
+  .sketch-selection-opacity {
+    display: flex; flex: 0 0 57px; align-items: center; gap: 1px; padding: 0 4px;
+    height: 25px; border-radius: 8px; background: var(--workspace-field);
+    input { width: 0; min-width: 0; height: 24px; flex: 1; border: 0; padding: 0;
+      color: var(--workspace-text); background: transparent; text-align: right; font-size: 11px; }
+    span { font-size: 10px; color: var(--workspace-muted); }
+    &:focus-within { outline: 2px solid var(--workspace-accent); }
+  }
+  .selection-color-row .color-input input.color-readout { min-width: 73px; }
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure,
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure:not([open]) + .sketch-more-constraints {
+    margin-block: -25px 0;
+    /* The closed controls occupy the two reserved slots beside the axes. */
+    pointer-events: none;
+    > :is(summary, .field-grid, .labeled-select) { pointer-events: auto; }
+    > summary {
+      display: grid; place-items: center; margin-left: auto; width: 30px; height: 25px;
+      color: var(--workspace-text); background: var(--workspace-field); border-radius: 8px;
+      > span { display: none; }
+      &[aria-disabled=true] { opacity: .4; cursor: default; }
+    }
+    &[open] > summary { color: var(--workspace-accent); }
+  }
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure > summary { margin-right: 40px; }
+  .sketch-stack-switch { min-height: 24px; gap: 8px; }
+  .sketch-stack-switch input:disabled { opacity: .45; }
+  .layout-panel h4:has(+ .sketch-stack-switch) { margin: 14px 0 9px; color: var(--workspace-muted); }
+  .geometry-position:has(+ .geometry-frame-edges), .geometry-frame-edges {
+    .number-field > .number-scrub { display: grid; place-items: center; font-size: 0; }
+    .number-scrub::after { content: ""; width: 8px; height: 8px; border-radius: 2.5px; border: 1px solid;
+      background: no-repeat linear-gradient(currentColor,currentColor); background-size: 1px 4px; background-position: left 1px center; }
+    .number-field + .number-field .number-scrub::after { transform: rotate(90deg); }
+  }
+  .geometry-frame-edges .number-field .number-scrub::after { background-position: right 1px center; }
+  .sketch-constraint-box:has(.edge-center:disabled) { opacity: .42; }
+}
+
+.editor-shell[data-ui-mode=sketch] .sketch-position-fields fieldset {
+  border: 0; padding: 0; min-width: 0;
+  &:disabled { pointer-events: none; opacity: .55; }
+}
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector .paint-color-row[data-inline-solid] {
+  display: grid;
+  grid-template-columns: 21px minmax(0, 1fr) 66px;
+  .paint-inline-color { width: 100%; }
+  .paint-inline-alpha {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    min-width: 0; padding-inline: 4px;
+    input { width: 100%; min-width: 0; }
+  }
 }

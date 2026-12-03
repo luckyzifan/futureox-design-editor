@@ -626,6 +626,15 @@ fn bool_at(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+// The native flex-item flag affects horizontal and vertical stacks only.
+// Keep the original item (including opaque fields) in its Sketch receipt.
+pub(crate) fn sketch_reserves_space(doc: &Document, node: &Node) -> bool {
+    sketch_binding(doc, node, "sketchModernLayout")
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|fields| sketch_layout_value(&fields, "flexItem")
+            .is_some_and(|item| item["preserveSpaceWhenHidden"] == true))
+}
+
 fn sketch_layout_value<'a>(layer: &'a Value, field: &str) -> Option<&'a Value> {
     [format!("__{field}"), format!("_{field}"), field.to_owned()]
         .iter().find_map(|spelling| layer.get(spelling))
@@ -3678,6 +3687,19 @@ impl<'a> Importer<'a> {
                 let mut modeled = Vec::<String>::new();
                 for (spelling,value) in &modern {
                     let key = spelling.trim_start_matches('_');
+                    if key == "flexItem" && stack_item && value.is_object() {
+                        if let Some(ignore) = value["ignoreLayout"].as_bool() {
+                            node.sizing.get_or_insert_with(Default::default).absolute = ignore;
+                            modeled.push(spelling.clone());
+                            if value.get("alignSelf").is_some_and(|v| v != 5)
+                                || value.as_object().unwrap().keys().any(|k| !matches!(k.as_str(),
+                                    "_class" | "ignoreLayout" | "preserveSpaceWhenHidden" | "alignSelf"))
+                            {
+                                import_lossy.push("modern-layout-untranslated-fields-retained".into());
+                            }
+                        }
+                        continue;
+                    }
                     let Some(code) = value.as_u64() else { continue };
                     let axis = key.starts_with("vertical");
                     if key.ends_with("Sizing") {
@@ -8915,6 +8937,10 @@ fn export_prepared_layer(
                 )));
             }
         }
+        if n.sizing_value().absolute && !has_modern_field("flexItem") {
+            layer.insert("flexItem".into(), json!({"_class":"MSImmutableFlexItem","alignSelf":5,
+                "ignoreLayout":true,"preserveSpaceWhenHidden":false}));
+        }
         // Sketch 2025 modern layout fields return verbatim under their
         // original archived spelling (plain/`_`/`__`), overriding the
         // default zeros written above.
@@ -8929,6 +8955,9 @@ fn export_prepared_layer(
                 // explicit Relative/Fill edit still owns the axis when exporting.
                 let changed_dormant_fit = matches!(n.kind.as_str(), "frame" | "group") && key.ends_with("Sizing")
                     && value.as_u64() == Some(1) && current != crate::layout::SizeMode::Fixed;
+                if key == "flexItem" && value.is_object() && (modeled.contains(spelling) || sizing.absolute) {
+                    value["ignoreLayout"] = json!(sizing.absolute);
+                }
                 if modeled.contains(spelling) || changed_dormant_fit {
                     if key.ends_with("Sizing") {
                         value = json!(sizing_code(current));

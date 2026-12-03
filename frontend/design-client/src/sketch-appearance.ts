@@ -16,7 +16,7 @@ export function useSketchAppearance() {
   const dark = uiMode === 'sketch' && (sketchAppearance === 'dark' || sketchAppearance === 'system' && systemDark)
   const paper = uiMode !== 'sketch' ? undefined :
     sketchCanvas === 'dark' || sketchCanvas === 'system' && dark ? '#121212' :
-    sketchCanvas === 'light' ? '#f5f5f5' : undefined
+    '#f5f5f5'
   return { dark, paper }
 }
 

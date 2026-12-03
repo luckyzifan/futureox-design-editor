@@ -1,5 +1,6 @@
 // Ghent's Mac window and this runner use the same synthetic .sketch file.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -29,7 +30,7 @@ try {
   await mkdir(profile)
   app = await _electron.launch({
     executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
-    cwd:desktop, args:[desktop, '--desktop-acceptance-profile='+profile], env:scratch.environment(),
+    chromiumSandbox:true, cwd:desktop, args:[desktop, '--desktop-acceptance-profile='+profile], env:scratch.environment(),
   })
   page = await app.firstWindow()
   page.setDefaultTimeout(12000)
@@ -77,6 +78,7 @@ try {
   if (await notice.isVisible()) await notice.click()
   await press('Meta+1')
   const fitZoom = (await canvas.boundingBox()).width
+  assert.equal(fitZoom, 786)
   await expect.poll(async () => Number(await canvas.locator('.kernel-presentation').getAttribute('data-camera-zoom')))
     .toBeCloseTo(Math.min(fitZoom/(645+50),(660-52)/(496+50)),3)
   let at = await camera()
@@ -157,6 +159,11 @@ try {
   await press('Meta+z')
   await press('Shift+ArrowLeft')
   await expect(x).toHaveValue('10')
+  await page.mouse.move(20,497)
+  await camera()
+  await expect(x).toBeDisabled()
+  const glyph = row(9).locator('[data-sketch-glyph=rectangle] rect')
+  assert.ok(Number(await glyph.getAttribute('height')) > 2 * Number(await glyph.getAttribute('width')))
   await shot('stack')
   await press('Meta+z')
   await expect(x).toHaveValue('216')
@@ -165,7 +172,7 @@ try {
   await press('Meta+Shift+z')
   await expect(row(7)).toHaveAttribute('aria-level','2')
   await press('Meta+z')
-  for (const [id, percent] of [[9,320],[2,196],[10,238],[7,620]]) {
+  for (const [id, percent] of [[9,320],[2,196],[10,238],[7,620],[4,491],[8,538]]) {
     await row(id).click()
     await press('Meta+2')
     await expect.poll(async () => Math.round(Number(await canvas.locator('.kernel-presentation').getAttribute('data-camera-zoom'))*100)).toBe(percent)
@@ -173,7 +180,51 @@ try {
   await press('Meta+1')
   at = await camera()
   console.log('PASS native stack flow, arrow keys, zoom margins and one-step undo/redo')
+  // Verify both polarities, then download the native format with an
+  // anchored hidden child. Inspect a migrated copy, never the input file.
+  await row(6).click()
+  const reserve = inspector.getByRole('checkbox',{name:'隐藏时留白'})
+  await expect(reserve).not.toBeChecked()
+  await press('Meta+Shift+h')
+  await row(9).click()
+  await expect(x).toHaveValue('10')
+  await press('Meta+z')
+  await row(6).click()
+  await reserve.check()
+  await press('Meta+Shift+h')
+  await row(9).click()
+  await expect(x).toHaveValue('153')
+  const destination = path.join(scratch.root,'Space.sketch')
+  await app.evaluate(({BrowserWindow}, target) => {
+    globalThis.finishedSpace = new Promise((resolve,reject) => {
+      BrowserWindow.getAllWindows()[0].webContents.session.once('will-download',(_,file)=>{
+        file.setSavePath(target)
+        file.once('done',(_,status) => status === 'completed' ? resolve() : reject(Error(status)))
+      })
+    })
+  }, destination)
+  await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
+  await page.getByRole('button',{name:/导出 Sketch（兼容格式）/}).click()
+  await app.evaluate(() => globalThis.finishedSpace)
+  if (process.env.SKETCHTOOL) execFileSync(process.env.SKETCHTOOL,['migrate',destination],{timeout:60000})
+  const entries = client('fflate').unzipSync(await readFile(destination))
+  const saved = JSON.parse(Buffer.from(entries['pages/'+layerId(1)+'.json']))
+  const nest = saved.layers.find(l=>l.name==='Stack').layers.find(l=>l.name==='Nest')
+  assert.equal(nest.isVisible,false)
+  assert.equal(nest.flexItem.preserveSpaceWhenHidden,true)
+  await press('Meta+z')
+  await press('Meta+z')
+  console.log('PASS hidden stack item, native archive receipt and adjacent position')
   await row(10).click()
+  const swatchAlpha = inspector.getByLabel('选区颜色不透明度')
+  await swatchAlpha.fill('55%')
+  await swatchAlpha.press('Enter')
+  await expect(inspector.locator('.paint-inline-alpha input')).toHaveValue('55')
+  await press('Meta+z')
+  await expect(swatchAlpha).toHaveValue('100')
+  const sizeBounds = inspector.locator('.figma-minmax-disclosure summary')
+  await expect(sizeBounds).toHaveAttribute('aria-disabled','true')
+  await inspector.evaluate(el => el.scrollTop = 0)
   await page.mouse.move(25,325)
   await page.emulateMedia({colorScheme:'dark'})
   await expect(page.locator('html')).toHaveAttribute('data-sketch-appearance','dark')
