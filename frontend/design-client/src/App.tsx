@@ -461,7 +461,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
-      if (Object.values(request.document.nodes).some(node => node.layout?.mode === 'grid')) {
+      const nodes=Object.values(request.document.nodes)
+      const grid=nodes.some(node=>node.layout?.mode==='grid')
+      const paths=nodes.some(node=>node.instance && Object.values(node.instance.overrides)
+        .some(fields=>fields.network || fields.vectorGeometry))
+      if (paths) {
+        editor.notify(locale==='en'
+          ? 'Sketch displays the component source path. Reopen this file in Futureox to restore instance point edits. ' +
+            (grid ? 'Grid positions are static. ' : '') + 'Keep a .fd copy for full precision.'
+          : 'Sketch 显示主组件路径。用 Futureox 重新打开可恢复实例的矢量点编辑。' +
+            (grid ? '网格以当前位置导出。' : '') + '请保留 .fd 副本以保存完整精度。')
+      } else if (grid) {
         editor.notify('Sketch 兼容文件已生成。网格以当前位置导出，请保留 .fd 文件以继续编辑网格。', { key: 'sketchExportReadyStaticGrid' })
       } else {
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })

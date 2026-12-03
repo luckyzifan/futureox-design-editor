@@ -4,7 +4,7 @@ import { readSketchNodeBinding } from './sketch-node-bindings'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { cloneValue } from './draft'
-import { documentPatch, equalValue } from './document-patch'
+import { peekChangedNodes, equalValue } from './document-patch'
 import {
   node,
   uid,
@@ -74,9 +74,14 @@ export type PropertyEditScope = { before: DesignDocument; after: DesignDocument;
  * dependencies or change slot/instance topology. Do not derive this from the
  * selection or a caller-provided list of supposedly changed nodes. */
 export function propertyEditScope(before: DesignDocument, after: DesignDocument): PropertyEditScope | undefined {
-  const patch = documentPatch(before, after)
-  if (Object.keys(patch.fields).some(key => !['name', 'schemaVersion'].includes(key))) return
-  const ids = Object.keys(patch.nodes)
+  // captureOverrides still has to write each changed descendant into its
+  // instance owner. A cached transition here would omit that owner from
+  // the subsequent patch to the kernel's resident component document.
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (key === 'nodes' || key === 'name' || key === 'schemaVersion') continue
+    if (before[key as keyof DesignDocument] !== after[key as keyof DesignDocument]) return
+  }
+  const ids = Object.keys(peekChangedNodes(before, after))
   const topology = ['id','kind','children','instance','instanceOrigin','component','componentSet','componentKey'] as const
   if (ids.some(id => !before.nodes[id] || !after.nodes[id] || topology.some(key => before.nodes[id][key] !== after.nodes[id][key]))) return
   const parents = allParents(before), definitions = new Set<string>()
