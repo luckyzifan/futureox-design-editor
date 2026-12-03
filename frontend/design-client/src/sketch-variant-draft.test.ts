@@ -95,3 +95,13 @@ test('local template-only libraries provide editable frame and graphic copies in
     expect(editor.authoredDocument.nodes[copy].width).toBe(100)
   }finally{editor.dispose();interfacePreference.reset()}
 })
+
+test('matching layers use the parent variant set across subsections only in Sketch mode',async()=>{
+  const {matchingVariantFixture}=await import('../scripts/ghent-variant-fixture')
+  const {querySelection}=await import('./selection-queries')
+  const doc=validateDocument(JSON.parse(import_sketch_json(matchingVariantFixture())).document)
+  expect(querySelection(doc,id(2),[id(61)],'matching','sketch')).toEqual([id(61),id(63)])
+  expect(querySelection(doc,id(2),[id(61)],'matching','figma')).toEqual([id(61)])
+  doc.nodes[id(62)].name='Changed path'
+  expect(querySelection(doc,id(2),[id(61)],'matching','sketch')).toEqual([id(61)])
+})

@@ -71,3 +71,33 @@ export function templateFixture(updated=false) {
   files[page]=strToU8(JSON.stringify(root))
   return zipSync(files,{mtime:new Date(2026,0,1)})
 }
+
+export function matchingVariantFixture(withIssues=false) {
+  const files=unzipSync(variantFixture(false)), page='pages/'+id(2)+'.json'
+  const root=JSON.parse(strFromU8(files[page]))
+  const set=root.layers[0]
+  set.name='Toggle'
+  set.layers[1].layers.pop()
+  function content(n:number){
+    return [{_class:'group',name:'Stack',do_objectID:id(n),frame:box(0,0,36,32),
+      layers:[{_class:'rectangle',name:'Label',do_objectID:id(n+1),frame:box(2,2,12,12)}]}]
+  }
+  set.layers[0].layers=content(60)
+  set.layers[1].layers[0].layers=content(62)
+  const unrelated=structuredClone(set)
+  unrelated.name='Other'
+  unrelated.do_objectID=id(90)
+  unrelated.frame.x=460
+  const master=unrelated.layers[0]
+  master.symbolID=id(91)
+  master.do_objectID=id(92)
+  master.layers=content(64)
+  unrelated.layers=[master]
+  unrelated.variantProperties=[{_class:'variantProperty',do_objectID:id(93),name:'State',
+    values:[{_class:'variantPropertyValue',do_objectID:id(94),name:'Off'}]}]
+  master.variantSpecs={[id(93)]:id(94)}
+  root.layers.push(unrelated)
+  if(withIssues) set.variantProperties.push({_class:'variantProperty',do_objectID:id(80),name:'Unused',values:[]})
+  files[page]=strToU8(JSON.stringify(root))
+  return zipSync(files,{mtime:new Date(2026,0,1)})
+}

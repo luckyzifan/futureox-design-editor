@@ -352,7 +352,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if(['fill','stroke','effect','text','font','instance','properties','matching','inverse'].some(q=>command===`select-${q}`)){
-      editor.select(querySelection(editor.state.doc,editor.state.page,editor.state.selection,command.slice(7) as SelectionQuery));return
+      editor.select(querySelection(editor.state.doc,editor.state.page,editor.state.selection,command.slice(7) as SelectionQuery,interfacePreference.getSnapshot().uiMode));return
     }
     const applyProperties=(text:string, includeCorners = true)=>{
       assertSize(text)

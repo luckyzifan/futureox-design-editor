@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { variantFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
+import { matchingVariantFixture, variantFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
 import * as builds from '../scripts/build-inputs.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
@@ -16,7 +16,7 @@ if (builds.assertCurrentDesktopBuild) await builds.assertCurrentDesktopBuild(des
 else assert.deepEqual(JSON.parse(manifest).sources, await builds.buildInputs(path.resolve(desktop,'../..')))
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect: assertions } = client('@playwright/test')
-const { unzipSync, strFromU8, zipSync, strToU8 } = client('fflate')
+const { unzipSync, strFromU8 } = client('fflate')
 const executablePath = createRequire(path.join(desktop,'package.json'))('electron')
 const expect = assertions.configure({timeout:30000})
 const sketchtool = process.env.SKETCHTOOL
@@ -166,16 +166,8 @@ try {
   assert.equal(hash(await readFile(files.Conflicts)),hash(variantFixture()))
   // A pair becomes a switch only after the user explicitly removes unused
   // choices. Property cleanup must keep the two surviving UUIDs untouched.
-  const raw=unzipSync(variantFixture(false))
-  const member='pages/'+id(2)+'.json'
-  const data=JSON.parse(strFromU8(raw[member]))
-  const toggleSet=data.layers[0]
-  toggleSet.name='Toggle'
-  toggleSet.layers[1].layers.pop()
-  toggleSet.variantProperties.push({_class:'variantProperty',do_objectID:id(80),name:'Unused',values:[]})
-  raw[member]=strToU8(JSON.stringify(data))
   const toggleFile=path.join(scratch.root,'Toggle.sketch')
-  await writeFile(toggleFile,zipSync(raw))
+  await writeFile(toggleFile,matchingVariantFixture(true))
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(toggleFile)
   await expect(row(3)).toHaveAttribute('aria-label','Toggle')
   if(await notice.isVisible())await notice.click()
@@ -201,7 +193,19 @@ try {
   await row(4).locator('.layer-name').dblclick()
   await expect(row(4).locator('.layer-rename')).toHaveCount(0)
   await expect(shell.locator('footer').last()).toContainText('variant properties')
+  for (const n of [3,4,60,7,5,62,90,92,64]) {
+    if (await row(n).getAttribute('aria-expanded')==='false') await row(n).press('ArrowRight')
+  }
+  await row(61).click()
+  await shortcut('Meta+Shift+m')
+  await expect(row(61)).toHaveAttribute('aria-selected','true')
+  await expect(row(63)).toHaveAttribute('aria-selected','true')
+  await expect(row(65)).toHaveAttribute('aria-selected','false')
+  await expect(page.locator('[data-layer-id][aria-selected=true]')).toHaveCount(2)
+  console.log('PASS matching control path across nested sections inside one set')
   await layout('Figma')
+  if(!await row(4).isVisible())await row(3).press('ArrowRight')
+  await row(4).click()
   await row(4).press('F2')
   await expect(row(4).locator('.layer-rename')).toBeVisible()
   await page.keyboard.press('Escape')
