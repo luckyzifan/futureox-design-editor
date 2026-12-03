@@ -99,18 +99,28 @@ try {
   // All 64 tile centers have different colors. Inspect the actual compositor
   // output, not JSON or a count of intended layers.
   const actual=async()=>{
-    const pixels=await area.screenshot({scale:'css'})
-    return page.evaluate(async bytes=>{
+    const box=await area.boundingBox()
+    assert.ok(box.width>=320 && box.height>=320)
+    // Playwright crops can discard the display ICC profile. Keep the full
+    // capture and explicitly convert tagged pixels to the fixture's sRGB.
+    let pixels=await page.screenshot({scale:'css'})
+    if(pixels.includes('iCCP')){
+      const source=path.join(scratch.root,'display.png'),srgb=path.join(scratch.root,'srgb.png')
+      await writeFile(source,pixels)
+      execFileSync('/usr/bin/sips',['-m','/System/Library/ColorSync/Profiles/sRGB Profile.icc',source,'--out',srgb])
+      pixels=await readFile(srgb)
+    }
+    return page.evaluate(async ({bytes,box})=>{
       const im=await createImageBitmap(new Blob([Uint8Array.from(bytes)],{type:'image/png'}))
       const ctx=new OffscreenCanvas(im.width,im.height).getContext('2d')
       ctx.drawImage(im,0,0)
-      if(im.width<320 || im.height<320)throw Error('The full frame is not visible')
-      return Array.from({length:64},(_,i)=>Array.from(ctx.getImageData(20+40*(i%8),20+40*Math.floor(i/8),1,1).data))
-    },Array.from(pixels))
+      if(box.x<0 || box.y<0 || im.width<box.x+320 || im.height<box.y+320)throw Error('The full frame is not visible')
+      return Array.from({length:64},(_,i)=>Array.from(ctx.getImageData(box.x+20+40*(i%8),box.y+20+40*Math.floor(i/8),1,1).data))
+    },{bytes:Array.from(pixels),box})
   }
   const matching=async()=>{
     const measured=await actual()
-    return measured.filter((color,i)=>color.every((v,c)=>Math.abs(v-sample(i)[c])<=5)).length
+    return measured.filter((color,i)=>color.every((v,c)=>Math.abs(v-sample(i)[c])<=2)).length
   }
   await expect.poll(matching,{timeout:60000}).toBe(64)
   await preview.getByRole('button',{name:'Next',exact:true}).click()
