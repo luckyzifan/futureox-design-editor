@@ -2357,7 +2357,10 @@ impl<'a> Importer<'a> {
             }
         }
         let style = visual_style.as_ref();
-        if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
+        if (kind == "frame" || class == "symbolInstance" &&
+            sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true))
+            && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy)
+        {
             node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
         }
         if let Some(fade) = sketch_fade(style) {
@@ -9364,7 +9367,11 @@ fn export_prepared_layer(
             }}
         }
         style.insert("colorControls".into(), color_controls);
-        if n.kind == "frame" && n.instance.is_none() {
+        // Ghent renders the saved per-placement radius before its first
+        // relayout. A source symbol's radius cannot describe every instance.
+        if (n.kind == "frame" && n.instance.is_none())
+            || (class == "symbolInstance" && n.auto_corners)
+        {
             let original = sketch_binding(doc, n, "sketchContainerCorners")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
