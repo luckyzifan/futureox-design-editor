@@ -1,7 +1,8 @@
 import { expect, test, vi } from 'vitest'
 import { freezeOwnedDocument } from '../immutable-document'
 import { blank, node, type DesignDocument, type Matrix } from '../model'
-import { producePoseDocument } from '../pose-document'
+import { poseDocumentSource, producePoseDocument } from '../pose-document'
+import { Editor } from '../engine'
 import { spatial_projections_json } from '../generated/design-kernel/design_kernel'
 import { interactionPatchedDocument } from './interaction-document-source'
 import { kernelSpatialDocument, kernelSpatialSelectionCorners } from './picking'
@@ -52,6 +53,33 @@ test('invalid display matrices reach full admission and never populate the cache
     expect(() => kernelSpatialDocument(pose)).toThrow(/Invalid scene node/)
     expect(() => kernelSpatialDocument(pose)).toThrow(/Invalid scene node/)
   }
+})
+
+test('a pose first drawn after pointer release retains only its scene provenance', () => {
+  const { doc, shape } = fixture()
+  const editor = new Editor(blank())
+  try {
+    editor.load(doc)
+    const start = editor.state.doc
+    kernelSpatialDocument(start)
+    editor.begin('move')
+    const transform: Matrix = [1, 0, 0, 1, 72.375, 5.125]
+    expect(editor.preview({ [shape.id]: { transform } })).toBe(true)
+    expect(poseDocumentSource(start, editor.state.doc)).toBeDefined()
+    editor.commit()
+    const committed = editor.state.doc
+    expect(poseDocumentSource(start, committed)).toBeUndefined()
+    expect(fullHandoffs(committed)).toBe(0)
+    editor.begin('rotate')
+    expect(editor.preview({ [shape.id]: { transform: [0, 1, -1, 0, 30, 12] } })).toBe(true)
+    expect(poseDocumentSource(start, editor.state.doc)).toBeUndefined()
+    expect(poseDocumentSource(committed, editor.state.doc)).toBeDefined()
+    editor.cancel()
+    editor.undo()
+    expect(editor.state.doc.nodes[shape.id].transform).toEqual(shape.transform)
+    editor.redo()
+    expect(editor.state.doc.nodes[shape.id].transform).toEqual(transform)
+  } finally { editor.dispose() }
 })
 
 test('a mutable copy taken before ownership cannot inherit a later flat receipt', () => {

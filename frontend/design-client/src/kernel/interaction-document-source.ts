@@ -1,7 +1,6 @@
 import type { DesignDocument,Matrix } from '../model'
-import { documentTransition } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
-import { poseDocumentSource } from '../pose-document'
+import { scenePoseSource } from '../pose-document'
 
 type PoseSource = Readonly<{ document: DesignDocument; transforms: Readonly<Record<string, Matrix>> }>
 const sources=new WeakMap<DesignDocument,PoseSource & {readonly immutableBase: boolean}>()
@@ -36,9 +35,7 @@ export function poseOrigin(document: DesignDocument): PoseSource | undefined {
   const view = sources.get(document)
   // Freezing an originally mutable source later cannot certify an older copy.
   if (view?.immutableBase) return view
-  const base = documentTransition(document)?.before
-  const transforms = base && poseDocumentSource(base, document)
-  return base && transforms ? { document: base, transforms } : undefined
+  return scenePoseSource(document)
 }
 
 export function relatedPoseNodeIds(before: DesignDocument, after: DesignDocument): ReadonlySet<string> | undefined {
