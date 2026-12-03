@@ -426,6 +426,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
     if (n.opacity <= 0) continue
+    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(

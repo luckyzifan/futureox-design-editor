@@ -274,14 +274,15 @@ impl Engine {
             let ids = doc.pages[page_index]
                 .children
                 .iter()
-                .filter(|id| {
-                    let node = &doc.nodes[*id];
-                    node.kind == "frame"
-                        && !node.fills.is_empty()
+                .filter_map(|id| {
+                    let root = &doc.nodes[id];
+                    let node = if root.kind == "group" && root.children.len() == 2
+                        && root.children[1] == crate::sketch_fade::content_id(id)
+                    { &doc.nodes[&root.children[1]] } else { root };
+                    (node.kind == "frame" && !node.fills.is_empty()
                         && crate::interop::sketch_binding(doc, node, "sketchOmitFrameFillInExport")
-                            == Some("true")
+                            == Some("true")).then(||node.id.clone())
                 })
-                .cloned()
                 .collect::<Vec<_>>();
             ids.into_iter()
                 .map(|id| {

@@ -115,6 +115,19 @@ impl Engine {
     /// the page background fill. Text exports as outlines via resident fonts.
     pub fn export_pdf_vector(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
+        if let Some(src) = self.authored_document()
+            && let Some(page) = src.pages.iter().find(|p| p.id == options.page_id)
+        {
+            let mut ids: Vec<_> = page.children.iter().collect();
+            while let Some(id) = ids.pop() {
+                let node = &src.nodes[id];
+                if !node.visible { continue; }
+                if node.sketch_fade.as_ref().is_some_and(|f| f.enabled) {
+                    return Err("Use a raster PDF to preserve Sketch Fade".into());
+                }
+                ids.extend(node.render_children());
+            }
+        }
         self.resolve_layout()?;
         let doc = self
             .doc

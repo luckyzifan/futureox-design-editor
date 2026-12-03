@@ -270,6 +270,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const inspect = (n: DesignNode) => {
     if (!n.visible || n.opacity <= 0) return
+    if (n.sketchFade?.enabled) issues.add('Sketch Fade')
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>

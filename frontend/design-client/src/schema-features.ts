@@ -37,6 +37,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     )
   for (const n of Object.values(d.nodes)) {
     if (
+      n.sketchFade !== undefined ||
       n.sketchData !== undefined ||
       n.strokeWeights !== undefined || n.cornerStyle !== undefined || n.autoCorners ||
       n.fills?.some(paintRequires38) ||

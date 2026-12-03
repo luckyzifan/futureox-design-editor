@@ -1226,7 +1226,7 @@ impl Engine {
             crate::dirty_region::patch_damage_with_fonts(source, next, patch, &self.fonts)
         };
         if patch.nodes.iter().any(|(id, node)| self.render_index.as_ref().is_some_and(|i| i.in_sketch_mask_chain(id))
-            || node.as_ref().is_some_and(crate::sketch_masks::starts))
+            || node.as_ref().is_some_and(|n| crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)))
             && !(damage.full && damage.reason != Some("masked-chain"))
         {
             // A page-root mask still has no finite container. Glass and other

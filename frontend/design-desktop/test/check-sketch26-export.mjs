@@ -33,11 +33,26 @@ function fixture() {
     style: { _class: 'style', fills: [{ _class: 'fill', isEnabled: true, fillType: 0,
       color: { _class: 'color', red: 1, green: 0, blue: 0, alpha: 1 } }] },
   }
+  const gradient = {
+    _class: 'gradient', colorInterpolation: 1, gradientType: 0, from: '{0, 0.5}', to: '{1, 0.5}',
+    stops: [0,1].map(i => ({ _class: 'gradientStop', position: i,
+      color: { _class: 'color', red: 1-i, green: 0, blue: i, alpha: 1 } })),
+  }
+  const fade = {
+    ...gradient, colorInterpolation: 0, stops: gradient.stops.map((s,i) => ({
+      ...s, color: { _class: 'color', red: 1, green: 1, blue: 1, alpha: 1-i },
+    })),
+  }
   const layers = [
     { _class: 'group', do_objectID: id(3), name: 'Logo', frame: rect(0, 0, 64, 64),
       groupBehavior: 1, clippingBehavior: 1, style: { _class: 'style', fills: [] },
       layers: [leaf], exportOptions: preset() },
     { ...leaf, name: 'Other', do_objectID: id(5), frame: rect(80.25, 0, 32, 16), exportOptions: preset(80) },
+    { ...leaf, name: 'Color', do_objectID: id(6), frame: rect(0, 80, 48, 48), exportOptions: preset(),
+      style: { ...leaf.style, fills: [{ ...leaf.style.fills[0], fillType: 1, gradient }] } },
+    { ...leaf, name: 'Fade', do_objectID: id(7), frame: rect(80, 80, 48, 48), exportOptions: preset(),
+      style: { ...leaf.style, contextSettings: { _class: 'graphicsContextSettings', opacity: 1, blendMode: 0,
+        gradient: fade, isProgressive: true } } },
   ]
   const files = {
     'meta.json': { version: 197, app: 'com.bohemiancoding.sketch3', appVersion: '2026.4.1', compatibilityVersion: 99 },
@@ -93,7 +108,7 @@ try {
     await expect(size).toHaveValue(value)
   }
   const exports = []
-  const verify = async (name, width, height) => {
+  const verify = async (name, width, height, center = [255, 0, 0, 255], tolerance = 0) => {
     await panel.getByRole('button', { name: '预览并导出此图层', exact: true }).click()
     await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
     await expect(panel.getByRole('link', { name, exact: true })).toBeVisible()
@@ -107,7 +122,8 @@ try {
       return { width, height, center, corner }
     })
     assert.deepEqual([observed.width, observed.height], [width, height])
-    assert.deepEqual(observed.center, [255, 0, 0, 255])
+    assert.ok(observed.center.every((v,i) => Math.abs(v - center[i]) <= tolerance),
+      name + ' center pixel ' + observed.center + ', expected ' + center)
     if (name === 'Logo.png') assert.equal(observed.corner, width === 64 ? 0 : 255)
     exports.push({ name, ...observed })
   }
@@ -143,6 +159,22 @@ try {
   await expect(size).toHaveValue('50h')
   await setSize('2x')
   await verify('Logo@2x.png', 96, 72)
+  await row(6).click()
+  const interpolation = page.getByLabel('渐变插值', { exact: true })
+  await expect(interpolation).toHaveValue('oklab')
+  await verify('Color.png', 48, 48, [138, 82, 164, 255], 3)
+  await interpolation.selectOption('oklch')
+  await verify('Color.png', 48, 48, [183, 0, 196, 255], 3)
+  await row(7).click()
+  const fadeToggle = page.getByLabel('启用淡化', { exact: true })
+  await expect(fadeToggle).toBeChecked()
+  await verify('Fade.png', 48, 48, [255, 0, 0, 124], 5)
+  await fadeToggle.uncheck()
+  await verify('Fade.png', 48, 48)
+  await page.getByTestId('canvas').focus()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(fadeToggle).toBeChecked()
+  await verify('Fade.png', 48, 48, [255, 0, 0, 124], 5)
   assert.equal(hash(await readFile(file)), hash(bytes))
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ manifest: hash(manifest), input: hash(bytes), exports, errors }))

@@ -1295,7 +1295,7 @@ pub(crate) fn sketch_vertical_alignment(layer: &Value, attributes: &Value) -> Op
         .or_else(|| attributes["textStyleVerticalAlignmentKey"].as_i64())
 }
 
-fn sketch_point(value: &Value) -> Option<[f64; 2]> {
+pub(crate) fn sketch_point(value: &Value) -> Option<[f64; 2]> {
     let (x, y) = match value {
         Value::String(text) => {
             let inner = text.trim().strip_prefix('{')?.strip_suffix('}')?;
@@ -1512,7 +1512,7 @@ fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
         .collect()
 }
 
-fn gradient_paint(
+pub(crate) fn gradient_paint(
     gradient: &Value,
     fill_type: u64,
     size: [f64; 2],
@@ -2283,9 +2283,7 @@ impl<'a> Importer<'a> {
             node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
         }
         if let Some(fade) = sketch_fade(style) {
-            if fade["isProgressive"] == true {
-                import_lossy.push(FADE_WARNING.into());
-            }
+            node.sketch_fade = crate::sketch_fade::Fade::read(&fade);
             node.bindings.insert(SKETCH_FADE.into(), fade.to_string());
         }
         if !style.is_null() {
@@ -3811,6 +3809,11 @@ impl<'a> Importer<'a> {
             children.reverse();
         }
         node.children = children;
+        if style.pointer("/contextSettings/isProgressive").is_some_and(sketch_flag)
+            && !crate::sketch_fade::active(&node)
+        {
+            import_lossy.push(FADE_WARNING.into());
+        }
         if is_section {
             node.component_set = false;
             if behavior == Some(3) {
@@ -9080,6 +9083,9 @@ fn export_prepared_layer(
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
             restore_fade(style.get_mut("contextSettings").unwrap(), &fade);
+        }
+        if let Some(fade) = &n.sketch_fade {
+            fade.write(style.get_mut("contextSettings").unwrap());
         }
         layer.insert("style".into(), Value::Object(style));
         if n.kind == "frame" && n.instance.is_none() {

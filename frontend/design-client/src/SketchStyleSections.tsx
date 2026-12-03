@@ -22,6 +22,7 @@ import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import type { PropertyUnits } from './property-units'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { clearStyleStack } from './style-stack'
 import { StylePropertyRow } from './StylePropertyRow'
 import { clearWholeTextRunColor } from './text'
@@ -511,14 +512,7 @@ export function SketchStyleSections({
         )}
       </section>
 
-      {readSketchNodeBinding(doc, n, 'sketchSourceFade') && (
-        <section aria-label={en ? 'Fade' : '淡化'}>
-          <h3>{en ? 'Fade' : '淡化'}</h3>
-          <p className="muted" role="note">{en
-            ? 'Retained in Sketch files. Fade editing, canvas rendering and image export are unavailable.'
-            : 'Sketch 文件会保留淡化效果。当前无法编辑，画布和图像导出也不会显示该效果。'}</p>
-        </section>
-      )}
+      <SketchFadeSection key={n.id} doc={doc} node={n} update={update} />
 
       <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
         <CollapsibleHeader
@@ -585,10 +579,15 @@ export function SketchStyleSections({
                 value=""
                 onChange={event => {
                   const kind = event.currentTarget.value as typeof SKETCH_BLUR_ADD_KINDS[number] | ''
-                  if (kind) addBlurKind(kind)
+                  if (event.currentTarget.value === 'fade') {
+                    update(target => { target.sketchFade = defaultSketchFade() }, '添加淡化')
+                  } else if (kind) addBlurKind(kind)
                 }}
               >
                 <option value="">{tr('＋ 添加')}</option>
+                <option value="fade" disabled={!canUseSketchFade(n) || !!n.sketchFade || !!readSketchNodeBinding(doc,n,'sketchSourceFade')}>
+                  {en ? 'Fade' : '淡化'}
+                </option>
                 {SKETCH_BLUR_ADD_KINDS.map(kind => (
                   <option key={kind} value={kind} disabled={!canAddSketchEffect(kind, n.effects)}>
                     {tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃')}

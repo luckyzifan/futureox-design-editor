@@ -2968,6 +2968,9 @@ pub fn export_fig_page(mut doc: Document, page_id: &str) -> Result<Vec<u8>, Erro
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
     doc.validate().map_err(Error::Unsupported)?;
+    if doc.nodes.values().any(|n|n.sketch_fade.is_some()) {
+        return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Fade".into()));
+    }
     if crate::gradient_color::requires_schema38(doc) {
         return Err(Error::Unsupported("FIG export cannot preserve editable Oklab and Oklch gradients".into()));
     }

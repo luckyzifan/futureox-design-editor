@@ -108,6 +108,14 @@ export type PatternTile = {
   spacing?: [number, number]
 }
 export const defaultPatternTile = (): PatternTile => ({ mode: 'grid', size: [0, 0], offset: [0, 0] })
+export type SketchFade = {
+  enabled: boolean
+  radial: boolean
+  from: [number, number]
+  to: [number, number]
+  ellipse: number
+  stops: { position: number; alpha: number }[]
+}
 export type Paint = {
   colorInterpolation?: 'oklab' | 'oklch'
   id: string
@@ -534,6 +542,7 @@ export type DesignNode = {
   clip: boolean
   graphic?: boolean
   sketchTemplate?: boolean
+  sketchFade?: SketchFade
   mask: boolean
   points: number
   innerRadius: number
@@ -1365,6 +1374,17 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (!supportsIndividualStrokes(n) || !Array.isArray(n.strokeWeights) || n.strokeWeights.length !== 4 ||
           !n.strokeWeights.every(w => finite(w, 0, 10000)))
         throw new Error('独立四边描边参数无效')
+    }
+    if (n?.sketchFade != null) {
+      const fade = n.sketchFade
+      const point = (p: number[]) => Array.isArray(p) && p.length === 2 && p.every(v => finite(v,-1000,1000))
+      if (typeof fade.enabled !== 'boolean' || typeof fade.radial !== 'boolean' ||
+          !point(fade.from) || !point(fade.to) || Math.hypot(fade.to[0]-fade.from[0],fade.to[1]-fade.from[1]) <= 1e-6 ||
+          (fade.ellipse !== 0 && !finite(fade.ellipse,1e-4,1e4)) ||
+          !Array.isArray(fade.stops) || fade.stops.length < 2 || fade.stops.length > MAX_GRADIENT_STOPS ||
+          fade.stops.some((stop,i) => !stop || !finite(stop.position, i ? fade.stops[i-1].position : 0, 1) || !finite(stop.alpha,0,1))) {
+        throw new Error('淡化位置或透明度色标无效')
+      }
     }
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings

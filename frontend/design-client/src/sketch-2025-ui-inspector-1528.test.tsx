@@ -602,3 +602,42 @@ test('Sketch 2026 gradient interpolation edits survive undo and FD and Sketch sa
   await setSelect(field(), 'classic')
   expect(editor.state.doc.nodes[rect.id].fills[0].colorInterpolation).toBeUndefined()
 })
+
+test('Sketch Fade is an undoable layer effect that never adds authored mask layers', async () => {
+  const doc = blank('Ghent Fade')
+  const rect = node('rectangle', 0, 0, 48, 48)
+  rect.fills = [paint('#ff0000')]
+  doc.pages[0].children = [rect.id]
+  doc.nodes = { [rect.id]: rect }
+  const editor = makeEditor(doc)
+  editor.select([rect.id])
+  const render = async (mode: 'figma' | 'sketch' = 'sketch') => act(async () => {
+    interfacePreference.set({ uiMode: mode, locale: 'zh-CN' })
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>)
+  })
+  const click = async (label: string) => act(async () => {
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click()
+  })
+  const layer = () => editor.state.doc.nodes[rect.id]
+  await render()
+  await setSelect(document.querySelector<HTMLSelectElement>('select[aria-label="添加效果"]')!, 'fade')
+  expect(layer().sketchFade?.enabled).toBe(true)
+  await click('反转淡化')
+  expect(layer().sketchFade?.stops[0].alpha).toBe(0)
+  await click('添加淡化色标')
+  await commitInput(document.querySelector<HTMLInputElement>('input[aria-label="色标不透明度"]')!, '75')
+  expect(layer().sketchFade?.stops[1].alpha).toBe(.75)
+  await setSelect(document.querySelector<HTMLSelectElement>('select[aria-label="淡化类型"]')!, 'radial')
+  expect(roundtripSketch(roundtripFd(editor.state.doc)).nodes[rect.id].sketchFade).toEqual(layer().sketchFade)
+  expect(Object.keys(editor.state.doc.nodes)).toEqual([rect.id])
+  expect(layer().children).toHaveLength(0)
+  await act(async () => editor.undo())
+  expect(layer().sketchFade?.radial).toBe(false)
+  await render('figma')
+  expect(document.querySelector('[data-property-section="fade"]')).toBeNull()
+  await render()
+  await click('移除淡化')
+  expect(layer().sketchFade).toBeUndefined()
+  await act(async () => editor.undo())
+  expect(layer().sketchFade?.enabled).toBe(true)
+})

@@ -302,6 +302,8 @@ pub struct Node {
     pub graphic: bool,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub sketch_template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch_fade: Option<Box<crate::sketch_fade::Fade>>,
     /// Renderer-only glyph outlines; never serialized into authored documents.
     #[serde(skip)]
     pub(crate) derived_path: Option<std::sync::Arc<Path>>,
@@ -1012,6 +1014,7 @@ impl Node {
         let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
             angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,color_interpolation:None,mesh:None};
         let mut node=self.clone();
+        node.sketch_fade=None;
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
         if shape {
             node.strokes.clear();
@@ -2057,6 +2060,9 @@ impl Document {
                     crate::color::pixel(self.color_management, &stop.color, 1.)?;
                 }
             }
+            if n.sketch_fade.as_ref().is_some_and(|fade| !fade.valid()) {
+                return Err("Invalid Sketch Fade geometry or opacity stops".into());
+            }
             crate::font::validate_node(n)?;
             for font in n
                 .text_style
@@ -2188,6 +2194,7 @@ impl Document {
     }
     pub fn requires_schema38(&self) -> bool {
         self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
+            || self.nodes.values().any(|n| n.sketch_fade.is_some())
             || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
@@ -2342,6 +2349,9 @@ impl Document {
             if self.has_cut_corners() { return Err("Cut corner styles require document schema 38".into()); }
             if crate::individual_stroke::requires_schema38(self) {
                 return Err("Individual stroke weights require document schema 38".into());
+            }
+            if self.nodes.values().any(|n|n.sketch_fade.is_some()) || crate::gradient_color::requires_schema38(self) {
+                return Err("Sketch Fade and gradient interpolation require document schema 38".into());
             }
             return Err("Mesh gradients and compound vector brushes require document schema 38".into());
         }

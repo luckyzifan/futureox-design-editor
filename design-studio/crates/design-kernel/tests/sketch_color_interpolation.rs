@@ -200,7 +200,7 @@ fn fade_panel() -> Vec<u8> {
 #[test]
 fn native_fade_survives_an_unrelated_opacity_edit() {
     let report = interop::import_sketch_report(&fade_panel()).unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains("Sketch Fade")));
+    assert!(!report.warnings.iter().any(|w| w.contains("Sketch Fade")));
     let mut doc = report.document;
     doc.nodes.get_mut(&id(10)).unwrap().opacity = 0.75;
     let files = interop::read_zip_public(&interop::export_sketch(&doc).unwrap()).unwrap();
@@ -225,9 +225,59 @@ fn ghent_native_fade_round_trip() {
     doc.nodes.get_mut(&id(10)).unwrap().name = "Edited".into();
     let roundtrip = interop::export_sketch(&doc).unwrap();
     for scale in [1, 2] {
-        assert_eq!(
-            native("fade", &source, scale),
-            native("fade-rt", &roundtrip, scale)
-        );
+        let reference = native("fade", &source, scale);
+        assert_eq!(reference, native("fade-rt", &roundtrip, scale));
+        let cpu = render(&doc, scale);
+        let mut maximum = 0;
+        for mode in 0..3 {
+            for x in 0..48 * scale {
+                for y in 0..48 * scale {
+                    let at = |img: &image::RgbaImage| {
+                        img.get_pixel((8 + 64 * mode) * scale + x, 8 * scale + y).0[3]
+                    };
+                    maximum = maximum.max(at(&cpu).abs_diff(at(&reference)));
+                }
+            }
+        }
+        eprintln!("Fade {scale}x maximum absolute alpha difference: {maximum}");
+        assert!(maximum <= 5);
     }
+}
+#[test]
+fn fade_selection_renders_after_opacity_edit_and_toggle_without_changing_authored_ids() {
+    let mut doc = interop::import_sketch_report(&fade_panel())
+        .unwrap()
+        .document;
+    let snapshot = doc.clone();
+    assert_eq!(doc.nodes.len(), 3);
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let request = serde_json::from_value(json!({"pageId":id(2),"nodeIds":[id(10)],"scale":1,
+        "bounds":{"x":8,"y":8,"width":48,"height":48}}))
+    .unwrap();
+    let png = engine.render_region_png(&request).unwrap();
+    let left = image::load_from_memory(&png).unwrap().into_rgba8();
+    assert!((120..130).contains(&left.get_pixel(24, 24)[3]));
+    assert_eq!(doc, snapshot);
+    doc.nodes
+        .get_mut(&id(10))
+        .unwrap()
+        .sketch_fade
+        .as_mut()
+        .unwrap()
+        .enabled = false;
+    use futureox_design_kernel::editing::DocumentPatch;
+    let patch = DocumentPatch::between(&snapshot, &doc).unwrap();
+    engine.apply_document_patch(&patch).unwrap();
+    assert_ne!(png, engine.render_region_png(&request).unwrap());
+    engine
+        .apply_document_patch(&DocumentPatch::between(&doc, &snapshot).unwrap())
+        .unwrap();
+    assert_eq!(png, engine.render_region_png(&request).unwrap());
+    let reopened = interop::import_sketch_report(&interop::export_sketch(&doc).unwrap())
+        .unwrap()
+        .document;
+    assert_eq!(render(&reopened, 1).get_pixel(32, 32)[3], 255);
 }

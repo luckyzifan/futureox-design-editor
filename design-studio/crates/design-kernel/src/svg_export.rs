@@ -487,6 +487,9 @@ impl Writer {
         }
         // SVG group opacity multiplies the subtree once. Putting the same
         // value on the parent shape as well would apply it twice.
+        if node.sketch_fade.as_ref().is_some_and(|fade|fade.enabled) {
+            return Err("Use PNG to preserve Sketch Fade".into());
+        }
         let group = node.opacity < 1. && !node.children.is_empty();
         if group {
             let _ = writeln!(self.body, "  <g opacity=\"{}\">", g6(node.opacity));
