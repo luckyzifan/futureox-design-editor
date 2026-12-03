@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
 mod foreign_sets;
+mod swatches;
 mod sections;
 #[cfg(not(target_arch="wasm32"))]
 pub use sections::sketch_variant_source_changes;
@@ -7229,6 +7230,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
             .insert("nodeMetadata".into(), Value::Object(metadata));
         document.schema_version = document.schema_version.max(4);
     }
+    swatches::admit(&mut document);
     let pin = crate::abeezee_font::pin_imported_faces(&mut document);
     for warning in pin.warnings {
         warnings.insert(warning);
@@ -10721,6 +10723,7 @@ fn export_prepared_layer(
         // into their style/text/background slots and restore the
         // updatableColors recolor markers.
         adaptable_apply_layer(&mut layer, n);
+        swatches::link_layer(doc, n, &mut layer);
         apply_sketch_layer_flags(&mut layer, n);
         if images.archive_version >= 196 && class == "artboard" {
             layer.insert("groupBehavior".into(), json!(1));
@@ -11701,7 +11704,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
 
     let mut document = json!({
         "_class": "document",
-        "do_objectID": format!("doc-{}", doc.id),
+        "do_objectID": sketch_id(&doc.id).to_ascii_uppercase(),
         "assets": {"_class": "assetCollection", "colors": [], "gradients": [], "images": [], "colorAssets": []},
         "colorSpace": color_space,
         "currentPageIndex": current_index,
@@ -11755,6 +11758,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 key.as_str(),
                 "sharedStyleFidelity"
                     | "sharedStyleIds"
+                    | swatches::IDS
+                    | swatches::STYLES
                     | "foreignSymbolsUnresolved"
                     | "foreignVariantSetsUnresolved"
                     | "sketchAuxiliaryPages"
@@ -11778,6 +11783,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             document[key] = value.clone();
         }
     }
+    swatches::export(&mut document, doc)?;
+    swatches::export_installed_styles(&mut document, doc)?;
     sync_foreign_paint_styles(&mut document, doc, &mut images)?;
     crate::interop_resources::export_fonts(doc, &mut document)?;
     let (foreign_variants,covered)=foreign_sets::export(doc,&mut images)?;
