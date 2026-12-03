@@ -456,7 +456,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } else {
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
       }
-    } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      if (request.isCurrent()) {
+        desktopPet.event('error')
+        const message = String(error)
+        const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
+        const layer = slot && request.document.nodes[slot[1]]
+        editor.notify(!layer ? message : locale === 'en'
+          ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
+          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`)
+      }
+    }
     finally { exports.finish(request) }
     } finally { trace.finish() }
   }

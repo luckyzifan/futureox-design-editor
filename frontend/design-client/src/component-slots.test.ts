@@ -76,3 +76,35 @@ test.each([false, true].flatMap(responsive => [
     editor.dispose()
   }
 })
+
+test('Sketch cross-family swap preserves FD slot content by matching host and declaration, with undo', async()=>{
+  const {interfacePreference}=await import('./interface-preference')
+  const {slotFixture}=await import('../scripts/parity-slot-fixture')
+  const {variantId:id}=await import('../scripts/ghent-variant-fixture')
+  const {import_sketch_json,forma_encode_json,forma_decode_json}=await import('./generated/design-kernel/design_kernel')
+  const editor=new Editor(slotFixture(import_sketch_json))
+  interfacePreference.set({uiMode:'sketch'})
+  try {
+    editor.assignComponentSlot(id(8),'left',[id(110)])
+    const before=editor.authoredDocument
+    expect(before.nodes[id(8)].instance!.slotContents).toEqual({left:[id(110)]})
+    expect(editor.swapInstance(id(8),id(92)).status).toBe('committed')
+    const after=editor.authoredDocument
+    expect(after.nodes[id(8)].instance!.slotContents).toEqual({right:[id(110)]})
+    const host=after.nodes[after.nodes[id(8)].children[0]]
+    expect(host.instanceOrigin?.source).toBe(id(64))
+    expect(host.children).toEqual([id(110)])
+    expect(after.nodes[id(110)]).toEqual(before.nodes[id(110)])
+    expect(after.nodes[id(110)].transform).toEqual([1,0,0,1,4,4])
+    const payload=forma_decode_json(forma_encode_json(JSON.stringify(after)))
+    const restored=JSON.parse(payload)
+    expect(restored.nodes[id(8)].instance.slotContents.right).toEqual([id(110)])
+    expect(()=>export_sketch_json(payload)).toThrow(/assigned component slot/)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    editor.change('Change host',doc=>{doc.nodes[id(64)].name='Elsewhere'})
+    const current=editor.authoredDocument
+    expect(editor.swapInstance(id(8),id(92)).status).not.toBe('committed')
+    expect(editor.authoredDocument).toBe(current)
+  }finally{ editor.dispose(); interfacePreference.reset() }
+})
