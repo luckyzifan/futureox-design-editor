@@ -101,15 +101,15 @@ fn issue_282_all_19_layer_blur_references_stay_within_one_code() {
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p251-2x", 74),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p333-2x", 169),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p499-2x", 316),
-        ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p5-2x", 378),
+        ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p5-2x", 124),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p125-4x", 74),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p249-4x", 483),
-        ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p25-4x", 705),
+        ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p25-4x", 221),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p5-4x", 413),
         ("browser-2026-10-07/cases.json", "layer-blur", 860),
         ("combined-2026-10-08/cases.json", "BlurQA-0p5", 16),
         ("combined-2026-10-08/cases.json", "BlurQA-0p75", 57),
-        ("combined-2026-10-08/cases.json", "BlurQA-1", 114),
+        ("combined-2026-10-08/cases.json", "BlurQA-1", 52),
         ("combined-2026-10-08/cases.json", "BlurQA-1p5", 78),
         ("combined-2026-10-08/cases.json", "BlurQA-2p5", 113),
         ("combined-2026-10-08/cases.json", "BlurQA-4", 110),
@@ -359,4 +359,51 @@ fn issue_180_closed_subissues_283_and_285_stay_bit_exact() {
             "#180 sub-issue {manifest_rel}:{id} regressed from 0/0"
         );
     }
+}
+
+#[test]
+fn issue_1643_passthrough_q16_and_fractional_group_shadow_within_two_codes() {
+    // 1. Pass-through partial opacity (0.875) uses the same Q16 UNORM8 blend
+    //    weight `round(0.875 * 65535) = 57343` as isolated mode-29 opacity,
+    //    resolving `(255 * 8192 + 227 * 57343) / 65535 = 230.500053 -> 231`
+    //    instead of f32 ties-even `230`.
+    let dst = futureox_design_kernel::blend::Pixel([1.0, 1.0, 1.0, 1.0]);
+    let src = futureox_design_kernel::blend::Pixel([227.0 / 255.0, 227.0 / 255.0, 227.0 / 255.0, 1.0]);
+    assert_eq!(
+        dst.interpolate(src, 0.875, true).straight_rgba8(),
+        [231, 231, 231, 255]
+    );
+
+    // 2. Fractional group drop-shadow (`group-shadow.png`) reconstructs the 1x
+    //    shadow grid at sub-output-pixel silhouette boundaries, eliminating all
+    //    >=3-code edge steps (`434 px / max 2`, `0` pixels >= 3).
+    let gs_doc = json!({
+        "schemaVersion": 4, "id": "gs", "name": "gs",
+        "pages": [{"id": "p", "name": "p", "background": "#f5f5f5", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 128, "height": 128, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1}], "children": ["group"]},
+            "group": {"id": "group", "kind": "group", "width": 60.4, "height": 60.6, "clip": false,
+                "transform": [1, 0, 0, 1, 8.125, 8.125], "children": ["black", "blue"],
+                "effects": [{"kind": "shadow", "radius": 4, "x": 0, "y": 4, "spread": 0, "color": "#000000", "opacity": 0.25}]},
+            "black": {"id": "black", "kind": "rectangle", "width": 60.4, "height": 60.6,
+                "fills": [{"kind": "solid", "color": "#000000", "opacity": 1}]},
+            "blue": {"id": "blue", "kind": "rectangle", "width": 60.4, "height": 60.6,
+                "fills": [{"kind": "solid", "color": "#4477dd", "opacity": 1}]}
+        }
+    });
+    let expected = image::open(fidelity_root().join("group-shadow.png"))
+        .unwrap()
+        .into_rgba8()
+        .into_raw();
+    let mut engine = Engine::new();
+    engine.load_document(&gs_doc.to_string()).unwrap();
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 128, "height": 128,
+        "view": {"x": 0, "y": 0, "zoom": 1.0}, "transparent": false, "rasterProfile": "figma"
+    }))
+    .unwrap();
+    let actual = engine.render(&opts).unwrap();
+    let (diff_px, max_delta, _, ge_3) = diff_stats(&actual, &expected);
+    assert_eq!((diff_px, max_delta, ge_3), (434, 2, 0));
 }

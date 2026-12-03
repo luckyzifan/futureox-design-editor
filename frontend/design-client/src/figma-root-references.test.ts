@@ -26,8 +26,8 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
     expect(report.passed).toBe(true)
     expect(report.counts).toEqual({
       pass: 20,
-      exactZeroDiff: 11,
-      boundedRounding: 5,
+      exactZeroDiff: 12,
+      boundedRounding: 4,
       stochasticDitherBounded: 2,
       trackedOpenIssue: 2,
       budgetExceeded: 0,
@@ -46,6 +46,7 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
       'coverage-overlap-2x',
       'curve',
       'isolated-opacity',
+      'large-nested',
       'mask-outside',
       'mask-overlap',
       'pass-through-opacity',
@@ -59,9 +60,8 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
     for (const [id, maxChannel] of [
       ['group-blur', 2],
       ['group-inner-shadow', 1],
-      ['group-shadow', 3],
+      ['group-shadow', 2],
       ['pass-through-blur', 2],
-      ['large-nested', 2],
     ] as const) {
       const row = byId.get(id)!
       expect(row.category).toBe('bounded-rounding')
@@ -93,7 +93,7 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
     expect(byId.get('blur-radii')).toMatchObject({
       category: 'tracked-open-issue',
       issue: '#282',
-      differentPixels: 2714,
+      differentPixels: 2663,
       maxChannelDelta: 2,
     })
   }, 30_000)
@@ -110,7 +110,7 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
       await cp(join(fidelitySource, 'group-blur.png'), join(dir, 'group-blur.png'))
       const stricter = {
         ...ROOT_FIGMA_REFERENCE_BUDGETS,
-        'group-shadow': { ...ROOT_FIGMA_REFERENCE_BUDGETS['group-shadow'], maxChannelDelta: 2 },
+        'group-shadow': { ...ROOT_FIGMA_REFERENCE_BUDGETS['group-shadow'], maxChannelDelta: 1 },
       }
       const exceededReport = await evaluateFigmaRootReferences({ fidelityDir: dir, budgets: stricter })
       expect(exceededReport.passed).toBe(false)

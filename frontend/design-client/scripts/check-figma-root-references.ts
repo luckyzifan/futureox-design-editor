@@ -1,8 +1,8 @@
 /** Repo-local CPU pixel gate for the 20 root Figma reference PNGs in public/fidelity/*.png.
  *
- * Issue #1265 / #180 contract:
- * - 11 exact baseline cases (including rectangle, pass-through, rotated-curve) must stay 0-diff.
- * - 5 group/nested cases with 1-3 code rounding differences carry explicit per-case ceilings.
+ * Issue #1265 / #180 / #1643 contract:
+ * - 12 exact baseline cases (including rectangle, pass-through, rotated-curve, large-nested) must stay 0-diff.
+ * - 4 group cases with 1-2 code rounding differences carry explicit per-case ceilings (0 pixels >= 3).
  * - 2 single-radius cases (`layer-blur`, `shadow`) proved at Chrome WebGL's +-1 stochastic dither
  *   floor (`maxChannelDelta: 1`, `0` pixels `>= 2`, unrecorded world origin) carry `stochastic-dither-bounded`.
  * - 2 multi-radius / captured-backdrop cases (`backdrop-blur`, `blur-radii`) carry tightened `maxChannelDelta: 2`
@@ -85,9 +85,9 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
   'group-shadow': {
     category: 'bounded-rounding',
     issue: '#1265',
-    maxDifferentPixels: 509,
-    maxChannelDelta: 3,
-    note: 'Fractional group drop-shadow 3-code edge/blur rounding ceiling',
+    maxDifferentPixels: 434,
+    maxChannelDelta: 2,
+    note: 'Fractional group drop-shadow 2-code edge/blur rounding ceiling (0 pixels >= 3)',
   },
   'pass-through-blur': {
     category: 'bounded-rounding',
@@ -96,13 +96,7 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
     maxChannelDelta: 2,
     note: 'Half-opacity pass-through group blur 2-code rounding ceiling',
   },
-  'large-nested': {
-    category: 'bounded-rounding',
-    issue: '#1265',
-    maxDifferentPixels: 34683,
-    maxChannelDelta: 2,
-    note: '1024x768 nested multi-group scene 2-code rounding ceiling',
-  },
+  'large-nested': { category: 'exact', maxDifferentPixels: 0, maxChannelDelta: 0 },
 
   // Mathematically proved +-1 Chrome WebGL stochastic dither floor (0 pixels >= 2; unrecorded world origin).
   'layer-blur': {
@@ -131,7 +125,7 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
   'blur-radii': {
     category: 'tracked-open-issue',
     issue: '#282',
-    maxDifferentPixels: 2714,
+    maxDifferentPixels: 2663,
     maxChannelDelta: 2,
     note: 'Multi-radius layer-blur strip with folded Q19 dither (#282; 0 pixels >= 3)',
   },

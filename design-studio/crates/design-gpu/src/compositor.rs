@@ -2303,6 +2303,38 @@ impl Compositor<'_, '_, '_> {
                 }
                 continue;
             }
+            if !scene.float_compositing
+                && !scene.software_raster
+                && n.opacity == 1.
+                && n.blend == "normal"
+                && !n.passthrough
+                && !n.mask
+                && n.mask_id.is_none()
+                && n.tint.is_none()
+                && n.children.is_empty()
+                && n.effects.is_empty()
+                && n.strokes.is_empty()
+                && n.fills.len() == 1
+                && n.fills[0].visible
+                && n.fills[0].blend == "normal"
+                && (!n.fills[0].figma_gradient || n.direct_partial_gradient)
+            {
+                let paint = &n.fills[0];
+                for i in 0..4 {
+                    let mask = self.mask(&n.fill, i)?;
+                    let (coverage, owned) = if let Some(parent) = clip {
+                        let combined = self.combine(mask, parent[i], n.rect, false)?;
+                        (combined, Some(combined))
+                    } else {
+                        (mask, None)
+                    };
+                    targets[i] = self.paint_over(n, paint, coverage, targets[i], i)?;
+                    if let Some(extra) = owned {
+                        self.frame.release(&[extra]);
+                    }
+                }
+                continue;
+            }
             // Same isolating gradient group as the CPU export: quantize the
             // opaque measured gradient, then scale those bytes by group opacity.
             if !scene.float_compositing
