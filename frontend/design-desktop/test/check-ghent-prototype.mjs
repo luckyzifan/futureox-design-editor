@@ -1,5 +1,6 @@
 // Real Electron, isolated profile, synthetic document, no workspace access.
 import edits from '../src/sketch-prototype-menu.json' with { type: 'json' }
+import { exerciseOverlayDrag } from './sketch-overlay-drag.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -350,6 +351,7 @@ try {
   assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
   await choice(/^(触发方式|Trigger On)$/).selectOption('click')
   await choice(/动画类型|Animation Type/).selectOption('none')
+  await exerciseOverlayDrag({ app, page, expect, scratch, width: 45, initial: [0, 0] })
   for (const value of ['0','1','2']) {
     await select(c)
     await popup.getByTestId('overlay-frame-options').click()

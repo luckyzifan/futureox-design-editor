@@ -5597,7 +5597,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         displayedSnapshot?.document === state.doc && <>
           {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
             view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} />}
-          <PrototypeWire sketch={uiMode === 'sketch'} editor={editor} entries={entries} view={displayView} locale={locale} />
+          <PrototypeWire sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} editor={editor} entries={entries} view={displayView} locale={locale} />
         </>}
       {selectionFeedback.message && <div role="status" data-testid="canvas-selection-reason"
         style={{position:'absolute',left:12,top:12,zIndex:4,pointerEvents:'none',padding:'5px 8px',borderRadius:4,background:'#ffffffeb',color:'#616675',fontSize:11}}>

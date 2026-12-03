@@ -192,3 +192,9 @@
 }
 .sketch-overlay-options input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
 .sketch-overlay-options input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.sketch-canvas-overlay {
+  position: absolute; cursor: grab; opacity: .65; pointer-events: auto;
+  outline: 1px dashed #0d99ff; touch-action: none;
+}
+.sketch-canvas-overlay:active { cursor: grabbing; }
+.sketch-canvas-overlay > img { display: block; pointer-events: none; }

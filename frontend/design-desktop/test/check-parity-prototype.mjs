@@ -1,4 +1,5 @@
 // Imported Sketch 2026 overlay anchors in the independent Electron preview.
+import { exerciseOverlayDrag, exportSketch } from './sketch-overlay-drag.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { crc32, deflateSync } from 'node:zlib'
@@ -244,6 +245,7 @@ try {
   await popup.getByTestId('overlay-back').click()
   await expect(check(/关闭现有的覆盖层|Close Existing/)).toBeChecked()
   console.log('PASS default overlay options, per-link overrides, reset and undo')
+  await exerciseOverlayDrag({ app, page, expect, scratch, width: 100, initial: [16, 24] })
   await canvas.focus()
   const [edited] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Meta+p')])
   edited.on('pageerror', error => errors.push(error.message))
@@ -267,21 +269,7 @@ try {
   console.log('PASS edited position and transparent frame pixels in independent preview')
 
   const written = path.join(scratch.root, 'Export.sketch')
-  const downloaded = app.evaluate(({ BrowserWindow }, filename) => new Promise((resolve, reject) => {
-    const session = BrowserWindow.getAllWindows()[0].webContents.session
-    const timer = setTimeout(() => reject(Error('Timed out waiting for .sketch export')), 60000)
-    session.once('will-download', (_, item) => {
-      item.setSavePath(filename)
-      item.once('done', (_, status) => {
-        clearTimeout(timer)
-        if (status === 'completed') resolve(status)
-        else reject(Error('Sketch export ' + status))
-      })
-    })
-  }), written)
-  await page.locator('.editor-header button.brand').click()
-  await page.getByRole('button', { name: /导出 Sketch（兼容格式）|Export Sketch \(compatibility\)/ }).click()
-  await downloaded
+  await exportSketch(app, page, written)
   if (process.env.SKETCHTOOL) {
     const native = (...args) => execFileSync(process.env.SKETCHTOOL, args, { timeout: 60000 })
     assert.match(native('--version').toString(), /2026\.4\.1 \(238420\)/)

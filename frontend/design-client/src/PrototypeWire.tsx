@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { SketchCanvasOverlay } from './SketchCanvasOverlay'
+import { sketchOverlay } from './sketch-overlay'
 import { jumpToNode } from './canvas-navigation'
 import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import { setSketchNavigation, sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
@@ -38,8 +40,8 @@ type WirePress = { pointer: number; origin: Point; session: number; revision: nu
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export function PrototypeWire({ editor, entries, view, locale, sketch = false }: {
-  sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string
+export function PrototypeWire({ editor, entries, view, locale, sketch = false, overlayPreview = false }: {
+  overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string
 }) {
   const { doc, page, selection } = editor.state
   const armed = sketch && !!editor.state.sketchWire
@@ -149,6 +151,9 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false }:
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
   return <div ref={layer} className="prototype-wire-layer">
+    {sketch && overlayPreview && !armed && !preview && frame && targetId &&
+      sketchOverlay(doc, doc.nodes[targetId]) && <SketchCanvasOverlay key={source.id + targetId} editor={editor}
+        source={source} frame={frame} target={targetId} view={view} locale={locale} />}
     {armed && <div data-testid="sketch-wire-target" className="sketch-wire-target"
       onPointerMove={event => {
         const point = position(event)
