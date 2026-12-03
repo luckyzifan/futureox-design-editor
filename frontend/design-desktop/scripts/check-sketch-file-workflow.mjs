@@ -19,9 +19,27 @@ function pagesOf(archive) {
   const doc = JSON.parse(strFromU8(entries['document.json']))
   return doc.pages.map(page => JSON.parse(strFromU8(entries[page._ref + '.json'])))
 }
+// Old fixture class tags can differ from those written by the current Mac
+// app. Compare the executable links by the stable layer ID across both.
+function hotspotLinks(pages) {
+  const links = []
+  const visit = layer => {
+    if (['hotspot', 'MSImmutableHotspotLayer'].includes(layer._class)) {
+      const flow = layer.flow
+      links.push({ id: layer.do_objectID, target: flow.destinationArtboardID,
+        animation: flow.animationType, seconds: flow.duration ?? flow.transition?.duration })
+    }
+    layer.layers?.forEach(visit)
+  }
+  pages.forEach(visit)
+  return links.sort((a, b) => a.id.localeCompare(b.id))
+}
 const original = await readFile(fixture)
 const originalPages = pagesOf(original)
-const target = originalPages[0].layers.at(-1)
+const legacyFlows = process.argv.includes('--legacy-flows')
+const target = legacyFlows
+  ? originalPages[0].layers.find(layer => layer.name === 'destination')
+  : originalPages[0].layers.at(-1)
 assert.ok(target?.name, 'The test requires a named root layer on the first page')
 const renamed = 'Sketch round-trip ' + target.name
 const scratch = await createTestScratch('sketch-file-workflow-')
@@ -41,6 +59,7 @@ try {
   if (await notice.count()) await notice.first().click()
   const tree = page.locator('[data-workspace-host="sketch-layers"]').getByRole('tree')
   const row = tree.getByRole('treeitem', { name: target.name, exact: true }).first()
+  if (legacyFlows) await row.click()
   await row.press('F2')
   const field = tree.locator('.layer-rename input')
   await field.fill(renamed)
@@ -66,6 +85,46 @@ try {
   // The native reader exits nonzero on an invalid archive. Its otherwise
   // unused patch can include all of the document's embedded font data.
   execFileSync(sketchtool, ['diff', output, output], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 60000 })
+  if (legacyFlows) {
+    const links = hotspotLinks(originalPages)
+    assert.equal(links.length, 2)
+    assert.ok(links.some(link => link.target === 'back' && link.animation === 0 && link.seconds === 0.3))
+    assert.deepEqual(hotspotLinks(savedPages), links, 'Electron download')
+    const reopened = path.join(scratch.root, 'reopened.sketch')
+    execFileSync(sketchtool, ['migrate', output, '--output=' + reopened], { timeout: 60000 })
+    assert.deepEqual(hotspotLinks(pagesOf(await readFile(reopened))), links, 'Native Mac reopen')
+    const home = originalPages[0].layers.find(l => l.name === 'home').do_objectID
+    await tree.getByRole('treeitem', { name: 'home', exact: true }).click()
+    const [preview] = await Promise.all([app.waitForEvent('window'), page.getByTestId('canvas').press('Meta+p')])
+    const frame = preview.getByRole('combobox', { name: /预览画框|Preview frame/ })
+    await expect(frame).toHaveValue(home, { timeout: 60000 })
+    const player = preview.locator('.prototype-player')
+    const back = preview.getByRole('button', { name: 'Go back', exact: true })
+    // An instant incoming link cannot supply the reverse slide. The authored
+    // back link must still enter from positive X over 300 ms.
+    await frame.selectOption(target.do_objectID)
+    await expect(back).toBeVisible()
+    const sample = await preview.evaluateHandle(() => {
+      const scroller = document.querySelector('[data-testid=prototype-scroll]')
+      const offsets = []
+      const watch = new MutationObserver(() => {
+        const current = [...scroller.children].find(el => el.style.transform.startsWith('translate('))
+        if (current) offsets.push(new DOMMatrix(getComputedStyle(current).transform).e)
+      })
+      watch.observe(scroller, { childList: true, attributes: true, subtree: true, attributeFilter: ['style'] })
+      return { watch, offsets }
+    })
+    await back.click()
+    await expect(frame).toHaveValue(home)
+    await expect(player).toHaveAttribute('data-transition-ms', '300')
+    await expect(player).toHaveAttribute('data-transition-kind', 'slide')
+    await expect(player).toHaveAttribute('data-transition-progress', '1')
+    const offsets = await sample.evaluate(({ watch, offsets }) => { watch.disconnect(); return offsets })
+    await sample.dispose()
+    assert.ok(offsets.some(x => x > 0), 'Return must enter from the right')
+    assert.equal(offsets.at(-1), 0)
+    console.log(JSON.stringify({ links, fromRight: Math.max(...offsets), settled: offsets.at(-1) }))
+  }
   assert.equal(hash(await readFile(fixture)), hash(original))
   console.log(JSON.stringify({ status: 'passed', fixture: path.basename(fixture), inputSha256: hash(original),
     outputSha256: hash(written), pages: savedPages.length, editedLayer: target.name }))

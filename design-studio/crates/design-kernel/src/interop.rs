@@ -5271,8 +5271,13 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             .get("transition").and_then(|t| t.get("duration")).and_then(Value::as_f64))
             .map(|seconds| (seconds * 1000.).round().clamp(0., 10000.) as u32)
             .unwrap_or(0);
-        let transition_style = if back && modern_duration.is_none() { None } else if !overlay {
-            match payload.get("animationType").and_then(Value::as_i64).unwrap_or(-1) {
+        // Older links store duration inside MSTransition. Their explicit
+        // animation still takes precedence over reversing the incoming link.
+        let animation = payload.get("animationType").and_then(Value::as_i64);
+        let transition_style = if back && animation.is_none() && modern_duration.is_none() {
+            None
+        } else if !overlay {
+            match animation.unwrap_or(-1) {
                 -1=>Some("none".into()), 0=>Some("slide-right".into()), 1=>Some("slide-left".into()),
                 2=>Some("slide-bottom".into()), 3=>Some("slide-top".into()),
                 4=>Some("dissolve".into()), 5=>None,
@@ -14473,6 +14478,43 @@ mod tests {
         let style = &page["layers"][1]["style"];
         assert_eq!(style["fills"].as_array().unwrap().last(), Some(&fill));
         assert_eq!(style["blurs"].as_array().unwrap().last(), Some(&blur));
+    }
+
+    #[test]
+    fn legacy_back_link_keeps_explicit_slide_direction_and_nested_duration() {
+        for (code, style) in [
+            (0, "slide-right"),
+            (1, "slide-left"),
+            (2, "slide-bottom"),
+            (3, "slide-top"),
+            (4, "dissolve"),
+            (-1, "none"),
+        ] {
+            let mut layers = json!([{
+                "_class":"hotspot","do_objectID":"old-link",
+                "frame":{"_class":"rect","x":0,"y":0,"width":100,"height":40},
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"back",
+                    "animationType":code,"transition":{"_class":"MSTransition","duration":0.25}}
+            }]);
+            let doc = import_sketch(&gap_test_files(layers.clone(), json!({}))).unwrap();
+            let id = &doc.pages[0].children[0];
+            let action = &doc.prototype.as_ref().unwrap().interactions[id][0].actions[0];
+            assert_eq!(action.kind, "back");
+            assert_eq!(action.transition_style.as_deref(), Some(style));
+            assert_eq!(action.duration_ms, 250);
+            let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+            let raw = files.iter().find(|(key, _)| key.starts_with("pages/")).unwrap();
+            let page: Value = serde_json::from_slice(raw.1).unwrap();
+            assert_eq!(page["layers"][0]["flow"]["animationType"], code);
+            assert_eq!(page["layers"][0]["flow"]["duration"], 0.25);
+            if code == 0 {
+                layers[0]["flow"].as_object_mut().unwrap().remove("animationType");
+                let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+                let id = &doc.pages[0].children[0];
+                let action = &doc.prototype.as_ref().unwrap().interactions[id][0].actions[0];
+                assert!(action.transition_style.is_none());
+            }
+        }
     }
 
     #[test]
