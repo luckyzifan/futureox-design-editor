@@ -1267,7 +1267,7 @@ impl Engine {
                 && cache.revision == prior_revision
                 && let Some(support) = Arc::get_mut(&mut cache.index)
             {
-                support.invalidate_rigid_translation(self.doc.as_ref().unwrap(), patch.nodes.keys(), parents);
+                support.invalidate_transforms(self.doc.as_ref().unwrap(), patch.nodes.keys(), parents);
                 cache.revision = self.geo_revision;
             }
             if let Some(pcache) = &mut self.page_support {
@@ -1379,9 +1379,9 @@ impl Engine {
     }
     fn retainable_paint_changes(&self, patch: &crate::editing::DocumentPatch) -> Option<(Vec<String>, bool)> {
         let source = self.source_doc.as_ref()?;
-        if crate::repeat::has_repeats(source) || crate::spatial::has_spatial(source) { return None; }
         let resolved = self.doc.as_ref()?;
         let index = self.render_index.as_ref()?;
+        if index.has_repeats || index.has_spatial { return None; }
         if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
             || !source.animations.is_empty()
             || !patch.fields.is_empty() || patch.nodes.is_empty() { return None; }
@@ -1427,7 +1427,7 @@ impl Engine {
     fn can_retain_pose(&self, patch:&crate::editing::DocumentPatch, affine:bool, checked_boolean:bool) -> bool {
         let (Some(source), Some(resolved)) = (&self.source_doc, &self.doc) else { return false; };
         let Some(index) = &self.render_index else { return false; };
-        if index.has_repeats || crate::spatial::has_spatial(source) { return false; }
+        if index.has_repeats || index.has_spatial { return false; }
         if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
             || !source.animations.is_empty() || !patch.fields.is_empty() || patch.nodes.is_empty()
             || index.has_connectors || index.has_instance_slots { return false; }
@@ -1583,47 +1583,17 @@ impl Engine {
         let previous_revision = self.geo_revision;
         self.geo_revision += 1;
         self.interaction_transform_revision = Some((previous_revision, self.geo_revision, transforms.keys().cloned().collect()));
-        let local_support_only = transforms.keys().all(|id| {
-            let node = &self.doc.as_ref().unwrap().nodes[id];
-            node.children.is_empty() && (!affine || node.effects.iter().all(|effect| !effect.visible))
-        });
-let retain_translated_roots = !affine && self.frame_scene.clipped_pose_transport() &&
-            transforms.keys().all(|id| {
-                let node = &self.doc.as_ref().unwrap().nodes[id];
-                index.page_roots.contains(id) && node.kind == "frame" && node.clip
-            });
-        if self.source_compile_context.is_none() {
-            if let Some(cache)=&mut self.world_support {
-                if cache.revision==previous_revision {
-                    // A shared snapshot must keep its own exact certificates.
-                    // A private cache can forget the moved geometry without
-                    // rebuilding every untouched sibling on the next sample.
-                    if let Some(support)=Arc::get_mut(&mut cache.index) {
-if retain_translated_roots {
-                            support.invalidate_translated_roots(self.doc.as_deref().unwrap(), transforms.keys().map(String::as_str));
-                            // The stored transforms of the effect chain still
-                            // refer to the previous position of this subtree.
-                            cache.margin = None;
-                            cache.revision=self.geo_revision;
-                        } else if affine {
-                            if local_support_only {
-                                support.invalidate_leaf_transforms(transforms.keys(),parents);
-                                cache.revision=self.geo_revision;
-                            }
-                        } else {
-                            // Translation does not change effect scale or the
-                            // linear part of any matrix, so the margin index
-                            // stays valid. Descendants lose their world bounds.
-                            support.invalidate_rigid_translation(self.doc.as_ref().unwrap(),transforms.keys(),parents);
-                            cache.revision=self.geo_revision;
-                        }
-                        // An affine leaf with no visible effects is absent from
-                        // every effect path in MarginIndex. Stroke support
-                        // belongs to the removed certificates and is rebuilt.
-                        // PageProperties has no placement facts.
-                    }
-                }
-            }
+        // The pose proof preserves effect topology and page predicates.
+        // Affine poses still invalidate camera metadata below: the sparse
+        // margin walk will compose the new resolved matrices in tree order.
+        // Shared world bounds must remain immutable for the old snapshot.
+        if self.source_compile_context.is_none()
+            && let Some(cache) = &mut self.world_support
+            && cache.revision == previous_revision
+            && let Some(support) = Arc::get_mut(&mut cache.index)
+        {
+            support.invalidate_transforms(self.doc.as_ref().unwrap(), transforms.keys(), parents);
+            cache.revision = self.geo_revision;
         }
         if let Some(pcache) = &mut self.page_support {
             pcache.invalidate_nodes(previous_revision, self.geo_revision, transforms.keys(), parents, false);
@@ -1767,7 +1737,7 @@ if retain_translated_roots {
             && cache.revision == previous_revision
             && let Some(support) = Arc::get_mut(&mut cache.index)
         {
-            support.invalidate_rigid_translation(self.doc.as_ref().unwrap(), moves.keys(), parents);
+            support.invalidate_transforms(self.doc.as_ref().unwrap(), moves.keys(), parents);
             cache.revision = self.geo_revision;
         }
         if let Some(pcache) = &mut self.page_support {
@@ -1817,8 +1787,7 @@ if retain_translated_roots {
             || index.has_connectors
             || index.has_instance_slots
             || !index.sketch_mask_owners.is_empty()
-            || crate::spatial::has_spatial(source)
-            || crate::repeat::has_repeats(source)
+            || index.has_spatial
         {
             return Ok(None);
         }
@@ -2068,13 +2037,10 @@ if retain_translated_roots {
                 support.invalidate_leaf_transforms(own_only_ids.iter(), &index.parents);
             }
             if !subtree_ids.is_empty() {
-                support.invalidate_translated_roots(
+                support.invalidate_subtrees(
                     self.doc.as_deref().unwrap(),
                     subtree_ids.iter().map(String::as_str),
                 );
-            }
-            if any_affine || (!subtree_ids.is_empty() && self.frame_scene.clipped_pose_transport()) {
-                cache.margin = None;
             }
             cache.revision = self.geo_revision;
         }
@@ -2434,6 +2400,7 @@ if retain_translated_roots {
                 .all(|(a, b)| a.to_bits() == b.to_bits());
             if old.visible != next.visible
                 || (old.opacity > 0.) != (next.opacity > 0.)
+                || old.render_children() != next.render_children()
                 || old.effects != next.effects
                 || old.blend != next.blend
                 || old.mask != next.mask
@@ -2467,10 +2434,7 @@ if retain_translated_roots {
                 support.invalidate_leaf_transforms(own_only.iter(), &parents);
             }
             if !subtree.is_empty() {
-                support.invalidate_rigid_translation(after, subtree.iter(), &parents);
-            }
-            if clear_metadata {
-                support_cache.margin = None;
+                support.invalidate_transforms(after, subtree.iter(), &parents);
             }
             support_cache.revision = self.geo_revision;
             self.world_support = Some(support_cache);

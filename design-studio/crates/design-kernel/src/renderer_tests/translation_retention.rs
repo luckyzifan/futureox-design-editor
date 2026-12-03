@@ -210,7 +210,7 @@ fn leaf_pose_keeps_private_unchanged_support_and_matches_fresh_packets() {
     }
 }
 #[test]
-fn shared_support_and_effectful_affine_poses_keep_the_ordinary_rebuild_boundary() {
+fn shared_support_keeps_the_ordinary_rebuild_boundary_on_move_and_rotation() {
     let mut doc=source();doc.schema_version=18;
     doc.nodes.get_mut("child").unwrap().effects=serde_json::from_value(json!([{"kind":"gaussian-blur","radius":2,"visible":true,"color":"#000000"}])).unwrap();
     let mut engine=Engine::new();engine.install_document(doc).unwrap();engine.compile_gpu(&options()).unwrap();
@@ -219,12 +219,97 @@ fn shared_support_and_effectful_affine_poses_keep_the_ordinary_rebuild_boundary(
         ("child".into(),Transform([1.,0.,0.,1.,12.125,10.]))])).unwrap());
     assert_eq!(engine.world_support.as_ref().unwrap().revision,revision);
     engine.compile_gpu(&options()).unwrap();assert!(!Arc::ptr_eq(&shared,&engine.world_support.as_ref().unwrap().index));
+    let shared=engine.world_support.as_ref().unwrap().index.clone();
     let revision=engine.geo_revision;
     assert!(engine.apply_interaction_transforms(&std::collections::BTreeMap::from([
         ("child".into(),Transform([0.,1.,-1.,0.,22.,10.]))])).unwrap());
     assert_eq!(engine.world_support.as_ref().unwrap().revision,revision);
     let mut fresh=Engine::new();fresh.install_document(engine.source_doc.as_ref().unwrap().clone()).unwrap();
     assert_eq!(engine.compile_gpu(&options()).unwrap().into_packet().unwrap(),fresh.compile_gpu(&options()).unwrap().into_packet().unwrap());
+    assert!(!Arc::ptr_eq(&shared,&engine.world_support.as_ref().unwrap().index));
+}
+
+#[test]
+fn affine_subtrees_keep_sibling_support_and_recompute_nested_effect_margins() {
+    let mut doc = source();
+    doc.schema_version = 38;
+    let mut cold = doc.nodes["child"].clone();
+    cold.id = "cold".into();
+    cold.transform.0[4] = 20000.;
+    doc.nodes.insert(cold.id.clone(), cold);
+    doc.pages[0].children.push("cold".into());
+    let mut lens = doc.nodes["child"].clone();
+    lens.id = "lens".into();
+    lens.fills.clear();
+    lens.effects = serde_json::from_value(json!([
+        {"kind":"background-blur","radius":1.25,"color":"#000000"}
+    ])).unwrap();
+    doc.nodes.insert(lens.id.clone(), lens);
+    doc.nodes.get_mut("frame").unwrap().children.push("lens".into());
+    doc.nodes.get_mut("child").unwrap().effects = serde_json::from_value(json!([
+        {"kind":"shadow","radius":3.5,"spread":1,"x":-2.25,"y":0.75,"color":"#000000"}
+    ])).unwrap();
+    let mut engine = Engine::new();
+    engine.install_document(doc.clone()).unwrap();
+    let mut opts = options();
+    opts.raster_profile = crate::fidelity::RasterProfile::FigmaSubpixel;
+    engine.compile_gpu(&opts).unwrap();
+    let cache = engine.world_support.as_ref().unwrap();
+    let index = Arc::as_ptr(&cache.index);
+    let margin = Arc::clone(cache.margin.as_ref().unwrap());
+    let charge = cache.bytes();
+    let revision = engine.geo_revision;
+    let invalid = [("frame".into(), Transform([f64::INFINITY,0.,0.,1.,0.,0.]))].into();
+    assert_eq!(engine.apply_interaction_transforms(&invalid).unwrap_err(), "Non-finite interaction transform");
+    assert_eq!(engine.geo_revision, revision);
+
+    // A legal local scale still has to satisfy the composed margin budget.
+    let wide = [("frame".into(), Transform([1e7,0.,0.,1e7,0.,0.]))].into();
+    assert!(engine.apply_interaction_transforms(&wide).unwrap());
+    assert_eq!(engine.world_support.as_ref().unwrap().revision, engine.geo_revision);
+    assert_eq!(engine.compile_gpu(&opts).err().unwrap(), "GPU effect support exceeds coordinate budget");
+
+    for (id, pose) in [
+        ("frame", Transform([0.8,0.6,-0.6,0.8,30.125,2.5])),
+        ("child", Transform([1.75,0.25,-0.5,0.875,4.5,8.25])),
+        ("frame", Transform([0.8,-0.6,0.6,0.8,1.5,30.125])),
+        ("child", doc.nodes["child"].transform),
+        ("frame", doc.nodes["frame"].transform),
+    ] {
+        doc.nodes.get_mut(id).unwrap().transform = pose;
+        assert!(engine.apply_interaction_transforms(&[(id.into(), pose)].into()).unwrap());
+        let cache = engine.world_support.as_ref().unwrap();
+        assert_eq!(cache.revision, engine.geo_revision);
+        assert_eq!(Arc::as_ptr(&cache.index), index);
+        assert!(Arc::ptr_eq(cache.margin.as_ref().unwrap(), &margin));
+        assert_eq!(cache.bytes(), charge);
+        assert!(!cache.index.known_output("child"));
+        assert!(cache.index.known_output("cold"));
+        let mut fresh = Engine::new();
+        fresh.install_document(doc.clone()).unwrap();
+        assert_eq!(
+            engine.compile_gpu(&opts).unwrap().into_packet().unwrap(),
+            fresh.compile_gpu(&opts).unwrap().into_packet().unwrap()
+        );
+        assert_eq!(engine.render(&opts).unwrap(), fresh.render(&opts).unwrap());
+    }
+}
+
+#[test]
+fn adding_spatial_layout_revokes_pose_admission_until_removed() {
+    let mut doc = source();
+    doc.schema_version = 38;
+    let mut spatial = doc.clone();
+    spatial.nodes.get_mut("frame").unwrap().spatial =
+        Some(serde_json::from_value(json!({"preserve3d":true})).unwrap());
+    let mut engine = Engine::new();
+    engine.install_document(doc.clone()).unwrap();
+    let pose = [("child".into(), Transform([1.,0.,0.,1.,15.,10.]))].into();
+    for (before, after, admitted) in [(&doc, &spatial, false), (&spatial, &doc, true)] {
+        engine.apply_document_patch(&crate::editing::DocumentPatch::between(before, after).unwrap()).unwrap();
+        engine.resolve_layout().unwrap();
+        assert_eq!(engine.apply_interaction_transforms(&pose).unwrap(), admitted);
+    }
 }
 
 #[test]
