@@ -96,4 +96,24 @@ await withGhentWindow(async ({expect,page,canvas,inspector,row,sel,camera,press,
   await sel(4)
   await expect(anchors).toHaveCount(0)
   console.log('PASS vector point cycle, four curve modes, keyboard movement and undo')
+  // Both colors can differ from the actual archive background. An edit must
+  // end on a ready GPU frame, with neither the old pose nor the SVG preview.
+  for (const colorScheme of ['light','dark']) {
+    await page.emulateMedia({colorScheme})
+    await row(10).click()
+    const xy = await camera()
+    const [x,y] = xy(71,400)
+    await page.mouse.move(x,y)
+    await page.mouse.down()
+    await page.mouse.move(x+36,y+18,{steps:5})
+    await page.mouse.up()
+    await sel(10)
+    await camera()
+    const left = inspector.locator('input[aria-label=X]')
+    assert.ok(Number(await left.inputValue()) > 56)
+    await press('Meta+z')
+    await camera()
+    await expect(left).toHaveValue('30')
+  }
+  console.log('PASS light and dark layer drag, exact release and undo')
 })

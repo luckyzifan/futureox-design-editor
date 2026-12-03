@@ -572,7 +572,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
-  const canvasFilterEdit = zoomFocusCanvas || progressiveBlurCanvas || (uiMode === 'sketch' && !!state.sketchFadeEdit)
+  const screenPaper = useMemo(() => paperDocument(state.doc, state.page, paper) !== state.doc,
+    [state.doc, state.page, paper])
+  // An authored transform capture cannot take ownership of a differently
+  // colored display document. In that case, and when editing paint or points,
+  // let the native renderer refine the actual visible scene through release.
+  const canvasFilterEdit = zoomFocusCanvas || progressiveBlurCanvas || screenPaper ||
+    (uiMode === 'sketch' && (!!state.sketchFadeEdit || state.tool === 'vector'))
   // Filter parameters change paint. The canvas planner supplies their native
   // footprint and avoids a concurrent transform capture of the same page.
   const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(state.doc, state.selection, state.view)
@@ -743,11 +749,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(startupPreview) }, [sameStartup, exactCurrent, startupPreview])
   const untouchedStartup = state.doc === startupOwner.current.document && state.page === startupOwner.current.pageId &&
     editor.sessionGeneration === startupOwner.current.session
-  const showStartup = !paper && !!startupPreview && startupConsumed !== startupPreview &&
+  const showStartup = !screenPaper && !!startupPreview && startupConsumed !== startupPreview &&
     (loading && untouchedStartup || sameStartup && startupDocument.current?.document === state.doc &&
       startupDocument.current.session === editor.sessionGeneration && startupDocument.current.preview === startupPreview)
   useEffect(() => {
-    if (paper || loading || !onCapturePreview || !exactCurrent || state.grid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
+    if (screenPaper || loading || !onCapturePreview || !exactCurrent || state.grid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
     let cancelled = false
     const snapshot = state.doc, version = state.version
     const timer = setTimeout(async () => {
@@ -772,7 +778,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }, 'image/webp', .85)
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [paper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, state.view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
+  }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, state.view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
   const [textEntry, setTextEntry] = useState<TextEditEntry | null>(null)
   const textEntryOwner = useRef<TextEditEntry | null>(null), textEntrySequence = useRef(0)
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {

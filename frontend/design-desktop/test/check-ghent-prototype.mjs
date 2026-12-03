@@ -26,7 +26,10 @@ try {
     cwd: desktop, env: scratch.environment(), timeout: 60000 })
   const page = await app.firstWindow()
   const errors = []
-  const watch = page => page.on('pageerror', error => errors.push(error.message))
+  const watch = page => {
+    page.on('pageerror', error => { errors.push(error.message); console.error(error) })
+    page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()) })
+  }
   watch(page)
   app.on('window', watch)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1360, 820))
@@ -150,6 +153,13 @@ try {
   await p.getByTestId('prototype-restore-toolbar').click()
   const display = p.getByRole('combobox', { name: /显示模式|Display mode/ })
   await expect(display).toHaveValue('actual')
+  for (const control of [display, preview(p)]) {
+    const fits = await control.evaluate(el => {
+      const css = getComputedStyle(el)
+      return el.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom) >= parseFloat(css.fontSize) * 1.2
+    })
+    assert.ok(fits, 'Preview dropdown title is clipped')
+  }
   await p.keyboard.press('Shift+1')
   await expect(display).toHaveValue('width')
   await p.keyboard.press('Shift+0')
@@ -394,6 +404,9 @@ try {
   console.log('PASS preview settings survive reopening, reveal frame and Figma switch', {
     manifest: createHash('sha256').update(manifest).digest('hex'),
   })
+} catch (error) {
+  console.error(error)
+  throw error
 } finally {
   await closeTestElectron(scratch, app)
 }
