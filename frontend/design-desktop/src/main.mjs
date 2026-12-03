@@ -70,7 +70,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
-let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true }
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -478,8 +478,8 @@ register('set-sketch-view-options', value => {
       !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
   if (Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
-    const { commandBar, selection, highlight, guides } = value
-    sketchView = { commandBar, selection, highlight, guides }
+    const { commandBar, selection, highlight, guides, comments, resolved } = value
+    sketchView = { commandBar, selection, highlight, guides, comments, resolved }
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
   }
   return { status:'ok' }
@@ -1655,6 +1655,12 @@ async function buildWindow() {
           { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { label: 'Layer Highlight', type:'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { label: 'All Guides', type:'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
+        ] },
+        { label: 'Comments', submenu: [
+          { label:'Show Comments', type:'checkbox', checked:sketchView.comments, accelerator:'Control+N', registerAccelerator:false,
+            click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
+          { label:'Include Resolved', type:'checkbox', checked:sketchView.resolved, accelerator:'Control+Shift+N', registerAccelerator:false,
+            click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show/Hide UI', accelerator: 'Command+.', registerAccelerator: false, click: () => sendCommand('toggle-ui') },

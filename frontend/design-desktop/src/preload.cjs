@@ -339,7 +339,7 @@ contextBridge.exposeInMainWorld(
           'sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt', 'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
-          'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
+          'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'select-all-force', 'select-all-top-level',
           'sketch-focus-layers', 'sketch-find-layer', 'sketch-reveal-layer', 'toggle-left-sidebar', 'toggle-right-inspector',
           'sketch-stack-horizontal', 'sketch-stack-vertical', 'sketch-stack-main-start', 'sketch-stack-main-center', 'sketch-stack-main-end',

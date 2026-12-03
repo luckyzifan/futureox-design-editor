@@ -9,6 +9,7 @@ const menuLabels = {
   'All Guides': '显示所有参考线', 'Canvas': '画布', 'Assets': '资源',
   'Sidebar': '侧栏', 'Show/Hide Sidebar': '显示/隐藏侧栏', 'Show/Hide Inspector': '显示/隐藏检查器',
   'Find Layer': '查找图层', 'Focus Layer List': '聚焦图层列表', 'Reveal Selection in Layer List': '在图层列表中显示选中项',
+  'Comments': '评论', 'Show Comments': '显示评论', 'Include Resolved': '包括已解决项目',
   'Close Document': '关闭文档', 'Open Workspace Document…': '打开工作区文档…', 'Document Settings…': '文档设置…',
   'Copy CSS Attributes': '拷贝 CSS 代码',
   'Close Window': '关闭窗口',

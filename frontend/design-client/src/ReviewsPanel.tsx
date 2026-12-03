@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { uid, type LocalReview, type Point } from './model'
@@ -11,9 +12,16 @@ export function reviewPoint(editor: Editor, review: LocalReview): Point {
 }
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { tr } = useProfessionalDialogText()
+  const { uiMode, sketchResolved } = useInterfacePreferences()
+  const sketch = uiMode === 'sketch'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     [text, setText] = useState(''),
-    [resolved, setResolved] = useState(false)
+    [showResolved, setShowResolved] = useState(false)
+  const resolved = sketch ? sketchResolved : showResolved
+  function setResolved(on: boolean) {
+    if (sketch) interfacePreference.set({sketchResolved:on})
+    else setShowResolved(on)
+  }
   const dirty = useRef(''),
     submitting = useRef(false),
     composing = useRef(false),
@@ -76,6 +84,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       aria-label={tr('本地评论与标注')}
       onKeyDown={(e) => {
         e.stopPropagation()
+        if (sketch && e.target === input.current && e.key === 'Enter' && e.metaKey &&
+            !e.shiftKey && !e.altKey && !e.ctrlKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+          e.preventDefault()
+          if (!e.repeat) submit()
+          return
+        }
         if (e.key !== 'Escape' || !draft || e.nativeEvent.isComposing) return
         e.preventDefault()
         if (e.repeat) return

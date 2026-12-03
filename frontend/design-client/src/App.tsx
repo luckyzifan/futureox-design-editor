@@ -714,16 +714,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
-  const { sketchOutlines, sketchHighlights, sketchGuides, sketchCommandBar } = adaptivePanels.preferences
+  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar } = adaptivePanels.preferences
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
     void desktop.setSketchViewOptions({ selection: sketchOutlines, highlight: sketchHighlights,
-      guides: sketchGuides, commandBar: sketchCommandBar }).then(result => {
+      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchCommandBar])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1275,6 +1275,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (event.defaultPrevented || event.repeat ||
           event.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return
       const editable = shortcutTargetOwnsKeyboard(event.target)
+      if (event.code === 'KeyN' && event.ctrlKey && !event.metaKey && !event.altKey &&
+          shortcutPlatform() === 'mac' && !editable && canUseSketchSelectionCommand() && !hasPendingEdits(editor)) {
+        event.preventDefault(); event.stopPropagation()
+        const option = event.shiftKey ? 'sketchResolved' : 'sketchComments'
+        interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+        return
+      }
       const componentSearchFocused = sketchComponentsVisible && event.target === sketchComponentSearch.current
       const onMac = shortcutPlatform() === 'mac'
       const primary = onMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -1475,6 +1482,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'sketch-show-selection' || name === 'sketch-show-highlight' || name === 'sketch-show-guides') {
         if (uiMode !== 'sketch' || !canUseSketchSelectionCommand()) return
         const option = name === 'sketch-show-selection' ? 'sketchOutlines' : name === 'sketch-show-highlight' ? 'sketchHighlights' : 'sketchGuides'
+        interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
+      }
+      else if (name === 'sketch-show-comments' || name === 'sketch-include-resolved') {
+        if (!canUseSketchSelectionCommand() || hasPendingEdits(editor)) return
+        const option = name === 'sketch-show-comments' ? 'sketchComments' : 'sketchResolved'
         interfacePreference.set({ [option]: !interfacePreference.getSnapshot()[option] })
       }
       else if (name === 'sketch-select-next' || name === 'sketch-select-previous' || name === 'sketch-deselect') {

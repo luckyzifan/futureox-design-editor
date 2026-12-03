@@ -1,5 +1,5 @@
 import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, recordSketchCommandBar, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutProfile } from './shortcut-profiles'
 import { useShortcutProfile } from './shortcut-preference'
@@ -9,6 +9,7 @@ export function KeyboardProfileSettings() {
   const { locale, sketchCommandBar } = useInterfacePreferences()
   const en = locale === 'en'
   const [recording, setRecording] = useState(false)
+  const restore = useRef<HTMLButtonElement>(null)
   const [invalid, setInvalid] = useState(false)
   const profile = useShortcutProfile(), id = useId(), [temporary, setTemporary] = useState(false)
   const context = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge() }
@@ -27,13 +28,13 @@ export function KeyboardProfileSettings() {
         onKeyDown={event => {
           if (event.key === 'Tab' || ['Meta','Alt','Shift','Control'].includes(event.key)) return
           event.preventDefault(); event.stopPropagation()
-          if (event.key === 'Escape') { event.currentTarget.blur(); return }
+          if (event.key === 'Escape') { restore.current?.focus(); return }
           const combo = recordSketchCommandBar(event.nativeEvent)
           if (!combo) { setInvalid(true); return }
           setTemporary(!interfacePreference.set({sketchCommandBar:combo}))
-          event.currentTarget.blur()
+          restore.current?.focus()
         }} />
-      <button type="button" data-testid="sketch-reset-command-key"
+      <button type="button" ref={restore} data-testid="sketch-reset-command-key"
         onClick={() => setTemporary(!interfacePreference.set({sketchCommandBar:DEFAULT_SKETCH_COMMAND_BAR}))}>
         {en ? 'Reset' : '恢复默认'}
       </button>
