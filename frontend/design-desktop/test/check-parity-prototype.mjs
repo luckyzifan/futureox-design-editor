@@ -39,11 +39,12 @@ const menu = { ...frame(4, 'Menu', rect(400, -90, 100, 60), color(.13, .13, .24)
   presentationStyle: 1, overlayBackgroundInteraction: 1, overlaySettings: settings(0, '{1, 1}', '{1, 1}', '{-8, -20}') }
 const badge = { ...frame(5, 'Badge', rect(900, 20, 30, 18), color(.9, .5, .15)),
   presentationStyle: 1, overlayBackgroundInteraction: 1, overlaySettings: settings(1, '{1, 0.5}', '{0, 0.5}', '{4, 2}') }
+const loose = { _class: 'rectangle', name: 'Scratch', do_objectID: id(8), frame: rect(420, 120, 40, 50) }
 const entries = {
   'meta.json': { version: 197, compatibilityVersion: 99, app: 'com.bohemiancoding.sketch3', appVersion: '2026.4.1' },
   'document.json': { _class: 'document', do_objectID: id(1), colorSpace: 1,
     pages: [{ _class: 'MSJSONFileReference', _ref_class: 'MSImmutablePage', _ref: 'pages/' + id(2) }] },
-  ['pages/' + id(2) + '.json']: { _class: 'page', do_objectID: id(2), name: 'Flows', layers: [home, menu, badge] },
+  ['pages/' + id(2) + '.json']: { _class: 'page', do_objectID: id(2), name: 'Flows', layers: [home, menu, badge, loose] },
   'user.json': {},
 }
 const scratch = await createTestScratch('parity-prototype-')
@@ -89,6 +90,35 @@ try {
   console.log('PASS trigger-relative placement in a stacked overlay')
   if (process.env.SKETCH_SCREENSHOT_DIR)
     await player.screenshot({ path: path.join(process.env.SKETCH_SCREENSHOT_DIR, 'prototype-overlay.png') })
+  const sourcePreview = await player.evaluate(async () => (await window.prototypeWindow.read(null)).snapshot)
+  const preview = JSON.parse(sourcePreview)
+  assert(!Object.values(preview.nodes).some(layer => layer.name === 'Scratch'))
+  await Promise.all([player.waitForEvent('close'), player.keyboard.press('Meta+w').catch(error => {
+    if (!player.isClosed()) throw error
+  })])
+  await expect(page.getByRole('treeitem', { name: 'Scratch', exact: true })).toBeVisible()
+
+  // Give an otherwise small local document an editor-only archive receipt
+  // larger than the IPC limit. Do not raise the limit or bypass the importer.
+  const largeFile = path.join(scratch.root, 'Large.json')
+  preview.id = id(91)
+  Object.values(preview.nodes).find(layer => layer.name === 'Home').name = 'Large Home'
+  preview.designSystem.sketchContainers.archiveReceipt = 'x'.repeat(64 * 1024 * 1024)
+  await writeFile(largeFile, JSON.stringify(preview))
+  delete preview.designSystem.sketchContainers.archiveReceipt
+  await page.locator('input[type=file][accept*=".fd"]').setInputFiles(largeFile)
+  await expect(page.getByRole('treeitem', { name: 'Large Home', exact: true })).toBeVisible({ timeout: 120000 })
+  if (await notice.isVisible()) await notice.click()
+  await choose('Large Home')
+  await page.getByTestId('canvas').focus()
+  const [largePlayer] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Meta+p')])
+  largePlayer.on('pageerror', error => errors.push(error.message))
+  await largePlayer.getByRole('button', { name: 'Open menu', exact: true }).click({ timeout: 60000 })
+  await expect(largePlayer.locator('.prototype-overlay')).toBeVisible()
+  const bytes = await largePlayer.evaluate(async () =>
+    new TextEncoder().encode((await window.prototypeWindow.read(null)).snapshot).byteLength)
+  assert(bytes < 64 * 1024 * 1024)
+  console.log('PASS independent preview of >64 MiB document', { snapshotBytes: bytes })
   assert.deepEqual(errors, [])
   console.log('PASS Electron overlay playback', createHash('sha256').update(manifest).digest('hex'))
 } finally {

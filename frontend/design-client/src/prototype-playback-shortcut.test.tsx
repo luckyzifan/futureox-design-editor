@@ -267,3 +267,23 @@ test('Sketch positions a view overlay at its configured origin and a second over
   await click('Show badge')
   expect(positions()).toEqual([['212px', '380px'], ['261px', '400.5px']])
 })
+
+test('the Sketch window omits loose canvas layers and archive receipts', async () => {
+  const { SketchDesktopPreview } = await import('./SketchDesktopPreview')
+  const { emptySystem } = await import('./design-system')
+  const doc = blank('Snapshot')
+  const frame = node('frame', 0, 0, 320, 460), loose = node('rectangle', 600, 30, 40, 30)
+  doc.schemaVersion = 4
+  doc.designSystem = { ...emptySystem(), sketchContainers: { archiveReceipt: 'Editor only' } }
+  doc.nodes[frame.id] = frame; doc.nodes[loose.id] = loose
+  doc.pages[0].children = [frame.id, loose.id]
+  const owner = editor = new Editor(doc)
+  let sent = ''
+  const ok = async () => ({ status: 'ok' } as const)
+  await act(async () => root.render(<SketchDesktopPreview editor={owner} locale="en" sequence={1} start={frame.id}
+    host={{ open: ({ snapshot }) => { sent = snapshot; return ok() },
+      close: ok, update: ok, subscribe: () => () => {} }} close={() => {}} />))
+  expect(JSON.parse(sent).pages[0].children).toEqual([frame.id])
+  expect(sent).not.toContain('Editor only')
+  expect(owner.authoredDocument.nodes[loose.id]).toBeDefined()
+})

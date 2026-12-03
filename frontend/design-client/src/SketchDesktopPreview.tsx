@@ -1,3 +1,4 @@
+import { sketchPreviewSnapshot } from './prototype-snapshot'
 import { useEffect, useRef } from 'react'
 import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
@@ -70,7 +71,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
     if (!state || paused) return
     const request = { owner: state.key, revision: version, locale, start, page, selection: selected }
     const opening = state.request !== sequence
-    const snapshot = opening || version !== state.version ? JSON.stringify(editor.authoredDocument) : undefined
+    const snapshot = opening || version !== state.version ? JSON.stringify(sketchPreviewSnapshot(editor.authoredDocument, start)) : undefined
     state.version = version
     state.request = sequence
     const fail = (error: unknown) => {
