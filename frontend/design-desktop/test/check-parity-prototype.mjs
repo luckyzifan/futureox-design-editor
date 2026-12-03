@@ -129,6 +129,13 @@ try {
   })
   await expect(page.locator('.app-shell')).toHaveAttribute('data-editor-ready', 'true', { timeout: 60000 })
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(source)
+  const openPreview = async () => {
+    await expect(page.locator('.document-transition')).toHaveCount(0, {timeout:90000})
+    await expect(page.locator('[data-testid=canvas] .kernel-presentation')).toHaveAttribute('data-presentation-ready','true', {timeout:90000})
+    const preview = page.locator('.sketch-preview-tool')
+    await expect(preview).toBeEnabled({timeout:90000})
+    return Promise.all([app.waitForEvent('window', {timeout:60000}), preview.click()])
+  }
   const choose = name => page.getByRole('treeitem', { name, exact: true }).click()
   await expect(page.getByRole('treeitem', { name: 'Home', exact: true })).toBeVisible({ timeout: 60000 })
   const notice = page.getByRole('button', { name: /关闭导入提示|Dismiss import/ })
@@ -136,7 +143,7 @@ try {
   await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
   await choose('Home')
   await page.getByTestId('canvas').focus()
-  const [player] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Meta+p')])
+  const [player] = await openPreview()
   player.on('pageerror', error => errors.push(error.message))
   const activate = name => player.getByRole('button', { name, exact: true }).click()
   const overlays = player.locator('.prototype-overlay')
@@ -247,7 +254,7 @@ try {
   console.log('PASS default overlay options, per-link overrides, reset and undo')
   await exerciseOverlayDrag({ app, page, expect, scratch, width: 100, initial: [16, 24] })
   await canvas.focus()
-  const [edited] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Meta+p')])
+  const [edited] = await openPreview()
   edited.on('pageerror', error => errors.push(error.message))
   await edited.getByRole('button', { name: 'Open menu', exact: true }).click()
   const editedBox = edited.locator('.prototype-overlay')
@@ -296,7 +303,7 @@ try {
   if (await notice.isVisible()) await notice.click()
   await choose('Large Home')
   await page.getByTestId('canvas').focus()
-  const [largePlayer] = await Promise.all([app.waitForEvent('window'), page.keyboard.press('Meta+p')])
+  const [largePlayer] = await openPreview()
   largePlayer.on('pageerror', error => errors.push(error.message))
   await largePlayer.getByRole('button', { name: 'Open menu', exact: true }).click({ timeout: 60000 })
   await expect(largePlayer.locator('.prototype-overlay')).toBeVisible()
@@ -306,6 +313,9 @@ try {
   console.log('PASS independent preview of >64 MiB document', { snapshotBytes: bytes })
   assert.deepEqual(errors, [])
   console.log('PASS Electron overlay playback', createHash('sha256').update(manifest).digest('hex'))
+} catch (error) {
+  console.error(error)
+  throw error
 } finally {
   await closeTestElectron(scratch, app)
 }
