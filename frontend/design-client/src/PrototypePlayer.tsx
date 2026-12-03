@@ -12,6 +12,7 @@ import {
   type PrototypeMediaRuntime,
 } from './prototype'
 import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
+import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { sketchOverlay } from './sketch-overlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
@@ -214,7 +215,10 @@ export function PrototypePlayer({
     }
     catch { return { document: settled, error: '' } }
   }, [settled, bakeTarget, progress, bakeSession, state.transitionEasing])
-  const doc = sampled.document
+  const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
+  const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, sketch),
+    [sampled.document, state.current, nestedOffsets, sketch])
+  const doc = nested.doc
   const current = state.current,
     n = doc.nodes[current],
     parents = allParents(doc)
@@ -286,6 +290,48 @@ export function PrototypePlayer({
     sketch ? Math.ceil(screen.width * zoom) : width
   const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
     : sketch || overflow === undefined ? Math.ceil(screen.height * zoom) : height
+  const nestedEntries = nested.ranges.size ? new Map(entries.map(item => [item.id, item])) : undefined
+  const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
+  useLayoutEffect(() => {
+    if (sketch && state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
+    touchPoint.current = null
+  }, [sketch, state.navigation?.serial])
+  useLayoutEffect(() => {
+    const host = scroll.current
+    if (!host || !nested.ranges.size || blocked) return
+    let offsets = nestedOffsets
+    const pan = (x: number, y: number, dx: number, dy: number) => {
+      const rect = host.getBoundingClientRect()
+      const point = { x: frame.x + (x - rect.left + host.scrollLeft) / zoom,
+        y: frame.y + (y - rect.top + host.scrollTop) / zoom }
+      const move = nestedPrototypeScroll(nested, entries, point, { x: dx / zoom, y: dy / zoom }, offsets)
+      if (!move) return false
+      offsets = { ...offsets, [move.id]: { x: move.x, y: move.y } }
+      setNestedOffsets(offsets)
+      return true
+    }
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.defaultPrevented) return
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1
+      const horizontal = event.shiftKey && !event.deltaX
+      if (pan(event.clientX, event.clientY, scale * (horizontal ? event.deltaY : event.deltaX),
+          horizontal ? 0 : scale * event.deltaY)) event.preventDefault()
+    }
+    const touch = (event: TouchEvent) => {
+      const contact = event.touches.length === 1 ? event.touches[0] : null
+      const previous = touchPoint.current
+      touchPoint.current = contact ? { id: contact.identifier, x: contact.clientX, y: contact.clientY } : null
+      if (event.type === 'touchmove' && contact && previous?.id === contact.identifier &&
+          pan(previous.x, previous.y, previous.x - contact.clientX, previous.y - contact.clientY)) event.preventDefault()
+    }
+    const touchTypes = ['touchstart', 'touchmove', 'touchcancel', 'touchend'] as const
+    host.addEventListener('wheel', wheel, { passive: false })
+    for (const name of touchTypes) host.addEventListener(name, touch, { passive: false })
+    return () => {
+      host.removeEventListener('wheel', wheel)
+      for (const name of touchTypes) host.removeEventListener(name, touch)
+    }
+  }, [nested, nestedOffsets, entries, blocked, frame.x, frame.y, height, zoom])
   const slideProgress = prototypeEase(state.transitionEasing, progress)
   const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
     ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'
@@ -429,8 +475,8 @@ export function PrototypePlayer({
   // A pinned layer is drawn on a second, unscrolled surface. Its copy in the
   // scrolling view is hidden so the scroll offset never moves it.
   const fixedViews = useMemo(
-    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY) : null,
-    [doc, current, scrollX, scrollY, scrolls],
+    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY, sketch) : null,
+    [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
   const renderedDoc = fixedViews?.main ?? visibleDoc
@@ -562,7 +608,7 @@ export function PrototypePlayer({
                 onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
             </div>
           </details>}
-          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage, sketch)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
+          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setNestedOffsets({}); setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage, sketch)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
             {native ? <RotateCcw size={15} /> : tr('重新开始')}
           </button>
           {!native && <button
@@ -708,6 +754,7 @@ export function PrototypePlayer({
                         width: Math.max(1, e.bounds.width * zoom),
                         height: Math.max(1, e.bounds.height * zoom),
                         zIndex: 2,
+                        clipPath: nestedEntries && nestedPrototypeClip(nested, nestedEntries, e, zoom),
                       }}
                       disabled={blocked || (!!state.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}

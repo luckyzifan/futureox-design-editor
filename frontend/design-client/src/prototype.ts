@@ -407,7 +407,7 @@ export function assignFixedToViewport(node: DesignNode, pinned: boolean) {
 /** Split a scrolling frame into a moving view and a pinned overlay.
  * Pinned roots are hidden while the frame scrolls. Ancestors in the overlay
  * lose their own paint so they do not cover the scrolling content. */
-export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false):
+export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false, nested = false):
   { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
   if (!doc.nodes[root]) throw new Error('原型目标已删除')
   const fixed: string[] = []
@@ -415,6 +415,7 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     const node = doc.nodes[id]
     if (!node) return
     if (node.fixedToViewport === true) fixed.push(id)
+    if (nested && node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none') return
     node.children.forEach(visit)
   }
   doc.nodes[root].children.forEach(visit)
