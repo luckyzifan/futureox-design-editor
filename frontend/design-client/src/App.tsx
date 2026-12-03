@@ -68,7 +68,8 @@ import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
-import { SketchReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
+import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
+import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { canvasStatusLabel } from './canvas-status-label'
@@ -299,6 +300,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showShapes, setShowShapes] = useState(false)
   const [showRegions, setShowRegions] = useState(false)
   const [showFramePresets, setShowFramePresets] = useState<'create' | 'apply' | null>(null)
+  const [selectionReplacement,setSelectionReplacement] = useState<ReplaceSelection>()
   const [sketchReplacement, setSketchReplacement] = useState<SketchReplacementTarget | null>(null)
   const [sketchInsertion, setSketchInsertion] = useState<SketchInsertionAnchor | null>(null)
   const [sketchSymbol, setSketchSymbol] = useState<SketchSymbolTarget | null>(null)
@@ -1212,6 +1214,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     !source?.openingPreview && !desktopStatus.busy && !desktopStatus.transitioning && !editor.state.busy &&
     !editor.interactionActive && !modalOwnsKeyboard(document.activeElement),
   [uiMode, ready, switching, showHome, largeDocument, source, desktopStatus.busy, desktopStatus.transitioning, editor])
+  useEffect(() => bindSketchSelectionReplacement(editor,kind => {
+    if (!canUseSketchSelectionCommand() || sketchComponentsVisible || !commitPendingEdits(editor)) return
+    if (source) {
+      editor.notify(locale === 'en' ? 'Open the complete document to replace a source layer.' : '请打开完整文档后替换源图层。')
+      return
+    }
+    setSelectionReplacement(replacementSelection(editor,kind))
+  }), [editor,canUseSketchSelectionCommand,sketchComponentsVisible,source,locale])
   useEffect(() => bindSketchSymbolDialog(editor, () => {
     if (!canUseSketchSelectionCommand() || sketchComponentsVisible || !commitPendingEdits(editor)) return false
     const ids = sketchSymbolSelection(editor)
@@ -2371,6 +2381,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }}
         onSync={syncCurrentDesign} onClose={() => setShowCloudWorkspace(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
+      {selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
+        onClose={() => setSelectionReplacement(undefined)} />}
       {sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
       {sketchInsertion && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
       {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
