@@ -113,7 +113,7 @@ node scripts/run-test.mjs -- sh -c '
 ' sh /absolute/path/to/figma-pngs
 ```
 
-为 `test:figma-software` 加 `--prepare-only` 可检查清单、尺寸和哈希。像素验收需要原始 Figma 导出图和相应的渲染后端。
+为 `test:figma-software` 加 `--prepare-only` 可检查清单、尺寸和哈希。默认 `figmaSoftware` 与可选的 `--raster-profile=figma` 都对 CPU、WebGPU、WebGL2 逐个读回 RGBA。比较浏览器 PNG 时，`--raster-profile=figmaBrowser` 走产品支持的 CPU 导出入口。报告记录实际 profile 和后端。
 
 将需要长期引用的实际结论写成 Markdown。可复跑的断言、脚本、必要金图和小型固定夹具保留在代码与夹具目录。复核完成后删除本轮临时日志、截图、profile、数据库副本与构建副本。结论格式和已有记录见[验证结论](../docs/verification/README.md)。
 

@@ -1233,6 +1233,8 @@ pub struct GpuNode {
     pub inverse: Transform,
     pub size: [f64; 2],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub direct_partial_gradient: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sharp_linear_layer: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_zoom_sampling: bool,
@@ -2784,6 +2786,7 @@ impl Compiler<'_> {
                 matrix,
                 inverse,
                 size: [n.width, n.height],
+                direct_partial_gradient: rgba8 && crate::figma_gradient::direct_partial_leaf(n, matrix, self.profile),
                 sharp_linear_layer: crate::sketch_progressive_blur::sharp_linear_layer(n),
                 sketch_zoom_sampling: n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some())
                     && crate::zoom_blur::sketch_sampling(self.doc, n),
@@ -3352,7 +3355,9 @@ impl Engine {
         // Only an analytic SDR canvas tile may replace a wide isolated image
         // filter by a projected basis. Exports, HDR, readback and whole-frame
         // compatibility captures keep their established filter admission.
-        let project_images = analytic_regions && unmanaged_tile && options.view.zoom >= 32.
+        // An image projection requires a visible, constant-radius Gaussian.
+        // Without one, even computing the page's camera-space bounds is wasted.
+        let project_images = properties.has_gaussian_blur && analytic_regions && unmanaged_tile && options.view.zoom >= 32.
             && options.raster_profile == crate::fidelity::RasterProfile::Analytic;
         let mut zoom_bounds_for_prepare = None;
         let (zoom_extent, zoom_prepare, wide_image_gaussians) = if properties.has_zoom || project_images {

@@ -1,11 +1,11 @@
 // Import into client/src before running. Real Editor/WASM, only OS clipboard is controlled.
 import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, paint, stroke, effect } from './model'
+import { blank, node, paint, stroke, effect, defaultLayout } from './model'
 import { dispatchEditorCommand } from './editor-commands'
 import { readProperties } from './property-clipboard'
 import { emptySystem } from './design-system'
-import { worldMatrix } from './geometry'
+import { allParents, apply, worldMatrix } from './geometry'
 const editors: Editor[] = []
 afterEach(() => { editors.splice(0).forEach(e => e.dispose()); vi.unstubAllGlobals() })
 function fixture(name = 'source') {
@@ -78,4 +78,68 @@ it.each(['paste-here', 'paste-to-replace'] as const)('%s reads copied graph and 
   else expect(target.e.state.doc.nodes[target.b.id]).toEqual(before.nodes[target.b.id])
   const after = target.e.state.doc; target.e.undo(); expect(target.e.state.doc).toEqual(before); expect(target.e.canUndo).toBe(false)
   target.e.redo(); expect(target.e.state.doc).toEqual(after)
+})
+
+
+it('Paste here enters the freeform frame under the pointer and stays above a nested auto layout', async () => {
+  const f = fixture(), d = structuredClone(f.e.state.doc)
+  const frame = node('frame', 200, 180, 280, 240)
+  frame.transform = [0, 1, -1, 0, 600, 100]
+  const flow = node('frame', 100, 120, 90, 80)
+  flow.layout = { ...defaultLayout(), mode: 'horizontal' }
+  frame.children = [flow.id]
+  d.nodes[frame.id] = frame
+  d.nodes[flow.id] = flow
+  d.pages[0].children.push(frame.id)
+  f.e.load(d)
+  clipboard()
+  f.e.select([f.a.id])
+  await dispatchEditorCommand(f.e, 'copy')
+  const before = f.e.state.doc
+  for (const local of [{ x: 30, y: 40 }, { x: 135, y: 150 }]) {
+    const point = apply(frame.transform, local)
+    await dispatchEditorCommand(f.e, 'paste-here', { worldPoint: point })
+    const pasted = f.e.state.selection[0], after = f.e.state.doc
+    expect(allParents(after).get(pasted)).toBe(frame.id)
+    expect(after.nodes[frame.id].children).toEqual([flow.id, pasted])
+    expect(after.nodes[flow.id].children).toEqual([])
+    expect(worldMatrix(after, pasted)).toEqual([1, 0, 0, 1, point.x, point.y])
+    f.e.undo()
+    expect(f.e.state.doc).toEqual(before)
+    expect(f.e.canUndo).toBe(false)
+    f.e.redo()
+    expect(f.e.state.doc).toEqual(after)
+    f.e.undo()
+  }
+})
+
+it('Paste numbers copies in each original frame and keeps the source names across frames', async () => {
+  const f = fixture(), d = structuredClone(f.e.state.doc)
+  const first = node('frame', 0, 0, 300, 300), second = node('frame', 400, 0, 300, 300)
+  const other = node('frame', 800, 0, 300, 300)
+  d.nodes[f.a.id].name = 'Rectangle 1'
+  d.nodes[f.b.id].name = 'Rectangle 2'
+  first.children = [f.a.id]
+  second.children = [f.b.id]
+  for (const frame of [first, second, other]) d.nodes[frame.id] = frame
+  d.pages[0].children = [first.id, second.id, other.id]
+  f.e.load(d)
+  clipboard()
+  f.e.select([f.a.id, f.b.id])
+  await dispatchEditorCommand(f.e, 'copy')
+  const before = f.e.state.doc
+  await dispatchEditorCommand(f.e, 'paste')
+  const copied = f.e.state.doc
+  for (const [frame, expected] of [[first, ['Rectangle 1', 'Rectangle 2']], [second, ['Rectangle 2', 'Rectangle 3']]] as const) {
+    expect(copied.nodes[frame.id].children.map(id => copied.nodes[id].name)).toEqual(expected)
+  }
+  f.e.undo()
+  expect(f.e.state.doc).toEqual(before)
+  expect(f.e.canUndo).toBe(false)
+  f.e.redo()
+  expect(f.e.state.doc).toEqual(copied)
+  f.e.select([other.id])
+  await dispatchEditorCommand(f.e, 'paste')
+  const transferred = f.e.state.doc
+  expect(transferred.nodes[other.id].children.map(id => transferred.nodes[id].name)).toEqual(['Rectangle 1', 'Rectangle 2'])
 })

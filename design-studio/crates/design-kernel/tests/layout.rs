@@ -64,9 +64,51 @@ fn fill_redistributes_at_max_and_shrinks() {
     d.nodes.get_mut("p").unwrap().width = 150.;
     d.nodes.get_mut("p").unwrap().height = 70.;
     solve(&mut d);
-    close(d.nodes["a"].width, 25.);
-    close(d.nodes["b"].width, 35.);
+    close(d.nodes["a"].width, 30.);
+    close(d.nodes["b"].width, 30.);
     close(d.nodes["a"].height, 50.);
+}
+#[test]
+fn fill_splits_free_space_equally_until_a_minimum_or_maximum_binds() {
+    for (flow, axis, min, max) in [
+        ("horizontal", "width", "minWidth", "maxWidth"),
+        ("vertical", "height", "minHeight", "maxHeight"),
+    ] {
+        let mut frame = parent(300., 300., flow);
+        frame["layout"]["padding"] = json!([0, 0, 0, 0]);
+        frame["layout"]["gap"] = json!(0);
+        let mut a = shape("a", 10., 10.);
+        let mut b = shape("b", 10., 10.);
+        a["sizing"] = json!({(axis):"fill",(min):20});
+        b["sizing"] = json!({(axis):"fill",(min):100});
+        let mut d = doc(frame, vec![a, b]);
+        let extent = |d: &Document, id: &str| {
+            if flow == "horizontal" { d.nodes[id].width } else { d.nodes[id].height }
+        };
+        solve(&mut d);
+        close(extent(&d, "a"), 150.);
+        close(extent(&d, "b"), 150.);
+        let before = d.clone();
+        solve(&mut d);
+        assert_eq!(d, before);
+
+        // For 150 units of space the second child reaches its minimum.
+        let frame = d.nodes.get_mut("p").unwrap();
+        if flow == "horizontal" { frame.width = 150.; } else { frame.height = 150.; }
+        solve(&mut d);
+        close(extent(&d, "a"), 50.);
+        close(extent(&d, "b"), 100.);
+
+        // A capped third child can coexist with a minimum on the same line.
+        let mut c = shape("c", 10., 10.);
+        c["sizing"] = json!({(axis):"fill",(max):10});
+        d.nodes.insert("c".into(), serde_json::from_value(c).unwrap());
+        d.nodes.get_mut("p").unwrap().children.push("c".into());
+        solve(&mut d);
+        close(extent(&d, "a"), 40.);
+        close(extent(&d, "b"), 100.);
+        close(extent(&d, "c"), 10.);
+    }
 }
 #[test]
 fn hidden_and_absolute_children_do_not_expand_hug() {

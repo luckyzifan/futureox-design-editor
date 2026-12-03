@@ -1,6 +1,9 @@
 // Actual CPU geometry/index + Editor/WASM. No renderer/device substitutes here.
 import { afterEach, expect, test, vi } from 'vitest'
 import { CanvasSceneSnapshots } from './canvas-scene-snapshots'
+import { interactionPatchedDocument } from './kernel/interaction-document-source'
+import { producePoseDocument } from './pose-document'
+import { freezeOwnedDocument } from './immutable-document'
 import { scene, SpatialIndex, unionBounds } from './geometry'
 import { Editor } from './engine'
 import { blank, node, effect, defaultTextStyle, type DesignDocument } from './model'
@@ -387,4 +390,52 @@ test('committing while the previous revision is still visible transfers its exis
   expect(displayed?.index).toBe(oldIndex)
   expect(active.entry(a.id)?.bounds).not.toEqual(visible.entry(a.id)?.bounds)
   expect(work.scenes).toBe(builds)
+})
+
+test('a displayed affine pose reuses unrelated roots and matches a cold scene across two sibling poses', () => {
+  const d = blank(), page = d.pages[0], first = node('frame', 10, 20, 180, 100), second = node('frame', 260, 20, 200, 90)
+  const child = node('rectangle', 6, 7, 15, 25)
+  first.children = [child.id]
+  page.children = [first.id, second.id]
+  for (const layer of [first, second, child]) d.nodes[layer.id] = layer
+  const e = makeEditor(d), base = e.state.doc, store = new CanvasSceneSnapshots()
+  store.begin(e, e.sessionGeneration, page.id, true)
+  expect(freezeOwnedDocument(base)).toBe(true)
+  const original = store.currentScene(base, page.id)
+  const edit = producePoseDocument(base, { [first.id]: { transform: [0, 1, -1, 0, 110, 20] } }, true)!
+  store.currentScene(edit, page.id)
+  const display = interactionPatchedDocument(base, { [first.id]: { transform: [.6, .8, -.8, .6, 95, -2] } })
+  const shown = store.displayedScene(display, page.id)!
+  expect(shown.entry(second.id)).toBe(original.entry(second.id))
+  const cold = actual.scene(display, page.id)
+  exact(shown.entries, cold)
+  exact(shown.selected([child.id, first.id]), cold.filter(row => row.id === child.id || row.id === first.id))
+  const query = { x: -40, y: -20, width: 500, height: 300 }
+  exact(shown.index.query(query), new actual.SpatialIndex(cold).query(query))
+  // The next preview moves the other root from the same base. The first
+  // root must return to its original pose as the second root moves.
+  const other = interactionPatchedDocument(base, { [second.id]: { transform: [1, 0, .125, 1, 310, 32] } })
+  const opposite = store.displayedScene(other, page.id)!
+  exact(opposite.entries, actual.scene(other, page.id))
+  exact(opposite.entry(child.id), original.entry(child.id))
+  const foreign = { ...base, nodes: { ...base.nodes, [second.id]: { ...base.nodes[second.id], width: 800 } } }
+  const next = store.displayedScene(foreign, page.id)!
+  exact(next.entries, actual.scene(foreign, page.id))
+  expect(next.entry(second.id)).not.toBe(shown.entry(second.id))
+})
+
+test('screen poses from a mutable document see unrelated in-place edits', () => {
+  const base = blank(), a = node('rectangle', 0, 0, 10, 20), b = node('rectangle', 30, 0, 10, 20)
+  const page = base.pages[0], store = new CanvasSceneSnapshots()
+  page.children = [a.id, b.id]
+  base.nodes = { [a.id]: a, [b.id]: b }
+  store.begin({}, 1, page.id, true)
+  const previous = store.currentScene(base, page.id)
+  const first = interactionPatchedDocument(base, { [a.id]: { transform: [1, 0, 0, 1, 7, 10] } })
+  store.displayedScene(first, page.id)
+  b.width = 70
+  const next = interactionPatchedDocument(base, { [a.id]: { transform: [1, 0, 0, 1, 8, 10] } })
+  const displayed = store.displayedScene(next, page.id)!
+  exact(displayed.entries, actual.scene(next, page.id))
+  expect(displayed.entry(b.id)).not.toBe(previous.entry(b.id))
 })

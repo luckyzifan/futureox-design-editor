@@ -3,8 +3,8 @@ import { cloneValue } from './draft'
 import { defaultColorSettings } from './color'
 import { node, uid, type DesignDocument } from './model'
 import { scene, unionBounds } from './geometry'
-import { importClipboardDependencies, remapReferences } from './components'
-import { remapDesignDependencies } from './design-system'
+import { importClipboardDependencies, remapReferences, templateMap } from './components'
+import { emptySystem, remapDesignDependencies } from './design-system'
 import { captureClipboardSemantics, clipboardDependencyNodes, applyClipboardSemantics } from './clipboard-semantics'
 
 /** One atomic append. A static group per source page keeps authored coordinates,
@@ -42,14 +42,41 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   if (target.prototype?.startNode && semantics.prototype) delete semantics.prototype.startNode
   const ids = new Map(nodes.map(n => [n.id, uid()]))
   const dependencies = importClipboardDependencies(target, source, clipboardDependencyNodes(nodes, semantics), ids)
+  // An unstamped component template uses its source UUID as the semantic key.
+  // Keep that key when its actual target node ID changes.
+  const sourceKeys = new Set<string>()
+  for (const definition of nodes) if (definition.component) {
+    for (const [key, id] of templateMap(source, definition.id)) if (key === id) sourceKeys.add(id)
+  }
   for (const original of nodes) {
     const n = cloneValue(original)
     remapReferences(n, dependencies.nodeIds, source)
     remapDesignDependencies(n, dependencies.designSystem)
     if (n.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin!.owner)!
     n.id = ids.get(original.id)!
+    if (sourceKeys.has(original.id)) n.componentKey = original.id
     n.children = n.children.map(id => ids.get(id)!)
     target.nodes[n.id] = n
+  }
+  // Figma's measured Hug boxes are keyed by authored text or instance owner.
+  // Occurrence paths within an instance use stable component keys.
+  const sourceLayouts = source.designSystem?.sketchContainers?.textSourceLayouts as
+    Record<string, { format?: string; instances?: Record<string, { format?: string }> }> | undefined
+  if (sourceLayouts) {
+    const copied: Record<string, unknown> = {}
+    for (const [oldId, entry] of Object.entries(sourceLayouts)) {
+      const newId = ids.get(oldId)
+      if (!newId) continue
+      if (entry?.format === 'fig') copied[newId] = cloneValue(entry)
+      else if (entry?.instances) {
+        const instances = Object.fromEntries(Object.entries(entry.instances).filter(([, box]) => box?.format === 'fig'))
+        if (Object.keys(instances).length) copied[newId] = { instances: cloneValue(instances) }
+      }
+    }
+    if (Object.keys(copied).length) {
+      const containers = (target.designSystem ??= emptySystem()).sketchContainers ??= {}
+      containers.textSourceLayouts = { ...(containers.textSourceLayouts as Record<string, unknown> | undefined), ...copied }
+    }
   }
   const groups: string[] = []
   // Apply behavior while roots still belong to the destination page, then put

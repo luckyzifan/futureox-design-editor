@@ -103,6 +103,12 @@ impl Batch {
         }
     }
 
+    pub(super) fn child_list_reference(&mut self, id: u32) -> Result<(), String> {
+        self.writer.field("childList").map_err(|e| e.to_string())?;
+        self.writer.number(f64::from(id));
+        Ok(())
+    }
+
     /// Complete the in-progress `NodeResource` started by `begin_node_resource`.
     pub(super) fn finish_node_resource(&mut self, source_identity: u32) -> Result<&[u8], String> {
         self.writer.field("sourceIdentity").map_err(|e| e.to_string())?;

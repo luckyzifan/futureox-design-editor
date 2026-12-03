@@ -432,15 +432,20 @@ fn place(n: &mut Node, x: f64, y: f64, border: f64) {
     n.transform.0[4] = x - m[0];
     n.transform.0[5] = y - m[1];
 }
-fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: f64) {
+// Project a local extent onto the stack axis as scale × size + cross + outset.
+fn axis_projection(n: &Node, axis: usize, border: f64) -> (f64, f64, f64) {
     let [a, b, c, d, _, _] = n.transform.0;
-    let (coeff, other) = if axis == 0 {
-        (a.abs(), c.abs() * n.height)
+    let outset = 2. * projected_outset(n, border)[axis];
+    if axis == 0 {
+        (a.abs(), c.abs() * n.height, outset)
     } else {
-        (d.abs(), b.abs() * n.width)
-    };
+        (d.abs(), b.abs() * n.width, outset)
+    }
+}
+fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: f64) {
+    let (coeff, other, outset) = axis_projection(n, axis, border);
     if coeff > 1e-9 {
-        let size = ((extent - other - 2. * projected_outset(n, border)[axis]) / coeff).max(0.01);
+        let size = ((extent - other - outset) / coeff).max(0.01);
         resize_axis(n, axis, size);
     }
 }
@@ -449,19 +454,9 @@ fn mode(s: &Sizing, axis: usize) -> SizeMode {
 }
 fn limits(n: &Node, axis: usize, border: f64) -> (f64, f64) {
     let s = n.sizing_value();
-    let [a, b, c, d, _, _] = n.transform.0;
-    let outset = 2. * projected_outset(n, border)[axis];
-    if axis == 0 {
-        (
-            a.abs() * s.min_width + c.abs() * n.height + outset,
-            a.abs() * s.max_width + c.abs() * n.height + outset,
-        )
-    } else {
-        (
-            d.abs() * s.min_height + b.abs() * n.width + outset,
-            d.abs() * s.max_height + b.abs() * n.width + outset,
-        )
-    }
+    let (scale, cross, outset) = axis_projection(n, axis, border);
+    let (min, max) = if axis == 0 { (s.min_width, s.max_width) } else { (s.min_height, s.max_height) };
+    (scale * min + cross + outset, scale * max + cross + outset)
 }
 const SPACE_BETWEEN_NEGATIVE_GAP_CLAMP: bool = true;
 
@@ -561,10 +556,16 @@ fn fill_sizes(
         .enumerate()
         .map(|(index, id)| {
             let n = &nodes[id];
-            if mode(&n.sizing_value(), axis) == SizeMode::Fill {
-                let (min, max) = limits(n, axis, outset(id));
-                active.push((index, max));
-                min
+            let sizing = n.sizing_value();
+            if mode(&sizing, axis) == SizeMode::Fill {
+                let (scale, cross, border) = axis_projection(n, axis, outset(id));
+                let (min, max) = if axis == 0 {
+                    (sizing.min_width, sizing.max_width)
+                } else {
+                    (sizing.min_height, sizing.max_height)
+                };
+                active.push((index, scale * min, scale * max));
+                cross + border
             } else {
                 metrics(n, outset(id))[axis + 2]
             }
@@ -572,14 +573,23 @@ fn fill_sizes(
         .collect();
     let mut remaining =
         available - gap * ids.len().saturating_sub(1) as f64 - sizes.iter().sum::<f64>();
-    while remaining > 1e-7 && !active.is_empty() {
+    while !active.is_empty() {
         let share = remaining / active.len() as f64;
-        // Keep the original child and floating-point accumulation order.
-        active.retain(|&(i, max)| {
-            let add = share.min((max - sizes[i]).max(0.));
-            sizes[i] += add;
-            remaining -= add;
-            sizes[i] + 1e-7 < max
+        // A minimum constrains a child's share without giving it a head start.
+        // If clamping overspends the line, freeze minima; if it underspends,
+        // freeze maxima. The other side may become unconstrained on the next pass.
+        let violation: f64 = active.iter()
+            .map(|&(_, min, max)| share.clamp(min, max) - share)
+            .sum();
+        active.retain(|&(i, min, max)| {
+            if violation == 0. || (violation > 0. && share < min) || (violation < 0. && share > max) {
+                let size = share.clamp(min, max);
+                sizes[i] += size;
+                remaining -= size;
+                false
+            } else {
+                true
+            }
         });
     }
     sizes

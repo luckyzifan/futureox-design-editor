@@ -68,6 +68,6 @@ export function figPrototypeOverflow(value: unknown): PrototypeOverflow | undefi
     case 'NONE': case 'NO_SCROLLING': return 'none'
     case 'HORIZONTAL': case 'HORIZONTAL_SCROLLING': return 'horizontal'
     case 'VERTICAL': case 'VERTICAL_SCROLLING': return 'vertical'
-    case 'BOTH': case 'HORIZONTAL_AND_VERTICAL': case 'HORIZONTAL_AND_VERTICAL_SCROLLING': return 'both'
+    case 'BOTH': case 'BOTH_DIRECTIONS': case 'HORIZONTAL_AND_VERTICAL': case 'HORIZONTAL_AND_VERTICAL_SCROLLING': return 'both'
   }
 }

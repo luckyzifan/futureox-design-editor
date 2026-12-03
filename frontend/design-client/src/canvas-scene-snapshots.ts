@@ -2,6 +2,7 @@ import type { Bounds, DesignDocument } from './model'
 import { scene, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch } from './document-patch'
+import { relatedPoseNodeIds } from './kernel/interaction-document-source'
 
 type SnapshotKey = {
   document: DesignDocument
@@ -41,10 +42,10 @@ class CanvasSceneSnapshot {
   private readonly rootForId: ReadonlyMap<string, string>
   private readonly ranks: ReadonlyMap<string, number>
   private readonly islands: Map<string, Map<string, SceneEntry>>
-  constructor(readonly key: SnapshotKey, previous?: CanvasSceneSnapshot) {
+  constructor(readonly key: SnapshotKey, previous?: CanvasSceneSnapshot, poseIds?: ReadonlySet<string>) {
     const incremental = previous && previous.key.pageId===key.pageId && previous.key.pages===key.pages &&
       previous.key.fonts===key.fonts && previous.key.geometryEpoch===key.geometryEpoch
-        ? this.changedRoots(previous) : undefined
+        ? this.changedRoots(previous, poseIds) : undefined
     const group = (entries: Iterable<SceneEntry>) => {
       const islands = new Map<string, Map<string, SceneEntry>>()
       for (const entry of entries) {
@@ -90,13 +91,18 @@ class CanvasSceneSnapshot {
     this.rootForId = new Map(this.entries.map(e => [e.id, sceneRootId(e)]))
     this.ranks = new Map(this.entries.map((e, index) => [e.id, index]))
   }
-  private changedRoots(previous:CanvasSceneSnapshot):Set<string>|undefined {
-    const before=previous.key.document, after=this.key.document
-    if(before.id!==after.id)return
-    const patch=documentPatch(before,after)
-    if(Object.keys(patch.fields).some(key=>!['name','schemaVersion'].includes(key)))return
-    const roots=new Set<string>()
-    for(const id of Object.keys(patch.nodes)){
+  private changedRoots(previous: CanvasSceneSnapshot, poseIds?: ReadonlySet<string>): Set<string> | undefined {
+    const before = previous.key.document, after = this.key.document
+    if (before.id !== after.id) return
+    let changed: Iterable<string>
+    if (poseIds) changed = poseIds
+    else {
+      const patch = documentPatch(before, after)
+      if (Object.keys(patch.fields).some(key => key !== 'name' && key !== 'schemaVersion')) return
+      changed = Object.keys(patch.nodes)
+    }
+    const roots = new Set<string>()
+    for (const id of changed) {
       const a=before.nodes[id],b=after.nodes[id],root=previous.rootForId.get(id)
       if(!a||!b||!root||a.children.length!==b.children.length||a.children.some((child,i)=>child!==b.children[i]))return
       roots.add(root)
@@ -163,7 +169,7 @@ export class CanvasSceneSnapshots {
     const cached = this.find(next)
     if (cached) return this.current = cached
     const previous = this.current
-    const current = new CanvasSceneSnapshot(next, previous)
+    const current = new CanvasSceneSnapshot(next, previous, previous && relatedPoseNodeIds(previous.key.document, document))
     // At commit the screen can still show the previous revision. Transfer its
     // existing index to the display slot before replacing the current owner.
     if (previous && displayed === previous.key.document && matches(previous.key, key(displayed, pageId)))
@@ -190,8 +196,17 @@ export class CanvasSceneSnapshots {
   displayedScene(document: DesignDocument | undefined, pageId: string | undefined, build = true) {
     if (!document || pageId === undefined) { this.displayed = undefined; return null }
     const next = key(document, pageId)
-    this.displayed = this.find(next) ?? (build ? new CanvasSceneSnapshot(next) : undefined)
-    return this.displayed ?? null
+    const existing = this.find(next)
+    if (existing || !build) {
+      this.displayed = existing
+      return existing ?? null
+    }
+    for (const prior of [this.displayed, this.current]) {
+      if (!prior) continue
+      const ids = relatedPoseNodeIds(prior.key.document, document)
+      if (ids) return this.displayed = new CanvasSceneSnapshot(next, prior, ids)
+    }
+    return this.displayed = new CanvasSceneSnapshot(next)
   }
 
   refineOverview(document: DesignDocument, pageId: string) {

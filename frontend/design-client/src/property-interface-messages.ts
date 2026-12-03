@@ -451,6 +451,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "项目间距": "Item gap",
   "行间距": "Row gap",
   "换行间距": "Wrap gap",
+  "换行间距模式": "Wrap gap mode",
   "上内边距": "Top padding",
   "右内边距": "Right padding",
   "下内边距": "Bottom padding",

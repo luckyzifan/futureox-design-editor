@@ -1,6 +1,7 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure } from './document-capacity'
+import { immutableDocument } from './immutable-document'
 import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 export { hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
@@ -716,7 +717,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
     ? { texture: { noiseSize: [8, 8] as [number, number], clipToShape: true } }
     : {}),
 })
-const names: Record<Kind, string> = {
+export const defaultNodeNames: Readonly<Record<Kind, string>> = {
   slice: '切片',
   frame: '画板',
   section: '分区',
@@ -733,7 +734,7 @@ export function node(kind: Kind, x = 0, y = 0, width = 160, height = 120): Desig
   return {
     id: uid(),
     kind,
-    name: names[kind],
+    name: defaultNodeNames[kind],
     transform: [1, 0, 0, 1, x, y],
     width,
     height,
@@ -994,6 +995,11 @@ function networkIndex(prefix: string) {
   return { ids, positions: new Map(ids.map((id, i) => [id, i])) }
 }
 const vertexIndex = networkIndex('v'), edgeIndex = networkIndex('e'), numericIndex = networkIndex('')
+// Positive results for locally owned immutable data. Document-wide references,
+// fonts on a new catalogue and network rules for a different schema are checked
+// by their ordinary paths. Weak keys do not retain documents or asset bytes.
+const validatedFontCatalogues = new WeakSet<object>()
+const validatedNetworkSchemas = new WeakMap<NonNullable<DesignNode['network']>, number>()
 
 function networkIdDomain(rows: { id: string }[], index: ReturnType<typeof networkIndex>) {
   const table = rows[0]?.id === '0' ? numericIndex : index
@@ -1103,9 +1109,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
   validateAnimatedLayoutSpacing(d)
-  if (
-    d.fonts !== undefined &&
-    (!isObject(d.fonts) ||
+  if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
+    if (!isObject(d.fonts) ||
       Object.keys(d.fonts).length > 32 ||
       Object.entries(d.fonts).some(
         ([id, font]) =>
@@ -1121,9 +1126,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           typeof font.data !== 'string' ||
           font.data.length > 28 * 1024 * 1024 ||
           !/^[A-Za-z0-9+/]*={0,2}$/.test(font.data),
-      ))
-  )
-    throw new Error('字体资源无效或超过限制')
+      )) throw new Error('字体资源无效或超过限制')
+    if (immutableDocument(d.fonts)) validatedFontCatalogues.add(d.fonts)
+  }
   assertDocumentStructure(scope ? Math.max(entries.length, 1) : entries.length, d.pages.length)
   const seen = new Set<string>()
   if (
@@ -1395,7 +1400,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !n ||
       n.id !== id ||
       !uuid.test(id) ||
-      !Object.hasOwn(names, n.kind) ||
+      !Object.hasOwn(defaultNodeNames, n.kind) ||
       !validNodeTransform(n.transform) ||
       // Import admission follows Rust's positive f64 extent contract. UI
       // resize minimums must not reject thin source groups/components.
@@ -1577,7 +1582,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       )
         throw new Error('约束参数无效')
     }
-    if (n.network) {
+    if (n.network && validatedNetworkSchemas.get(n.network) !== d.schemaVersion) {
       const g = n.network
       if (
         !Array.isArray(g.vertices) ||
@@ -1599,6 +1604,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           !g.edges.every(e => vertices.has(e.from) && vertices.has(e.to) &&
             (!e.c1 || finite(e.c1.x) && finite(e.c1.y)) && (!e.c2 || finite(e.c2.x) && finite(e.c2.y))))
         throw new Error('矢量网络引用无效')
+      if (immutableDocument(g)) validatedNetworkSchemas.set(g, d.schemaVersion)
     }
     if(n.vectorGeometry!==undefined) {
       const geometry=n.vectorGeometry

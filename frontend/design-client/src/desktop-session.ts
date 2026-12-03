@@ -1,4 +1,4 @@
-import { assertDocumentJson } from './document-capacity'
+import { assertDocumentJson, utf8Bytes } from './document-capacity'
 import {
   ResidentDocumentEncoder,
   documentEncodedByteHint,
@@ -54,13 +54,32 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean }
+type WorkspaceText = { bytes: number; read(): DocumentText | Promise<DocumentText> }
 type WorkspaceCacheEntry = {
   revision: number; name: string; hash: string; updatedAt: number; bytes: number
-  snapshot: ReturnType<typeof retainDocumentText>
+  snapshot: WorkspaceText
   prepared?: ReturnType<typeof retainPreparedDocument>
 }
 type TabRequest = { id: string }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
+const WORKSPACE_CACHE_ENTRIES = 8
+
+/** A Blob owns its bytes outside the JS string; decoding is asynchronous
+ * and the expanded text belongs only to the active admission. */
+function readOnlyWorkspaceBlob(blob: Blob): WorkspaceText {
+  return { bytes: blob.size, read: async () => ({ json: await blob.text() }) }
+}
+
+function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | undefined {
+  // Eight small entries fit without another copy. UTF-8 takes at least one
+  // byte per UTF-16 code unit. Do not allocate a losing or oversized Blob.
+  if (text.documentDeflate || plainBytes <= WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES ||
+      plainBytes > WORKSPACE_CACHE_BYTES * 2 || typeof Blob === 'undefined' || !Blob.prototype.text) return
+  const json = text.json
+  if (json.charCodeAt(0) === 0xfeff || /[\uD800-\uDFFF]/u.test(json)) return
+  const bytes = utf8Bytes(json)
+  if (bytes < plainBytes && bytes <= WORKSPACE_CACHE_BYTES) return bytes
+}
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
 
 /** Tab switches during an open/import must not surface the host file lock as
@@ -266,7 +285,7 @@ export class DesktopSession {
       // Flush the outgoing head before opening the target. This also covers
       // reopening the very document whose revision the flush just advanced.
       const cached = this.compatibleCache(request.id)
-      const warm = store.openCurrent && cached?.prepared && /^[0-9a-f]{64}$/.test(cached.hash) ? cached : undefined
+      const warm = store.openCurrent && cached && /^[0-9a-f]{64}$/.test(cached.hash) ? cached : undefined
       const result = await documentStageAsync(DocumentStage.read, () => warm
         ? store.openCurrent!({ id: request.id, revision: warm.revision, hash: warm.hash }) : store.open({ id: request.id }))
       if (this.tabRequest !== request || !this.authorized(approved)) return false
@@ -274,12 +293,15 @@ export class DesktopSession {
         if (result.status === 'cancelled') return false
         return this.workspaceReadBusy(result) ? this.openCachedWorkspace(request, approved) : this.failed(result)
       }
-      const { documentJson } = result
+      let documentJson = result.documentJson
+      const confirmed = documentJson === undefined ? warm : undefined
       if (documentJson === undefined) {
-        if (!warm?.prepared || result.id !== request.id || result.revision !== warm.revision || result.hash !== warm.hash ||
-            result.name !== warm.name || result.deleted) throw Error('本机快照校验回执无效')
-        // The confirmed cached text also witnesses the first edit's delta base.
-        return this.adoptWorkspace(warm.prepared.restore(), { ...result, documentJson: warm.snapshot.read().json })
+        if (!confirmed || result.id !== request.id || result.revision !== confirmed.revision || result.hash !== confirmed.hash ||
+            result.name !== confirmed.name || result.deleted) throw Error('本机快照校验回执无效')
+        documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
+        if (this.tabRequest !== request || !this.authorized(approved)) return false
+        if (confirmed.prepared)
+          return this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson }, false, true, true, confirmed.snapshot)
       }
       const [document, diskPreview] = await Promise.all([
         this.parse(documentJson),
@@ -288,7 +310,7 @@ export class DesktopSession {
       this.assertWorkspace(document, result, request.id)
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
-      return this.adoptWorkspace(document, { ...result, documentJson })
+      return this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot)
     })
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
@@ -394,16 +416,18 @@ export class DesktopSession {
     if (entry && this.workspaceCache.delete(id)) this.workspaceCacheBytes -= entry.bytes
   }
   private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText,
-    prepared?: ReturnType<typeof retainPreparedDocument>) {
+    prepared?: ReturnType<typeof retainPreparedDocument>, retained?: WorkspaceText) {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
     if (opened.id === this.currentDocument.id) this.previewHead = opened
-    const snapshot = retainDocumentText(encoding)
-    if (!snapshot.bytes || snapshot.bytes > WORKSPACE_CACHE_BYTES) return
+    let snapshot = retained ?? retainDocumentText(encoding)
     if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
-    const bytes = snapshot.bytes + (prepared?.bytes || 0)
-    while (this.workspaceCache.size >= 8 || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES)
+    const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
+    const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)
+    if (!bytes || bytes > WORKSPACE_CACHE_BYTES) return
+    while (this.workspaceCache.size >= WORKSPACE_CACHE_ENTRIES || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES)
       this.forgetWorkspaceSnapshot(this.workspaceCache.keys().next().value!)
+    if (compactBytes !== undefined) snapshot = readOnlyWorkspaceBlob(new Blob([encoding.json]))
     this.workspaceCache.set(opened.id, {
       revision: opened.revision,
       name: opened.name,
@@ -442,9 +466,9 @@ export class DesktopSession {
     const { id } = request
     const cached = this.compatibleCache(id)
     if (!cached) return this.armTabWait(request)
-    const documentJson = await materializeDocumentJson(cached.snapshot.read())
+    const documentJson = await materializeDocumentJson(await cached.snapshot.read())
     if (this.tabRequest !== request || !this.authorized(approved)) return false
-    const prepared = await this.parse(documentJson)
+    const prepared = cached.prepared?.restore() ?? await this.parse(documentJson)
     const opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
     this.assertWorkspace(prepared, opened, id)
     if (this.tabRequest !== request || !this.authorized(approved) || !this.adoptWorkspace(prepared, opened, false, false, false)) return false
@@ -465,7 +489,7 @@ export class DesktopSession {
       if (!current() || result.status !== 'ok' || result.revision < revision) return
       const cachedEntry = this.compatibleCache(id)
       if (result.revision === revision && cachedEntry &&
-          await sameDocumentText({ json: result.documentJson }, cachedEntry.snapshot.read())) return
+          await sameDocumentText({ json: result.documentJson }, await cachedEntry.snapshot.read())) return
       if (!current()) return
       const document = await this.parse(result.documentJson)
       if (current()) {
@@ -474,13 +498,13 @@ export class DesktopSession {
       }
     } catch { /* A late refresh must not surface a file-lock error over the cached tab. */ }
   }
-  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true) {
+  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true, retained?: WorkspaceText) {
     this.assertWorkspace(document, result)
     const prepared = cache ? retainPreparedDocument(document) : undefined
     const encoding = preparedDocumentEncoding(document)
     if (!this.load(document, true, undefined, result.name,preserveView)) return false
     if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
-      prepared?.document === this.currentDocument ? prepared : undefined)
+      prepared?.document === this.currentDocument ? prepared : undefined, retained)
     this.workspaceHeads.set(result.id, result.revision)
     this.previewHead = result
     if (encoding?.json === result.documentJson && encoding?.adopted(this.currentDocument) && !this.dirty)
