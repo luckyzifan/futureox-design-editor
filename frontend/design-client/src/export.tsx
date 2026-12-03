@@ -11,7 +11,7 @@ import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { maskChild, container, supportsIndividualStrokes, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { pdfVectorIssues, sketchGroupPngBounds, type ExportTarget } from './export-metadata'
+import { pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -716,6 +716,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     })
     if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > 64e6)
       throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
+    // Read the authored policy before repeat or material projection can
+    // remove the selected ID. Composite selections keep their full bounds.
+    const layer = target.kind === 'selection' && target.nodeIds.length === 1 ? authored.nodes[target.nodeIds[0]] : undefined
+    const trim = target.kind === 'slice' ? target.trimTransparentPixels : layer && sketchTrimsExport(authored, layer)
     const client = ensureKernel()
     const assets: RasterExportAsset[] = []
     for (const [index, scale] of scales.entries()) {
@@ -729,6 +733,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           exportRegion: {
             bounds: box,
             scale,
+            ...(trim ? { trimTransparentPixels: true } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
           },
           transparent: true,
@@ -746,8 +751,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${format === 'jpeg' ? 'jpg' : format}`,
         blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` }),
         backend: 'cpu',
-        width: plan.width,
-        height: plan.height,
+        width: result.exportSize?.width ?? plan.width,
+        height: result.exportSize?.height ?? plan.height,
         scale,
       })
     }

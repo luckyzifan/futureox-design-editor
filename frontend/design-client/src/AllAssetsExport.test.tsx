@@ -34,9 +34,11 @@ class ExportCpuWorker {
           rasterProfile: request.options.rasterProfile,
           colorOutput: request.options.colorOutput,
         }))
+        const header = new DataView(bytes.buffer, bytes.byteOffset)
+        const exportSize = { width: header.getUint32(16), height: header.getUint32(20) }
         if (request.options.exportFormat) bytes = transcode_export_png(bytes, request.options.exportFormat, region.scale)
         const copy = bytes.slice()
-        this.onmessage?.({ data: { id: request.id, buffer: copy.buffer, stats: JSON.parse(this.engine.stats()), backend: 'cpu' } })
+        this.onmessage?.({ data: { id: request.id, buffer: copy.buffer, exportSize, stats: JSON.parse(this.engine.stats()), backend: 'cpu' } })
       } catch (error) {
         this.onmessage?.({ data: { id: request.id, error: String(error) } })
       }
@@ -182,4 +184,91 @@ test('both layouts can filter, uncheck and export the issue presets without touc
     editor.dispose()
     dom.window.close()
   }
+})
+
+function transparentFrame(x = 0) {
+  const doc = blank('Sketch 2026 export')
+  doc.schemaVersion = 10
+  const frame = node('frame', x, 0, 64, 64)
+  frame.fills = []
+  frame.exportSettings = [{ id: 'png', scale: 1, suffix: '', format: 'png' }]
+  const shape = node('rectangle', 7, 11, 48, 36)
+  shape.fills = [paint('#ff0000')]
+  frame.children = [shape.id]
+  doc.pages[0].children = [frame.id]
+  doc.nodes = { [frame.id]: frame, [shape.id]: shape }
+  return { doc, frame, shape }
+}
+
+test('Sketch 2026 export controls respect history, FD and Sketch saves and stay out of the Figma inspector', async () => {
+  const { NodeExportPanel } = await import('./NodeExportPanel')
+  const { export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json } =
+    await import('./generated/design-kernel/design_kernel')
+  const dom = mountDom()
+  const { doc, frame } = transparentFrame(0.25)
+  const editor = new Editor(doc)
+  const root = createRoot(document.getElementById('root')!)
+  const render = async (figma = false) => act(async () => {
+    interfacePreference.set({ locale: 'en', uiMode: figma ? 'figma' : 'sketch' })
+    root.render(<NodeExportPanel editor={editor} node={editor.state.doc.nodes[frame.id]} figmaMode={figma}/>)
+  })
+  const trim = () => document.querySelector<HTMLInputElement>('input[aria-label="Trim transparent pixels"]')
+  const warning = () => document.querySelector('.sketch-export-warning')
+  try {
+    await render()
+    expect(trim()?.checked).toBe(false)
+    expect(warning()?.textContent).toContain('whole pixels')
+    await act(async () => trim()!.click())
+    await render()
+    expect(trim()?.checked).toBe(true)
+    const fd = forma_decode_json(forma_encode_json(JSON.stringify(editor.state.doc)))
+    const reopened = JSON.parse(import_sketch_json(export_sketch_json(fd))).document
+    expect(reopened.designSystem.sketchContainers.nodeMetadata[frame.id].bindings.sketchTrimTransparentPixels).toBe('true')
+    await render(true)
+    expect(trim()).toBeNull()
+    expect(warning()).toBeNull()
+    await act(async () => editor.undo())
+    await render()
+    expect(trim()?.checked).toBe(false)
+    await act(async () => editor.redo())
+    await render()
+    expect(trim()?.checked).toBe(true)
+    await act(async () => editor.updateProperties([frame.id], n => { n.transform[4] = 2.00000000001 }))
+    await render()
+    expect(warning()).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+    dom.window.close()
+  }
+})
+
+test('Sketch 2026 shouldTrim crops frame and slice raster exports including actual asset dimensions', async () => {
+  const { setSketchNodeBinding } = await import('./sketch-node-bindings')
+  const dom = mountDom()
+  const { doc, frame, shape } = transparentFrame()
+  const slice = node('slice', 0, 0, 64, 64)
+  doc.nodes[slice.id] = slice
+  doc.pages[0].children.push(slice.id)
+  const png = async (id: string, scale: number, width: number, height: number) => {
+    const target = id === frame.id ? { kind: 'selection' as const, nodeIds: [id] } : exportApi.sliceExportTarget(doc, id)
+    const result = await exportApi.exportImage(doc, doc.pages[0].id, 'png', scale, undefined, undefined, target)
+    const header = new DataView(await result.blob.arrayBuffer())
+    expect([header.getUint32(16), header.getUint32(20)]).toEqual([width, height])
+    expect([result.width, result.height]).toEqual([width, height])
+  }
+  try {
+    await png(frame.id, 1, 64, 64)
+    setSketchNodeBinding(doc, frame, 'sketchTrimTransparentPixels', 'true')
+    // Independent Sketch 2026.4.1 PNG dimensions on this transparent 64pt Frame.
+    await png(frame.id, 1, 48, 36)
+    await png(frame.id, 2, 96, 72)
+    await png(slice.id, 1, 64, 64)
+    setSketchNodeBinding(doc, slice, 'sketchTrimTransparentPixels', 'true')
+    await png(slice.id, 1, 48, 36)
+    shape.width = 48.25
+    await png(frame.id, 1, 49, 36)
+    shape.visible = false
+    await png(frame.id, 1, 1, 1)
+  } finally { dom.window.close() }
 })

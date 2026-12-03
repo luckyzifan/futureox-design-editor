@@ -350,8 +350,7 @@ impl Preparation {
                 encoding = Some("u8");
             }
             "render_region_png" => {
-                let request = serde_json::from_str(string(0)?).map_err(|e|e.to_string())?;
-                bytes = engine.render_region_png(&request)?; encoding = Some("u8");
+                bytes = engine.render_region_png_json(string(0)?)?; encoding = Some("u8");
             }
             "render_cpu_frame" | "render_linear" | "render_png" | "render_color_png" => {
                 let options = engine.parse_options(serde_json::from_str(string(0)?).map_err(|e|e.to_string())?)?;

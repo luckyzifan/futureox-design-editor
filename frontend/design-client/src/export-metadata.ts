@@ -1,5 +1,5 @@
 import { emptySystem } from './design-system'
-import { scene, worldMatrix } from './geometry'
+import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
@@ -7,7 +7,7 @@ import type { ColorOutput } from './color'
 export type ExportTarget =
   | { kind: 'page'; padding?: number }
   | { kind: 'selection'; nodeIds: string[] }
-  | { kind: 'slice'; bounds: Bounds; transform?: Matrix }
+  | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
 export type SketchExportPresetId = 'ios' | 'android' | 'web'
@@ -159,6 +159,23 @@ export function defaultLayerExportSetting(): ExportSetting {
 
 const DOCUMENT_POINT_SLOP = 1e-8
 
+/** Sketch flags off-grid exportable layers, including fractional positions
+ * inherited from the layer's ancestors. Use the PNG edge tolerance below. */
+export function hasSubpixelExportBounds(doc: DesignDocument, node: DesignNode): boolean {
+  const matrix = worldMatrix(doc, node.id)
+  const points = boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
+  const b = bounds(points.map(point => apply(matrix, point)))
+  return [b.x, b.y, b.width, b.height].some(n => Math.abs(n - Math.round(n)) > DOCUMENT_POINT_SLOP)
+}
+
+export function sketchTrimsExport(doc: DesignDocument, node: DesignNode): boolean {
+  return (node.bindings?.sketchTrimTransparentPixels ?? readNodeMetadataBindings(doc, node.id)?.sketchTrimTransparentPixels) === 'true'
+}
+
+export function setSketchExportTrim(doc: DesignDocument, node: DesignNode, trim: boolean) {
+  writeNodeMetadataBinding(doc, node, 'sketchTrimTransparentPixels', trim ? 'true' : undefined)
+}
+
 /** Pull a document edge out to an integer point. A value already within
  * 1e-8 of an integer is that integer: real Sketch frames carry binary dust
  * such as 819.9999999999999, and flooring the dust adds a full empty point. */
@@ -194,9 +211,10 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
   if(!n||n.kind!=='slice')throw new Error('切片不存在')
   const m=worldMatrix(doc,id),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
   if(!sx||!sy)throw new Error('切片变换不可逆')
+  const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
   if(m[1]===0&&m[2]===0&&m[0]>0&&m[3]>0)
-    return {kind:'slice',bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
-  return {kind:'slice',bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
+    return {kind:'slice', ...trim, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
+  return {kind:'slice', ...trim, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
 }
 /** Content the true-vector PDF writer cannot preserve (its v1 scope ignores
  * effects and masks and approximates angular/diamond gradients as solid

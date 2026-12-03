@@ -2,6 +2,7 @@
 use crate::{fidelity::RasterProfile, math::Rect, measurement, renderer::Stats, Engine, RenderOptions};
 use std::io::Write;
 mod backdrop_demand;
+mod trim;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ExportPadding {
@@ -140,7 +141,28 @@ fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionReques
     }
 }
 
+// Encoding options are orthogonal to raster planning and scene projection.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImageRegion {
+    #[serde(default)]
+    trim_transparent_pixels: bool,
+    #[serde(flatten)]
+    region: RegionRequest,
+}
+
 impl Engine {
+    /// Shared wire entry point for the browser and native preparation worker.
+    pub(crate) fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
+        let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let bytes = self.render_region_png(&request.region)?;
+        if request.trim_transparent_pixels {
+            trim::transparent_edges(bytes)
+        } else {
+            Ok(bytes)
+        }
+    }
+
     /// Standalone CPU PNG export, without editor, browser or platform state.
     /// Selection changes are temporary and restored even on a rendering error.
     pub fn render_region_png(&mut self, request: &RegionRequest) -> Result<Vec<u8>, String> {

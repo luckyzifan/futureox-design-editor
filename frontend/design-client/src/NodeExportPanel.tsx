@@ -1,9 +1,13 @@
+import { TriangleAlert } from 'lucide-react'
 import { selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import {
   applySketchExportPreset,
   defaultLayerExportSetting,
   formatLayerExportStem,
+  hasSubpixelExportBounds,
+  sketchTrimsExport,
+  setSketchExportTrim,
   isSketchFrameFillIncludedInExport,
   layerExportColorOutput,
   pdfVectorIssues,
@@ -107,6 +111,10 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         ? current.exportSettings.map(item => ({ ...item, id: uid() }))
         : [defaultLayerExportSetting()]
       draft.nodes[slice.id] = slice
+      if (sketchTrimsExport(draft, current)) setSketchExportTrim(draft, slice, true)
+      slice.exportSettings.forEach((_, i) => {
+        if (readSketchExportAffixMode(draft, current, i) === 'prefix') setSketchExportAffixMode(draft, slice, i, 'prefix')
+      })
       if (draft.schemaVersion < 10) draft.schemaVersion = 10
       sliceId = slice.id
     })
@@ -268,6 +276,30 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         }}>−</button>
       </div>
     })}
+    {!figmaMode && hasSettings && (
+      <label className="check-row sketch-export-trim">
+        <input
+          type="checkbox"
+          aria-label={en ? 'Trim transparent pixels' : '修剪透明像素'}
+          checked={sketchTrimsExport(editor.state.doc, node)}
+          disabled={busy || node.locked}
+          onChange={event => {
+            const trim = event.currentTarget.checked
+            if (commitPendingEdits(editor)) editor.updateProperties([node.id], (target, doc) => {
+              setSketchExportTrim(doc, target, trim)
+            }, '修剪透明像素')
+          }}
+        />
+        {en ? 'Trim transparent pixels' : '修剪透明像素'}
+      </label>
+    )}
+    {!figmaMode && hasSettings && hasSubpixelExportBounds(editor.state.doc, node) && (
+      <p className="sketch-export-warning muted" role="note" style={{ display: 'flex', alignItems: 'start', gap: 6 }}>
+        <TriangleAlert size={14} aria-hidden style={{ flexShrink: 0, color: '#bf7800' }} />
+        {en ? 'Set size or position to whole pixels for exact-size, sharp exports'
+            : '将尺寸或位置设为全像素，以获得尺寸准确、清晰的导出项'}
+      </p>
+    )}
     {supportsNativePng && node.exportSettings?.some(setting => setting.format === 'png') &&
       <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
         value={selectedSampling} disabled={busy}

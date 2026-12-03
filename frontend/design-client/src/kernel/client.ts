@@ -308,7 +308,7 @@ export type KernelOptions = {
   coverageTiles?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
-  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[] }
+  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean }
   colorOutput?: import('../color').ColorOutput
   animation?: import('../animation').AnimationSample
   rasterProfile?: 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware' | 'figmaBrowser' | 'figmaMcp'
@@ -331,6 +331,7 @@ export type KernelStats = {
   allocatedLayerPixels: number
 }
 export type KernelResult = {
+  exportSize?: { width: number; height: number }
   navigationToken?: number
   sourceHit?:import('../source-hover-detail').SourceHitReply|null
   contentPixel?:number[]
