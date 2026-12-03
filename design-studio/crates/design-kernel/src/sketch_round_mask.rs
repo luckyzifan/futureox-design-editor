@@ -58,39 +58,47 @@ fn edge(rows: &mut [Vec<(i32, f64)>], top: i32, a: Point, b: Point) {
     }
 }
 
-fn coverage(points: &[Point]) -> Vec<Contour> {
+fn coverage(points: &[Point], mut span: impl FnMut(i32, i32, i32, f64)) {
     let top = points.iter().map(|p| p.y.floor() as i32).min().unwrap();
     let bottom = points.iter().map(|p| p.y.ceil() as i32).max().unwrap();
     let mut rows = vec![Vec::new(); (bottom - top) as usize];
     for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
         edge(&mut rows, top, a, b);
     }
-    let mut out = Vec::new();
     for (i, row) in rows.iter_mut().enumerate() {
         row.sort_unstable_by_key(|(col, _)| *col);
-        let y = f64::from(top) + i as f64;
+        let y = top + i as i32;
         let (mut from, mut weight) = (0, 0f64);
         for &(col, change) in row.iter() {
             let amount = weight.abs();
-            if amount >= 1. - 1e-10 {
-                bar(&mut out, f64::from(from), f64::from(col), y, y + 1.);
-            } else if amount > 1e-10 {
-                for x in from..col {
-                    bar(&mut out, f64::from(x), f64::from(x) + amount, y, y + 1.);
-                }
+            if col > from && amount > 1e-10 {
+                span(y, from, col, amount.min(1.));
             }
             weight += change;
             from = col;
         }
     }
-    out
 }
 
-pub(super) fn fill(node: &Node, matrix: Transform) -> Option<Vec<Contour>> {
+fn outline(node: &Node, matrix: Transform) -> Option<Vec<Point>> {
     if !node.mask
         || node.mask_type.is_some()
         || node.kind != "rectangle"
         || node.bindings.get(STENCIL).map(String::as_str) != Some("true")
+        || !node.visible
+        || node.opacity != 1.
+        || !node.children.is_empty()
+        || node.radii != [node.radii[0]; 4]
+        || node.corner_style.is_some()
+        || node.corner_styles.is_some()
+        || node.smoothing != 0.
+        || node.network.is_some()
+        || node.vector_geometry.is_some()
+        || node.derived_path.is_some()
+        || !node.effects.is_empty()
+        || !node.strokes.is_empty()
+        || !matches!(node.fills.as_slice(), [p] if p.kind == "solid" && p.color == "#ffffff"
+            && p.visible && p.opacity == 1. && p.blend == "normal")
     {
         return None;
     }
@@ -126,5 +134,57 @@ pub(super) fn fill(node: &Node, matrix: Transform) -> Option<Vec<Contour>> {
         points.push(p[0]);
         quarter(p, &mut points);
     }
-    Some(coverage(&points))
+    Some(points)
+}
+
+pub(super) fn fill(node: &Node, matrix: Transform) -> Option<Vec<Contour>> {
+    let points = outline(node, matrix)?;
+    let mut out = Vec::new();
+    coverage(&points, |y, from, to, amount| {
+        let y = f64::from(y);
+        if amount >= 1. - 1e-10 {
+            bar(&mut out, f64::from(from), f64::from(to), y, y + 1.);
+        } else {
+            for x in from..to {
+                bar(&mut out, f64::from(x), f64::from(x) + amount, y, y + 1.);
+            }
+        }
+    });
+    Some(out)
+}
+
+/// An encoded P3 export retains 2×2 source pixels, each carrying four
+/// independent sample planes. Match the device-space footprint, then
+/// integrate the area in each sample's quadrant. Colors and the rest of
+/// the compositing graph keep their original sample coordinates and f32
+/// precision. Only the kernel-owned white alpha stencil uses this path.
+pub(crate) fn paint_p3_stencil(
+    node: &Node,
+    source: Transform,
+    dst: &mut [crate::blend::Surface; 4],
+) -> bool {
+    let device = Transform(source.0.map(|v| v * 0.5));
+    let Some(mut points) = outline(node, device) else {
+        return false;
+    };
+    for p in &mut points {
+        *p = *p * 4.;
+    }
+    let mut phases = [usize::MAX; 4];
+    for (phase, (x, y)) in crate::fidelity::SAMPLE_OFFSETS.iter().copied().enumerate() {
+        phases[usize::from(x >= 0.5) + 2 * usize::from(y >= 0.5)] = phase;
+    }
+    if phases.contains(&usize::MAX) {
+        return false;
+    }
+    coverage(&points, |y, from, to, amount| {
+        for x in from..to {
+            let phase = phases[(x.rem_euclid(2) + 2 * y.rem_euclid(2)) as usize];
+            let plane = &mut dst[phase];
+            if let Some(i) = plane.rect.index(x.div_euclid(2), y.div_euclid(2)) {
+                plane.pixels[i] = crate::blend::Pixel([amount as f32; 4]);
+            }
+        }
+    });
+    true
 }

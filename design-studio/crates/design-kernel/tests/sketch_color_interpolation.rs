@@ -1203,3 +1203,56 @@ fn rotated_stencil_matches_other_radii_and_orientations() {
         assert!(worst.0 <= 7);
     }
 }
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn display_p3_rotated_fade_preserves_precision_across_export_tiles() {
+    let files = interop::read_zip_public(&rotated_mask_archive(false)).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut layer = page["layers"][0].clone();
+    // All three scales cross an output tile boundary through the curve.
+    layer["frame"]["x"] = json!(242);
+    let source = archive_space(vec![layer], 2);
+    let doc = interop::import_sketch_report(&source).unwrap().document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let view = serde_json::from_value(json!({
+        "pageId":id(2),"width":64,"height":64,"transparent":true,
+        "view":{"x":-242,"y":0,"zoom":1},"rasterProfile":"figma"
+    }))
+    .unwrap();
+    let display = engine.render_linear(&view).unwrap();
+    for scale in [1, 2, 4] {
+        let sketch = native_region("rotated-p3", &source, scale, 320, 64);
+        let request = serde_json::from_value(json!({
+            "pageId":id(2),"scale":scale,
+            "colorOutput":{"space":"display-p3","toneMap":"none"},
+            "bounds":{"x":0,"y":0,"width":320,"height":64}
+        }))
+        .unwrap();
+        let bytes = engine.render_region_png(&request).unwrap();
+        assert_eq!(bytes[24], 16);
+        assert!(bytes.windows(4).any(|w| w == b"iCCP"));
+        assert!(bytes.windows(8).any(|w| w == b"cICP\x0c\x0d\0\x01"));
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        let rgba16 = decoded.as_rgba16().expect("16-bit Display P3 export");
+        assert!(rgba16.pixels().any(|p| p[3] % 257 != 0));
+        let actual = decoded.into_rgba8();
+        assert_eq!(sketch.dimensions(), actual.dimensions());
+        let mut max = 0;
+        for (p, q) in sketch.pixels().zip(actual.pixels()) {
+            max = max.max(p[3].abs_diff(q[3]));
+            for k in 0..3 {
+                let premul =
+                    |v: &image::Rgba<u8>| ((u32::from(v[k]) * u32::from(v[3]) + 127) / 255) as u8;
+                max = max.max(premul(p).abs_diff(premul(q)));
+            }
+        }
+        eprintln!("rotated encoded P3 PNG {scale}x max RGBA {max}");
+        assert!(max <= 5);
+    }
+    let after = engine.render_linear(&view).unwrap();
+    assert!(display.iter().zip(&after).all(|(a, b)| a.0 == b.0));
+}

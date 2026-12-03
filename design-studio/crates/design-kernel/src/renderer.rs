@@ -3987,7 +3987,13 @@ impl Engine {
             .as_ref()
             .and_then(|d| d.color_management)
             .ok_or("Color export requires a managed document")?;
-        let pixels = self.render_linear(options)?;
+        // Restrict native P3 stencil integration to PNG. Float display
+        // references and GPU scenes retain their existing phase contract.
+        let previous = self.rendering_png_region;
+        self.rendering_png_region |= settings.uses_encoded_p3();
+        let pixels = self.render_linear(options);
+        self.rendering_png_region = previous;
+        let pixels = pixels?;
         crate::export::encode_color_png(options.width, options.height, &pixels, settings, output)
     }
     pub(crate) fn export_tile(
@@ -5561,7 +5567,14 @@ impl Painter<'_> {
             let use_clear_layers = self.doc.color_management.is_some() && !passthrough
                 && n.backdrop_effect().is_none() && n.background_fills().all(|p| !p.visible);
             let mut masks = if use_clear_layers { None } else { Some(self.allocate_bundle(r)?) };
-            self.node_bundle_with_outline(mask_id, masks.as_mut().unwrap_or(&mut layers), None, geometric, None, false)?;
+            let target = masks.as_mut().unwrap_or(&mut layers);
+            let stencil = !geometric && self.png_region && self.profile == crate::fidelity::RasterProfile::Figma
+                && self.doc.color_management.is_some_and(|s| s.uses_encoded_p3())
+                && self.prepared.get(mask_id).is_some_and(|p|
+                    crate::sketch_round::paint_p3_stencil(&self.doc.nodes[mask_id], p.matrix, target));
+            if !stencil {
+                self.node_bundle_with_outline(mask_id, target, None, geometric, None, false)?;
+            }
             let mut content = self.allocate_bundle(r)?;
             if passthrough {
                 for sample in 0..4 {

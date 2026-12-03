@@ -12,7 +12,7 @@ use crate::{
 
 #[path = "sketch_round_mask.rs"]
 mod rotated;
-pub(crate) use rotated::STENCIL;
+pub(crate) use rotated::{STENCIL, paint_p3_stencil};
 
 pub(crate) const RECEIPT: &str = "sketchSourceRoundedFill";
 

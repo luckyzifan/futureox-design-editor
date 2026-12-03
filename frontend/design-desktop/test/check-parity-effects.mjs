@@ -132,7 +132,7 @@ async function reference(file, dir) {
   assert.match(version,/2026\.4\.1 \(238420\)/)
   await mkdir(dir)
   run('export','layers',file,'--items=' + names.map((_,i)=>id(i*10+10)).join(','),'--formats=png,pdf,svg','--output='+dir)
-  if (rotated && !p3) run('export','layers',file,'--items='+id(30),'--formats=png','--scales=2,4','--output='+dir)
+  if (rotated) run('export','layers',file,'--items='+id(30),'--formats=png','--scales=2,4','--output='+dir)
   const layers = []
   for (const name of names) {
     const png = await readFile(path.join(dir,name+'.png'))
@@ -307,7 +307,7 @@ async function checkHost(file, scratch) {
         // In addition to the interior and full-image mean, bound the
         // worst edge pixel and the number of significant deviations.
         const [edgeLimit,flatLimit,countLimit] = kind === 'svg' ? [42,8,12]
-          : kind === 'pdf' ? [28,5,11] : p3 ? [46,24,45] : [5,5,0]
+          : kind === 'pdf' ? [28,5,11] : [5,5,0]
         assert.ok(max <= edgeLimit && flat <= flatLimit && overTen <= countLimit, JSON.stringify(result))
       }
       if (kind === 'svg' && ramps && i < 2) {
@@ -324,14 +324,20 @@ async function checkHost(file, scratch) {
       assert.ok(interior <= limit && result.mean <= 2, JSON.stringify(result))
       outputs.push(result)
     }
-    if (rotated && !p3) {
+    if (rotated) {
       await format.selectOption('png')
       const field = panel.getByRole('spinbutton',{name:'导出倍率 1',exact:true})
       for (const scale of [2,4]) {
         await field.fill(scale+'x')
         await field.press('Enter')
         const filename = name+'@'+scale+'x.png'
-        const actual = await pixels(await download(filename),scale*64)
+        const image = await download(filename)
+        if (p3) {
+          const bytes = await readFile(image)
+          assert.equal(bytes[24],16)
+          assert.ok(bytes.includes('iCCP') && bytes.includes(Buffer.from('634943500c0d0001','hex')))
+        }
+        const actual = await pixels(image,scale*64)
         const expected = await pixels(path.join(scratch.root,'native',filename),scale*64)
         let max = 0, sum = 0
         for (let i=0;i<expected.length;i++) {
