@@ -3575,9 +3575,10 @@ impl<'a> Importer<'a> {
         if let Some(flow) = layer.get("flow") {
             let settings = flow.get("overlaySettings").filter(|v| sketch_overlay_placement(v));
             let close = flow["shouldCloseExistingOverlays"] == true;
-            if settings.is_some() || close {
+            let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
+            if settings.is_some() || close || toggle {
                 node.bindings.insert("sketchFlowOverlay".into(),
-                    json!({"settings": settings, "closeExisting": close}).to_string());
+                    json!({"settings": settings, "closeExisting": close, "toggle": toggle}).to_string());
             }
         }
         if node.kind == "frame" {
@@ -10401,6 +10402,9 @@ fn export_prepared_layer(
                         flow.insert("overlaySettings".into(), options["settings"].clone());
                     }
                     flow.insert("shouldCloseExistingOverlays".into(), json!(options["closeExisting"] == true));
+                    if first.trigger == "click" && options["toggle"] == true {
+                        flow.insert("interactionAction".into(), json!(2));
+                    }
                 }
                 layer.insert("flow".into(), Value::Object(flow));
                 let plain = crate::prototype::Action {
@@ -14415,7 +14419,8 @@ mod tests {
             {"_class":"rectangle","do_objectID":"source",
              "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":40},
              "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"overlay",
-                "overlaySettings":settings,"shouldCloseExistingOverlays":true,"animationType":4,"duration":0.4}},
+                "interactionTrigger":1,"interactionAction":2,"overlaySettings":settings,
+                "shouldCloseExistingOverlays":true,"animationType":4,"duration":0.4}},
             {"_class":"group","groupBehavior":1,"do_objectID":"overlay","presentationStyle":1,
              "frame":{"_class":"rect","x":420,"y":0,"width":30,"height":20},
              "style":{"_class":"style","fills":[fill],"blurs":[blur]}}
@@ -14427,6 +14432,7 @@ mod tests {
         let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
         let flow = &page["layers"][0]["flow"];
         assert_eq!(flow["overlaySettings"], settings);
+        assert_eq!(flow["interactionAction"], 2);
         assert_eq!(flow["shouldCloseExistingOverlays"], true);
         assert_eq!(flow["animationType"], 4);
         let style = &page["layers"][1]["style"];
