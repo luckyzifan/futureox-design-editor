@@ -99,10 +99,14 @@ export class FrameResources {
   touch(id:number){const e=this.entries.get(id);if(e){this.entries.delete(id);this.entries.set(id,e);this.hits++}}
 }
 export function frameResource(id:number,kind:number,data:Uint8Array):FrameResource {
-  if(!Number.isSafeInteger(id)||id<=0||![1,2,3,4].includes(kind))throw Error('Invalid frame resource')
+  if(!Number.isSafeInteger(id)||id<=0||![1,2,3,4,5].includes(kind))throw Error('Invalid frame resource')
   if(kind===4&&(!data.length||data.length%4))throw Error('Invalid frame curve program')
   const owned=data.slice(),value=kind===1?utf8FatalDecoder.decode(owned):
     kind===4?undefined:decodeFrameValue(owned)
+  if (kind === 5) {
+    if (!Array.isArray(value) || !value.every(id => typeof id === 'string')) throw Error('Invalid frame child list')
+    Object.freeze(value)
+  }
   const size=kind===1?owned.byteLength+value.length*2+256:owned.byteLength*(kind===4?1:4)+256
   return {id,kind,data:owned,value,size,pins:0,cached:false}
 }
