@@ -4943,7 +4943,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const label = frameTitleLabels.get(entry.id)
             if (!label) {
               const node = state.doc.nodes[entry.id], owner = variantOwner(state.doc, node.id, editor.parentMap())
-              if (uiMode !== 'sketch' || !node.component || !owner?.componentSet) return null
+              if (uiMode !== 'sketch' || !node.component || !owner) return null
               const pose = chromeScene.entry(entry.id) ?? entry
               return <g key={entry.id} transform={matrixString(pose.matrix) + ' scale(' + (1 / zoom) + ')'}>
                 <foreignObject x={0} y={-21} width={Math.max(80, node.width * zoom)} height={17} overflow="visible">

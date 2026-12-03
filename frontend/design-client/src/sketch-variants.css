@@ -17,6 +17,7 @@
   background: #e8e8eb;
 }
 .sketch-variant-pills button { background: #f2dffa; color: #a612c5; }
+.sketch-variant-pills [data-missing-value] { border: 1px dashed currentColor; line-height: 15px; background: transparent; }
 .sketch-variant-pills input { width: 132px; background: #fff; color: #252529; }
 .sketch-add-variant {
   position: absolute;

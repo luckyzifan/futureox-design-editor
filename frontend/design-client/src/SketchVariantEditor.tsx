@@ -34,7 +34,9 @@ export function SketchVariantEditor({editor,owner}:{editor:Editor;owner:DesignNo
   </>
 }
 
-function EditVariants({editor,base,setId,draft,close}:{editor:Editor;base:DesignDocument;setId:string;draft:VariantDraft;close:()=>void}) {
+export function EditVariants({editor,base,setId,draft,close,focusCell}:{
+  editor:Editor;base:DesignDocument;setId:string;draft:VariantDraft;close:()=>void;focusCell?:[string,number]
+}) {
   const panel = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
   const [rows, setRows] = useState(draft.rows)
   const [error, setError] = useState('')
@@ -52,7 +54,7 @@ function EditVariants({editor,base,setId,draft,close}:{editor:Editor;base:Design
   return createPortal(<div className="modal-backdrop" onPointerDown={event => {
     event.stopPropagation()
     if (event.target === event.currentTarget) close()
-  }}>
+  }} onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()}>
     <section ref={panel} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
       className="remote-modal sketch-edit-variants" onKeyDown={event => modalKeyDown(event,close)}>
       <h2>{base.nodes[setId].name} · {title}</h2>
@@ -74,7 +76,7 @@ function EditVariants({editor,base,setId,draft,close}:{editor:Editor;base:Design
           <tbody>{rows.map(({id,values},i) => <tr key={id} data-variant-id={id}>
             <th title={id}>{base.nodes[id].name}</th>
             {properties.map((p,k) => <td key={p.do_objectID}>
-              <input ref={!i && !k ? first : undefined} list={uid+'-'+k}
+              <input ref={(focusCell ? focusCell[0]===id && focusCell[1]===k : !i && !k) ? first : undefined} list={uid+'-'+k}
                 maxLength={128} value={values[k]} aria-label={p.name} aria-invalid={!!issues[i]}
                 placeholder={label('缺少值','Missing value')}
                 onChange={event => {
