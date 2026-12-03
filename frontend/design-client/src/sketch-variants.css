@@ -45,3 +45,9 @@
 .sketch-edit-variants-grid input { min-width: 90px; width: 100%; }
 .sketch-edit-variants-grid th { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sketch-edit-variants-grid td[role=status] { white-space: nowrap; color: #ac440b; }
+.sketch-edit-variants-grid details { padding: 7px 9px; border-top: 1px solid var(--border, #ebebed); }
+.sketch-edit-variants-grid summary { cursor: pointer; font-weight: 500; }
+.sketch-variant-switch { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
+.sketch-variant-switch input { accent-color: #bd00dd; }
+.editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set]:not(.selected) [data-layer-type-icon] { color: #a113be; }
+.editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set].selected [data-layer-type-icon] { color: inherit; }

@@ -22,7 +22,7 @@ import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { setMaskMode } from './mask-mode'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
-import { sketchComponentAction } from './sketch-variants'
+import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING } from './sketch-sections'
 import { changeSketchContainerType } from './sketch-container-commands'
 import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCommandIds, type SmartLayoutCommand } from './sketch-smart-layout-menu'
@@ -558,6 +558,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch') editor.duplicate(true)
         break
       case 'rename':
+        if (!allowSketchLayerRename(editor,editor.state.selection)) break
         if (editor.state.selection.length > 1) requestBatchRename(editor)
         else if (editor.state.selection.length === 1) editor.set({ renamingLayer: editor.state.selection[0] })
         break

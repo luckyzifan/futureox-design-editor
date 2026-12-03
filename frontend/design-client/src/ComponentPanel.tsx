@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import type { DesignNode, ComponentProperty } from './model'
 import { container } from './model'
 import { definitionOwner, instanceOwner, family } from './components'
-import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner } from './sketch-variants'
+import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
@@ -127,7 +127,7 @@ export function ComponentPanel({
               <button onClick={() => editor.combineVariants()}>{tr('组合为变体')}</button>
             )}
           </div>
-          {Object.entries(variants).map(([axis, value]) => sketch ? variantAxis(axis, value) : (
+          {(sketch && editableSet ? variantAxisOrder(d, editableSet, variants).map(axis=>[axis,variants[axis]]) : Object.entries(variants)).map(([axis, value]) => sketch ? variantAxis(axis, value) : (
             <label key={axis} className="component-text">
               {axis}
               <DraftInput
@@ -188,7 +188,7 @@ export function ComponentPanel({
         <>
           {sketch && <button type="button" disabled={n.locked || !members.length || d.nodes[members[0]].locked}
             onClick={() => editor.addVariant(members[0])}>{tr('添加变体')}</button>}
-          {sketch && Object.keys(d.nodes[members[0]]?.component?.variants ?? {}).map(axis => variantAxis(axis))}
+          {sketch && variantAxisOrder(d,n,d.nodes[members[0]]?.component?.variants ?? {}).map(axis => variantAxis(axis))}
           <p className="muted">{locale === 'en' ? `${members.length} ${members.length === 1 ? 'variant' : 'variants'}` : `${members.length} 个变体`}</p>
           <div className="component-actions">
             <input
@@ -245,25 +245,24 @@ export function ComponentPanel({
               ))}
             </select>
           </label>
-          {set &&
-            Object.keys(source.component!.variants).map((axis) => (
-              <label className="labeled-select" key={axis}>
-                {axis}
-                <select
-                  aria-label={locale === 'en' ? `Variant ${axis}` : `变体 ${axis}`}
-                  value={source.component!.variants[axis]}
-                  onChange={(e) => editor.switchVariant(target.id, axis, e.target.value)}
-                >
-                  {[
-                    ...new Set(siblings.map((id) => d.nodes[id].component!.variants[axis])),
-                  ].map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
+          {set && (sketch ? variantAxisOrder(d,set,source.component!.variants)
+            : Object.keys(source.component!.variants)).map(axis => {
+            const live = [...new Set(siblings.map(id => d.nodes[id].component!.variants[axis]))]
+            const choices = sketch ? sketchVariantChoices(d,set,axis,live) : live
+            const pair = sketch && live.length===2 ? toggleVariantValues(choices) : undefined
+            const label = locale === 'en' ? `Variant ${axis}` : `变体 ${axis}`
+            const value = source.component!.variants[axis]
+            return pair ? <label className="sketch-variant-switch" key={axis}>
+              {axis}<input type="checkbox" role="switch" checked={value===pair.on}
+                aria-label={label} disabled={target.locked} onChange={event=>
+                  editor.switchVariant(target.id,axis,event.currentTarget.checked ? pair.on : pair.off)}/>
+            </label> : <label className="labeled-select" key={axis}>
+              {axis}<select aria-label={label} value={value} disabled={sketch && target.locked}
+                onChange={e=>editor.switchVariant(target.id,axis,e.target.value)}>
+                {choices.filter(v=>live.includes(v)).map(v=><option key={v} value={v}>{v}</option>)}
+              </select>
+            </label>
+          })}
           {Object.entries(sourceProps).map(([id, p]) => (
             <div className="component-property" key={id}>
               <ValueInput

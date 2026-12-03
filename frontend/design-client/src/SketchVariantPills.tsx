@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { setSketchVariantValue, variantMembers } from './sketch-variants'
+import { setSketchVariantValue, sketchVariantChoices, variantAxisOrder, variantMembers } from './sketch-variants'
 import './sketch-variants.css'
 
 /** Only the selected variant is editable. The other labels remain drag targets. */
@@ -16,7 +16,8 @@ export function SketchVariantPills({ editor, node, owner, selected, editable, en
 }) {
   const list = useId()
   const [axis, setAxis] = useState<string>()
-  const properties = Object.entries(node.component!.variants)
+  const props = node.component!.variants
+  const properties = variantAxisOrder(editor.state.doc,owner,props).map(name=>[name,props[name]])
   return <div className="sketch-variant-pills" data-variant-owner={node.id}>
     {properties.map(([name, value]) => {
       if (!selected || !editable)
@@ -47,7 +48,7 @@ export function SketchVariantPills({ editor, node, owner, selected, editable, en
             setAxis(undefined)
             input.closest<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }} />
-        <datalist id={list}>{[...new Set(values)].map(option => <option key={option} value={option} />)}</datalist>
+        <datalist id={list}>{sketchVariantChoices(editor.state.doc,owner,name,values).map(option => <option key={option} value={option} />)}</datalist>
       </label>
     })}
   </div>

@@ -7,6 +7,7 @@ import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, variantMembers } from
 type NamedId = { do_objectID: string; name: string; _class?: string }
 type Property = NamedId & { values: NamedId[] }
 export type VariantDraft = {
+  needsProperty?:boolean
   properties: Property[]
   rows: { id: string; values: string[] }[]
 }
@@ -67,7 +68,7 @@ export function readVariantDraft(doc: DesignDocument, set: DesignNode): VariantD
       const value = specs[id]?.[p.do_objectID]
       return p.values.find(v => v.do_objectID === value)?.name ?? ''
     })}))
-    return {properties, rows}
+    return {properties, rows, needsProperty:!catalog.length}
   } catch {
     return undefined
   }
@@ -89,7 +90,9 @@ export function variantIssues(draft: VariantDraft) {
 /** The editor re-validates this single transaction in Rust. A partially
  * resolved combination never becomes an executable component set. */
 export function commitVariantDraft(editor: Editor, setId: string, base: DesignDocument, changes: VariantDraft) {
-  if (editor.authoredDocument !== base || editor.state.busy || editor.interactionActive ||
+  if (!changes.properties.length || changes.properties.some(p=>!axis(p.name)) ||
+      new Set(changes.properties.map(p=>p.name)).size!==changes.properties.length ||
+      editor.authoredDocument !== base || editor.state.busy || editor.interactionActive ||
       !base.nodes[setId] || variantIssues(changes).some(Boolean)) return false
   const members = variantMembers(base, base.nodes[setId])
   const parents = editor.parentMap(base)
@@ -113,4 +116,16 @@ export function commitVariantDraft(editor: Editor, setId: string, base: DesignDo
     deleteSketchNodeBinding(doc,owner,SKETCH_INACTIVE_SPECS)
   })
   return result.status === 'committed' || result.status === 'unchanged'
+}
+
+/** Unused choices stay in the catalog until an explicit cleanup. */
+export function unusedVariantEntries({properties,rows}:VariantDraft) {
+  const unusedProperties:number[] = []
+  const unusedValues:string[] = []
+  properties.forEach((axis,i)=>{
+    const live = new Set(rows.map(row=>row.values[i]).filter(Boolean))
+    if (!live.size) unusedProperties.push(i)
+    else for (const value of axis.values) if (!live.has(value.name)) unusedValues.push(value.do_objectID)
+  })
+  return {unusedProperties,unusedValues}
 }

@@ -1,5 +1,6 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { allowSketchLayerRename, dormantVariantSet } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
@@ -11,7 +12,7 @@ import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
-  ChevronsDownUp, List, ListFilter, SquareDashed, Box,
+  ChevronsDownUp, List, ListFilter, SquareDashed, Box, Component as VariantsIcon,
   Plus as PlusGlyph,
   ChevronDown as ChevronDownGlyph,
   ChevronRight as ChevronRightGlyph,
@@ -76,7 +77,7 @@ const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['shape', '形状', 'Shape'],
   ['image', '图像', 'Image'],
   ['group', '编组', 'Group'],
-  ['symbol', '控件', 'Symbol'],
+  ['symbol', '组件', 'Component'],
   ['prototyping', '原型', 'Prototyping'],
   ['exportable', '可导出', 'Exportable'],
 ]
@@ -97,7 +98,7 @@ function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter:
     case 'group':
       return node.kind === 'group' && !node.component && !node.instance && !node.componentSet
     case 'symbol':
-      return !!node.component || !!node.instance || !!node.componentSet
+      return !!node.component || !!node.instance || !!node.componentSet || dormantVariantSet(doc,node)
     case 'prototyping':
       return !!doc.prototype?.interactions?.[node.id]?.length || node.bindings?.sketchSourceHotspot === 'true' || !!node.fixedToViewport
     case 'exportable':
@@ -575,7 +576,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
             const n = s.doc.nodes[id],
               selected = s.selection.includes(id),
               expanded = layerExpanded(n, depth, expansion),
-              Icon =
+              sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
+              Icon = sketchSet ? VariantsIcon :
                 n.component || n.instance || n.componentSet
                   ? Diamond
                   : container(n)
@@ -634,7 +636,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                       if (next && (!expand || next.depth > depth)) choose(next.id, false, false, true)
                     }
                   }
-                  if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor)) setRenaming(id) }
+                  if (e.key === 'F2') { e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     e.stopPropagation()
@@ -658,6 +660,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
                 }}
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
+                data-sketch-variant-set={sketchSet || undefined}
+                data-sketch-template={uiMode === 'sketch' && n.sketchTemplate || undefined}
+                aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
+                  ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
                 data-layer-id={id}
                 draggable={false}
                 onPointerDown={event => {
@@ -709,7 +715,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   if (!hit || !event.currentTarget.contains(hit)) return
                   event.stopPropagation()
                   if (!hit.hasAttribute('data-layer-type-icon')) {
-                    if (commitPendingEdits(editor)) setRenaming(id)
+                    if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id)
                     return
                   }
                   choose(id)
@@ -755,7 +761,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
                   data-layer-type-icon=""
                   size={13}
-                  color={n.component || n.instance || n.componentSet ? 'var(--workspace-accent)' : undefined}
+                  color={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
                   fill={n.component ? 'currentColor' : 'none'}
                 />}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
@@ -764,7 +770,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null) }} />
-                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor)) setRenaming(id) }}>
+                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&

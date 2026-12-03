@@ -1,4 +1,5 @@
 import type { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
@@ -125,7 +126,10 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
   const result = editor.change('修改变体值', draft => {
     const node = draft.nodes[id]
     node.component!.variants[axis] = value
-    node.name = Object.values(node.component!.variants).join('/')
+    const set = variantOwner(draft,id,parents)
+    const props = node.component!.variants
+    const keys = set ? variantAxisOrder(draft,set,props) : Object.keys(props)
+    node.name = keys.map(key=>props[key]).join('/')
   })
   return result?.status === 'committed' || result?.status === 'unchanged'
 }
@@ -153,4 +157,46 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
         [name === axis ? next : name, value]))
     }
   })
+}
+
+/** A variant's display name describes its property values. Its set still
+ * owns the component name. The Figma rename command is unchanged. */
+export function allowSketchLayerRename(editor:Editor,ids:readonly string[]) {
+  const {uiMode,locale}=interfacePreference.getSnapshot()
+  if (uiMode !== 'sketch') return true
+  const doc=editor.state.doc
+  if (!ids.some(id=>doc.nodes[id]?.component && variantOwner(doc,id,editor.parentMap(doc)))) return true
+  editor.notify(locale==='en' ? 'Change the variant properties in the Inspector to rename this variant.'
+    : '请在检查器中更改变体属性，以修改变体名称。')
+  return false
+}
+
+export function toggleVariantValues(choices:readonly string[]) {
+  if (choices.length!==2) return
+  const normalized=choices.map(value=>value.trim().toLowerCase())
+  for (const [yes,no] of [['on','off'],['true','false'],['yes','no'],['sí','no'],['是','否'],['开','关'],['真','假']]) {
+    if (normalized.includes(yes) && normalized.includes(no))
+      return {on:choices[normalized.indexOf(yes)],off:choices[normalized.indexOf(no)]}
+  }
+}
+
+type Axis = {name:string; values?:{name:string}[]}
+function catalog(doc:DesignDocument,set:DesignNode):Axis[] {
+  const raw=readSketchNodeBinding(doc,set,SKETCH_VARIANT_PROPERTIES)
+  if (!raw) return []
+  try {
+    const entries=JSON.parse(raw)
+    return Array.isArray(entries) ? entries.filter(p=>typeof p?.name==='string') : []
+  } catch {return []}
+}
+
+export function variantAxisOrder(doc:DesignDocument,set:DesignNode,props:Record<string,string>) {
+  const order=catalog(doc,set).map(p=>p.name).filter(name=>Object.hasOwn(props,name))
+  return [...new Set([...order,...Object.keys(props)])]
+}
+
+export function sketchVariantChoices(doc:DesignDocument,set:DesignNode,axis:string,live:readonly string[]) {
+  const values=catalog(doc,set).find(p=>p.name===axis)?.values
+  const names=Array.isArray(values)?values.flatMap(v=>typeof v?.name==='string'?[v.name]:[]):[]
+  return [...new Set([...names,...live])]
 }
