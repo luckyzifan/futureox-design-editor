@@ -168,7 +168,7 @@ export function SketchStyleSections({
     shadows: true,
     innerShadows: true,
     blur: true,
-    colorAdjust: true,
+    colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
   })
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections(current => ({ ...current, [key]: !current[key] }))

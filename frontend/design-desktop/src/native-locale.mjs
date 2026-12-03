@@ -9,6 +9,8 @@ const menuLabels = {
   'All Guides': '显示所有参考线', 'Canvas': '画布', 'Assets': '资源',
   'Sidebar': '侧栏', 'Show/Hide Sidebar': '显示/隐藏侧栏', 'Show/Hide Inspector': '显示/隐藏检查器',
   'Find Layer': '查找图层', 'Focus Layer List': '聚焦图层列表', 'Reveal Selection in Layer List': '在图层列表中显示选中项',
+  'Close Document': '关闭文档', 'Open Workspace Document…': '打开工作区文档…', 'Document Settings…': '文档设置…',
+  'Copy CSS Attributes': '拷贝 CSS 代码',
   'Close Window': '关闭窗口',
   'Clear Recent': '清除最近记录', 'Save': '保存', 'Save As…': '另存为…', 'Recover unsaved design…': '恢复未保存的设计…', 'Command Bar': '命令栏',
   'Edit': '编辑', 'Settings… / 设置': '设置…', 'Undo': '撤销', 'Redo': '重做', 'Cut': '剪切', 'Copy': '复制',

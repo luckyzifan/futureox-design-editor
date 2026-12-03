@@ -492,3 +492,20 @@
   details > .sketch-fade-strip { margin: 6px 0; }
   .field-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; }
 }
+.sketch-fade-popup > header { height: 21px; min-height: 21px; border: 0; padding: 0; background: transparent; }
+.editor-shell[data-ui-mode="sketch"] {
+  .sketch-color-adjust-fields { grid-template-columns: 1fr; }
+  .sketch-color-adjust-fields .number-field-with-slider { grid-template-columns: minmax(0, 1fr) minmax(104px, 48%); }
+  .sketch-color-adjust-fields input[type=range] { accent-color: var(--workspace-accent); }
+  .properties-content .inspector .sketch-color-adjust-fields label { display: flex; align-items: center; overflow: hidden; }
+  .inspector-scroll > section:is([data-property-section=shadows], [data-property-section=inner-shadows], [data-property-section=blur]) > p.muted { display: none; }
+  .sketch-page-properties h3 button { display: grid; place-items: center; margin-left: auto; }
+}
+.sketch-command-pref { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sketch-command-pref label { margin-right: auto; }
+.sketch-command-pref input { width: 105px; height: 27px; text-align: center; cursor: pointer; }
+:root[data-sketch-appearance=dark] .settings-dialog {
+  :is(.settings-header,.settings-footer,.settings-tabs) { color: var(--workspace-text); background: var(--workspace-panel); }
+  .settings-tabs button[aria-selected=true] { color: var(--workspace-text); background: var(--workspace-selected); }
+  .settings-card button:not(.primary), .settings-footer button:not(.primary) { background-color: var(--workspace-hover); }
+}

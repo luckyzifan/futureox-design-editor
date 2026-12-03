@@ -13,6 +13,7 @@ import { alignmentAvailability, alignmentCommandIds, alignmentCommands } from '.
 import { canMakeSketchGrid } from './sketch-make-grid'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
+import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { sketchFrameMovePlan } from './sketch-hierarchy-commands'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
@@ -228,6 +229,7 @@ const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete',
   'copy-as-svg', 'copy-as-png', 'paste-over-selection', 'duplicate-behind', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
+  'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
   'select-all', 'select-children', 'select-parent', 'select-matching',
   'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
   'paste-properties-no-corners',
@@ -316,6 +318,9 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const add = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) =>
       available.set(command, { command, group, label: locale === 'en' ? en : zh,
         shortcut: shortcutLabel(command, { ...context, uiMode }), disabled: disabled || !allowed })
+    add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
+    add('sketch-replace-with-component', '替换为组件…', 'Replace with Component…', canReplaceSketchSelection(editor, 'component'), 'component')
+    add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Attributes', !!selection.length, 'copy-as')
     add('select-all', '选择全部', 'Select All', !!node, 'selection')
     add('select-children', '选择子级', 'Select Children', selection.some(id => !!editor.state.doc.nodes[id]?.children.length), 'selection')
     add('select-parent', '选择父级', 'Select Parent', nested, 'selection')

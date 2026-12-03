@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type } from 'lucide-react'
 import { SketchIcon } from './SketchIcon'
+import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import type { Editor, Tool } from './engine'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
@@ -26,7 +27,7 @@ import { createShapeSeed } from './shape-creation'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 
-type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'style'
+type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine'
 
 export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onReplaceTemplate, onImages, onSystems, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh }: {
   editor: Editor
@@ -202,11 +203,12 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (⌥⌘R)`}
         disabled={s.busy || frameSizePresetGate(s.doc, s.page, s.selection, editor.parentMap()) !== 'ready'}
         onClick={onReplaceTemplate}><Frame size={17} /></button>}
-      {node && node.kind !== 'frame' && menu('style', label('样式', 'Style'), node.kind === 'text' ? <Type size={18}/> : <Paintbrush size={18}/>, <>
-        {menuAction('copy-properties', label('拷贝样式', 'Copy Style'))}
-        {menuAction('paste-properties', label('粘贴样式', 'Paste Style'))}
-        {menuAction('paste-properties-no-corners', label('粘贴样式（不含圆角）', 'Paste Style Without Corners'))}
-      </>)}
+      {node && node.kind !== 'frame' && <button type="button" aria-haspopup="dialog"
+        disabled={!canReplaceSketchSelection(editor, 'paint')}
+        data-tooltip={label('替换图层样式…', 'Replace Layer Style…')} aria-label={label('替换图层样式…', 'Replace Layer Style…')}
+        onClick={() => invoke('sketch-replace-layer-style')}>
+        {node.kind === 'text' ? <Type size={18}/> : <Paintbrush size={18}/>}
+      </button>}
     </div>
     </>}
     <div className="tool-group">

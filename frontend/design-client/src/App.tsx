@@ -714,6 +714,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const { sketchOutlines, sketchHighlights, sketchGuides, sketchCommandBar } = adaptivePanels.preferences
+  useEffect(() => {
+    if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
+    let current = true
+    void desktop.setSketchViewOptions({ selection: sketchOutlines, highlight: sketchHighlights,
+      guides: sketchGuides, commandBar: sketchCommandBar }).then(result => {
+      if (current && result.status === 'error') editor.notify(result.message)
+    }).catch(error => { if (current) editor.notify(String(error)) })
+    return () => { current = false }
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchCommandBar])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1401,6 +1411,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const command = (name: DesktopCommand) => {
       if (largeDocument || source) return
       if (name === 'settings') { openSettings(); return }
+      if (name === 'sketch-open-workspace' || name === 'sketch-document-settings') {
+        if (uiMode !== 'sketch' || !ready || switching || desktopStatus.busy || desktopStatus.transitioning ||
+            modalOwnsKeyboard(document.activeElement) || !commitPendingEdits(editor)) return
+        setMenu(false)
+        if (name === 'sketch-open-workspace') openPersistentLibrary()
+        else if (!showHome) setShowColor(true)
+        return
+      }
       if (name === 'command-search') { setMenu(false); requestCommandSearch(document.activeElement); return }
       if (name === 'shortcut-reference') {
         setMenu(false)
@@ -1499,6 +1517,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault()
         if (desktopSession) command(!e.shiftKey ? 'save' : sketchWorkspace && !e.altKey ? 'duplicate-document' : 'saveAs')
         else saveCurrentDesign()
+      } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
+        e.preventDefault(); command('sketch-document-settings')
+      } else if (sketchWorkspace && key === 'o') {
+        e.preventDefault(); command(e.shiftKey ? 'open' : 'sketch-open-workspace')
       } else if (desktopSession && key === 'o' && !e.shiftKey) {
         e.preventDefault(); command('open')
       } else if (desktopSession && key === 'n' && !e.shiftKey) {
@@ -1529,6 +1551,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     const offClose = desktop?.onCloseRequested(({ requestId, intent }) => {
       if (largeDocument || source) return
+      if (intent === 'tab' && uiMode === 'sketch' && !showHome && desktopSession?.supportsWorkspace &&
+          desktopSession.tabsSnapshot().length > 1) {
+        const id = editor.state.doc.id, generation = editor.sessionGeneration
+        void desktop.respondToClose({ allow: false, requestId }).then(result => {
+          if (!result.accepted || !ready || switching || editor.state.busy || editor.interactionActive ||
+              modalOwnsKeyboard(document.activeElement) || editor.sessionGeneration !== generation ||
+              editor.state.doc.id !== id || !commitPendingEdits(editor)) return
+          return desktopSession.closeWorkspaceTab(id)
+        }).catch(error => editor.notify(String(error)))
+        return
+      }
       if (intent === 'tab' && documentChooser.current) {
         const dismiss = ready && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
           !modalOwnsKeyboard(document.activeElement)
@@ -2188,7 +2221,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <FolderOpen size={15} />{menuText.projectFolder}
               </button>
               <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(String(error))) }}>
-                <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo('Mod+O', shortcutContext.platform)}</kbd>
+                <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
               </button>
               <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>
                 {menuText.recover}

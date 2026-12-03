@@ -33,7 +33,7 @@ export type CanvasContextMenuProps = {
 
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
-  copy: ['copy', 'copy-properties', 'copy-as-svg', 'copy-as-png'],
+  copy: ['copy', 'copy-properties', 'sketch-copy-css', 'copy-as-svg', 'copy-as-png'],
   paste: ['paste', 'paste-over-selection', 'paste-to-replace', 'paste-in-place', 'paste-properties', 'paste-properties-no-corners'],
   group: ['group', 'frame-selection', 'graphic-selection', 'section-selection', 'ungroup'],
   move: ['bring-to-front', 'bring-forward', 'send-backward', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'],
@@ -44,9 +44,9 @@ const sketchBranches = {
 type SketchBranch = keyof typeof sketchBranches
 type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection'
 const sketchPrimary: EditorCommand[][] = [
-  ['cut'], ['duplicate', 'duplicate-behind'], ['auto-layout','remove-auto-layout'],
+  ['sketch-replace-layer-style','cut'], ['duplicate', 'duplicate-behind'], ['auto-layout','remove-auto-layout'],
   ['rename','lock-selection','unlock-selection','hide-selection','show-selection','sketch-ignore-stack'],
-  ['create-component','detach-instance'], ['mask-selection','ignore-underlying-mask'],
+  ['create-component','sketch-replace-with-component','detach-instance'], ['mask-selection','ignore-underlying-mask'],
 ]
 const grouped = new Set<string>(['move-to-page', ...Object.values(sketchBranches).flat(), ...sketchPrimary.flat()])
 

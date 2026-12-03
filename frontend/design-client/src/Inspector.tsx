@@ -5,7 +5,7 @@ import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
+import { Settings as DocumentSettings, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
@@ -687,7 +687,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       <aside className={uiMode === 'figma' ? 'inspector page-inspector' : 'inspector'} data-geometry-mode={uiMode} aria-label={tr('页面')}>
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
         {onOpenDocumentColors && <section data-property-section="document">
-          <h3>{tr('文档')}</h3>
+          <h3>{tr('文档')}
+            <button type="button" title={locale === 'en' ? 'Document Settings · ⇧⌘,' : '文档设置 · ⇧⌘,'}
+              aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentColors}><DocumentSettings size={15}/></button>
+          </h3>
           <div className="sketch-document-field">
             <span>{tr('色彩配置文件')}</span>
             <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>

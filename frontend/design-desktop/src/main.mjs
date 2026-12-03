@@ -69,6 +69,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
+let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true }
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -469,6 +470,18 @@ register('set-interface-mode', value => {
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
+}, false)
+register('set-sketch-view-options', value => {
+  if (!value || typeof value.commandBar !== 'string' ||
+      !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
+      !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
+    throw new TypeError('Unsupported Sketch view options')
+  if (Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+    const { commandBar, selection, highlight, guides } = value
+    sketchView = { commandBar, selection, highlight, guides }
+    if (interfaceMode === 'sketch') rebuildApplicationMenu()
+  }
+  return { status:'ok' }
 }, false)
 register('set-sketch-smart-layout-pause', value => {
   if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')
@@ -1635,9 +1648,9 @@ async function buildWindow() {
           { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
         { label: 'Canvas', submenu: [
-          { label: 'Layer Selection', click: () => sendCommand('sketch-show-selection') },
-          { label: 'Layer Highlight', click: () => sendCommand('sketch-show-highlight') },
-          { label: 'All Guides', click: () => sendCommand('sketch-show-guides') },
+          { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
+          { label: 'Layer Highlight', type:'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
+          { label: 'All Guides', type:'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show/Hide UI', accelerator: 'Command+.', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
@@ -1691,7 +1704,11 @@ async function buildWindow() {
           { label: 'New', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new') },
           // Profile-specific page chords belong to the renderer, not a global accelerator.
           { label: 'New Page', click: () => sendCommand('new-page') },
-          { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+          ...(sketchMenu ? [
+            { label: 'Open Workspace Document…', accelerator: 'Command+O', click: () => sendCommand('sketch-open-workspace') },
+            { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
+          ] : []),
+          { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
           { label: 'Open Pending Finder File', click: () => sendCommand('openPending') },
           ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
             { label: 'Clear Recent', role: 'clearRecentDocuments' },
@@ -1712,12 +1729,12 @@ async function buildWindow() {
             click: () => sendCommand('saveAs'),
           },
           ...(interfaceMode === 'sketch' ? [
-            // Native Sketch keeps Command Bar in File; the renderer owns the S key.
-            { label: 'Command Bar', click: () => sendCommand('command-search') },
+            { label: 'Command Bar', registerAccelerator:false,
+              accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
           ] : []),
           { label: 'Recover unsaved design…', click: () => sendCommand('recover') },
           { type: 'separator' },
-          interfaceMode === 'figma' ? { label: 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
+          (figmaMenu || sketchMenu) ? { label: sketchMenu ? 'Close Document' : 'Close Window', accelerator: 'CmdOrCtrl+W', click: (_item, focusedWindow) => {
             if (focusedWindow === ownedWindow && rendererReady && !permitClose) requestRendererClose('tab')
             else focusedWindow?.close()
           } } : { role: 'close' },
@@ -1734,6 +1751,9 @@ async function buildWindow() {
         { label: 'Copy as PNG', accelerator: 'CmdOrCtrl+Shift+C', click: () => sendCommand('copy-as-png') },
         { label: 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
         { label: 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
+        ...(sketchMenu ? [
+          { id:'sketch-copy-css', label:'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
+        ] : []),
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
         { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
