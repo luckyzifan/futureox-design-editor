@@ -75,6 +75,18 @@ try {
   const originalWindows=app.windows().length
   let extraWindows=0
   app.on('window',()=>extraWindows++)
+  // In this private window a per-frame invoke handler runs before the
+  // global host. Neither channel may receive even a truncated snapshot.
+  await app.evaluate(({BrowserWindow})=>{
+    const ipc=BrowserWindow.getAllWindows()[0].webContents.mainFrame.ipc
+    globalThis.previewCalls=[]
+    for(const channel of ['prototype-open','prototype-update']){
+      ipc.handle('design-desktop:'+channel,()=>{
+        globalThis.previewCalls.push(channel)
+        throw Error('Unexpected preview snapshot transfer')
+      })
+    }
+  })
   await page.locator('.sketch-preview-tool').click({timeout:60000})
   const preview=page.locator('.prototype-player[data-sketch-preview]')
   await expect(preview).toBeVisible({timeout:120000})
@@ -108,6 +120,12 @@ try {
   await expect.poll(matching,{timeout:60000}).toBe(64)
   await page.keyboard.press('Escape')
   await expect(preview).toHaveCount(0)
+  const calls=await app.evaluate(({BrowserWindow})=>{
+    const ipc=BrowserWindow.getAllWindows()[0].webContents.mainFrame.ipc
+    for(const channel of ['prototype-open','prototype-update'])ipc.removeHandler('design-desktop:'+channel)
+    return globalThis.previewCalls
+  })
+  assert.deepEqual(calls,[])
   assert.equal(extraWindows,0)
   assert.equal(app.windows().length,originalWindows)
   await expect(row(3)).toHaveAttribute('aria-label','Edited')
@@ -119,7 +137,7 @@ try {
   assert.equal(hash(await readFile(file)),hash(input.bytes))
   assert.deepEqual(errors,[])
   console.log('PASS all 64 rendered images, automatic link, back, Esc, selection and history',{
-    rawImageBytes:input.raw,totalDataUriBytes:input.encoded,extraWindows,
+    rawImageBytes:input.raw,totalDataUriBytes:input.encoded,extraWindows,ipcCalls:calls.length,
     manifest:hash(manifest),source:hash(input.bytes),
   })
 }catch(error){console.error(error);throw error}
