@@ -262,6 +262,9 @@ fn valid_key(s: &str) -> bool {
         && !matches!(s, "__proto__" | "constructor" | "prototype")
         && !s.chars().any(char::is_control)
 }
+pub(crate) fn valid_variant_axis(name: &str) -> bool {
+    valid_key(name) && !name.trim().is_empty() && name.len() <= 128
+}
 fn key(n: &Node) -> &str {
     n.component_key.as_deref().unwrap_or(&n.id)
 }
@@ -455,9 +458,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
             if c.variants.len() > 16
                 || c.properties.len() > 128
                 || c.variants.iter().any(|(k, v)| {
-                    !valid_key(k)
-                        || k.trim().is_empty()
-                        || k.len() > 128
+                    !valid_variant_axis(k)
                         || v.trim().is_empty()
                         || v.len() > 128
                 })

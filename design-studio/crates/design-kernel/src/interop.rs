@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod sections;
 #[cfg(not(target_arch="wasm32"))]
 mod source_size;
 
@@ -2028,7 +2029,8 @@ impl<'a> Importer<'a> {
         // Pre-Frames artboards and Symbol sources have their own layer classes.
         // A plain group can retain clippingBehavior=1 without clipping its children.
         let modern_frame = class == "group" && matches!(behavior, Some(1 | 2));
-        let kind = if modern_frame { "frame" } else { kind_for_class(class) };
+        let is_section = class == "group" && matches!(behavior, Some(3 | 4));
+        let kind = if is_section { "section" } else if modern_frame { "frame" } else { kind_for_class(class) };
         let mut node = crate::facet::sample_node(&id, kind);
         if renamed.is_some() {
             let wire = layer.get("do_objectID").and_then(Value::as_str).unwrap_or(&source_id);
@@ -3644,6 +3646,12 @@ impl<'a> Importer<'a> {
             children.reverse();
         }
         node.children = children;
+        if is_section {
+            node.component_set = false;
+            if behavior == Some(3) {
+                sections::import_set(&mut node, layer, &mut self.nodes, &mut import_lossy);
+            }
+        }
         if class == "group" && node.kind == "group" {
             node.bindings.insert("sketchSourceGroup".into(), "true".into());
         }
@@ -4400,7 +4408,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         files: &files,
         shared_paint_sources,
         futureox_archive: meta.get("app").and_then(Value::as_str) == Some("com.futureox.design-kernel"),
-        native_archive: meta.get("app").and_then(Value::as_str) == Some("com.bohemiancoding.sketch3"),
+        native_archive: matches!(meta.get("app").and_then(Value::as_str),
+            Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool")),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -6756,6 +6765,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
 }
 
 struct ExportedImages {
+    archive_version: u32,
     font_weight_axes: BTreeMap<String, bool>,
     color_settings: Option<ColorSettings>,
     entries: Vec<(String, Vec<u8>)>,
@@ -8278,7 +8288,7 @@ fn export_prepared_layer(
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
     if let Some(n) = node {
-        if n.graphic { class = "group"; }
+        if n.graphic || n.component_set { class = "group"; }
         // Admission represents native bitmaps as ordinary image-filled
         // rectangles. Restore that native class while the geometry/paint can
         // still express it, otherwise Sketch ignores bitmap color controls.
@@ -8293,8 +8303,7 @@ fn export_prepared_layer(
         if n.bindings.contains_key("sketchSourceHotspot") && n.kind == "rectangle" && n.fills.is_empty() && n.strokes.is_empty() && n.effects.is_empty() && n.children.is_empty() { class = "hotspot"; }
         if n.instance.is_some() {
             class = "symbolInstance";
-        } else if n.kind == "frame"
-            && (n.component.is_some() || n.bindings.contains_key("symbolID"))
+        } else if n.component.is_some() || n.kind == "frame" && n.bindings.contains_key("symbolID")
         {
             class = "symbolMaster";
         } else if matches!(n.kind.as_str(), "group" | "vector") && n.boolean_operation.is_some() {
@@ -9674,7 +9683,13 @@ fn export_prepared_layer(
                 group["bordersAffectLayout"] = json!(true);
                 group["version"] = json!(1);
             }
-            if let Some(order) = l.stacking_order {
+            // In a post-Athens archive every Frame needs groupBehavior=1.
+            // A forward stack must then declare the order explicitly.
+            let order = l.stacking_order.or_else(|| {
+                (images.archive_version >= 196 && class == "artboard" && !l.reverse_flow)
+                    .then_some(crate::layout::StackingOrder::LastOnTop)
+            });
+            if let Some(order) = order {
                 group["stackingOrder"] = json!(u8::from(order == crate::layout::StackingOrder::LastOnTop));
                 group["version"] = json!(1);
             }
@@ -9849,6 +9864,9 @@ fn export_prepared_layer(
         if layer.get("groupLayout").and_then(|layout| layout.get("stackingOrder")).and_then(Value::as_u64) == Some(1) {
             children.reverse();
         }
+        if class == "group" && (n.kind == "section" || n.component_set) {
+            sections::export(doc, n, &mut layer, &mut children)?;
+        }
         if !children.is_empty() {
             layer.insert("layers".into(), Value::Array(children));
         } else if class == "shapeGroup" {
@@ -10011,6 +10029,9 @@ fn export_prepared_layer(
         // updatableColors recolor markers.
         adaptable_apply_layer(&mut layer, n);
         apply_sketch_layer_flags(&mut layer, n);
+        if images.archive_version >= 196 && class == "artboard" {
+            layer.insert("groupBehavior".into(), json!(1));
+        }
     }
     Ok(Value::Object(layer))
 }
@@ -10149,6 +10170,8 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
+        // Field diffs must not migrate an existing source archive.
+        archive_version: 0,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
         entries: Vec::new(),
@@ -10202,6 +10225,13 @@ pub fn export_sketch_layer_edit(
     {
         // Only the rectangle class emits fixedRadius and four curve-point radii.
         Some("radii")
+    } else if old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
+        && (old.component.as_ref().is_some_and(|c| !c.variants.is_empty())
+            || next.component.as_ref().is_some_and(|c| !c.variants.is_empty()))
+    {
+        // A layer-only source patch cannot update the parent catalog and
+        // the master's ID references atomically. Use full archive export.
+        Some("variants")
     } else if old.export_settings != next.export_settings {
         // Full archive round trips retain settings; source-edit admission is stricter.
         Some("exportSettings")
@@ -10701,7 +10731,18 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     for node in doc.nodes.values().filter(|node| node.instance_origin.is_none()) {
         required_sketch_placement(node)?;
     }
+    // Tag modern controls with a matching archive version. Older versions
+    // cause Sketch to migrate modern pins and Section layouts as artboards.
+    let ghent = crate::individual_stroke::requires_schema38(doc) || doc.nodes.values().any(|n|
+        n.kind == "section" || n.component_set || n.graphic
+            || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
+            || sketch_binding(doc, n, "sketchModernLayout").is_some()
+            || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
+    let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
+        doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
+    let archive_version = if ghent { 197 } else if has_glass { 196 } else { 160 };
     let mut images = ExportedImages {
+        archive_version,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
         entries: Vec::new(),
@@ -10739,12 +10780,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             page_layer
         };
         let mut artboard_map = Map::new();
-        for child in &page.children {
-            if let Some(node) = doc.nodes.get(child)
-                && node.kind == "frame"
-            {
-                artboard_map.insert(sketch_id(&child), json!({"name": node.name}));
-            }
+        if let Some(layers) = page_json["layers"].as_array() {
+            sections::index(layers, &mut artboard_map);
         }
         pages_and_artboards.insert(
             sketch_id(&page.id),
@@ -11031,9 +11068,6 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     }
     export_sketch_asset_images(&mut document, doc, &mut images)?;
     validate_sketch_shared_style_ids(&document)?;
-    let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
-        doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
-    let archive_version=if has_glass {196} else {160};
     let producer = json!({
         "app": "com.futureox.design-kernel",
         "appVersion": env!("CARGO_PKG_VERSION"),
