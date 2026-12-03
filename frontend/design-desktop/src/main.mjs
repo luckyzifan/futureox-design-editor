@@ -1720,6 +1720,10 @@ async function buildWindow() {
           click:()=>sendCommand('select-inverse') },
         { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
         ...(sketchMenu ? [
+          { label: 'Select', submenu: [
+            { label: 'Select Children', click: () => sendCommand('select-children') },
+            { label: 'Select Parent', click: () => sendCommand('select-parent') },
+          ] },
           { type: 'separator' },
           { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
         ] : []),

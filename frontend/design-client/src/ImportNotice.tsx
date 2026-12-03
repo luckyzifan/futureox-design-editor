@@ -1,6 +1,28 @@
+import type { InterfaceLocale } from './interface-preference'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
-export function importWarningText(message: string): string {
+const STALE_OVERRIDE_DETAIL = /^Sketch stale override ignored \(retained for export\): instance "(.*)" \(([^()]+)\) -> `([^`]+)` \(target layer `([^`]+)` not in symbol tree\)\.$/s
+const STALE_OVERRIDE_SUMMARY = /^Sketch stale overrides: (\d+) additional historical override records across (\d+) instances did not take effect and remain preserved on their parent instances\.$/
+
+export function isStaleOverrideWarning(message: string): boolean {
+  return STALE_OVERRIDE_DETAIL.test(message) || STALE_OVERRIDE_SUMMARY.test(message)
+}
+
+export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN'): string {
+  const detail = STALE_OVERRIDE_DETAIL.exec(message)
+  if (detail) {
+    const [, name, id, overrideName, missing] = detail
+    return locale === 'en'
+      ? `Historical stale override did not take effect (retained for .sketch export): instance “${name}” (${id}) → ${overrideName} (missing layer ${missing}).`
+      : `历史悬空覆盖未生效（导出 .sketch 时原样保留）：实例「${name}」（${id}）→ ${overrideName}（目标图层 ${missing} 不存在于组件子树）。`
+  }
+  const summary = STALE_OVERRIDE_SUMMARY.exec(message)
+  if (summary) {
+    const [, count, instances] = summary
+    return locale === 'en'
+      ? `${count} additional historical stale override records across ${instances} instances did not take effect and remain preserved on their parent instances.`
+      : `另有 ${count} 条历史悬空覆盖记录（涉及 ${instances} 个实例）未生效，已在各自父实例上无损保留。`
+  }
   if (message.includes('fonts without embedded resources')) return '文件未嵌入所用字体，已使用内置字体；可在文字面板导入并匹配字体。'
   if (message.includes('unsupported source fields')) return '部分 Sketch 专有属性暂不支持完整编辑，建议保留原始 .sketch 文件。'
   if (message.includes('operand boolean')) return '布尔组合已转换为本地矢量结构，原始设置已保留。'
@@ -13,15 +35,16 @@ export function importWarningText(message: string): string {
 
 /** Compatibility information never captures the rest of the editor's input. */
 export function ImportNotice({ warnings, onClose }: { warnings: string[]; onClose(): void }) {
-  const { tr } = useProfessionalDialogText()
-  return <aside className="import-notice" aria-label={tr('导入兼容提示')}>
+  const { tr, locale } = useProfessionalDialogText()
+  const hasStaleOverrides = warnings.some(isStaleOverrideWarning)
+  return <aside className="import-notice" aria-label={tr('导入兼容提示')} data-has-stale-overrides={hasStaleOverrides || undefined}>
     <div className="import-notice-summary">
       <span role="status">{tr('已导入，可以继续编辑')} · {warnings.length} {tr('项兼容提示')}</span>
       <button type="button" aria-label={tr('关闭导入提示')} onClick={onClose}>×</button>
     </div>
-    <details>
+    <details open={hasStaleOverrides || undefined}>
       <summary>{tr('查看兼容说明')}</summary>
-      <ul>{warnings.map(message => <li key={message}>{tr(importWarningText(message))}</li>)}</ul>
+      <ul>{warnings.map(message => <li key={message}>{isStaleOverrideWarning(message) ? importWarningText(message, locale) : tr(importWarningText(message, locale))}</li>)}</ul>
     </details>
   </aside>
 }
