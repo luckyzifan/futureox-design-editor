@@ -439,6 +439,8 @@ export class GpuRenderer {
   private staticImageBlurPixels = 0
   private displayMaterial?: { source: Texture; key: string; surface: Surface; published: boolean }
   private displayMaterialBorrowed = false
+  private analyticBackdropBatch?: { lease: object; key: string; surface: Surface; published: boolean }
+  private analyticBackdropBorrowed = false
   private displayMaterialBuilds = 0
   private displayMaterialHits = 0
   private sequentialDisplayFrames = 0
@@ -458,6 +460,12 @@ export class GpuRenderer {
     if (this.displayMaterialBorrowed) return
     const retained = this.displayMaterial
     this.displayMaterial = undefined
+    if (retained) this.release(retained.surface)
+  }
+  private retireAnalyticBackdropBatch(lease?: object) {
+    if (this.analyticBackdropBorrowed || (lease && this.analyticBackdropBatch?.lease !== lease)) return
+    const retained = this.analyticBackdropBatch
+    this.analyticBackdropBatch = undefined
     if (retained) this.release(retained.surface)
   }
   private imageXTableBuilds = 0
@@ -483,7 +491,10 @@ export class GpuRenderer {
   private horizontalFilterPixels = 0
   private horizontalFilterRows = 0
   /** Called only by the worker that created the local tile-fill owner. */
-  releaseFilterBatch(lease: object) { this.horizontalFilters.clear(lease) }
+  releaseFilterBatch(lease: object) {
+    this.horizontalFilters.clear(lease)
+    this.retireAnalyticBackdropBatch(lease)
+  }
   private backdropReuseFrames=0
   private backdropReusePixels=0
   private backdropEligibleFrames=0
@@ -1503,6 +1514,8 @@ export class GpuRenderer {
     // Optional retained filter work never expands the common working budget.
     // Pool release preserves ordering when the entry was copied this frame.
     this.horizontalFilters.clear()
+    if (this.analyticBackdropBatch && !this.used.has(this.analyticBackdropBatch.surface.texture))
+      this.retireAnalyticBackdropBatch()
     this.reapRetiredKernels()
     this.kernelCache.evictCompleted(this.workingBytes + required - this.frameBudget, this.driver.completedResourceEpoch ?? -1)
     if (this.workingBytes + required > this.frameBudget)
@@ -9060,11 +9073,28 @@ export class GpuRenderer {
     }
     return out
   }
+  private async runBoxAxis(current: Surface, output: Rect, axis: 0 | 1, radius: number, kind: Effect['kind'] = 'background-blur', smallGaussianSigma?: number): Promise<Surface> {
+    const gaussian = kind === 'gaussian-blur'
+    const channels = (kind === 'shadow' || kind === 'inner-shadow') && this.optimized && this.driver.managed ? 8 : 15
+    const prefixBytes = this.prefixAllowed && !this.driver.scratchBytes && !!this.driver.prepareCanvasBoxPass &&
+      smallGaussianSigma === undefined && radius >= 32 ? PREFIX_SCRATCH_BYTES : 0
+    if (prefixBytes > 0) await this.reclaimScratch(output.w * output.h * 16 + prefixBytes)
+    else await this.reclaimForSurface(output)
+    this.checkFrameCurrent()
+    const kernel = smallGaussianSigma !== undefined
+      ? this.smallGaussianKernel(smallGaussianSigma)
+      : radius <= 512
+      ? this.filterKernel('rational-box', radius, () => rational_box_kernel_rgba(radius))
+      : this.filterKernel('rational-region-box', radius, () => rational_region_box_kernel_rgba(radius))
+    const certified = smallGaussianSigma === undefined && radius <= 512 ? this.certifiedKernel(radius, true) : undefined
+    // Authored Gaussians use the established full-density canvas
+    // operator. Other boxes keep the original exact rational rounding.
+    return this.run(22, output, certified ? [current, kernel, certified] : [current, kernel],
+      u => u.set([radius, axis, 0, smallGaussianSigma !== undefined ? 4 : gaussian ? 2 : this.prefixAllowed ? 3 : 1], 36), channels)
+  }
   private async filterBoxRegion(input: Surface, plan: BoxRegion, kind: Effect['kind'] = 'background-blur', smallGaussianSigma?: number): Promise<Surface> {
     if (!plan.input.w || !plan.input.h) return this.empty(plan.output)
     if (!plan.axes.length || input.texture.transparentZero) return input
-    const gaussian = kind === 'gaussian-blur'
-    const channels = (kind === 'shadow' || kind === 'inner-shadow') && this.optimized && this.driver.managed ? 8 : 15
     let current = input
     try {
       if (input.texture.uniformColor) {
@@ -9074,18 +9104,7 @@ export class GpuRenderer {
       for (const { output, axis, radius } of plan.axes) {
         const pause = this.yieldEncoding()
         if (pause) await pause
-        await this.reclaimForSurface(output)
-        this.checkFrameCurrent()
-        const kernel = smallGaussianSigma !== undefined
-          ? this.smallGaussianKernel(smallGaussianSigma)
-          : radius <= 512
-          ? this.filterKernel('rational-box', radius, () => rational_box_kernel_rgba(radius))
-          : this.filterKernel('rational-region-box', radius, () => rational_region_box_kernel_rgba(radius))
-        const certified = smallGaussianSigma === undefined && radius <= 512 ? this.certifiedKernel(radius, true) : undefined
-        // Authored Gaussians use the established full-density canvas
-        // operator. Other boxes keep the original exact rational rounding.
-        const next = this.run(22, output, certified ? [current, kernel, certified] : [current, kernel],
-          u => u.set([radius, axis, 0, smallGaussianSigma !== undefined ? 4 : gaussian ? 2 : this.prefixAllowed ? 3 : 1], 36), channels)
+        const next = await this.runBoxAxis(current, output, axis, radius, kind, smallGaussianSigma)
         if (current !== input) this.release(current)
         current = next
       }
@@ -9096,25 +9115,214 @@ export class GpuRenderer {
     }
   }
 
-  private async analyticBackdrop(backdrop: Surface, plan: BackdropRegion): Promise<Surface> {
+  private async streamedBackdropBoxRegion(backdrop: Surface, plan: BackdropRegion, color: string): Promise<Surface> {
+    const copy = this.driver.copyColorRegion!
+    const [ax0, ax1] = plan.axes
+    const out0 = ax0.output, out1 = ax1.output
+    const sliceCount = Math.max(1, Math.ceil((out0.w * out0.h) / 1_572_864))
+    const colWidth = Math.max(1, Math.ceil(out0.w / sliceCount))
+    const slices0: Surface[] = [], slices1: Surface[] = []
+    const reachX = ax0.radius + 1
+    try {
+      for (let batchStart = out0.x; batchStart < out0.x + out0.w; batchStart += colWidth * 2) {
+        const batchEnd = Math.min(out0.x + out0.w, batchStart + colWidth * 2)
+        const batchW = batchEnd - batchStart
+        for (let sx = batchStart; sx < batchEnd; sx += colWidth) {
+          const sw = Math.min(colWidth, batchEnd - sx)
+          const r = rect(sx, out0.y, sw, out0.h)
+          await this.reclaimForSurface(r); this.checkFrameCurrent()
+          slices0.push(this.acquire(r))
+        }
+        const inX0 = Math.max(plan.input.x, batchStart - reachX)
+        const inX1 = Math.min(plan.input.x + plan.input.w, batchEnd + reachX)
+        for (let by = out0.y; by < out0.y + out0.h; by += 128) {
+          const pause = this.yieldEncoding(); if (pause) await pause
+          const bh = Math.min(128, out0.y + out0.h - by)
+          const bandOutRect = rect(batchStart, by, batchW, bh)
+          if (inX1 <= inX0) {
+            await this.reclaimForSurface(bandOutRect); this.checkFrameCurrent()
+            const zero = this.run(12, bandOutRect, [], u => u.set([0, 0, 0, 0], 48))
+            try {
+              for (const s0 of slices0) {
+                copy.call(this.driver, s0.texture, zero.texture,
+                  rect(s0.rect.x - batchStart, 0, s0.rect.w, bh), [0, by - out0.y])
+              }
+            } finally { this.release(zero) }
+            continue
+          }
+          const bandInRect = rect(inX0, by, inX1 - inX0, bh)
+          await this.reclaimForSurface(bandInRect); this.checkFrameCurrent()
+          const bandIn = this.run(12, bandInRect, [], u => u.set([...this.color(color), 1], 48))
+          try {
+            if (plan.patchGroups?.length) {
+              for (const group of plan.patchGroups) {
+                const sub = intersect(group.rect, bandInRect)
+                if (!sub?.w || !sub.h) continue
+                await this.reclaimForSurface(group.rect); this.checkFrameCurrent()
+                const base = this.run(12, group.rect, [], u => u.set([...this.color(color), 1], 48))
+                const painted = await this.drawList(group.nodes, base)
+                try {
+                  copy.call(this.driver, bandIn.texture, painted.texture,
+                    rect(sub.x - group.rect.x, sub.y - group.rect.y, sub.w, sub.h),
+                    [sub.x - bandInRect.x, sub.y - bandInRect.y])
+                } finally { this.release(painted) }
+              }
+            }
+            const patch = plan.sourcePatch && intersect(plan.sourcePatch, bandInRect)
+            if (patch?.w && patch.h) {
+              await this.reclaimForSurface(patch); this.checkFrameCurrent()
+              const pixels = this.copy(backdrop, patch)
+              try {
+                copy.call(this.driver, bandIn.texture, pixels.texture, rect(0, 0, patch.w, patch.h),
+                  [patch.x - bandInRect.x, patch.y - bandInRect.y])
+              } finally { this.release(pixels) }
+            }
+            const filteredBand = await this.runBoxAxis(bandIn, bandOutRect, 0, ax0.radius)
+            try {
+              for (const s0 of slices0) {
+                copy.call(this.driver, s0.texture, filteredBand.texture,
+                  rect(s0.rect.x - batchStart, 0, s0.rect.w, bh), [0, by - out0.y])
+              }
+            } finally {
+              if (filteredBand !== bandIn) this.release(filteredBand)
+            }
+          } finally { this.release(bandIn) }
+        }
+        while (slices0.length) {
+          const s0 = slices0.shift()!
+          try {
+            const pause = this.yieldEncoding(); if (pause) await pause
+            const s1Rect = rect(s0.rect.x, out1.y, s0.rect.w, out1.h)
+            const s1 = await this.runBoxAxis(s0, s1Rect, 1, ax1.radius)
+            slices1.push(s1 === s0 ? this.retain(s0) : s1)
+          } finally { this.release(s0) }
+        }
+      }
+      if (plan.axes.length === 2) {
+        await this.reclaimForSurface(out1); this.checkFrameCurrent()
+        const merged = this.acquire(out1)
+        try {
+          for (const s1 of slices1) {
+            copy.call(this.driver, merged.texture, s1.texture, rect(0, 0, s1.rect.w, s1.rect.h), [s1.rect.x - out1.x, 0])
+          }
+          return merged
+        } catch (error) { this.release(merged); throw error }
+      }
+      const ax2 = plan.axes[2], out2 = ax2.output
+      await this.reclaimForSurface(out2); this.checkFrameCurrent()
+      let current: Surface | undefined = this.acquire(out2)
+      try {
+        for (let by = out1.y; by < out1.y + out1.h; by += 128) {
+          const pause = this.yieldEncoding(); if (pause) await pause
+          const bh = Math.min(128, out1.y + out1.h - by)
+          const band1Rect = rect(out1.x, by, out1.w, bh)
+          await this.reclaimForSurface(band1Rect); this.checkFrameCurrent()
+          const band1 = this.acquire(band1Rect)
+          try {
+            for (const s1 of slices1) {
+              copy.call(this.driver, band1.texture, s1.texture,
+                rect(0, by - out1.y, s1.rect.w, bh), [s1.rect.x - out1.x, 0])
+            }
+            const band2Rect = rect(out2.x, by, out2.w, bh)
+            const filtered2 = await this.runBoxAxis(band1, band2Rect, 0, ax2.radius)
+            try {
+              copy.call(this.driver, current.texture, filtered2.texture,
+                rect(0, 0, out2.w, bh), [0, by - out2.y])
+            } finally {
+              if (filtered2 !== band1) this.release(filtered2)
+            }
+          } finally { this.release(band1) }
+        }
+        while (slices1.length) this.release(slices1.pop()!)
+        for (let idx = 3; idx < plan.axes.length; idx++) {
+          const { output, axis, radius } = plan.axes[idx]
+          const pause = this.yieldEncoding(); if (pause) await pause
+          const next = await this.runBoxAxis(current, output, axis, radius)
+          if (next !== current) this.release(current)
+          current = next
+        }
+        const done = current
+        current = undefined
+        return done
+      } finally {
+        if (current) this.release(current)
+      }
+    } finally {
+      this.release(...slices0, ...slices1)
+    }
+  }
+
+  private async analyticBackdrop(backdrop: Surface, plan: BackdropRegion, nodeIdentity?: unknown): Promise<Surface> {
     if (!plan.input.w || !plan.input.h) return this.empty(plan.output)
     const color = plan.baseColor ?? plan.uniformSource
     if (plan.tiles?.length) {
       const copy = this.driver.copyColorRegion
       if (!copy || !color) throw Error('Unsupported tiled analytic backdrop')
-      await this.reclaimForSurface(plan.output)
-      const result = this.acquire(plan.output)
+      const targetRect = plan.cacheBounds ?? plan.output
+      const lease = plan.cacheBounds && this.scene.filterBatchLease
+      const cacheKey = lease && nodeIdentity !== undefined
+        ? exactFilterKey([
+            nodeIdentity, color, targetRect,
+            plan.patchGroups?.map(g => [g.rect, g.nodes.map(id => {
+              const pn = this.scene.nodes[id]
+              return pn ? [pn.matrix, pn.size, pn.fills, pn.opacity, pn.blend] : id
+            })]),
+            this.scene.view.zoom, this.scene.colorManagement, this.driver.hdr, this.driver.linearLight,
+          ])
+        : undefined
+      if (lease && cacheKey && this.analyticBackdropBatch?.lease === lease &&
+          this.analyticBackdropBatch.key === cacheKey && !this.ledger.isReleased(this.analyticBackdropBatch.surface) &&
+          containsRect(this.analyticBackdropBatch.surface.rect, plan.output)) {
+        const cached = this.analyticBackdropBatch.surface
+        this.used.add(cached.texture)
+        this.touch(cached.texture)
+        return this.retain(cached)
+      }
+      if (lease) this.retireAnalyticBackdropBatch()
+      const savedCapturing = this.interactionCapturing
+      if (lease) this.interactionCapturing = true
+      let result: Surface | undefined
       try {
+        await this.reclaimForSurface(targetRect)
+        result = this.acquire(targetRect)
         for (const tile of plan.tiles) {
-          const filtered = await this.analyticBackdrop(backdrop, { ...tile, baseColor: color, sourcePatch: plan.sourcePatch })
+          const filtered = await this.analyticBackdrop(backdrop, { ...tile, baseColor: color, sourcePatch: plan.sourcePatch, patchGroups: plan.patchGroups })
           try {
             const { x, y, w, h } = tile.output
-            copy.call(this.driver, result.texture, filtered.texture, rect(0, 0, w, h), [x - plan.output.x, y - plan.output.y])
+            copy.call(this.driver, result.texture, filtered.texture, rect(0, 0, w, h), [x - targetRect.x, y - targetRect.y])
           } finally { this.release(filtered) }
         }
-        return result
-      } catch (error) { this.release(result); throw error }
+        if (lease && cacheKey && containsRect(targetRect, plan.output)) {
+          this.analyticBackdropBatch = { lease, key: cacheKey, surface: result, published: false }
+          return this.retain(result)
+        }
+        const sameTarget = containsRect(targetRect, plan.output) && containsRect(plan.output, targetRect)
+        if (sameTarget) {
+          const out = result
+          result = undefined
+          return out
+        }
+        await this.reclaimForSurface(plan.output)
+        this.checkFrameCurrent()
+        const cropped = this.copy(result, plan.output)
+        this.release(result)
+        result = undefined
+        return cropped
+      } catch (error) {
+        if (result && this.analyticBackdropBatch?.surface !== result) this.release(result)
+        throw error
+      } finally {
+        this.interactionCapturing = savedCapturing
+      }
     }
+    const out0 = plan.axes[0]?.output, out1 = plan.axes[1]?.output
+    const needsStreamedInput = !!color && !!this.driver.copyColorRegion && plan.axes.length >= 2 &&
+      plan.axes[0].axis === 0 && plan.axes[1].axis === 1 &&
+      out0.y === plan.input.y && out0.h === plan.input.h &&
+      out1.x === out0.x && out1.w === out0.w &&
+      (plan.axes.length === 2 || (plan.axes[2].axis === 0 && plan.axes[2].output.y === out1.y && plan.axes[2].output.h === out1.h)) &&
+      this.workingBytes + (plan.input.w * plan.input.h + out0.w * out0.h) * 16 + 32 * 1024 * 1024 > this.frameBudget
+    if (needsStreamedInput) return this.streamedBackdropBoxRegion(backdrop, plan, color)
     await this.reclaimForSurface(plan.input)
     // This is the same opaque solid paint as the isolated parent. The region
     // retains the original logical zero boundary and each filter rounding step.
@@ -9123,6 +9331,22 @@ export class GpuRenderer {
       : this.copy(backdrop, plan.input)
     let filtered: Surface | undefined
     try {
+      if (plan.patchGroups?.length) {
+        const copy = this.driver.copyColorRegion
+        if (!copy || !color) throw Error('Unsupported analytic backdrop patch')
+        for (const group of plan.patchGroups) {
+          const sub = intersect(group.rect, plan.input)
+          if (!sub?.w || !sub.h) continue
+          await this.reclaimForSurface(group.rect)
+          const base = this.run(12, group.rect, [], u => u.set([...this.color(color), 1], 48))
+          const painted = await this.drawList(group.nodes, base)
+          try {
+            copy.call(this.driver, captured.texture, painted.texture,
+              rect(sub.x - group.rect.x, sub.y - group.rect.y, sub.w, sub.h),
+              [sub.x - plan.input.x, sub.y - plan.input.y])
+          } finally { this.release(painted) }
+        }
+      }
       const patch = plan.sourcePatch && intersect(plan.sourcePatch, plan.input)
       if (patch?.w && patch.h) {
         const copy = this.driver.copyColorRegion
@@ -9298,10 +9522,21 @@ export class GpuRenderer {
       if(n.passthrough&&this.surfaceNeedsAdmission(n.rect))await this.reclaimForSurface(n.rect)
       layer=n.passthrough?this.copy(backdrop,n.rect):this.empty(this.isolationInput(n,n.rect))
     }
-    if (!fill && (n.fills.length || n.clip || background)) fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+    let preAnalyticRaw: Surface | undefined
+    if (background && !directBackdrop && !rotatedSketchProgressive && !background.sketchBackdrop && n.analyticRegion?.backdrop) {
+      preAnalyticRaw = await this.analyticBackdrop(backdrop, n.analyticRegion.backdrop, [n.id, n.matrix, n.size, background])
+    }
+    try {
+      if (!fill && (n.fills.length || n.clip || background)) fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+    } catch (error) {
+      if (preAnalyticRaw) this.release(preAnalyticRaw)
+      throw error
+    }
     if (background && fill && !directBackdrop && !rotatedSketchProgressive) {
-      const raw = !background.sketchBackdrop && n.analyticRegion?.backdrop ? await this.analyticBackdrop(backdrop, n.analyticRegion.backdrop)
+      const raw = preAnalyticRaw
+        ? preAnalyticRaw
         : await this.interactionBackdropDisplay(n,backdrop,(backdropRadius(background) * scale(n.matrix)) / 2)
+      preAnalyticRaw = undefined
       const clampSdr = Boolean((background.sketchBackdrop || background.gradientBlur?.sketch) && !this.scene.colorManagement)
       const blur = this.colorControls(raw, background.colorControls, clampSdr)
       if (blur !== raw) this.release(raw)
@@ -9531,6 +9766,7 @@ export class GpuRenderer {
     try { this.checkFrameCurrent(); return await this.renderAttempt(scene, readback, present, onFinishStarted) }
     catch (error) {
       this.horizontalFilters.clear()
+      this.retireAnalyticBackdropBatch()
       const reserved = this.driver.scratchBytes || 0
       if (!(error instanceof Error) || error.message !== 'GPU 表面内存预算超限' ||
           (!reserved && !this.nestedPrefixPressure) || !this.driver.abortFrameAndReleaseFilterScratch) throw error
@@ -9902,6 +10138,7 @@ export class GpuRenderer {
       this.publishFocusPrefix()
       if (scene.sequentialDisplay) this.sequentialDisplayFrames++
       if (this.displayMaterial) this.displayMaterial.published = true
+      if (this.analyticBackdropBatch) this.analyticBackdropBatch.published = true
       this.horizontalFilters.finish(!this.frameCurrent || this.frameCurrent())
       this.staticImageBlurs.finish(!this.frameCurrent || this.frameCurrent(), this.driver.completedResourceEpoch)
       this.collectRetiredImageAssets()
@@ -9997,6 +10234,7 @@ export class GpuRenderer {
         // An abort may advance the resource-retirement epoch even after
         // discarding an unsubmitted encoder. That never publishes its pixels.
         if (this.displayMaterial && !this.displayMaterial.published) this.retireDisplayMaterial()
+        if (this.analyticBackdropBatch && !this.analyticBackdropBatch.published) this.retireAnalyticBackdropBatch()
         this.retireNestedPrefix(); this.retireCoherentSubtrees(); this.horizontalFilters.clear()
         this.staticImageBlurs.finish(false, this.driver.completedResourceEpoch)
         if (cancelledUploadsComplete && rootBatch && scene.interactionFixedMask) this.coverage.discardFrame()
@@ -10041,7 +10279,8 @@ export class GpuRenderer {
       this.replayParameters = undefined
       for (const texture of [...this.busy])
         if (!this.coverage.has(texture) && !this.materialFields.has(texture) && !this.interactionTextures.has(texture) &&
-            !this.horizontalFilters.has(texture) && !this.staticImageBlurs.has(texture) && this.displayMaterial?.surface.texture !== texture)
+            !this.horizontalFilters.has(texture) && !this.staticImageBlurs.has(texture) &&
+            this.displayMaterial?.surface.texture !== texture && this.analyticBackdropBatch?.surface.texture !== texture)
           this.release({ texture, rect: rect(0, 0, texture.width, texture.height) })
       this.sampleIndex = undefined
       this.masks.clear()
@@ -10054,6 +10293,7 @@ export class GpuRenderer {
     this.imageResidencyOwner = undefined; this.imageResidencyPolicy = undefined
     this.retiredImageAssets.clear()
     this.displayMaterial = undefined
+    this.analyticBackdropBatch = undefined
     this.sequentialImagePins.clear()
     this.horizontalFilters.clear()
     this.staticImageBlurs.dispose()

@@ -68,6 +68,84 @@ export function focusTileDuringZoom(
   return crop === tile ? tile : { ...crop, key: `${crop.key}/zoom-focus` }
 }
 
+/** Bounded cursor-centered focal patch (up to a 2×2 window of native-density
+ * crops around the wheel anchor, ordered closest-to-anchor first) so one
+ * coalesced refinement RPC promotes a crisp focal region instead of issuing
+ * dozens of serial 1-crop round-trips during continuous wheel zoom (#59, #1507). */
+export function focusTilesDuringZoom(
+  tiles: readonly RasterTile[],
+  view: CanvasCamera,
+  previous: CanvasCamera,
+  size: { width: number; height: number },
+  options?: { maxTiles?: number; side?: number },
+): RasterTile[] {
+  const point = inwardZoomAnchor(view, previous)
+  if (!point || !tiles.length) return []
+  const screenX = point.x >= 0 && point.x < size.width ? point.x : size.width / 2
+  const screenY = point.y >= 0 && point.y < size.height ? point.y : size.height / 2
+  const worldX = (screenX - view.x) / view.zoom
+  const worldY = (screenY - view.y) / view.zoom
+  const maxTiles = Math.max(1, Math.min(4, options?.maxTiles ?? 4))
+  const side = Math.max(64, options?.side ?? 256)
+  // Radius of the 2×2 focal window in world units (~half of 2 * side device px).
+  const firstZoom = tiles[0]?.zoom ?? 0
+  if (!(firstZoom > 0)) return []
+  const halfPatchWorld = side / firstZoom
+  const patchLeft = worldX - halfPatchWorld
+  const patchTop = worldY - halfPatchWorld
+  const patchRight = worldX + halfPatchWorld
+  const patchBottom = worldY + halfPatchWorld
+
+  const candidates: { tile: RasterTile; dist: number }[] = []
+  const seen = new Set<string>()
+  for (const tile of tiles) {
+    const core = tileVisibleWorld(tile, view, size)
+    if (!core) continue
+    if (core.x + core.width <= patchLeft || core.x >= patchRight ||
+        core.y + core.height <= patchTop || core.y >= patchBottom) continue
+    const gutter = tile.gutter ?? 1
+    const coreW = tile.width - 2 * gutter
+    const coreH = tile.height - 2 * gutter
+    if (coreW <= side && coreH <= side) {
+      if (!seen.has(tile.key)) {
+        seen.add(tile.key)
+        const cx = core.x + core.width / 2
+        const cy = core.y + core.height / 2
+        candidates.push({ tile, dist: Math.hypot(cx - worldX, cy - worldY) })
+      }
+      continue
+    }
+    const phaseX = tile.phaseX ?? 0
+    const phaseY = tile.phaseY ?? 0
+    const originX = tile.x + gutter
+    const originY = tile.y + gutter
+    const clampStart = (devCoord: number, origin: number, length: number) => {
+      const aligned = Math.floor(devCoord / side) * side
+      return Math.max(origin, Math.min(aligned, origin + Math.max(0, length - side)))
+    }
+    const anchorDevX = worldX * tile.zoom + phaseX
+    const anchorDevY = worldY * tile.zoom + phaseY
+    const offsets = maxTiles >= 4 ? [-side / 2, side / 2] : [0]
+    for (const dy of offsets) {
+      for (const dx of offsets) {
+        const sx = clampStart(anchorDevX + dx, originX, coreW)
+        const sy = clampStart(anchorDevY + dy, originY, coreH)
+        const crop = clipAlignedTile(tile, { x: sx, y: sy, w: side, h: side })
+        const cropped = crop === tile ? tile : { ...crop, key: `${crop.key}/zoom-focus:${sx}:${sy}` }
+        if (seen.has(cropped.key)) continue
+        const cropVis = tileVisibleWorld(cropped, view, size)
+        if (!cropVis) continue
+        seen.add(cropped.key)
+        const cx = (sx + Math.min(side, coreW) / 2 - phaseX) / tile.zoom
+        const cy = (sy + Math.min(side, coreH) / 2 - phaseY) / tile.zoom
+        candidates.push({ tile: cropped, dist: Math.hypot(cx - worldX, cy - worldY) })
+      }
+    }
+  }
+  candidates.sort((a, b) => a.dist - b.dist)
+  return candidates.slice(0, maxTiles).map(entry => entry.tile)
+}
+
 /** UV of the next viewport inside the retained picture's device texture.
  * Undefined when that picture does not contain the viewport. A zoom-out,
  * a size change, and a DPR change are not this hold. */

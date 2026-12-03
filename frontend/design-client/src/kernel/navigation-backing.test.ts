@@ -6,7 +6,7 @@ import { canvasOverlayCommands } from '../canvas-overlay-commands'
 import { selectionLocalBounds } from '../canvas-view'
 import { apply, bounds, boxPoints, scene } from '../geometry'
 import { blank, node } from '../model'
-import { canProjectCoalescedZoom, keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES, redundantActiveZoomComposite } from './navigation-backing'
+import { canDeferActiveZoomComposite, canProjectCoalescedZoom, keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES, redundantActiveZoomComposite } from './navigation-backing'
 import { navigationOverview, nearOverviewTiles, overviewWarmBatch } from './navigation-overview'
 import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 import { tilePlacementAtView } from './tile-preview'
@@ -298,8 +298,51 @@ test('mounted ResidentCompositeSurface skips redundant active zoom composites wi
     const denserTile = { ...coarseTile, key: 'dense:0', serial: 2, gpuTile: 11, zoom: 3.1 }
     await renderAt({ x: -180, y: -110, zoom: 1.65 }, true, [{ tile: denserTile, active: true, gutter: 0, layer: 0 }])
     expect(client.present).toHaveBeenCalledTimes(3)
+
+    // When coarse baseTiles cover the viewport alongside a partial sharper focal crop,
+    // ResidentCompositeSurface marks the frame as zoomUnderlay=true so resident-presenter
+    // retains coarseBackedUnderlay without erasing wider reversible history (#59/#1507).
+    const focalCrop = { ...coarseTile, key: 'focal:0', serial: 3, gpuTile: 12, x: -1, y: -1, width: 258, height: 258, zoom: 4 }
+    await renderAt({ x: -180, y: -110, zoom: 1.7 }, true, [
+      { tile: coarseTile, active: true, gutter: 0, layer: 0 },
+      { tile: focalCrop, active: true, gutter: 0, layer: 1 },
+    ])
+    expect(client.present).toHaveBeenCalledTimes(4)
+    expect(client.present.mock.calls[3][0].zoomUnderlay).toBe(true)
   } finally {
     await act(async () => root.unmount())
     host.remove()
   }
+})
+
+test('canDeferActiveZoomComposite defers zoomUnderlay and covered outward reversal while admitting denser focal tiles (#1507)', () => {
+  const wideComplete = {
+    presentationId: 'ack:wide',
+    view: { x: 0, y: 0, zoom: 1 },
+    width: 1280,
+    height: 820,
+    dpr: 2,
+    interaction: false,
+    preview: false,
+    ids: [10],
+  }
+  const underlayActual = {
+    presentationId: 'ack:underlay',
+    view: { x: -200, y: -120, zoom: 2 },
+    width: 1280,
+    height: 820,
+    dpr: 2,
+    interaction: false,
+    preview: true,
+    zoomUnderlay: true,
+    ids: [10, 11],
+  }
+  const activeTiles = [{ gpuTile: 10, zoom: 2 }, { gpuTile: 11, zoom: 4 }]
+  // Zooming further inside 2x of the zoomUnderlay frame (anchored at viewport center) defers until a >4 density focal tile arrives.
+  expect(canDeferActiveZoomComposite(underlayActual, { view: { x: -410, y: -252.5, zoom: 2.5 }, width: 1280, height: 820, dpr: 2 }, activeTiles, true)).toBe(true)
+  expect(canDeferActiveZoomComposite(underlayActual, { view: { x: -410, y: -252.5, zoom: 2.5 }, width: 1280, height: 820, dpr: 2 }, [...activeTiles, { gpuTile: 12, zoom: 5.6 }], true)).toBe(false)
+  // Immediate 0ms outward reversal back toward wideComplete is covered by outward history and defers worker round-trips!
+  expect(canDeferActiveZoomComposite(underlayActual, { view: { x: -80, y: -50, zoom: 1.3 }, width: 1280, height: 820, dpr: 2 }, [{ gpuTile: 10, zoom: 2 }], true)).toBe(true)
+  // Uncovered cold zoom-out without outward history is NOT deferred.
+  expect(canDeferActiveZoomComposite(underlayActual, { view: { x: 100, y: 80, zoom: 0.7 }, width: 1280, height: 820, dpr: 2 }, [{ gpuTile: 10, zoom: 2 }], false)).toBe(false)
 })

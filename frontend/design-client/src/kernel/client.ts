@@ -1175,12 +1175,14 @@ export class KernelClient {
     if (gpuSlot) await gpuSlot
     await this.request({ command: 'lose-device' })
   }
-  cancelTileFill(abandonedDensity?: number) {
+  cancelTileFill(abandonedDensity?: number, liveDensity?: number, reversing?: boolean) {
     this.tileFillEpoch++
     // Let the running tile publish; stop the obsolete batch before its next
     // tile. Unlike content cancellation, useful same-document pixels survive.
     this.worker?.postMessage({ command: 'cancel-tile-fill', executionPolicy: renderExecutionPolicy,
-      ...(abandonedDensity === undefined ? {} : { abandonedDensity }) })
+      ...(abandonedDensity === undefined ? {} : { abandonedDensity }),
+      ...(liveDensity === undefined ? {} : { liveDensity }),
+      ...(reversing ? { reversing: true } : {}) })
   }
   cancelPreview(channel: 'canvas' | 'interaction' = 'canvas') {
     this.previewEpochs[channel]++

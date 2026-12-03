@@ -10,6 +10,9 @@ import {
 } from '../model'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { prepareDocument, preparedDocumentEncoding, takePreparedDocument } from '../prepared-document'
+import { Editor } from '../engine'
+import { multiply, translate } from '../geometry'
+import { resizedNode } from '../selection-properties'
 import { kernelLayout, pageLimitedEditIds } from './picking'
 
 afterEach(() => {
@@ -288,4 +291,63 @@ test.runIf(!!figma817Path)('Figma-817 02_E-Commerce_Products settle kernelLayout
     current = resolved
   }
   expect(fullSpy).not.toHaveBeenCalled()
+})
+
+test('resizedNode preserves 0-ULP transform and unchanged sizing reference on right-edge handle resize and Editor.updateProperties uses certifiedGesturePose (#1507)', () => {
+  const { doc, artboard } = rootBoardWithComponentsAndBooleans()
+  // Match imported .fig root frame shape: explicit fixed sizing and non-trivial float translation + tiny rotation.
+  doc.nodes[artboard.id].sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed' }
+  doc.nodes[artboard.id].transform = [
+    Math.cos(4.286667643071951e-8),
+    Math.sin(4.286667643071951e-8),
+    -Math.sin(4.286667643071951e-8),
+    Math.cos(4.286667643071951e-8),
+    1706.0000220763386,
+    -244.7500110381693,
+  ]
+  const editor = new Editor(takePreparedDocument(prepareDocument(doc))!)
+  try {
+    const fullSpy = vi.spyOn(VectorEngine.prototype, 'resolve_components_full')
+    const patchSpy = vi.spyOn(VectorEngine.prototype, 'resolve_components_patch')
+    const layoutSpy = vi.spyOn(VectorEngine.prototype, 'resolve_layout')
+    fullSpy.mockClear()
+    patchSpy.mockClear()
+    layoutSpy.mockClear()
+
+    const beforeResize = editor.state.doc.nodes[artboard.id]
+    const sx = (beforeResize.width + 48) / beforeResize.width
+    // Simulate Canvas right-edge handle transform (anchor at local x=0, y=height/2).
+    const anchorLocal = { x: 0, y: beforeResize.height / 2 }
+    const scaleMatrix: Matrix = [sx, 0, 0, 1, 0, 0]
+    const handleTransform = multiply(
+      beforeResize.transform,
+      multiply(translate(anchorLocal.x, anchorLocal.y), multiply(scaleMatrix, translate(-anchorLocal.x, -anchorLocal.y))),
+    )
+    const patch = resizedNode(beforeResize, handleTransform, ['width'])
+    expect(patch.sizing).toBeUndefined()
+    expect(patch.transform).toEqual(beforeResize.transform)
+    for (let i = 0; i < 6; i++) {
+      expect(Object.is(patch.transform![i], beforeResize.transform[i])).toBe(true)
+    }
+
+    editor.begin('缩放图层')
+    expect(editor.preview({ [artboard.id]: patch })).toBe(true)
+    editor.commit()
+    expect(editor.state.doc.nodes[artboard.id].width).toBeCloseTo(beforeResize.width + 48, 9)
+    expect(fullSpy).not.toHaveBeenCalled()
+    expect(patchSpy).not.toHaveBeenCalled()
+    expect(layoutSpy).not.toHaveBeenCalled()
+
+    // Now test Inspector X + 8 property-edit via editor.updateProperties -> editor.change certifiedGesturePose!
+    const afterResize = editor.state.doc.nodes[artboard.id]
+    editor.updateProperties([artboard.id], n => {
+      n.transform = [n.transform[0], n.transform[1], n.transform[2], n.transform[3], n.transform[4] + 8, n.transform[5]]
+    }, 'X')
+    expect(editor.state.doc.nodes[artboard.id].transform[4]).toBeCloseTo(afterResize.transform[4] + 8, 9)
+    expect(fullSpy).not.toHaveBeenCalled()
+    expect(patchSpy).not.toHaveBeenCalled()
+    expect(layoutSpy).not.toHaveBeenCalled()
+  } finally {
+    editor.dispose()
+  }
 })

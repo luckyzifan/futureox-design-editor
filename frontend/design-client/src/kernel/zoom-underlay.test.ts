@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { sharperCoverageFrame } from './coverage-stack'
 import type { RasterTile } from './tile-cache'
-import { focusTileDuringZoom, hasCachedMaximumZoomCoverage, retainedPreviewUnderlay, zoomInCanShowReadyTile, zoomInPartialTiles, zoomUnderlayImproves } from './zoom-underlay'
+import { focusTileDuringZoom, focusTilesDuringZoom, hasCachedMaximumZoomCoverage, retainedPreviewUnderlay, zoomInCanShowReadyTile, zoomInPartialTiles, zoomUnderlayImproves } from './zoom-underlay'
 
 const view = { x: 0, y: 0, zoom: 8 }
 const size = { width: 800, height: 600, dpr: 2 }
@@ -137,4 +137,25 @@ test('multi-octave zoom-in culls completely covered intermediate underlay tiles 
     2,
   )?.map(item => item.key)
   expect(pruned).toEqual(['covering-16x'])
+})
+
+test('focusTilesDuringZoom builds a cursor-centered 2x2 focal patch ordered closest-to-anchor first (#59/#1507)', () => {
+  const tiles = [
+    tile('tl', 4, -1, -1, 514),
+    tile('tr', 4, 511, -1, 514),
+    tile('bl', 4, -1, 511, 514),
+    tile('br', 4, 511, 511, 514),
+  ]
+  const oldView = { x: 0, y: 0, zoom: 1 }
+  // Zoom 1 -> 2 anchored near world (128, 128) -> device (512, 512) seam across all 4 tiles!
+  const newView = { x: -64, y: -64, zoom: 2 }
+  const patch = focusTilesDuringZoom(tiles, newView, oldView, { width: 400, height: 300 }, { side: 256, maxTiles: 4 })
+  expect(patch.length).toBeGreaterThanOrEqual(2)
+  expect(patch.length).toBeLessThanOrEqual(4)
+  for (const crop of patch) {
+    expect(crop.zoom).toBe(4)
+    expect(crop.width).toBeLessThanOrEqual(258)
+    expect(crop.height).toBeLessThanOrEqual(258)
+  }
+  expect(focusTilesDuringZoom(tiles, oldView, newView, { width: 400, height: 300 }, { side: 256, maxTiles: 4 })).toEqual([])
 })

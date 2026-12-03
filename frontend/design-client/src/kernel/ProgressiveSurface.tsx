@@ -36,7 +36,7 @@ import { useZoomActivity, useCameraActivity } from './use-zoom-activity'
 import { useSharpZoomActivity } from './use-sharp-zoom-activity'
 import { useNavigationZoom } from './use-navigation-zoom'
 import { inFlightPreviewCancelRatio, navigationPreviewDensity, zoomDetailInsteadOfViewportPreview } from './navigation-zoom'
-import { focusTileDuringZoom, hasCachedMaximumZoomCoverage } from './zoom-underlay'
+import { focusTileDuringZoom, focusTilesDuringZoom, hasCachedMaximumZoomCoverage } from './zoom-underlay'
 import { captureMostlyOffscreen, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
 import { RenderMailbox } from './render-mailbox'
 import { scheduleRasterMaintenance } from './idle-raster-maintenance'
@@ -1171,6 +1171,8 @@ export function ProgressiveSurfaceImpl(
     const previousView = previousFillView.current
     previousFillView.current = view
     if (coverageDirection.current.contract !== contract) coverageDirection.current = { contract, zoomOut: false }
+    const flippedToZoomOut = !!previousView && previousView.zoom !== view.zoom &&
+      view.zoom < previousView.zoom && !coverageDirection.current.zoomOut
     if (previousView && previousView.zoom !== view.zoom) coverageDirection.current.zoomOut = view.zoom < previousView.zoom
     const zoomOutCoverage = coverageDirection.current.zoomOut
     const releasedPan = coverageDirection.current.panActive && !props.panGestureActive
@@ -1190,8 +1192,12 @@ export function ProgressiveSurfaceImpl(
     if (fillOwner.current?.contract !== contract || fillOwner.current.key !== fillKey) {
       // A declined optional capture owes one real native batch a turn. Camera
       // changes may supersede its queued successors, not cancel that batch.
-      if (!repairScope) c.cancelTileFill()
+      if (!repairScope) c.cancelTileFill(undefined, navigationZoom.active ? view.zoom * dpr : undefined, navigationZoom.active && zoomOutCoverage)
       fillOwner.current = { contract, key: fillKey }
+    } else if (flippedToZoomOut && navigationZoom.active && !repairScope) {
+      // Immediate 0ms wheel reversal preempts inward focal tile preparation so
+      // the worker is free for outward/resting settle without backlog (#1507).
+      c.cancelTileFill(undefined, view.zoom * dpr, true)
     }
     if (activePlanKey.current !== frameKey) incompleteFillRetry.current = undefined
     activePlanKey.current = frameKey
@@ -1252,9 +1258,14 @@ export function ProgressiveSurfaceImpl(
     const hasReadyCoverage = () => navigationHasCoverage(validCoverage(), requestedView, width, height,
       navigationReadyDensity(requestedView.zoom, dpr, width, height, nativeNavigation))
     const hasContinuityBacking = () => navigationHasCoverage(validCoverage(), requestedView, width, height)
-    const movingDetailAvailable = navigationZoom.active && view.zoom >= 1 && residentDisplay && !nativeNavigation &&
+    const subUnitCoveredZoomIn = navigationZoom.active && navigationZoom.zoomingIn === true &&
+      view.zoom < 1 && residentDisplay && !nativeNavigation && !hdrCompositing &&
+      !props.interaction?.active && !!navigationZoom.sample && !cameraDependent &&
+      !props.panGestureActive && syncedDoc.current === doc && !!displayed &&
+      !previewCameraScaleWithinLimit(displayed.view.zoom, requestedView.zoom) && hasContinuityBacking()
+    const movingDetailAvailable = (navigationZoom.active && view.zoom >= 1 && residentDisplay && !nativeNavigation &&
       dpr > navigationPreviewDensity(dpr, width, height) &&
-      !hdrCompositing && !props.interaction?.active && !!navigationZoom.sample
+      !hdrCompositing && !props.interaction?.active && !!navigationZoom.sample) || subUnitCoveredZoomIn
     // An outward high-zoom gesture can already be covered by its wider
     // same-revision residents. Give exact tiles the raster turn instead of
     // starting a large filter graph for each intermediate viewport.
@@ -1266,7 +1277,7 @@ export function ProgressiveSurfaceImpl(
       filteredContent && !cameraDependent && syncedDoc.current === doc &&
       view.x === requestedView.x && view.y === requestedView.y && view.zoom === requestedView.zoom &&
       hasContinuityBacking()
-    const detailInsteadOfPreview = coveredHighZoomOut || coveredOutwardPan || movingDetailAvailable && zoomDetailInsteadOfViewportPreview({
+    const detailInsteadOfPreview = subUnitCoveredZoomIn || coveredHighZoomOut || coveredOutwardPan || movingDetailAvailable && zoomDetailInsteadOfViewportPreview({
       navigating: true, displayedZoom: displayed?.view.zoom, requestedZoom: requestedView.zoom,
     }) && hasContinuityBacking()
     // At quiet, a same-owner coarse image already supplies continuity. Spend
@@ -1947,14 +1958,17 @@ focus?: SurfaceProps['overview'],
     if (movingDetailAvailable && (filteredContent || detailInsteadOfPreview || coalescedInwardRefinement) && navigationZoom.sample) {
       const refinementScope = JSON.stringify([contract.revision, width, height, dpr, generation,
         previewDevice.current.client === c ? previewDevice.current.key : undefined])
-      // Once the stretched preview has yielded, there is no whole-frame
-      // capture to pace. A new inward camera can use the idle raster turn
-      // without waiting for the next 160 ms preview sample.
+      // Coalesce inward zoom focal checkpoints to ~1.41× half-octave steps so
+      // continuous 120Hz wheel ticks promote crisp cursor-focal patches (#59)
+      // without flooding the worker with 20+ immediately-superseded densities (#1507).
+      const zoomBand = Math.floor(Math.log2(Math.max(requestedView.zoom, 1e-4)) * 2)
+      const panCellX = Math.round(-requestedView.x / Math.max(1e-4, requestedView.zoom * 192))
+      const panCellY = Math.round(-requestedView.y / Math.max(1e-4, requestedView.zoom * 192))
       const refinementSequence = (detailInsteadOfPreview && filteredContent || coalescedInwardRefinement) && !zoomOutCoverage
-        ? [navigationZoom.sample.sequence, requestedView.x, requestedView.y, requestedView.zoom].join('/')
+        ? `focal:${zoomBand}:${panCellX}:${panCellY}`
         : navigationZoom.sample.sequence
       navigationCost.reset(refinementScope)
-      navigationRefinement.update({ continuous: true, budgetMs: 16, scope: refinementScope, sequence: refinementSequence,
+      navigationRefinement.update({ continuous: !coalescedInwardRefinement || zoomOutCoverage, budgetMs: 16, scope: refinementScope, sequence: refinementSequence,
         current: () => current() && latestNavigationZoom.current.active && !latestNavigationZoom.current.suspended &&
           latestContext.current.visible !== false && coverageGeneration.current === generation,
         failed,
@@ -1964,7 +1978,8 @@ focus?: SurfaceProps['overview'],
               latestContext.current.visible === false || coverageGeneration.current !== generation ||
               sequentialContext.current.width !== width || sequentialContext.current.height !== height || sequentialContext.current.dpr !== dpr) return
           const target = latestContext.current.requestedView || latestContext.current.view
-          if (target.zoom < 1) return
+          const heldAtRun = displayed?.view
+          if (target.zoom < 1 && !(heldAtRun && target.zoom > heldAtRun.zoom && !previewCameraScaleWithinLimit(heldAtRun.zoom, target.zoom))) return
           // Native density, unchanged four-sample/render policy and canonical
           // moving-camera phase. Final native-phase certification stays below.
           const native = canvasRasterPlan(target, dpr, width, height, { rasterProfile, exactPhase: false })
@@ -1993,34 +2008,42 @@ focus?: SurfaceProps['overview'],
           const priorities = new Map<RasterTile, import('./tile-cache').TileFillPriority>()
           const ordered = prioritizeUncoveredTiles(missing, resident.filter(tile => tile.zoom >= native.scale), bounds, priorities)
           const held = displayed?.view
-          const focus = held && (filteredContent || coalescedInwardRefinement) && !cameraDependent && !zoomOutCoverage && target.zoom > held.zoom
-            ? focusTileDuringZoom(ordered, target, held, { width, height })
-            : undefined
+          const focalPatch = held && (filteredContent || coalescedInwardRefinement) && !cameraDependent && !zoomOutCoverage && target.zoom > held.zoom
+            ? (filteredContent
+                ? (() => {
+                    const single = focusTileDuringZoom(ordered, target, held, { width, height })
+                    return single ? [single] : []
+                  })()
+                : focusTilesDuringZoom(ordered, target, held, { width, height }, { maxTiles: 2, side: 256 }))
+                .filter(candidate => !tileRef.current.has(candidate.key))
+            : []
           // During a warm revisit the same anchor already has maximum-zoom
           // texture coverage. Keep the covering preview and let the resident
           // tiles follow the input without adding a focus render to the
           // presentation device's GPU queue.
-          if (focus && held && progressiveNativeRepair && !props.panGestureActive && syncedDoc.current === doc &&
+          if (focalPatch.length && held && progressiveNativeRepair && !props.panGestureActive && syncedDoc.current === doc &&
               hasCachedMaximumZoomCoverage(resident.filter(tile => !tile.viewportPreview), target, held, { width, height, dpr }) &&
               navigationHasCoverage(resident, target, width, height)) return
-          // Sample a bounded crop around the wheel anchor first. Its key is
-          // distinct from the parent so the current exact plan still fills it.
-          const tile = focus && !tileRef.current.has(focus.key) ? focus : navigationCost.choose(ordered, priorities)
-          if (tile === focus && focus) priorities.set(focus, 0)
-          if (!tile) return
-          // Keep existing finite halo/preparation and GPU/cache admission. One
-          // tile can still be expensive; this never promises a GPU time bound.
+          // Sample a bounded cursor-focal patch around the wheel anchor first.
+          // Its keys are distinct from parent tiles so the settled plan still fills them.
+          const fallbackTile = focalPatch.length ? undefined : navigationCost.choose(ordered, priorities)
+          const batch = focalPatch.length ? focalPatch : (fallbackTile ? [fallbackTile] : [])
+          if (!batch.length) return
+          for (const item of focalPatch) priorities.set(item, 0)
+          const primary = batch[0]
+          const batchKeys = new Set(batch.map(item => item.key))
+          // Keep existing finite halo/preparation and GPU/cache admission.
           const protectedAtStart = protectedKeys.current
-          protectedAtStart.add(tile.key)
+          for (const item of batch) protectedAtStart.add(item.key)
           const deviceAtStart = previewDevice.current.client === c ? previewDevice.current.key : undefined
           let delivered = false
-          const gutter = tile.gutter ?? 1
-          const tileBounds = tile.zoom > 0 ? {
-            density: tile.zoom,
-            x: (tile.x + gutter - (tile.phaseX ?? 0)) / tile.zoom,
-            y: (tile.y + gutter - (tile.phaseY ?? 0)) / tile.zoom,
-            width: (tile.width - 2 * gutter) / tile.zoom,
-            height: (tile.height - 2 * gutter) / tile.zoom,
+          const gutter = primary.gutter ?? 1
+          const tileBounds = primary.zoom > 0 ? {
+            density: primary.zoom,
+            x: (primary.x + gutter - (primary.phaseX ?? 0)) / primary.zoom,
+            y: (primary.y + gutter - (primary.phaseY ?? 0)) / primary.zoom,
+            width: (primary.width - 2 * gutter) / primary.zoom,
+            height: (primary.height - 2 * gutter) / primary.zoom,
           } : undefined
           if (tileBounds && [tileBounds.x, tileBounds.y, tileBounds.width, tileBounds.height].every(Number.isFinite) &&
               tileBounds.width > 0 && tileBounds.height > 0) refinementTile.current = tileBounds
@@ -2029,7 +2052,7 @@ focus?: SurfaceProps['overview'],
                 (!deviceAtStart || previewDevice.current.client === c && previewDevice.current.key === deviceAtStart)) {
               navigationCost.record(refinementScope,result.key,result.milliseconds)
               receive(result)
-              if (result.key === tile.key) {
+              if (batchKeys.has(result.key)) {
                 delivered = true
                 if (tileBounds && refinementTile.current === tileBounds) refinementTile.current = undefined
               }
@@ -2044,22 +2067,21 @@ focus?: SurfaceProps['overview'],
           try {
             await c.render(doc, { pageId, width: Math.ceil(width * dpr), height: Math.ceil(height * dpr),
               view: native.camera, transparent: false, grid: false, rasterProfile,
-              tileViewport: [tile], tileFillPriorities: [priorities.get(tile)!],
-              // Each moving detail turn owns a single crop. Keep preparation
-              // local when the next input may already use a different camera.
+              tileViewport: batch, tileFillPriorities: batch.map(item => priorities.get(item) ?? 0),
+              // Keep preparation local to the bounded focal patch when the
+              // next input may already use a different camera.
               tilePrepareViewport: import.meta.env.VITE_DESIGN_PREPARE_CACHE === '0' ? undefined :
-                tilePrepareViewport([tile], native.camera),
+                tilePrepareViewport(batch, native.camera),
               renderIntent: 'canvas',
               ...(props.presentationEpoch === undefined ? {} : {
                 tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
               }),
             }, false, backend, false, false, undefined, receiveRefinement)
             if (sameContent() && coverageGeneration.current === generation) syncedDoc.current = doc
-            // A completed request without an actual tile delivery must not
-            // spend another turn re-requesting the same missing world pixels.
-            return delivered && missing.length > 1
+            // A completed focal patch yields immediately until the next zoom band.
+            return !focalPatch.length && delivered && missing.length > batch.length
           } finally {
-            protectedAtStart.delete(tile.key)
+            for (const item of batch) protectedAtStart.delete(item.key)
             if (tileBounds && refinementTile.current === tileBounds) refinementTile.current = undefined
           }
         },

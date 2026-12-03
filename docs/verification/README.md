@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-03 连续滚轮缩放可见帧率、焦点清晰垫层、Products 单步编辑收敛与 #131 六宫格 3200% 验证](CONTINUOUS_ZOOM_FPS_CLARITY_AND_SETTLE_20261203.zh-CN.md)
 - [2026-12-03 Sketch 容器类型转换的布局与归档验证](SKETCH_CONTAINER_LAYOUT_CONVERSIONS_20261203.zh-CN.md)
 - [2026-12-03 Figma 桌面文件往返、自动布局、复杂操作与渲染对照](FIGMA_DESKTOP_FUNCTIONAL_PARITY_20261203.zh-CN.md)
 - [2026-12-02 FIG 重复矢量与连续缩放焦点验证](FIG_GEOMETRY_AND_WHEEL_FOCUS_20261202.zh-CN.md)

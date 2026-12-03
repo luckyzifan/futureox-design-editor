@@ -1000,6 +1000,7 @@ const vertexIndex = networkIndex('v'), edgeIndex = networkIndex('e'), numericInd
 // by their ordinary paths. Weak keys do not retain documents or asset bytes.
 const validatedFontCatalogues = new WeakSet<object>()
 const validatedNetworkSchemas = new WeakMap<NonNullable<DesignNode['network']>, number>()
+const validatedVectorGeometrySchemas = new WeakMap<NonNullable<DesignNode['vectorGeometry']>, number>()
 
 function networkIdDomain(rows: { id: string }[], index: ReturnType<typeof networkIndex>) {
   const table = rows[0]?.id === '0' ? numericIndex : index
@@ -1608,32 +1609,37 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     }
     if(n.vectorGeometry!==undefined) {
       const geometry=n.vectorGeometry
-      if(d.schemaVersion<16||n.kind!=='vector'||n.network||n.vectorBrush||!isObject(geometry)||Object.keys(geometry).some(key=>!['fillRule','fill','stroke','cornerSource'].includes(key))||!['evenodd','nonzero'].includes(geometry.fillRule)||!Array.isArray(geometry.fill)||(geometry.stroke!==undefined&&!Array.isArray(geometry.stroke))||geometry.fill.length+(geometry.stroke?.length??0)>131072)throw Error('矢量路径需要版本 16，且必须只有一个权威几何表示')
-      if (geometry.cornerSource !== undefined) {
-        const source = geometry.cornerSource
-        if (!isObject(source) || !Array.isArray(source.network?.vertices) || !Array.isArray(source.network?.edges) ||
-            !Array.isArray(source.radii) || source.radii.length < 3 || source.radii.length > 10000 ||
-            source.radii.length !== source.network.vertices.length || source.radii.length !== source.network.edges.length ||
-            !source.radii.every(radius => finite(radius, 0, 1e7)) || !finite(source.smoothing, 0, 1) ||
-            !Array.isArray(source.scale) || source.scale.length !== 2 || !source.scale.every(v => Number.isFinite(v) && v > 0))
-          throw Error('可编辑矢量圆角数据无效')
-        if (source.network.curveModes !== undefined) {
-          const ids = new Set(source.network.vertices.map(v => v.id))
-          if (d.schemaVersion < 28 || !isObject(source.network.curveModes) ||
-              Object.entries(source.network.curveModes).some(([id, mode]) => !ids.has(id) || !CURVE_MODES.includes(mode as CurveMode)))
-            throw new Error('矢量锚点类型需要设计文件版本 28 和有效的锚点引用')
+      if(d.schemaVersion >= 16 && n.kind === 'vector' && !n.network && !n.vectorBrush && validatedVectorGeometrySchemas.get(geometry) === d.schemaVersion) {
+        // Already deep-frozen and validated for this schema band.
+      } else {
+        if(d.schemaVersion<16||n.kind!=='vector'||n.network||n.vectorBrush||!isObject(geometry)||Object.keys(geometry).some(key=>!['fillRule','fill','stroke','cornerSource'].includes(key))||!['evenodd','nonzero'].includes(geometry.fillRule)||!Array.isArray(geometry.fill)||(geometry.stroke!==undefined&&!Array.isArray(geometry.stroke))||geometry.fill.length+(geometry.stroke?.length??0)>131072)throw Error('矢量路径需要版本 16，且必须只有一个权威几何表示')
+        if (geometry.cornerSource !== undefined) {
+          const source = geometry.cornerSource
+          if (!isObject(source) || !Array.isArray(source.network?.vertices) || !Array.isArray(source.network?.edges) ||
+              !Array.isArray(source.radii) || source.radii.length < 3 || source.radii.length > 10000 ||
+              source.radii.length !== source.network.vertices.length || source.radii.length !== source.network.edges.length ||
+              !source.radii.every(radius => finite(radius, 0, 1e7)) || !finite(source.smoothing, 0, 1) ||
+              !Array.isArray(source.scale) || source.scale.length !== 2 || !source.scale.every(v => Number.isFinite(v) && v > 0))
+            throw Error('可编辑矢量圆角数据无效')
+          if (source.network.curveModes !== undefined) {
+            const ids = new Set(source.network.vertices.map(v => v.id))
+            if (d.schemaVersion < 28 || !isObject(source.network.curveModes) ||
+                Object.entries(source.network.curveModes).some(([id, mode]) => !ids.has(id) || !CURVE_MODES.includes(mode as CurveMode)))
+              throw new Error('矢量锚点类型需要设计文件版本 28 和有效的锚点引用')
+          }
         }
-      }
-      // Missing stroke reuses this exact fill array. Validate each carrier once,
-      // and avoid allocating an entries array and opcode map per curve. Dense
-      // imported geometry still visits every coordinate on every admission.
-      for(const curves of geometry.stroke===undefined||geometry.stroke===geometry.fill?[geometry.fill]:[geometry.fill,geometry.stroke])for(const curve of curves){
-        if(curve==='close')continue
-        if(!isObject(curve))throw Error('矢量曲线命令无效')
-        const keys=Object.keys(curve)
-        if(keys.length!==1)throw Error('矢量曲线命令无效')
-        const op=keys[0],values=(curve as Record<string,unknown>)[op],length=op==='move'||op==='line'?2:op==='quad'?4:op==='cubic'?6:0
-        if(!length||!Array.isArray(values)||values.length!==length||!values.every(v=>finite(v)))throw Error('矢量曲线坐标无效')
+        // Missing stroke reuses this exact fill array. Validate each carrier once,
+        // and avoid allocating an entries array and opcode map per curve. Dense
+        // imported geometry still visits every coordinate on every admission.
+        for(const curves of geometry.stroke===undefined||geometry.stroke===geometry.fill?[geometry.fill]:[geometry.fill,geometry.stroke])for(const curve of curves){
+          if(curve==='close')continue
+          if(!isObject(curve))throw Error('矢量曲线命令无效')
+          const keys=Object.keys(curve)
+          if(keys.length!==1)throw Error('矢量曲线命令无效')
+          const op=keys[0],values=(curve as Record<string,unknown>)[op],length=op==='move'||op==='line'?2:op==='quad'?4:op==='cubic'?6:0
+          if(!length||!Array.isArray(values)||values.length!==length||!values.every(v=>finite(v)))throw Error('矢量曲线坐标无效')
+        }
+        if (immutableDocument(geometry)) validatedVectorGeometrySchemas.set(geometry, d.schemaVersion)
       }
     }
     if (n.component !== undefined) {

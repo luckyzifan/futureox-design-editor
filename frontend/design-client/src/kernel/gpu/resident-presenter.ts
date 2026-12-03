@@ -1057,6 +1057,10 @@ export class ResidentPresenter {
     const basisCamera = basis?.camera ?? previous
     const basisContent = basis?.content ?? (!this.drawnPreview ? this.drawnContent : undefined)
     const basisDensity = basisCamera ? basisCamera.view.zoom * basisCamera.dpr : 0
+    const coarseBackedUnderlay = !incompleteAffine && !!frame.zoomUnderlay && complete && !frame.interaction && !frame.linearBlend &&
+      !!content && basisDensity > 0 &&
+      rows.some(row => row.item.tile.zoom * 2 < view.zoom * dpr - 1e-6) &&
+      rows.some(row => row.item.tile.zoom > basisDensity * (1 + 1e-9))
     const underlay = !incompleteAffine && frame.zoomUnderlay && !complete && !frame.interaction && !frame.linearBlend &&
       basisCamera && source && content && sameContent(basisContent, content) &&
       rows.some(row => row.item.tile.zoom > basisDensity * (1 + 1e-9))
@@ -1064,7 +1068,7 @@ export class ResidentPresenter {
           view: basisCamera.view, width: basisCamera.width, height: basisCamera.height, dpr: basisCamera.dpr,
           textureWidth: basis?.width ?? source.width, textureHeight: basis?.height ?? source.height,
         }, frame) : undefined
-    let usedZoomUnderlay = false
+    let usedZoomUnderlay = coarseBackedUnderlay
     let freshZoomBasis: ZoomBasis | undefined
     if (underlay && source && basisCamera && content) {
       let texture: GPUTexture | undefined

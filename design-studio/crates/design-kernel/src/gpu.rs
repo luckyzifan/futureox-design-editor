@@ -3737,7 +3737,11 @@ impl Engine {
             && doc.color_management.is_none() && options.pixel_preview.is_none() && options.animation.is_none()
             && !properties.has_zoom && metadata.noise_guard.is_none();
         let analytic_repair = analytic_tile && extent.pixels() > 16_777_216;
-        let analytic = analytic_repair.then(|| analytic_regions::plan(doc, &page.children, viewport, extent, &prepared)).flatten();
+        let root_background = (!options.transparent && !options.grid && !options.checkerboard)
+            .then_some(page.background.as_str());
+        let analytic = analytic_repair
+            .then(|| analytic_regions::plan(doc, &page.children, viewport, extent, &prepared, root_background))
+            .flatten();
         if let Some(plan) = &analytic {
             extent = plan.root;
             painter_support = None;
@@ -3838,6 +3842,7 @@ impl Engine {
             Some(visible.iter().enumerate()
                 .filter_map(|(index, visible)| visible.then_some(index)).collect())
         } else { None };
+        let analytic_extra_nodes = analytic.as_ref().map(|plan| plan.extra_nodes.clone()).unwrap_or_default();
         let mut compiler = Compiler {
             analytic_regions: analytic.map(|plan| plan.nodes),
             wide_image_gaussians,
@@ -3877,6 +3882,35 @@ impl Engine {
             None => for root in &page.children {
                 compiler.node(root, camera, regional_foreground.then_some(viewport))?;
             },
+        }
+        for (syn_id, orig_id, crop_rect) in analytic_extra_nodes {
+            let saved_node = compiler.nodes.remove(&orig_id);
+            let saved_region = compiler.analytic_regions.as_mut().and_then(|regions| {
+                regions.insert(orig_id.clone(), analytic_regions::NodeRegion {
+                    input: crop_rect,
+                    output: crop_rect,
+                    effects: Vec::new(),
+                    backdrop: None,
+                    omit_shadow: false,
+                })
+            });
+            let compile_res = compiler.compile_node(&orig_id, camera, None, false);
+            let patch_node = compiler.nodes.remove(&orig_id);
+            if let Some(regions) = compiler.analytic_regions.as_mut() {
+                match saved_region {
+                    Some(prev) => { regions.insert(orig_id.clone(), prev); }
+                    None => { regions.remove(&orig_id); }
+                }
+            }
+            if let Some(prev_node) = saved_node {
+                compiler.nodes.insert(orig_id, prev_node);
+            }
+            compile_res?;
+            if let Some(mut node) = patch_node {
+                node.id = syn_id.clone();
+                node.analytic_region = None;
+                compiler.nodes.insert(syn_id, node);
+            }
         }
         if cache_key.is_some() {
             if let Some(cache) = self.camera_prepare.as_mut() {
