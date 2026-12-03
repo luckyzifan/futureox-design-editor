@@ -2902,10 +2902,17 @@ impl<'a> Importer<'a> {
                 // Official Sketch text sizing maps to the shared layout
                 // model: Flexible measures both axes, Fixed keeps its width,
                 // FixedWidthAndHeight preserves both source extents.
-                let behaviour = layer
-                    .get("textBehaviour")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
+                // Ghent removes textBehaviour after migration. A present
+                // zero on a modern sizing axis is Fixed, whereas a legacy
+                // layer without either key still defaults to Flexible.
+                let legacy = layer.get("textBehaviour").and_then(Value::as_i64);
+                let horizontal = sketch_layout_value(layer, "horizontalSizing").and_then(Value::as_u64);
+                let vertical = sketch_layout_value(layer, "verticalSizing").and_then(Value::as_u64);
+                let behaviour = legacy.unwrap_or_else(|| match (horizontal, vertical) {
+                    (Some(0 | 2 | 3), Some(0)) => 2,
+                    (Some(0 | 2 | 3), _) => 1,
+                    _ => 0,
+                });
                 style.wrap = behaviour != 0;
                 // Native sizing remains authoritative. The namespaced payload
                 // preserves the independent kernel wrap switch, which Sketch
@@ -2927,7 +2934,7 @@ impl<'a> Importer<'a> {
                         } else {
                             crate::layout::SizeMode::Fixed
                         },
-                        height: if behaviour == 2 {
+                        height: if behaviour == 2 || legacy.is_none() && vertical == Some(0) {
                             crate::layout::SizeMode::Fixed
                         } else {
                             crate::layout::SizeMode::Hug
@@ -10004,9 +10011,15 @@ fn export_prepared_layer(
                     // directly; variants Sketch cannot express fall back to
                     // the imported binding payload (their degradation was
                     // already noted at the call site).
-                    let case_code = match case {
-                        Some(crate::font::TextCase::Upper) => Some(1),
-                        Some(crate::font::TextCase::Lower) => Some(2),
+                    // A recognized transform belongs to this range. The
+                    // imported first run's binding cannot supply a default
+                    // for a later Original range or undo a case edit.
+                    let effective_case = case.copied().unwrap_or_else(||
+                        style.map(|s| s.text_case).unwrap_or_default());
+                    let case_code = match effective_case {
+                        crate::font::TextCase::Upper => Some(1),
+                        crate::font::TextCase::Lower => Some(2),
+                        _ if text_transform.as_ref().is_some_and(|t| matches!(t.as_i64(), Some(0..=2))) => Some(0),
                         _ => None,
                     };
                     if let Some(code) = case_code {
@@ -13509,6 +13522,22 @@ mod tests {
     }
 
     #[test]
+    fn ghent_text_sizing_survives_without_the_legacy_behaviour_key() {
+        use crate::layout::SizeMode;
+        for (horizontal, vertical) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let layer = json!({"_class":"text","do_objectID":"t","horizontalSizing":horizontal,
+                "verticalSizing":vertical, "frame":{"_class":"rect","width":460,"height":82,"x":10,"y":10},
+                "attributedString":{"_class":"attributedString","string":"One\nTwo","attributes":[]}});
+            let doc = import_sketch(&gap_test_files(json!([layer]), json!({}))).unwrap();
+            let n = &doc.nodes[&doc.pages[0].children[0]];
+            let sizing = n.sizing_value();
+            assert_eq!(sizing.width == SizeMode::Fixed, horizontal == 0);
+            assert_eq!(sizing.height == SizeMode::Fixed, vertical == 0);
+            assert_eq!(n.text_style.as_ref().unwrap().wrap, horizontal == 0);
+        }
+    }
+
+    #[test]
     fn rich_text_full_key_set_round_trips() {
         // 22 号字典 §4: the full 8-key run attribute set plus the layer-level
         // textBehaviour / lineSpacingBehaviour. Keys without a kernel slot
@@ -13595,11 +13624,9 @@ mod tests {
         assert_eq!(attrs.len(), 2);
         for run in attrs {
             assert_eq!(run["attributes"]["textStyleVerticalAlignmentKey"], 1);
-            assert_eq!(
-                run["attributes"]["MSAttributedStringTextTransformAttribute"],
-                1
-            );
         }
+        assert_eq!(attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"], 1);
+        assert_eq!(attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"], 0);
         assert_eq!(attrs[0]["attributes"]["kerning"], 0.909);
         assert_eq!(attrs[0]["attributes"]["underlineStyle"], 1);
         assert_eq!(attrs[1]["attributes"]["strikethroughStyle"], 1);
