@@ -869,6 +869,7 @@ impl Projection<'_> {
             let font_name = font["name"].as_str().unwrap_or("default");
             self.fonts.insert(font_name.into());
             n.text_runs.push(TextRun {
+                variations: None,
                 paragraph: fixed_paragraph.clone(),
                 text_case: None,
                 start,

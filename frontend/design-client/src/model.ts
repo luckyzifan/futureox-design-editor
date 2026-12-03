@@ -2,7 +2,7 @@ import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-d
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure } from './document-capacity'
 import { immutableDocument } from './immutable-document'
-import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+import { hasSchema15Features, hasSchema38Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 export { hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
@@ -620,7 +620,20 @@ export function validTextParagraph(p: TextParagraph): boolean {
     && (p.maximumLineHeight===0||p.maximumLineHeight>=p.minimumLineHeight)
     && validTextList(p.list, p.listLevel, true)
 }
+function validRangeAxes(axes: unknown): boolean {
+  if (!Array.isArray(axes) || axes.length > 16) return false
+  const seen = new Set<string>()
+  for (const axis of axes) {
+    if (!axis || typeof axis.tag !== 'string' || !/^[a-zA-Z0-9]{4}$/.test(axis.tag) || axis.tag === 'wght' ||
+        seen.has(axis.tag) || !Number.isFinite(axis.value) || Math.abs(axis.value) > 10000) return false
+    seen.add(axis.tag)
+  }
+  return true
+}
+
 export type TextRun = {
+  /** Schema 38. Absent inherits the layer. Empty explicitly clears inherited axes. */
+  variations?: TextStyle['variations']
   paragraph?: TextParagraph
   textCase?: TextCase
   color?: string
@@ -1101,7 +1114,10 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   if (d.schemaVersion < 21 && hasSchema21Features(featureDoc)) throw new Error('片段字距或行高需要设计文件版本 21')
   if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
   if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('平衡换行和末尾截断需要设计文件版本 37')
-  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc)) throw new Error('独立四边描边需要设计文件版本 38')
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc)) {
+    if (Object.values(featureDoc.nodes).some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
+    throw new Error('独立四边描边需要设计文件版本 38')
+  }
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
@@ -1269,6 +1285,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.italic !== undefined && (typeof run.italic !== 'boolean' || (run.italic && d.schemaVersion < 27))) ||
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
+          (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
           (run.lineHeight !== undefined && !finite(run.lineHeight, 0.1, 10)) ||
           (run.fontId !== undefined &&
@@ -1713,6 +1730,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         throw new Error('实例引用或覆盖数据无效')
       if (n.instance.overrides) {
         for (const fields of Object.values(n.instance.overrides)) {
+          if (Array.isArray(fields?.textRuns) && fields.textRuns.some(run =>
+            run?.variations !== undefined && !validRangeAxes(run.variations)))
+            throw new Error('实例文字区间的可变字体轴无效')
           if (isObject(fields) && Object.hasOwn(fields, 'strokeWeights') && fields.strokeWeights !== null && fields.strokeWeights !== undefined) {
             if (!Array.isArray(fields.strokeWeights) || fields.strokeWeights.length !== 4 ||
                 !(fields.strokeWeights as unknown[]).every(w => finite(w, 0, 10000)))

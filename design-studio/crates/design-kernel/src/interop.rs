@@ -3024,6 +3024,10 @@ impl<'a> Importer<'a> {
                         });
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
+                            variations: sketch_font_axes(
+                                a.pointer("/MSAttributedStringFontAttribute/attributes/variation"),
+                                &mut import_lossy,
+                            ),
                             text_case,
                             start,
                             end: start + len,
@@ -8514,6 +8518,27 @@ fn sketch_font_name(doc: &Document, font_id: &str, source_name: Option<&str>) ->
         .unwrap_or_else(|| font_id.to_owned())
 }
 
+// Sketch serializes CoreText axis identifiers as decimal OpenType tags.
+fn sketch_font_axes(value: Option<&Value>, notes: &mut Vec<String>) -> Option<Vec<crate::font::TextVariation>> {
+    let native = value?.as_object()?;
+    let mut axes = Vec::new();
+    for (key, raw) in native {
+        if key == "2003265652" { continue; } // wght uses the existing weight field.
+        let tag = key.parse::<u32>().ok().filter(|v| v.to_string() == *key).map(u32::to_be_bytes);
+        if let Some(bytes) = tag.filter(|tag| tag.iter().all(u8::is_ascii_alphanumeric))
+            && let Some(value) = raw.as_f64().filter(|n| n.abs() <= 10_000.)
+            && axes.len() < 16
+        {
+            axes.push(crate::font::TextVariation {
+                tag: String::from_utf8(bytes.to_vec()).expect("ASCII axis"), value,
+            });
+        } else if !notes.iter().any(|n| n == "unsupported-font-variation") {
+            notes.push("unsupported-font-variation".into());
+        }
+    }
+    (!axes.is_empty()).then_some(axes)
+}
+
 fn sketch_font_descriptor(
     doc: &Document,
     axes: &mut BTreeMap<String, bool>,
@@ -9974,20 +9999,28 @@ fn export_prepared_layer(
                                      underline: bool,
                                      strikethrough: bool,
                                      case: Option<&crate::font::TextCase>,
-                                     paragraph: Option<&crate::font::TextParagraph>|
+                                     paragraph: Option<&crate::font::TextParagraph>,
+                                     run: Option<&crate::font::TextRun>|
                  -> Result<Value> {
                     let mut attrs = Map::new();
-                    attrs.insert(
-                        "MSAttributedStringFontAttribute".into(),
-                        sketch_font_descriptor(
-                            doc,
-                            &mut images.font_weight_axes,
-                            font,
-                            size,
-                            weight,
-                            requested_font,
-                        ),
-                    );
+                    let mut descriptor = sketch_font_descriptor(
+                        doc, &mut images.font_weight_axes, font, size, weight, requested_font);
+                    let attrs_font = &mut descriptor["attributes"];
+                    // Installed, unembedded faces have no document fvar
+                    // table. A named source with an authored weight still
+                    // needs its coordinate in the native descriptor.
+                    if requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
+                        let number = weight.to_string().parse::<f64>().unwrap_or(f64::from(weight));
+                        attrs_font["variation"]["2003265652"] = json!(number);
+                    }
+                    let axes = run.and_then(|r| r.variations.as_deref())
+                        .or_else(|| style.map(|s| s.variations.as_slice())).unwrap_or(&[]);
+                    for axis in axes {
+                        if let Ok(bytes) = axis.tag.as_bytes().try_into() {
+                            attrs_font["variation"][u32::from_be_bytes(bytes).to_string()] = json!(axis.value);
+                        }
+                    }
+                    attrs.insert("MSAttributedStringFontAttribute".into(), descriptor);
                     if let Some(c) = color {
                         attrs.insert(
                             "MSAttributedStringColorAttribute".into(),
@@ -10118,6 +10151,7 @@ fn export_prepared_layer(
                             false,
                             None,
                             None,
+                            None,
                         )?);
                     }
                     let run_font = run.font_id.as_deref().unwrap_or(default_font);
@@ -10150,6 +10184,7 @@ fn export_prepared_layer(
                         run.strikethrough,
                         run.text_case.as_ref(),
                         run.paragraph.as_ref(),
+                        Some(run),
                     )?);
                     cursor = end;
                 }
@@ -10165,6 +10200,7 @@ fn export_prepared_layer(
                         kerning,
                         false,
                         false,
+                        None,
                         None,
                         None,
                     )?);
@@ -13344,6 +13380,7 @@ mod tests {
         }).into());
         text.text_runs = vec![
             crate::font::TextRun {
+                variations: None,
                 paragraph: None,
                 text_case: None,
                 start: 5,
@@ -13360,6 +13397,7 @@ mod tests {
                 line_height: None,
             },
             crate::font::TextRun {
+                variations: None,
                 paragraph: None,
                 text_case: None,
                 start: 8,

@@ -18,6 +18,12 @@ export function hasSchema15Features(d: DesignDocument): boolean {
     events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
 }
 
+export function hasTextRangeAxes(n: DesignDocument['nodes'][string]): boolean {
+  return !!n.textRuns?.some(run => run?.variations !== undefined) ||
+    Object.values(n.instance?.overrides ?? {}).some(fields =>
+      Array.isArray(fields?.textRuns) && fields.textRuns.some(run => run?.variations !== undefined))
+}
+
 export function hasSchema38Features(d: DesignDocument): boolean {
   if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   const hasBinding = (bindings: unknown) =>
@@ -37,6 +43,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     )
   for (const n of Object.values(d.nodes)) {
     if (
+      hasTextRangeAxes(n) ||
       n.sketchFade !== undefined ||
       n.sketchData !== undefined ||
       n.strokeWeights !== undefined || n.cornerStyle !== undefined || n.cornerStyles !== undefined || n.autoCorners ||
