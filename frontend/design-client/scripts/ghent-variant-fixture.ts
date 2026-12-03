@@ -103,7 +103,7 @@ export function matchingVariantFixture(withIssues=false) {
 }
 
 /** The two local families have different symbol, group and child UUIDs. */
-export function matchingOverrideFixture() {
+export function matchingOverrideFixture(nested=false) {
   const parts=unzipSync(matchingVariantFixture()), page='pages/'+id(2)+'.json'
   const tree=JSON.parse(strFromU8(parts[page]))
   const [set,placed,target]=tree.layers
@@ -115,11 +115,23 @@ export function matchingOverrideFixture() {
     child.nameIsFixed=true
     child.attributedString={_class:'attributedString',string:'Text',attributes:[]}
     body.layers.push({_class:'rectangle',do_objectID:id(70+index),name:'Dot',isVisible:true,frame:box(3,24,4,4)})
+    if(nested)body.layers.push({_class:'symbolInstance',do_objectID:id(75+index),name:'Badge',nameIsFixed:true,
+      symbolID:id(161),frame:box(0,24,28,10)})
   })
   placed.overrideValues=[
     {_class:'overrideValue',overrideName:id(70)+'_isVisible',value:false},
     {_class:'overrideValue',overrideName:id(61)+'_stringValue',value:'Ada'},
   ]
+  if(nested){
+    for(const n of [160,170])tree.layers.push({
+      _class:'symbolMaster',do_objectID:id(n),symbolID:id(n+1),name:n===160?'Badge':'Accent',
+      frame:box(n*4,224,28,10),layers:[{_class:'text',name:'Code',nameIsFixed:true,do_objectID:id(n+2),
+        frame:box(0,0,28,10),attributedString:{_class:'attributedString',string:'Default',attributes:[]}}],
+    })
+    placed.overrideValues.push(
+      {_class:'overrideValue',overrideName:id(75)+'_symbolID',value:id(171)},
+      {_class:'overrideValue',overrideName:id(75)+'/'+id(172)+'_stringValue',value:'Tag'})
+  }
   parts[page]=strToU8(JSON.stringify(tree))
   return zipSync(parts,{mtime:new Date(2026,0,1)})
 }

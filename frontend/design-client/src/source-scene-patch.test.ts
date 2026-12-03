@@ -114,3 +114,28 @@ test('source family replacement remaps only a complete, unique set of equal-valu
     expect(editor.swapInstance(id(8),id(92)).status).not.toBe('committed')
   }finally{editor.dispose();interfacePreference.reset()}
 })
+
+test('a local nested symbol replacement carries its own label across two sets and back',async()=>{
+  const {matchingOverrideFixture,variantId:id}=await import('../scripts/ghent-variant-fixture')
+  const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
+  const {sourceSceneEdits}=await import('./source-scene-patch')
+  const {Editor}=await import('./engine')
+  const {interfacePreference}=await import('./interface-preference')
+  const document=JSON.parse(import_sketch_json(matchingOverrideFixture(true))).document
+  document.rasterProfile='analytic'
+  const editor=new Editor(document)
+  interfacePreference.set({uiMode:'sketch'})
+  try {
+    const before=editor.authoredDocument
+    expect(editor.swapInstance(id(8),id(92)).status).toBe('committed')
+    const after=editor.authoredDocument
+    const overrides=after.nodes[id(8)].instance!.overrides
+    expect(overrides[id(77)]).toEqual({swapComponent:id(170)})
+    expect(overrides[id(77)+'/'+id(172)]).toEqual({text:'Tag'})
+    expect(Object.values(after.nodes).find(n=>n.instanceOrigin?.owner===id(8)&&n.instanceOrigin.source===id(172))?.text).toBe('Tag')
+    expect(sourceSceneEdits(before,after)).toEqual({[id(8)]:{patch:{instance:after.nodes[id(8)].instance}}})
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    expect(sourceSceneEdits(after,before)).toEqual({[id(8)]:{patch:{instance:before.nodes[id(8)].instance}}})
+  }finally{editor.dispose();interfacePreference.reset()}
+})

@@ -1725,3 +1725,44 @@ fn ghent_source_swaps_preserve_raw_overrides_and_refuse_ambiguous_or_disabled_ta
         assert_eq!(f.export_members(&undo,"before.sketch"),f.members);
     }
 }
+
+#[test]
+fn ghent_source_swap_rebases_nested_overrides_only_with_locally_owned_dependencies() {
+    let id=|n:u32|format!("11000000-0000-4000-8000-{n:012}");
+    let mut page=two_local_sets();
+    let frame=&json!({"x":0,"y":0,"width":28,"height":10});
+    for (set,child) in [(0,75),(2,77)] {
+        page["layers"][set]["layers"][0]["layers"]=json!([{
+            "_class":"symbolInstance","do_objectID":id(child),"name":"Badge","symbolID":id(161),"frame":frame
+        }]);
+    }
+    for n in [160,170] {
+        let component=json!({"_class":"symbolMaster","do_objectID":id(n),"name":if n==160 {"Badge"} else {"Accent"},
+            "symbolID":id(n+1),"frame":frame,"layers":[{"_class":"text","do_objectID":id(n+2),
+            "name":"Code","frame":frame,"attributedString":{"_class":"attributedString","string":"Base","attributes":[]}}]});
+        page["layers"].as_array_mut().unwrap().push(component);
+    }
+    let overrides=|n|json!([
+        {"_class":"overrideValue","overrideName":format!("{}_symbolID",id(n)),"value":id(171)},
+        {"_class":"overrideValue","overrideName":format!("{}/{}_stringValue",id(n),id(172)),"value":"Tag"},
+    ]);
+    page["layers"][1]["overrideValues"]=overrides(75);
+    let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    let nested=id(77);
+    let path=format!("{nested}/{}",id(172));
+    let request=json!({"requestId":"nested","key":key,"json":json!({USE:{"patch":{
+        "instance":{"componentId":TARGET,"overrides":{nested:{"swapComponent":id(170)},path:{"text":"Tag"}}}
+    }}}).to_string()});
+    f.call(&opened,"large.scene",json!({"key":key,"limit":3})).unwrap();
+    let before=f.snapshot();
+    assert!(f.call(&opened,"large.sceneCommit",request.clone()).is_err());
+    assert_eq!(f.snapshot(),before);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":6})).unwrap();
+    let updated=f.call(&opened,"large.sceneCommit",request).unwrap();
+    let members=f.export_members(&updated,"nested-override.sketch");
+    let saved:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(saved["layers"][1]["overrideValues"],overrides(77));
+    assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
+    for i in [0,2,3,4,5]{assert_eq!(saved["layers"][i],page["layers"][i]);}
+}

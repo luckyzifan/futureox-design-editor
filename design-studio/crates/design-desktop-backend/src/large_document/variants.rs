@@ -179,6 +179,12 @@ fn matching_layers<'a>(
 
 pub(super) type OverrideNames = BTreeMap<String, String>;
 
+#[derive(Default, PartialEq)]
+pub(super) struct Swap {
+    pub(super) names: OverrideNames,
+    pub(super) masters: std::collections::BTreeSet<String>,
+}
+
 /// This setting is native-only. Read just its bounded source field, never
 /// the master's cold children, and reject ambiguous master records.
 pub(super) fn check_target(s: &Session, p: usize, id: &str) -> Result<()> {
@@ -211,7 +217,7 @@ pub(super) fn swap_names(
     old: &Node,
     next: &Node,
     members: &BTreeMap<String, String>,
-) -> Option<OverrideNames> {
+) -> Option<Swap> {
     let (a, b) = (old.instance.as_ref()?, next.instance.as_ref()?);
     let (source, target) = (members.get(&a.component_id)?, members.get(&b.component_id)?);
     if !doc.nodes[source].component_set
@@ -223,8 +229,11 @@ pub(super) fn swap_names(
     {
         return None;
     }
-    if source == target && a.overrides == b.overrides {
-        return Some(BTreeMap::new());
+    if source == target
+        && a.overrides == b.overrides
+        && a.overrides.keys().all(|key| key == "$root")
+    {
+        return Some(Swap::default());
     }
     // Authored slot content cannot be represented by native overrideValues.
     if !a.slot_contents.is_empty()
@@ -248,71 +257,147 @@ pub(super) fn swap_names(
     {
         return None;
     }
-    for id in [&a.component_id, &b.component_id] {
-        let data = &metadata[id]["bindings"];
-        if data.get("sketchForeignLibraryID").is_some()
-            || !data
-                .get("symbolID")
-                .and_then(Value::as_str)
-                .is_some_and(uuid)
-        {
-            return None;
-        }
-    }
-    let mut required = HashSet::from([old.id.as_str(), source.as_str(), target.as_str()]);
+    // Template traversal must not make a cold definition writable. All
+    // participating masters and the replacement itself must be page-owned.
+    let mut owned = HashSet::new();
     let mut pending: Vec<_> = doc.pages[0].children.iter().collect();
     while let Some(id) = pending.pop() {
-        required.remove(id.as_str());
-        if required.is_empty() {
-            break;
+        if metadata[id]["bindings"]
+            .get("sketchForeignLibraryID")
+            .is_some()
+        {
+            continue;
         }
-        pending.extend(doc.nodes[id].children.iter());
+        if owned.insert(id.as_str()) {
+            pending.extend(doc.nodes[id].children.iter());
+        }
     }
-    if !required.is_empty() {
+    let local = |id: &str| {
+        owned.contains(id)
+            && doc.nodes.get(id).is_some_and(|n| n.component.is_some())
+            && metadata[id]["bindings"]["symbolID"]
+                .as_str()
+                .is_some_and(uuid)
+    };
+    if !owned.contains(old.id.as_str())
+        || !owned.contains(source.as_str())
+        || !owned.contains(target.as_str())
+        || !local(&a.component_id)
+        || !local(&b.component_id)
+    {
         return None;
     }
-    let matches = matching_layers(
-        doc,
-        &doc.nodes[&a.component_id],
-        &doc.nodes[&b.component_id],
-    );
-    let mut names = OverrideNames::new();
+    let mut templates = BTreeMap::new();
+    let mut swap = Swap::default();
     let mut seen = HashSet::new();
     for (key, fields) in &a.overrides {
         if key == "$root" {
             continue;
         }
-        let (from, to) = matches.get(key)?;
-        let target = to.component_key.as_ref().unwrap_or(&to.id);
-        if !uuid(&from.id)
-            || !uuid(&to.id)
-            || !seen.insert(target)
-            || b.overrides.get(target) != Some(fields)
-            || fields.is_empty()
-        {
+        let parts: Vec<_> = key.split('/').collect();
+        if fields.is_empty() || parts.len() > 64 {
             return None;
         }
-        for (field, value) in fields {
-            let suffix = match field.as_str() {
-                "text" if from.kind == "text" && value.is_string() => "stringValue",
-                "visible" if value.is_boolean() => "isVisible",
-                _ => return None,
-            };
-            names.insert(
-                format!("{}_{suffix}", from.id),
-                format!("{}_{suffix}", to.id),
-            );
-        }
-    }
-    if let Some(raw) = metadata[&b.component_id]["bindings"].get("sketchOverrideProperties") {
-        let options: Vec<Value> = serde_json::from_str(raw.as_str()?).ok()?;
-        for item in options {
-            if names.values().any(|s| item["overrideName"] == *s) && item["canOverride"] != true {
+        let mut left = a.component_id.as_str();
+        let mut right = b.component_id.as_str();
+        let mut old_ids = Vec::new();
+        let mut new_ids = Vec::new();
+        let mut keys = Vec::new();
+        let mut scopes = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            if !local(left) || !local(right) {
                 return None;
+            }
+            scopes.push(right);
+            swap.masters.insert(right.to_owned());
+            let matches = templates
+                .entry((left, right))
+                .or_insert_with(|| matching_layers(doc, &doc.nodes[left], &doc.nodes[right]));
+            let (from, to) = *matches.get(*part)?;
+            if !uuid(&from.id) || !uuid(&to.id) {
+                return None;
+            }
+            old_ids.push(from.id.as_str());
+            new_ids.push(to.id.as_str());
+            keys.push(to.component_key.as_deref().unwrap_or(&to.id));
+            let destination = keys.join("/");
+            if i + 1 < parts.len() {
+                let from_instance = from.instance.as_ref()?;
+                let to_instance = to.instance.as_ref()?;
+                // A replacement in the outer override tree selects the
+                // actual master of the nested scope, not the default one.
+                // More complex customizations on the inner template itself
+                // must not be reinterpreted as the outer owner's defaults.
+                for inner in [from_instance, to_instance] {
+                    if !local(&inner.component_id)
+                        || !inner.overrides.is_empty()
+                        || !inner.slot_contents.is_empty()
+                        || !inner.property_values.is_empty()
+                    {
+                        return None;
+                    }
+                }
+                let old_key = parts[..=i].join("/");
+                let first = a
+                    .overrides
+                    .get(&old_key)
+                    .and_then(|v| v.get("swapComponent"));
+                let second = b
+                    .overrides
+                    .get(&destination)
+                    .and_then(|v| v.get("swapComponent"));
+                if first != second {
+                    return None;
+                }
+                left = first
+                    .and_then(Value::as_str)
+                    .unwrap_or(&from_instance.component_id);
+                right = second
+                    .and_then(Value::as_str)
+                    .unwrap_or(&to_instance.component_id);
+                continue;
+            }
+            if b.overrides.get(&destination) != Some(fields) || !seen.insert(destination) {
+                return None;
+            }
+            for (field, value) in fields {
+                let suffix = match field.as_str() {
+                    "text" if from.kind == "text" && value.is_string() => "stringValue",
+                    "visible" if value.is_boolean() => "isVisible",
+                    "swapComponent"
+                        if from
+                            .instance
+                            .as_ref()
+                            .is_some_and(|n| local(&n.component_id))
+                            && to.instance.as_ref().is_some_and(|n| local(&n.component_id))
+                            && value.as_str().is_some_and(local) =>
+                    {
+                        "symbolID"
+                    }
+                    _ => return None,
+                };
+                for (j, scope) in scopes.iter().enumerate() {
+                    if let Some(raw) = metadata[*scope]["bindings"].get("sketchOverrideProperties")
+                    {
+                        let relative = format!("{}_{suffix}", new_ids[j..].join("/"));
+                        let options: Vec<Value> = serde_json::from_str(raw.as_str()?).ok()?;
+                        if options
+                            .iter()
+                            .any(|v| v["overrideName"] == relative && v["canOverride"] != true)
+                        {
+                            return None;
+                        }
+                    }
+                }
+                let old = format!("{}_{suffix}", old_ids.join("/"));
+                let new = format!("{}_{suffix}", new_ids.join("/"));
+                if swap.names.insert(old, new).is_some() {
+                    return None;
+                }
             }
         }
     }
-    Some(names)
+    Some(swap)
 }
 
 /// Keep raw values, unknown per-override fields and native ordering. Before

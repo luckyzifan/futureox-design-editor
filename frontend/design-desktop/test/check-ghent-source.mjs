@@ -24,14 +24,19 @@ assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
 const numeric=process.argv.includes('--numeric-visibility')
-const overrides=numeric || process.argv.includes('--overrides')
+const nested=process.argv.includes('--nested-overrides')
+const overrides=numeric || nested || process.argv.includes('--overrides')
 const crossSet=overrides || process.argv.includes('--cross-set')
 const expectedOverrides=[
   {_class:'overrideValue',overrideName:id(72)+'_isVisible',value:false},
   {_class:'overrideValue',overrideName:id(65)+'_stringValue',value:'Ada'},
+  ...nested ? [
+    {_class:'overrideValue',overrideName:id(77)+'_symbolID',value:id(171)},
+    {_class:'overrideValue',overrideName:id(77)+'/'+id(172)+'_stringValue',value:'Tag'},
+  ] : [],
 ]
 function workspace() {
-  const files=unzipSync(overrides ? matchingOverrideFixture() : matchingVariantFixture(false))
+  const files=unzipSync(overrides ? matchingOverrideFixture(nested) : matchingVariantFixture(false))
   const member='pages/'+id(2)+'.json'
   const data=JSON.parse(strFromU8(files[member]))
   if(overrides) {
@@ -43,7 +48,7 @@ function workspace() {
       data.addPage(page.sketchObject);
       var use=page.layers[1];
       use.master=page.layers[2].layers[0];
-      var relevant=use.overrides.filter(o=>o.property==='stringValue'||(o.property==='isVisible'&&o.value==='0'));
+      var relevant=use.overrides.filter(o=>o.property==='symbolID'||o.property==='stringValue'||(o.property==='isVisible'&&o.value==='0'));
       console.log(JSON.stringify(relevant.map(o=>[o.path,o.property,o.value])));`
     const reply=execFileSync(tool,['run-script','--without-activating',script],{encoding:'utf8',timeout:60000})
     const result=JSON.parse(reply.trim().replace(/^'|'$/g,''))
@@ -211,7 +216,8 @@ try {
     const written=await exportFile('Cross-set')
     const saved=savedPage(await readFile(written))
     assert.deepEqual(saved.layers[1],original.layers[1])
-    for (const i of [0,2]) assert.deepEqual(saved.layers[0].layers[i],original.layers[0].layers[i])
+    for (const [i,layer] of original.layers[0].layers.entries())
+      if(i!==1)assert.deepEqual(saved.layers[0].layers[i],layer)
     const placement=saved.layers[0].layers[1]
     assert.equal(placement.symbolID,id(91))
     assert.deepEqual(placement.frame,original.layers[0].layers[1].frame)
@@ -232,7 +238,7 @@ try {
         return [o.overrideName,!!o.value]
       })
       assert.deepEqual(rows.sort(),expectedOverrides.map(o=>[o.overrideName,o.value]).sort())
-      console.log('PASS both native overrides, source order, new target IDs and native reopen')
+      console.log('PASS native overrides, source order, new target IDs and native reopen',rows.length)
     }
     console.log('PASS source cross-set switch, undo, redo, both unchanged sets, cold root and native reopen')
   } else {

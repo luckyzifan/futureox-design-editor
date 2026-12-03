@@ -557,6 +557,25 @@ export function remapInstance(
       if (spec.overrides[from]) moves.push({ from, to, value: spec.overrides[from] })
     }
     if (sketch) {
+      // A nested replacement projects a different template than the
+      // original master's preview. Its descendants belong to the explicitly
+      // chosen component. Rebase just the prefix and check the real keys.
+      for(const [key,fields] of Object.entries(spec.overrides)) {
+        const replacement=fields.swapComponent
+        if(typeof replacement!=='string' || !keys.has(key)) continue
+        if(!d.nodes[replacement]?.component)fail()
+        const paths=templateMap(d,replacement)
+        const prefix=key+'/'
+        for(const [from,value] of Object.entries(spec.overrides)) {
+          if(!from.startsWith(prefix))continue
+          const suffix=from.slice(prefix.length)
+          if(!paths.has(suffix))fail()
+          const to=keys.get(key)!+'/'+suffix
+          const previous=moves.find(move=>move.from===from)
+          if(previous) previous.to=to
+          else moves.push({from,to,value})
+        }
+      }
       if (moves.length!==Object.keys(spec.overrides).length || new Set(moves.map(m=>m.to)).size!==moves.length)
         fail()
       for (const id of Object.keys(spec.slotContents ?? {})) {

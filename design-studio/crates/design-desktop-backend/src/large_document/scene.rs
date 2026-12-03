@@ -531,11 +531,11 @@ pub(super) fn commit_nodes(
                 variants::set_catalog(&mut scene.document,id,catalog,&members)?;
             }
             if !instance_resize_only(old, &node, &edit.patch) {
-                let names = variants::swap_names(&baseline,old,&node,&members).ok_or_else(||
+                let swap = variants::swap_names(&baseline,old,&node,&members).ok_or_else(||
                     issue("This swap requires complete local variant sets and unique matching override targets"))?;
-                if !names.is_empty(){
-                    variants::check_target(s,p,&node.instance.as_ref().unwrap().component_id)?;
-                    override_swaps.insert(id.clone(),names);
+                if !swap.names.is_empty(){
+                    for master in &swap.masters { variants::check_target(s,p,master)?; }
+                    override_swaps.insert(id.clone(),swap);
                 }
             }
             if id != &node.id
@@ -683,14 +683,14 @@ pub(super) fn commit_nodes(
                 serde_json::from_str(&original).map_err(issue)?;
             let mut new: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_slice(&merged).map_err(issue)?;
-            if let Some(names)=override_swaps.get(&id) {
+            if let Some(swap)=override_swaps.get(&id) {
                 // A concurrent source edit in the same transaction must not
                 // change the path that justified a swap on the baseline.
-                if variants::swap_names(codec_after,&codec_before.nodes[&id],&codec_after.nodes[&id],&members).as_ref()!=Some(names) {
+                if variants::swap_names(codec_after,&codec_before.nodes[&id],&codec_after.nodes[&id],&members).as_ref()!=Some(swap) {
                     return Err(issue("Sketch override targets changed during the swap"));
                 }
                 let raw=old.get("overrideValues").ok_or_else(|| issue("Sketch override values are outside this working set"))?;
-                let rebased=variants::rebase_overrides(names,raw,&before["overrideValues"],&after["overrideValues"])?;
+                let rebased=variants::rebase_overrides(&swap.names,raw,&before["overrideValues"],&after["overrideValues"])?;
                 new.insert("overrideValues".into(),rebased);
             }
             let entry = s.parts[p].index.entry(n, &s.directory)?;
