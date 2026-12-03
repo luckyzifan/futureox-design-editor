@@ -32,6 +32,10 @@ fn panel() -> Vec<u8> {
 }
 
 fn archive(layers: Vec<Value>) -> Vec<u8> {
+    archive_space(layers, 1)
+}
+
+fn archive_space(layers: Vec<Value>, profile: u32) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let page = format!("pages/{}", id(2));
     for (name, value) in [
@@ -41,7 +45,7 @@ fn archive(layers: Vec<Value>) -> Vec<u8> {
         ),
         (
             "document.json",
-            json!({"_class":"document","do_objectID":id(1),"colorSpace":1,"pages":[
+            json!({"_class":"document","do_objectID":id(1),"colorSpace":profile,"pages":[
             {"_class":"MSJSONFileReference","_ref_class":"MSImmutablePage","_ref":page}]}),
         ),
         ("user.json", json!({})),
@@ -498,4 +502,139 @@ fn quartz_reads_both_pdf_fades_and_the_disabled_control() {
         .unwrap();
     eprintln!("Quartz vector PDF vs CPU PNG max alpha {max}");
     assert!(max <= 8);
+}
+
+fn multi_stop(cs: u32) -> Vec<u8> {
+    let files = interop::read_zip_public(&panel()).unwrap();
+    let mut page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    for (mode, layer) in page["layers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        layer["frame"]["width"] = json!(64);
+        layer["frame"]["x"] = json!(mode * 64);
+        let g = &mut layer["style"]["fills"][0]["gradient"];
+        let stops = [
+            (0., [1., 0., 0., 0.]),
+            (0.5, [0., 1., 0., 1.]),
+            (1., [0., 0., 1., 0.5]),
+        ];
+        g["stops"] = json!(stops.map(
+            |(position, [r, g, b, a])| json!({"_class":"gradientStop","position":position,
+            "color":{"_class":"color","red":r,"green":g,"blue":b,"alpha":a}})
+        ));
+    }
+    archive_space(
+        page["layers"].as_array_mut().unwrap().drain(..).collect(),
+        cs,
+    )
+}
+
+fn render_profile(doc: &Document, scale: u32, cs: u32) -> image::RgbaImage {
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    let bytes = engine
+        .render_region_png(
+            &serde_json::from_value(json!({
+                "pageId":id(2),"scale":scale,
+                "bounds":{"x":0,"y":0,"width":192,"height":64},
+                "colorOutput":{"space":if cs==1 {"srgb"}else{"display-p3"},"toneMap":"clip"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    if cs == 2 {
+        assert_eq!(bytes[24], 16, "managed PNG bit depth");
+        assert!(bytes.windows(4).any(|b| b == b"iCCP"));
+    }
+    image::load_from_memory(&bytes).unwrap().into_rgba8()
+}
+
+#[test]
+fn transparent_rgb_stops_retain_straight_channels_in_srgb_and_p3() {
+    for cs in [1, 2] {
+        let doc = interop::import_sketch_report(&multi_stop(cs))
+            .unwrap()
+            .document;
+        let cpu = render_profile(&doc, 1, cs);
+        let mid = cpu.get_pixel(16, 24).0;
+        assert!(
+            mid[0].abs_diff(125) <= 2 && mid[1].abs_diff(132) <= 2 && mid[3].abs_diff(131) <= 2,
+            "{mid:?}"
+        );
+        let bytes = futureox_design_kernel::binfmt::encode(&doc);
+        let persisted = futureox_design_kernel::binfmt::decode(&bytes).unwrap();
+        let back = interop::import_sketch_report(&interop::export_sketch(&persisted).unwrap())
+            .unwrap()
+            .document;
+        assert_eq!(render_profile(&back, 1, cs), cpu);
+    }
+}
+
+#[test]
+fn perceptual_hdr_preserves_negative_and_highlight_values_and_rejects_sdr_exchange() {
+    let mut doc = interop::import_sketch_report(&multi_stop(2))
+        .unwrap()
+        .document;
+    for index in [11, 12] {
+        let color = "color(display-p3 1.75 -0.125 0.25 / 1)";
+        doc.nodes.get_mut(&id(index)).unwrap().fills[0].stops[1].color = color.into();
+    }
+    let encoded = futureox_design_kernel::binfmt::encode(&doc);
+    let restored = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
+    assert_eq!(restored.nodes[&id(11)].fills, doc.nodes[&id(11)].fills);
+    assert!(interop::export_sketch(&restored).is_err());
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&restored).unwrap())
+        .unwrap();
+    let pixels=engine.render_linear(&serde_json::from_value(json!({
+        "pageId":id(2),"width":192,"height":64,"transparent":true,"view":{"x":0,"y":0,"zoom":1}
+    })).unwrap()).unwrap();
+    for start in [64, 128] {
+        let pixel = pixels[24 * 192 + start + 32].0;
+        assert!(pixel[0] > 1.5 && pixel[1] < 0., "{pixel:?}");
+    }
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn ghent_native_srgb_p3_multistop_opacity() {
+    // Compare both black and white composites. Straight storage below zero
+    // alpha is unconstrained, and must not dominate this pixel comparison.
+    let channel = |p: [u8; 4], c: usize, paper: f64| {
+        let a = f64::from(p[3]) / 255.;
+        (f64::from(p[c]) * a + paper * (1. - a)).round() as u8
+    };
+    for cs in [1, 2] {
+        let source = multi_stop(cs);
+        let doc = interop::import_sketch_report(&source).unwrap().document;
+        let saved = interop::export_sketch(&doc).unwrap();
+        for scale in [1, 2] {
+            let reference = native(&format!("multi-{cs}"), &source, scale);
+            assert_eq!(
+                native(&format!("multi-roundtrip-{cs}"), &saved, scale),
+                reference
+            );
+            let cpu = render_profile(&doc, scale, cs);
+            let mut max = [0; 3];
+            for (x, y, p) in reference.enumerate_pixels() {
+                let actual = cpu.get_pixel(x, y).0;
+                let mut d = actual[3].abs_diff(p[3]);
+                for paper in [0., 255.] {
+                    for c in 0..3 {
+                        d = d.max(channel(actual, c, paper).abs_diff(channel(p.0, c, paper)));
+                    }
+                }
+                let i = (x / 64 / scale) as usize;
+                max[i] = max[i].max(d);
+            }
+            eprintln!("multi-stop space={cs} scale={scale}x max alpha and composited RGB {max:?}");
+            assert!(max[0] <= 3 && max[1] <= 8 && max[2] <= 8);
+        }
+    }
 }

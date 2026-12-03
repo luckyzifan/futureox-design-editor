@@ -194,7 +194,7 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
     if node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
         .any(|p| p.visible && p.color_interpolation.is_some() && matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond"))
     {
-        return Err("Use a raster PDF to preserve Oklab and Oklch gradients".into());
+        return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
     }
     // Plain horizontal text paints through native text operators with an
     // embedded Type0 font; everything else keeps the outline path below.

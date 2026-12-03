@@ -900,11 +900,19 @@ fn color_alpha(color: &Value) -> f64 {
 }
 
 fn gradient_stop_color(color: &Value, space: ColorSpace) -> String {
+    let resolved = adaptable_resolved(color);
+    let channels = ["red", "green", "blue"].map(|key| f64_at(resolved, key));
     let alpha = color_alpha(color);
-    if alpha == 1. {
+    if alpha == 1. && channels.into_iter().all(|v|
+        (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() <= 1e-15)
+    {
         return color_hex(color);
     }
-    sketch_css_color(color, space, alpha)
+    // Preserve non-byte and extended P3 stop values. The shared admission
+    // path decides whether an authored value is allowed in this profile.
+    let [r,g,b] = channels;
+    let profile = if space == ColorSpace::DisplayP3 { "display-p3" } else { "srgb" };
+    format!("color({profile} {r} {g} {b} / {alpha})")
 }
 
 fn sketch_css_color(color: &Value, space: ColorSpace, alpha: f64) -> String {
@@ -1531,7 +1539,7 @@ pub(crate) fn gradient_paint(
         _ => return None,
     };
     let mut paint = blank_paint(kind);
-    paint.color_interpolation = crate::scene::GradientInterpolation::from_sketch(gradient["colorInterpolation"].as_u64());
+    paint.color_interpolation = crate::scene::GradientInterpolation::from_sketch(gradient);
     if let (Some(from), Some(to)) = (gradient.get("from"), gradient.get("to")) {
         let (mut x, mut y) = point_xy(from);
         let (tx, ty) = point_xy(to);
@@ -7329,6 +7337,7 @@ fn export_paint(
                 "stops": stops, "gradientType": gradient_type});
             if let Some(mode) = paint.color_interpolation {
                 gradient["colorInterpolation"] = json!(match mode {
+                    crate::scene::GradientInterpolation::Rgb => 0,
                     crate::scene::GradientInterpolation::Oklab => 1,
                     crate::scene::GradientInterpolation::Oklch => 2,
                 });

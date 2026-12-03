@@ -419,11 +419,22 @@ impl Node {
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum GradientInterpolation { Oklab, Oklch }
+pub enum GradientInterpolation { Rgb, Oklab, Oklch }
 
 impl GradientInterpolation {
-    pub(crate) fn from_sketch(code: Option<u64>) -> Option<Self> {
-        match code {
+    pub(crate) fn from_sketch(g: &serde_json::Value) -> Option<Self> {
+        match g["colorInterpolation"].as_u64() {
+            // Use the distinct straight-channel operator only when it changes
+            // the answer. Opaque and constant-color RGB ramps retain the
+            // existing byte-calibrated fast paths and lower schema floor.
+            Some(0) => {
+                let stops = g["stops"].as_array()?;
+                let first = &stops.first()?["color"];
+                let different_alpha = stops.iter().any(|s| s["color"]["alpha"].as_f64() != first["alpha"].as_f64());
+                let different_color = stops.iter().any(|s| ["red","green","blue"].iter()
+                    .any(|key| s["color"][*key].as_f64() != first[*key].as_f64()));
+                (different_alpha && different_color).then_some(Self::Rgb)
+            }
             Some(1) => Some(Self::Oklab),
             Some(2) => Some(Self::Oklch),
             _ => None,

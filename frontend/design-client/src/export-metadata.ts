@@ -282,7 +282,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
       (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
-      issues.add('Oklab / Oklch')
+      issues.add('Sketch gradient interpolation')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }

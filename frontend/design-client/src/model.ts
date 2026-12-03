@@ -117,7 +117,7 @@ export type SketchFade = {
   stops: { position: number; alpha: number }[]
 }
 export type Paint = {
-  colorInterpolation?: 'oklab' | 'oklch'
+  colorInterpolation?: 'rgb' | 'oklab' | 'oklch'
   id: string
   kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh'
   transform?: Matrix
@@ -1192,7 +1192,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     p &&
     ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh'].includes(p.kind) &&
     color.test(p.color) &&
-    (p.colorInterpolation == null || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
+    (p.colorInterpolation == null || p.colorInterpolation === 'rgb' || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
     blendModes.includes(p.blend ?? 'normal') &&
     finite(p.opacity, 0, 1) &&
     finite(p.angle) &&

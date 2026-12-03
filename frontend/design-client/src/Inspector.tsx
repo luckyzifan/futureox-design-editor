@@ -155,6 +155,11 @@ function stillPaint(paint: Paint): Paint {
   return rest
 }
 
+function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
+  const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
+  return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
+}
+
 function PaintEditor({
   value: p,
   onChange,
@@ -345,10 +350,10 @@ function PaintEditor({
         <>
           {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
             <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
-              value={p.colorInterpolation ?? 'classic'}
+              value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
               onChange={({currentTarget}) => {
                 const mode = currentTarget.value
-                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : undefined })
+                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
               }}>
               <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
               <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
@@ -365,7 +370,7 @@ function PaintEditor({
             role="listbox"
             aria-label={tr('色标')}
             style={{
-              background: `linear-gradient(90deg${p.colorInterpolation ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+              background: `linear-gradient(90deg${p.colorInterpolation && p.colorInterpolation !== 'rgb' ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
             }}
             onPointerDown={event => {
               if ((event.target as Element).closest('button')) return
@@ -395,12 +400,12 @@ function PaintEditor({
               <ColorInput
                 label={`${tr("色标")} ${i + 1}`}
                 value={s.color}
-                onChange={(color) =>
-                  onChange({
-                    ...p,
-                    stops: p.stops.map((s, k) => (k === i ? { ...s, color } : s)),
-                  })
-                }
+                onChange={color => {
+                  const stops = p.stops.map((s, k) => k === i ? { ...s, color } : s)
+                  const colorInterpolation = !figma && (!p.colorInterpolation || p.colorInterpolation === 'rgb')
+                    ? sketchClassicInterpolation(stops) : p.colorInterpolation
+                  onChange({ ...p, stops, colorInterpolation })
+                }}
               />
               <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
                 label={tr("位置 %")}

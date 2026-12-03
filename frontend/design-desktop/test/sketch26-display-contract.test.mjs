@@ -31,9 +31,9 @@ const fields = [
   ['Auto corners', (n, v) => { n.autoCorners = v },
     [true], [null, false, 1, 'true']],
   ['fill interpolation', (n, v) => { n.fills[0].colorInterpolation = v },
-    ['oklab', 'oklch'], [null, 1, 'OKLAB', 'rgb']],
+    ['rgb', 'oklab', 'oklch'], [null, 1, 'OKLAB', 'unknown']],
   ['border interpolation', (n, v) => { n.strokes[0].paint.colorInterpolation = v },
-    ['oklab', 'oklch'], [null, 2, 'other']],
+    ['rgb', 'oklab', 'oklch'], [null, 2, 'other']],
 ]
 
 for (const [name, write, supported, invalid] of fields) {

@@ -32,7 +32,7 @@ fn to_rgb([light, a, b]: [f64; 3]) -> [f64; 3] {
 }
 
 pub(crate) struct Ramp {
-    polar: bool,
+    mode: GradientInterpolation,
     colors: Vec<([f64; 3], f64)>,
     space: Option<ColorSettings>,
 }
@@ -63,6 +63,9 @@ impl Ramp {
                 }
                 .map(f64::from);
                 let rgb = [r, g, b];
+                if mode == GradientInterpolation::Rgb {
+                    return Ok((rgb, alpha));
+                }
                 let linear = space.map_or_else(
                     || rgb.map(color::srgb_decode),
                     |settings| settings.from_working(rgb, ColorSpace::LinearSrgb),
@@ -79,7 +82,7 @@ impl Ramp {
             })
             .collect::<Result<_, String>>()?;
         Ok(Some(Box::new(Self {
-            polar,
+            mode,
             colors,
             space,
         })))
@@ -89,7 +92,7 @@ impl Ramp {
         let t = f64::from(t);
         let (mut a, la) = self.colors[left];
         let (mut b, ra) = self.colors[right];
-        if self.polar {
+        if self.mode == GradientInterpolation::Oklch {
             // Near-neutral stops borrow the chromatic stop's hue.
             if a[1] < 0.000004 {
                 a[2] = b[2];
@@ -104,9 +107,15 @@ impl Ramp {
             }
         }
         let mut lab = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
-        if self.polar {
+        if self.mode == GradientInterpolation::Oklch {
             let (sin, cos) = lab[2].sin_cos();
             lab = [lab[0], lab[1] * cos, lab[1] * sin];
+        }
+        if self.mode == GradientInterpolation::Rgb {
+            let alpha = la + (ra - la) * t;
+            return Pixel(
+                [lab[0] * alpha, lab[1] * alpha, lab[2] * alpha, alpha].map(|n| n as f32),
+            );
         }
         let linear = to_rgb(lab);
         let rgb = match self.space {

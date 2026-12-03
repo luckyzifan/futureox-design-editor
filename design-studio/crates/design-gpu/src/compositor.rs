@@ -1885,7 +1885,9 @@ impl Compositor<'_, '_, '_> {
             if let Some(mode) = p.color_interpolation.filter(|_| matches!(kind,1|2|4|5)) {
                 let space = self.scene.color_management.map_or(0, |s| if s.uses_encoded_p3() {2} else {1});
                 let polar = mode == futureox_design_kernel::scene::GradientInterpolation::Oklch;
-                -((1 + i32::from(polar) + 2*space) as f32)
+                if mode == futureox_design_kernel::scene::GradientInterpolation::Rgb {
+                    -7.
+                } else { -((1 + i32::from(polar) + 2*space) as f32) }
             } else { fit as f32 },
             p.stops.len() as f32,
         ]);

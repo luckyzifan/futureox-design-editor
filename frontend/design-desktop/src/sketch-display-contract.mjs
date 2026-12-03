@@ -53,7 +53,7 @@ export function admitSketchDisplay(value, expectedOwner, revision=0) {
       require(record(paint))
       if (paint.image != null) require(typeof paint.image === 'string' && Object.hasOwn(value.assets, paint.image))
       if (Object.hasOwn(paint, 'colorInterpolation')) {
-        require(d.schemaVersion === 38 && ['oklab', 'oklch'].includes(paint.colorInterpolation))
+        require(d.schemaVersion === 38 && ['rgb','oklab', 'oklch'].includes(paint.colorInterpolation))
         hasSchema38Feature = true
       }
     }

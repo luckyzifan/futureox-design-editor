@@ -46,8 +46,16 @@ function fixture() {
   vector.style.contextSettings = fade()
   vector.exportOptions = options('svg', true)
   vector.name = 'Vector'
+  const gradient = rectangle(10, box(340, 0, 64, 48))
+  gradient.name = 'Gradient'
+  gradient.exportOptions = options('png')
+  gradient.style.fills[0].fillType = 1
+  gradient.style.fills[0].gradient = { ...fade().gradient, colorInterpolation: 0,
+    stops: [rgb(1, 0, 0, 0), rgb(0, 1, 0), rgb(0, 0, 1, 0.5)].map(
+      (color,i) => ({ _class:'gradientStop', color, position: i / 2 })),
+  }
   const layers = [
-    vector,
+    vector, gradient,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -217,6 +225,18 @@ async function checkElectron(file, scratch) {
   assert.ok(pdf.includes('/SMask << /S /Luminosity'))
   assert.ok(!pdf.includes('/Subtype /Image'))
   outputs.push({ name: 'Vector.pdf', sha256: digest(pdf), svgAlpha: alpha })
+  await row(10).click()
+  await expect(page.getByLabel('渐变插值', { exact: true })).toHaveValue('classic')
+  await generate.click()
+  await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+  const gradientPixel = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
+    await img.decode()
+    const ctx = new OffscreenCanvas(64, 48).getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    return Array.from(ctx.getImageData(16, 24, 1, 1).data)
+  })
+  assert.ok(gradientPixel.every((channel,i) => Math.abs(channel - [125,132,0,131][i]) <= 3), String(gradientPixel))
+  outputs.push({ name: 'Gradient.png', gradientPixel })
   assert.deepEqual(errors, [])
   return { manifest: digest(manifest), outputs }
 }

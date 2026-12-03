@@ -101,8 +101,7 @@ async fn fade_preserves_shadow_and_backdrop_dependencies() {
     for backdrop in [false, true] {
         let mut subject = doc.clone();
         if backdrop {
-            subject["nodes"]["r"]["effects"] =
-                json!([{"kind":"background-blur","sketchBackdrop":true,"radius":4,"color":"#000000"}]);
+            subject["nodes"]["r"]["effects"] = json!([{"kind":"background-blur","sketchBackdrop":true,"radius":4,"color":"#000000"}]);
         } else {
             subject["nodes"]["r"]["fills"] = json!([{"kind":"solid","color":"#ffffff"}]);
             subject["nodes"]["r"]["effects"] =
@@ -128,5 +127,51 @@ async fn fade_preserves_shadow_and_backdrop_dependencies() {
         } else {
             assert!(actual[(24 * 64 + 4) * 4] < 8, "outer shadow is not clipped");
         }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a GPU host")]
+async fn managed_multistop_gradients_retain_hdr_and_transparent_color() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut engine = Engine::new();
+    for mode in ["rgb", "oklab", "oklch"] {
+        let doc = json!({"schemaVersion":38,"id":"doc","name":"Colors",
+        "colorManagement":{"documentSpace":"display-p3","compositingSpace":"display-p3",
+            "referenceWhiteNits":203,"peakLuminanceNits":1000},
+        "pages":[{"id":"p","name":"P","background":"#ffffff","children":["r"]}],
+        "nodes":{"r":{"id":"r","kind":"rectangle","width":64,"height":48,
+            "fills":[{"kind":"linear","color":"#000000","colorInterpolation":mode,
+                "transform":[1,0,0,1,0,0],"stops":[
+                  {"offset":0,"color":"color(display-p3 0.5 1 0 / 0)"},
+                  {"offset":0.5,"color":"color(display-p3 1.75 -0.125 0.25 / 1)"},
+                  {"offset":1,"color":"color(display-p3 0.15 0 1 / 0.5)"}
+              ]}]}}});
+        engine.load_document(&doc.to_string()).unwrap();
+        let options: RenderOptions =
+            serde_json::from_value(json!({"pageId":"p","width":64,"height":48,
+            "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic","transparent":true}))
+            .unwrap();
+        let cpu = engine.render_linear(&options).unwrap();
+        let scene = engine.compile_gpu(&options).unwrap();
+        let rgba = gpu.render(&scene).unwrap().linear.unwrap();
+        assert_eq!(cpu.len() * 4, rgba.len());
+        let at = (24 * 64 + 32) * 4;
+        assert!(
+            rgba[at] > 1.5 && rgba[at + 1] < 0. && rgba[at + 3] > 0.9,
+            "{mode}: {:?}",
+            &rgba[at..at + 4]
+        );
+        let mut max = 0f32;
+        let mut different = 0;
+        for (a, b) in cpu.iter().flat_map(|p| p.0).zip(rgba) {
+            assert!(a.is_finite() && b.is_finite());
+            different += usize::from(a.to_bits() != b.to_bits());
+            max = max.max((a - b).abs());
+        }
+        eprintln!("P3/HDR {mode}: different float words {different}, max delta {max}");
+        // This tests colors and extended range with the existing shader
+        // operator. It is not a bit-equality or HDR display certificate.
+        assert!(max < 0.00003);
     }
 }

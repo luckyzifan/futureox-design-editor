@@ -193,7 +193,7 @@ impl Projection<'_> {
             0 => {}
             1 => {
                 let g = &v["gradient"];
-                p.color_interpolation = crate::scene::GradientInterpolation::from_sketch(g["colorInterpolation"].as_u64());
+                p.color_interpolation = crate::scene::GradientInterpolation::from_sketch(g);
                 let a = point(&g["from"])?;
                 let b = point(&g["to"])?;
                 let delta = b - a;

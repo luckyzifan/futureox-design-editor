@@ -77,7 +77,7 @@ export function cssLinearGradient(
     if (position === undefined) return undefined
     parts.push(`${stop.color} ${position}%`)
   }
-  return `linear-gradient(${angleText}deg${interpolation ? ' in ' + interpolation : ''},${parts.join(',')})`
+  return `linear-gradient(${angleText}deg${interpolation && interpolation !== 'rgb' ? ' in ' + interpolation : ''},${parts.join(',')})`
 }
 
 /**
@@ -117,5 +117,5 @@ export function cssRadialGradient(stops: readonly GradientStopCss[], transform?:
     if (position === undefined) return undefined
     parts.push(`${stop.color} ${position}%`)
   }
-  return `radial-gradient(${shape}${interpolation ? ' in ' + interpolation : ''},${parts.join(',')})`
+  return `radial-gradient(${shape}${interpolation && interpolation !== 'rgb' ? ' in ' + interpolation : ''},${parts.join(',')})`
 }
