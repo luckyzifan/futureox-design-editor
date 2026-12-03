@@ -218,7 +218,13 @@ try {
     const native=savedPage(await readFile(written))
     assert.equal(native.layers[0].layers[1].symbolID,id(91))
     if(overrides) {
-      const rows=native.layers[0].layers[1].overrideValues.map(o=>[o.overrideName,o.value])
+      // Sketch writes visibility through NSNumber when migrating the archive.
+      // Check its logical value only after the exact source comparison above.
+      const rows=native.layers[0].layers[1].overrideValues.map(o=>{
+        if(!o.overrideName.endsWith('_isVisible'))return [o.overrideName,o.value]
+        assert.ok([0,1,false,true].includes(o.value))
+        return [o.overrideName,!!o.value]
+      })
       assert.deepEqual(rows.sort(),expectedOverrides.map(o=>[o.overrideName,o.value]).sort())
       console.log('PASS both native overrides, source order, new target IDs and native reopen')
     }
