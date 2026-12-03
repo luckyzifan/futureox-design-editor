@@ -32,7 +32,9 @@ const fade = radial => ({
   },
 })
 const ramps = process.argv.includes('--ramps')
-const names = ramps ? ['Linear','Radial','ColorMask','ConstantMask'] : ['Shape', 'Alpha', 'Nested', 'Hidden']
+const blends = process.argv.includes('--blends')
+assert.ok(!ramps || !blends, 'Choose one fixture')
+const names = blends ? ['Multiply','Screen','Overlay','Color'] : ramps ? ['Linear','Radial','ColorMask','ConstantMask'] : ['Shape', 'Alpha', 'Nested', 'Hidden']
 const p3 = process.argv.includes('--p3')
 const colorSpace = p3 ? 'display-p3' : 'srgb'
 
@@ -49,7 +51,7 @@ function fixture() {
     const end = rectangle(n+3, box(0,40,64,2), color(0,1,0))
     end.shouldBreakMaskChain = true
     const contents = [outline,overlay,end]
-    if (i === 2 && !ramps) {
+    if (i === 2 && !ramps && !blends) {
       const mask = rectangle(n+4,box(0,0,64,48),color(0,0,0,0.75))
       mask.hasClippingMask = true
       mask.clippingMaskMode = 1
@@ -59,6 +61,17 @@ function fixture() {
         style:{_class:'style'}, layers:[mask,overlay] }
       for (const corner of outline.points) corner.cornerRadius = 6
       outline.rotation = 21
+    }
+    if (blends) {
+      const background = rectangle(n+4,box(0,0,64,64),color(0.24,0.73,0.37,0.8))
+      contents.unshift(background)
+      outline.isVisible = true
+      outline.hasClippingMask = i !== 0
+      outline.clippingMaskMode = i === 2 ? 1 : 0
+      outline.style.fills[0].color = color(0.78,0.34,0.61,0.73)
+      overlay.style.fills[0].color = color(0.24,0.07,0.98,0.49)
+      outline.style.contextSettings = {...fade(false), opacity:0.6, blendMode:[2,5,7,0][i]}
+      if (i === 3) overlay.style.contextSettings = {_class:'graphicsContextSettings', opacity:1, blendMode:14}
     }
     if (ramps) {
       const gradient = {...fade(i === 1).gradient, colorInterpolation:0,
@@ -229,6 +242,7 @@ async function checkHost(file, scratch) {
     assert.match(pdfBytes,/\/MediaBox \[0 0 64 64\]/)
     assert.ok(!pdfBytes.includes('/Subtype /Image'))
     if (name !== 'Hidden') assert.ok(pdfBytes.includes('/SMask') && pdfBytes.includes('/ShadingType'))
+    if (blends) assert.ok(pdfBytes.includes('/BM /' + name + ' /SMask'))
     const quartz = pdf + '.png'
     execFileSync('/usr/bin/sips',['-s','format','png',pdf,'--out',quartz],{timeout:30000})
     comparisons.push(['pdf',quartz])

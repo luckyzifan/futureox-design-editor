@@ -217,4 +217,20 @@ async fn nested_alpha_and_shape_mask_fades_match_on_metal() {
         "mask applied once"
     );
     assert_eq!(rendered, expected);
+
+    doc["pages"][0]["children"] = json!(["paper","mask","ink"]);
+    doc["nodes"]["paper"] = json!({"id":"paper","kind":"rectangle","width":48,"height":48,
+        "opacity":0.8,"fills":[{"kind":"solid","color":"#3dba5e"}]});
+    for (kind, blend, sibling) in [("shape", "multiply", "normal"),
+        ("alpha", "overlay", "normal"), ("shape", "normal", "screen")] {
+        doc["nodes"]["mask"]["maskType"] = json!(kind);
+        doc["nodes"]["mask"]["blend"] = json!(blend);
+        doc["nodes"]["ink"]["blend"] = json!(sibling);
+        engine.load_document(&doc.to_string()).unwrap();
+        let expected = engine.render(&options).unwrap();
+        let rendered = gpu.render(&engine.compile_gpu(&options).unwrap()).unwrap().rgba;
+        let max = expected.iter().zip(rendered).map(|(a,b)| a.abs_diff(b)).max().unwrap();
+        eprintln!("{kind} mask {blend}/{sibling} Metal vs CPU max RGBA {max}");
+        assert!(max <= 2);
+    }
 }

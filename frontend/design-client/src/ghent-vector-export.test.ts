@@ -131,7 +131,13 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   expect(composite.match(/mask="url\(#fade-/g)).toHaveLength(1)
   expect(composite).toContain('mask="url(#mask-')
   const dependent = structuredClone(doc)
-  dependent.nodes[mask.id].blend = 'multiply'
+  const multiply = structuredClone(doc)
+  multiply.nodes[mask.id].blend = 'multiply'
+  expect(svgExportIssues(multiply,page.id)).toEqual([])
+  expect(pdfVectorIssues(multiply,page.id,target)).toEqual([])
+  const blended = await exportPdfVector(multiply,page.id,target)
+  expect(await blended.blob.text()).toContain('/BM /Multiply /SMask << /S /Luminosity')
+  dependent.nodes[mask.id].blend = 'color-dodge'
   expect(svgExportIssues(dependent,page.id)).toContain('Sketch Fade')
   expect(pdfVectorIssues(dependent,page.id,target)).toContain('蒙版混合效果')
   const wide = structuredClone(doc)

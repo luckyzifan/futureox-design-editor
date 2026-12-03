@@ -55,7 +55,9 @@ pub fn encode_pdf_vector(
 ) -> Result<Vec<u8>, String> {
     // Engine already supplies the resolved graph. The free writer can
     // also receive an authored document with ordered Sketch masks.
-    if doc.nodes.values().any(crate::sketch_masks::starts) {
+    if doc.nodes.values().any(|n| crate::sketch_masks::starts(n)
+        || n.blend != "normal" && crate::sketch_fade::active(n))
+    {
         doc.validate()?;
         let mut scene = doc.clone();
         crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
@@ -161,7 +163,7 @@ fn visit_siblings(
     for (i, id) in children.iter().enumerate() {
         let node = doc.nodes.get(id).ok_or_else(|| format!("Missing node {id}"))?;
         if node.mask || !node.visible { continue; }
-        if node.kind == "group" && node.blend == "pass-through"
+        if node.kind == "group"
             && let Some(mask) = node.children.first().and_then(|id| doc.nodes.get(id))
             && mask.mask
         {
@@ -936,6 +938,7 @@ fn num(v: f64) -> Result<String, String> {
 /// content stream; every resource object follows in first-use order.
 struct Pdf {
     encoded_p3: bool,
+    blend_in_document_space: bool,
     in_mask: bool,
     content: String,
     objects: Vec<Vec<u8>>,
@@ -954,6 +957,7 @@ impl Pdf {
     fn new() -> Self {
         Self {
             encoded_p3: false,
+            blend_in_document_space: false,
             in_mask: false,
             content: String::new(),
             objects: Vec::new(),
@@ -1284,7 +1288,10 @@ impl Pdf {
     fn finish(mut self, width: f64, height: f64) -> Result<Vec<u8>, String> {
         let space = self.working_color_space()?;
         let resources = self.resource_dictionary(&space, None);
-        let group = if self.encoded_p3 {
+        // Calculate blend functions before the reader converts to the
+        // display profile. Otherwise the same PDF changes appearance on
+        // P3 and sRGB screens despite the color tags on its sources.
+        let group = if self.encoded_p3 || self.blend_in_document_space {
             format!("/Group << /S /Transparency /CS {space} /I true /K false >> ")
         } else { String::new() };
         let content = format!("q 1 0 0 -1 0 {} cm\n{}Q\n", num(height)?, self.content);

@@ -327,9 +327,32 @@ export function withSketchMaskCoverage(doc: DesignDocument) {
   return {...doc, nodes}
 }
 
+// Matches the operator set in the Rust mask projection. Mask materials
+// can blend the complete interval. A lone sibling can instead blend its
+// clipped result with the shape underpaint.
+const intervalBlends = new Set(['darken','multiply','lighten','screen','overlay','hard-light',
+  'difference','exclusion','hue','saturation','color','luminosity'])
+
 export function vectorFadeIssue(n: DesignNode) {
-  return n.sketchFade?.enabled && (n.mask && !orderedSketchMask(n) || n.blend !== 'normal' || n.spatial ||
-    n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
+  return n.sketchFade?.enabled && (n.mask && !orderedSketchMask(n) ||
+    n.blend !== 'normal' && !intervalBlends.has(n.blend) ||
+    n.spatial || n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
+}
+
+export function unsupportedMaskBlend(doc: DesignDocument, n: DesignNode) {
+  if (n.fills.some(p => p.visible && p.blend !== 'normal') ||
+      n.strokes.some(s => s.visible && s.paint.visible && s.paint.blend !== 'normal')) return true
+  if (n.blend === 'normal' || n.blend === 'pass-through') return false
+  if (!intervalBlends.has(n.blend)) return true
+  if (n.sketchFade?.enabled) return false
+  const mask = fadedSiblingMask(doc, n.id)
+  if (!mask?.visible || mask.blend !== 'normal') return true
+  const owner = snapshotParent(doc, n.id)
+  const siblings = owner && (doc.nodes[owner] ?? doc.pages.find(p => p.id === owner))?.children
+  if (!siblings) return true
+  const offset = siblings.indexOf(n.id)
+  const next = doc.nodes[siblings[offset + 1]]
+  return siblings[offset - 1] !== mask.id || !!next && !next.mask && next.maskChain !== 'break'
 }
 
 function stopChannels(value: string, encodedP3: boolean) {
@@ -377,8 +400,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       if (alpha.size > 1 && new Set(p.stops.map(s => stopChannels(s.color, encodedP3))).size > 1)
         transparentRamp = true
     }
-    if ((n.blend !== 'normal' && n.blend !== 'pass-through') ||
-        paints.some(p => p.visible && (p.blend !== 'normal' || p.kind === 'mesh'))) dependentBlend = true
+    if (unsupportedMaskBlend(doc,n) || paints.some(p => p.visible && p.kind === 'mesh')) dependentBlend = true
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }

@@ -150,6 +150,10 @@ fn ghent_pixel_comparison() {
 }
 
 fn native(name: &str, bytes: &[u8], scale: u32) -> image::RgbaImage {
+    native_region(name, bytes, scale, 192, 64)
+}
+
+fn native_region(name: &str, bytes: &[u8], scale: u32, width: u32, height: u32) -> image::RgbaImage {
     let tool = env::var_os("SKETCHTOOL").unwrap();
     let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
     let output = dir.join(format!("{name}-{scale}"));
@@ -160,7 +164,8 @@ fn native(name: &str, bytes: &[u8], scale: u32) -> image::RgbaImage {
         .args(["export", "pages"])
         .arg(&file)
         .arg(format!("--output={}", output.display()))
-        .args(["--bounds=0,0,192,64", "--formats=png"])
+        .arg(format!("--bounds=0,0,{width},{height}"))
+        .arg("--formats=png")
         .arg(format!("--scales={scale}"))
         .output()
         .unwrap();
@@ -898,7 +903,7 @@ fn quartz_vector_mask_intervals_match_sketch_png_without_embedded_images() {
 fn pdf_opacity_groups_reject_dependent_blends_and_unrepresentable_color() {
     use futureox_design_kernel::pdf_export::encode_pdf_vector;
     let mut doc = interop::import_sketch_report(&shape_mask_fade()).unwrap().document;
-    doc.nodes.get_mut(&id(11)).unwrap().blend = "multiply".into();
+    doc.nodes.get_mut(&id(11)).unwrap().blend = "color-dodge".into();
     assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("masking"));
     doc.nodes.get_mut(&id(11)).unwrap().blend = "normal".into();
     doc.color_management = Some(Default::default());
@@ -941,4 +946,63 @@ fn classic_rgb_transparent_gradients_are_vector_color_and_alpha_shadings() {
         assert!(pdf.contains("/C0 [0] /C1 [1]"));
         assert!(pdf.contains("/C0 [1] /C1 [0.5]"));
     }
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn sketch_fade_blends_the_complete_mask_interval_in_document_space() {
+    let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let modes = [1, 2, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15];
+    let mut layers = Vec::new();
+    for (row, mode) in modes.into_iter().enumerate() {
+        // Unmasked layer, shape mask, alpha mask, blended lone sibling.
+        for role in 0..4 {
+            let mut panel = page["layers"][0].clone();
+            let base = (10 + row * 20 + role * 5) as u8;
+            panel["do_objectID"] = json!(id(base));
+            panel["frame"]["x"] = json!(64*role);
+            panel["frame"]["y"] = json!(64*row);
+            let children = panel["layers"].as_array_mut().unwrap();
+            let mut background = children[1].clone();
+            background["frame"] = json!({"_class":"rect","x":0,"y":0,"width":64,"height":64});
+            children.insert(0, background);
+            for (i, layer) in children.iter_mut().enumerate() {
+                layer["do_objectID"] = json!(id(base+1+i as u8));
+            }
+            for (i, [r,g,b,a]) in [[0.24,0.73,0.37,0.8],[0.78,0.34,0.61,0.73],[0.24,0.07,0.98,0.49]].into_iter().enumerate() {
+                children[i]["style"]["fills"][0]["color"] = json!({"_class":"color","red":r,"green":g,"blue":b,"alpha":a});
+            }
+            children[1]["hasClippingMask"] = json!(role!=0);
+            children[1]["clippingMaskMode"] = json!(u8::from(role==2));
+            children[1+usize::from(role==3)]["style"]["contextSettings"]["blendMode"] = json!(mode);
+            layers.push(panel);
+        }
+    }
+    let archive = archive(layers);
+    let expected = native_region("blend-masks", &archive, 1, 256, 768);
+    let doc = interop::import_sketch_report(&archive).unwrap().document;
+    let mut engine = Engine::new();
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let options = serde_json::from_value(json!({"pageId":id(2),"scale":1,
+        "bounds":{"x":0,"y":0,"width":256,"height":768}})).unwrap();
+    let actual = image::load_from_memory(&engine.render_region_png(&options).unwrap()).unwrap().into_rgba8();
+    assert_eq!(actual.dimensions(),expected.dimensions());
+    let mut worst = [0u8;4];
+    for (x,y,p) in expected.enumerate_pixels() {
+        let q = actual.get_pixel(x,y);
+        let max = &mut worst[x as usize / 64];
+        *max = (*max).max(p[3].abs_diff(q[3]));
+        for c in 0..3 {
+            let premul = |p:&image::Rgba<u8>| ((u32::from(p[c]) * u32::from(p[3]) + 127) / 255) as u8;
+            *max = (*max).max(premul(p).abs_diff(premul(q)));
+        }
+    }
+    eprintln!("12 Sketch blends vs CPU by role {worst:?}");
+    assert!(worst.iter().all(|d| *d <= 4));
+    let bytes = futureox_design_kernel::pdf_export::encode_pdf_vector(&doc,&id(2),256.,768.,None).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/BM /Multiply /SMask").count(),4);
+    assert_eq!(pdf.matches("/BM /Difference /SMask").count(),4);
+    assert!(!pdf.contains("/Subtype /Image"));
 }

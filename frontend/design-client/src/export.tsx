@@ -12,7 +12,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -454,10 +454,13 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
   if (doc.colorManagement) issues.add('线性光广色域/HDR 合成')
   if (doc.rasterProfile === 'figmaSoftware' && !doc.colorManagement)
     issues.add('软件渲染的精确像素取整')
+  let hasFade = false, dependentBlend = false
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (n.opacity <= 0 && !n.sketchFade?.enabled) continue
+    if (n.sketchFade?.enabled) hasFade = true
+    if (unsupportedMaskBlend(doc,n)) dependentBlend = true
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
@@ -469,6 +472,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
     if (n.blend === 'pass-through' && (n.opacity < 1 || mask && !orderedSketchMask(mask)))
       issues.add('带透明度或蒙版的穿透组')
   }
+  if (hasFade && dependentBlend) issues.add('蒙版混合效果')
   return [...issues]
 }
 /** Explicit visual exchange mode. SVG embeds a tagged PNG when its vector

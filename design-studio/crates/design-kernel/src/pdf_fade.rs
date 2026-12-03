@@ -112,7 +112,15 @@ pub(super) fn write(
             visit_body(pdf, settings, fonts, doc, content, 1.)
         }
     })?;
-    write_masked(pdf, node.transform, opacity, source, alpha, "Luminosity")
+    write_masked(
+        pdf,
+        node.transform,
+        &node.blend,
+        opacity,
+        source,
+        alpha,
+        "Luminosity",
+    )
 }
 
 /// Apply the matrix in the content stream. A shading dictionary's
@@ -214,6 +222,7 @@ pub(super) fn write_gradient(
     write_masked(
         pdf,
         Transform::default(),
+        "normal",
         opacity * paint.opacity,
         source,
         alpha,
@@ -277,7 +286,15 @@ pub(super) fn write_chain(
     let source = capture(pdf, &bounds, |pdf| {
         visit_siblings(pdf, settings, fonts, doc, &node.children[1..], 1.)
     })?;
-    write_masked(pdf, node.transform, opacity, source, alpha, "Alpha")
+    write_masked(
+        pdf,
+        node.transform,
+        &node.blend,
+        opacity,
+        source,
+        alpha,
+        "Alpha",
+    )
 }
 
 fn local_box(doc: &Document, node: &Node, fonts: Option<&Fonts>) -> Result<[f64; 4], String> {
@@ -331,14 +348,24 @@ fn capture(
 fn write_masked(
     pdf: &mut Pdf,
     placement: Transform,
+    blend: &str,
     opacity: f64,
     source: usize,
     alpha: usize,
     mode: &str,
 ) -> Result<(), String> {
+    let blend = match blend {
+        "normal" | "pass-through" => String::new(),
+        blend => {
+            let mode = crate::sketch_masks::interval_blend(blend)
+                .ok_or("Unsupported PDF blend on Sketch mask")?;
+            pdf.blend_in_document_space = true;
+            format!("/BM /{mode} ")
+        }
+    };
     let gs = pdf.add_object(
         format!(
-            "<< /Type /ExtGState /ca {} /SMask << /S /{mode} /G {alpha} 0 R >> >>",
+            "<< /Type /ExtGState /ca {} {blend}/SMask << /S /{mode} /G {alpha} 0 R >> >>",
             num(opacity)?
         )
         .into_bytes(),

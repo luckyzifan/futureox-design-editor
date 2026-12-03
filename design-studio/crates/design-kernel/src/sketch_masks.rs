@@ -20,6 +20,10 @@ pub(crate) enum DrawChange<'a> {
     Paint {
         id: &'a str,
     },
+    Blend {
+        source: &'a str,
+        target: &'a str,
+    },
     FadeScope {
         id: &'a str,
         paint: &'a str,
@@ -200,6 +204,32 @@ fn fade_interval(
     Ok(scope_id)
 }
 
+/// These blend operators were measured against Sketch's isolated result.
+/// Burn, Dodge and Soft Light have different native color arithmetic.
+pub(crate) fn interval_blend(blend: &str) -> Option<&'static str> {
+    Some(match blend {
+        "darken" => "Darken",
+        "multiply" => "Multiply",
+        "lighten" => "Lighten",
+        "screen" => "Screen",
+        "overlay" => "Overlay",
+        "hard-light" => "HardLight",
+        "difference" => "Difference",
+        "exclusion" => "Exclusion",
+        "hue" => "Hue",
+        "saturation" => "Saturation",
+        "color" => "Color",
+        "luminosity" => "Luminosity",
+        _ => return None,
+    })
+}
+
+fn move_blend(doc: &mut Document, source: &str, target: &str, emit: &mut impl FnMut(DrawChange)) {
+    let blend = std::mem::replace(&mut doc.nodes.get_mut(source).unwrap().blend, "normal".into());
+    doc.nodes.get_mut(target).unwrap().blend = blend;
+    emit(DrawChange::Blend { source, target });
+}
+
 fn siblings(
     d: &mut Document,
     ids: &[String],
@@ -226,7 +256,8 @@ fn siblings(
         }
         let shape = d.nodes[id].mask_type.as_deref() == Some("shape");
         let scope_start = out.len();
-        let faded = shape && d.nodes[id].visible && sketch_fade::active(&d.nodes[id]);
+        let progressive = sketch_fade::active(&d.nodes[id]);
+        let faded = shape && d.nodes[id].visible && progressive;
         if shape {
             // The visible paint sits below the clipped interval. Its own
             // opacity, blend, strokes and effects apply only to this draw.
@@ -276,7 +307,21 @@ fn siblings(
                 });
                 insert(d, scope, limit)?
             };
+            // A mask's blend applies to the completed interval, against
+            // the real backdrop, after progressive opacity. A single
+            // blended sibling instead interacts with the mask underpaint.
+            if interval_blend(&d.nodes[id].blend).is_some() {
+                move_blend(d, id, &scope, emit);
+            } else if d.nodes[id].blend == "normal"
+                && let [sibling] = &ids[begin..at]
+                && interval_blend(&d.nodes[sibling].blend).is_some()
+            {
+                d.nodes.get_mut(&scope).unwrap().blend = "normal".into();
+                move_blend(d, sibling, &group_id(id), emit);
+            }
             out.push(scope);
+        } else if !shape && progressive && interval_blend(&d.nodes[id].blend).is_some() {
+            move_blend(d, id, &group_id(id), emit);
         }
     }
     Ok(out)
@@ -315,7 +360,9 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         group.opacity = 1.;
         // A backdrop effect must read the actual preceding siblings. The
         // passthrough mask interpolates the result with the original target.
-        if content.backdrop_effect().is_some() || content.blend != "normal" {
+        if interval_blend(&content.blend).is_some() && content.backdrop_effect().is_none() {
+            group.blend = std::mem::replace(&mut content.blend, "normal".into());
+        } else if content.backdrop_effect().is_some() || content.blend != "normal" {
             group.blend = "pass-through".into();
         }
         group.transform = content.transform;

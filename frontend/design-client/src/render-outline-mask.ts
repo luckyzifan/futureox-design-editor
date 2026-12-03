@@ -18,6 +18,7 @@ type DrawChange =
   | {op:'coverage'; id:string; source:string; children:string[]; mask:boolean; visible:boolean}
   | {op:'group'|'children'; id:string; children:string[]}
   | {op:'fadeScope'; id:string; paint:string; children:string[]}
+  | {op:'blend'; source:string; target:string}
   | {op:'paint'|'alpha'; id:string}
   | {op:'page'; index:number; children:string[]}
 
@@ -41,8 +42,8 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
     nodes: Object.fromEntries(values.filter(n => reachable.has(n.id)).map(n => [n.id, {
       id:n.id, kind:n.booleanOperation ? 'vector' : 'group', width:1, height:1,
       children:n.children, booleanOperation:n.booleanOperation, visible:n.visible,
-      mask:n.mask, maskType:n.maskType, maskChain:n.maskChain,
-      sketchFade:n.mask && n.maskType==='shape' && n.sketchFade?.enabled ? n.sketchFade : undefined,
+      mask:n.mask, maskType:n.maskType, maskChain:n.maskChain, blend:n.blend,
+      sketchFade:n.mask && n.sketchFade?.enabled ? n.sketchFade : undefined,
     }])),
   }
   const changes: DrawChange[] = JSON.parse(sketch_mask_draw_plan(JSON.stringify(topology)))
@@ -63,6 +64,9 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       nodes[op.paint] = {...paint, transform:identity(), sketchFade:undefined, opacity:1}
       const siblings = op.children[1]
       if (siblings) nodes[siblings] = {...nodes[siblings], transform:inverse(paint.transform)}
+    } else if (op.op === 'blend') {
+      nodes[op.target] = {...nodes[op.target], blend:nodes[op.source].blend}
+      nodes[op.source] = {...nodes[op.source], blend:'normal'}
     } else if (op.op === 'children') {
       nodes[op.id] = {...nodes[op.id], children:op.children}
     } else if (op.op === 'paint') {
