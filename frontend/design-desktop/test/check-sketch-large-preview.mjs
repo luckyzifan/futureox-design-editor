@@ -67,7 +67,7 @@ try {
   await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:120000})
   await row(3).click()
   await row(3).press('F2')
-  const rename=row(3).locator('.layer-rename')
+  const rename=row(3).locator('.layer-rename input')
   await rename.fill('Edited')
   await rename.press('Enter')
   await expect(row(3)).toHaveAttribute('aria-label','Edited')
