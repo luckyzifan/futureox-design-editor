@@ -44,8 +44,10 @@ uvec2 bsFraction(uint bits){
  uint exponent=(raw>>23u)&255u;
  uint numerator=(raw&0x7fffffu)|sbSelect(0u,0x800000u,exponent!=0u);
  uint denominator=150u-max(exponent,1u);
- while((numerator&1u)==0u&&denominator>0u){numerator=numerator>>1u;denominator=denominator-1u;}
- return uvec2(numerator,denominator);
+ // Isolate the low bit of the nonzero mantissa. Its index counts all
+ // cancellable powers of two, also on the generated GLSL ES 3.00 path.
+ uint shift=min(bsHigh(numerator&(0u-numerator)),denominator);
+ return uvec2(numerator>>shift,denominator-shift);
 }
 uint bsCompactRound(int quantum){
  bool negative=(bsCompact[3]&0x80000000u)!=0u;
