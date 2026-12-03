@@ -361,19 +361,19 @@ function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, ce
   </g>
 }
 
-function SelectionResizeHandle({ handle, zoom, figma, opacity, onPointerDown }: {
+function SelectionResizeHandle({ handle, figma, opacity, onPointerDown }: {
   handle: ReturnType<typeof selectionHandles>[number]; zoom: number; figma: boolean; opacity?: number
   onPointerDown?: React.PointerEventHandler<SVGPolygonElement>
 }) {
   const points = (corners: readonly Point[]) => corners.map(point => `${point.x},${point.y}`).join(' ')
   return <g opacity={opacity}>
     <polygon data-testid={`resize-${handle.index}`} points={points(handle.resizePoints)}
-      fill={figma ? SELECTION_BLUE : 'white'} stroke={figma ? undefined : SKETCH_HANDLE_BORDER}
-      strokeWidth={figma ? undefined : 1 / zoom} strokeLinejoin="miter"
+      fill={figma ? SELECTION_BLUE : SKETCH_HANDLE_BORDER} stroke="none"
       shapeRendering={figma || onPointerDown ? 'crispEdges' : undefined}
       pointerEvents={onPointerDown ? 'all' : 'none'} style={onPointerDown ? { cursor: handle.resizeCursor } : undefined}
       onPointerDown={onPointerDown} />
-    {figma && <polygon data-selection-resize-inset={handle.index} points={points(handle.resizeInsetPoints)} fill="white" shapeRendering="crispEdges" pointerEvents="none" />}
+    <polygon data-selection-resize-inset={handle.index} points={points(handle.resizeInsetPoints)}
+      fill={figma ? 'white' : selectionStroke('sketch')} shapeRendering="crispEdges" pointerEvents="none" />
   </g>
 }
 
@@ -4885,7 +4885,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               const d = crispOutlinePath(points, displayView, HOVER_STROKE_PX)
               if (!d) return null
               return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover} d={d}
-                fill={HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
+                fill={uiMode === 'sketch' ? selectionColor : HOVER_BLUE} stroke="none" shapeRendering="crispEdges" pointerEvents="none" />
             })()}
         </g>
         {/* Selection is document feedback, not part of the raster result.
@@ -4894,6 +4894,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
           {selectionChromeOn && (
             <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={chromeSelected.length}>
+              {uiMode === 'sketch' && showSelectionChrome && (() => {
+                const parents = editor.parentMap(chromeDocument)
+                const ids = new Set(chromeSelected.map(entry => entry.id))
+                const containers = new Set(chromeSelected.map(entry => parents.get(entry.id)))
+                return [...containers].map(id => {
+                  if (!id || ids.has(id) || !chromeDocument.nodes[id]) return null
+                  const entry = chromeScene.entry(id)
+                  const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
+                  if (!corners?.length) return null
+                  return <polygon key={id} data-testid="sketch-selection-parent" data-node-id={id}
+                    points={corners.map(point => `${point.x},${point.y}`).join(' ')}
+                    fill="none" stroke={selectionColor} strokeDasharray="3 3" strokeWidth="1"
+                    vectorEffect="non-scaling-stroke" pointerEvents="none" />
+                })
+              })()}
               {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
                 if (!geometric?.length) return null

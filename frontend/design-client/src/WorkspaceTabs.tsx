@@ -1,5 +1,5 @@
 import { useId, useState, useSyncExternalStore } from 'react'
-import { ChevronDown, ChevronRight, File, Plus, X } from 'lucide-react'
+import { ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
 import { useInterfacePreferences } from './interface-preference'
 import { blank } from './model'
@@ -36,8 +36,8 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, onOpenNewTab
     aria-label={sidebar ? docsLabel : en ? 'Design document tabs' : '设计文档标签'}>
     {sidebar && <div className="sketch-documents-header">
       <button type="button" aria-label={disclosureLabel} title={disclosureLabel} aria-expanded={expanded} aria-controls={listId}
-        onClick={() => setExpanded(value => !value)}>{expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{docsLabel}</button>
-      <button type="button" title={newLabel} aria-label={newLabel} disabled={busy} onClick={newDocument}><Plus size={15} /></button>
+        onClick={() => setExpanded(value => !value)}>{docsLabel}{expanded ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}</button>
+      <button type="button" title={newLabel} aria-label={newLabel} disabled={busy} onClick={newDocument}><CirclePlus size={16} /></button>
     </div>}
     <div role="tablist" id={listId} aria-label={sidebar ? docsLabel : undefined} aria-orientation={sidebar ? 'vertical' : undefined}
       onKeyDown={sidebar ? event => {

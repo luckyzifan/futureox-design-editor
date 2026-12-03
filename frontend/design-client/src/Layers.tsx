@@ -1,6 +1,7 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { sketchLayerFindOwnsChord } from './interface-layout'
+import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
 import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
 import { displayedLayerChildren, usesFigmaLayerFlow } from './layer-order'
@@ -9,6 +10,7 @@ import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
+  ChevronsDownUp, List, ListFilter, SquareDashed, Box,
   Plus as PlusGlyph,
   ChevronDown as ChevronDownGlyph,
   ChevronRight as ChevronRightGlyph,
@@ -121,9 +123,9 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
+export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
-  showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; drawThumbnails?: boolean
+  showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; drawThumbnails?: boolean
   railNavigation?: boolean; onOpenLibraries?: () => void
 }) {
   const text = useInterfaceText()
@@ -155,9 +157,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const findWasOpen = useRef(false)
   const findDocument = useRef({ editor, session: renderSession, id: s.doc.id })
   const searchField = useRef<HTMLInputElement>(null), searchToggle = useRef<HTMLButtonElement>(null)
-  const pendingFindFocus = useRef(false)
+  const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
-  const rowHeight = uiMode === 'sketch' ? 27 : 32
+  const rowHeight = uiMode === 'sketch' ? 25 : 32
   const setLayerExpanded = (id: string, expanded: boolean) => setDisclosure(old => ({
     ...old, [uiMode]: new Map(old[uiMode]).set(id, expanded),
   }))
@@ -243,7 +245,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     // Searches describe this page/workset. Carrying an old query into a newly
     // loaded source page can hide every layer and make a successful switch
     // look like data loss. Ordinary edits/camera changes keep the query.
-    setSearch(''); setTypeFilters(new Set()); setScroll(0); setRelatedOnly(false)
+    setSearch(''); setTypeFilters(new Set()); setScroll(0)
     if (list.current) list.current.scrollTop = 0
   }, [editor, renderSession, s.doc.id, s.page])
   useEffect(() => setDisclosure({ figma: new Map(), sketch: new Map() }), [editor, renderSession, s.doc.id])
@@ -272,53 +274,32 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     }
   }, [findGeneration, uiMode, tab, editor, onSection])
   useEffect(() => {
-    if (!pendingFindFocus.current || uiMode !== 'sketch' || tab !== 'layers') return
-    pendingFindFocus.current = false
-    const field = searchField.current
-    if (!field) return
-    field.focus({ preventScroll: true })
-    field.select()
-  }, [uiMode, tab])
-  useEffect(() => {
-    if (uiMode !== 'sketch' || tab !== 'layers') return
-    const toggle = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.code !== 'KeyF' ||
-          !event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !editor.state.selection.length ||
-          editor.state.busy || editor.interactionActive) return
-      const target = event.target
-      if (target instanceof HTMLElement && target !== searchField.current &&
-          (target.isContentEditable || target.matches('input, textarea, select'))) return
-      event.preventDefault()
-      event.stopPropagation()
-      setRelatedOnly(value => !value)
-    }
-    window.addEventListener('keydown', toggle, true)
-    return () => window.removeEventListener('keydown', toggle, true)
-  }, [editor, tab, uiMode])
-  useEffect(() => {
-    // Capture runs before the window bubble layout chord. Only the default
-    // Sketch scheme takes Option+Command+F; text and dialogs keep the key.
     if (uiMode !== 'sketch') return
-    const find = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || event.shiftKey || !event.altKey) return
-      if (!(event.metaKey || event.ctrlKey) || (event.metaKey && event.ctrlKey)) return
-      if (!sketchLayerFindOwnsChord(event, getShortcutProfile(), uiMode)) return
-      if (shortcutTargetOwnsKeyboard(event.target)) return
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+          event.getModifierState('AltGraph') || editor.state.busy || editor.interactionActive) return
+      const focusList = event.code === 'KeyF' && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
+      const revealSelection = event.code === 'KeyJ' && event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey
+      if (!focusList && !revealSelection && !sketchLayerFindOwnsChord(event, getShortcutProfile(), uiMode)) return
+      if (event.target !== searchField.current && shortcutTargetOwnsKeyboard(event.target)) return
+      if (revealSelection && !editor.state.selection.length) return
       event.preventDefault()
       event.stopPropagation()
-      if (editor.state.busy || editor.interactionActive) return
-      if (tab !== 'layers') {
-        pendingFindFocus.current = true
-        if (!setTab('layers')) pendingFindFocus.current = false
-        return
+      flushSync(() => openSketchSidebar?.())
+      if (focusList) setRelatedOnly(value => !value)
+      else if (revealSelection) {
+        setSearch('')
+        setTypeFilters(new Set())
+        setRevealSerial(value => value + 1)
+        if (document.activeElement === searchField.current) searchField.current?.blur()
+      } else {
+        searchField.current?.focus({ preventScroll: true })
+        searchField.current?.select()
       }
-      const field = searchField.current
-      field?.focus({ preventScroll: true })
-      field?.select()
     }
-    window.addEventListener('keydown', find, true)
-    return () => window.removeEventListener('keydown', find, true)
-  }, [editor, tab, uiMode])
+    window.addEventListener('keydown', shortcut, true)
+    return () => window.removeEventListener('keydown', shortcut, true)
+  }, [editor, uiMode, openSketchSidebar])
   useEffect(() => {
     if (!s.selection.length) { reveal.current = null; return }
     const parents = editor.parentMap(s.doc), ancestors = new Set<string>()
@@ -331,7 +312,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       return { ...old, [uiMode]: next }
     })
     if (!reveal.current || !s.selection.includes(reveal.current)) reveal.current = s.selection.at(-1) || null
-  }, [s.selection, s.page, editor.sessionGeneration, uiMode])
+  }, [s.selection, s.page, editor.sessionGeneration, uiMode, revealSerial])
   useEffect(() => {
     const o = new ResizeObserver(([e]) => setHeight(e.contentRect.height))
     o.observe(list.current!)
@@ -369,7 +350,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
   const layerQuery = uiMode === 'sketch' ? search : ''
   const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
-  const filterRelated = uiMode === 'sketch' && relatedOnly && s.selection.length > 0
+  const filterRelated = uiMode === 'sketch' && relatedOnly
   const allRows = useMemo(() => {
     if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, figmaFlow)
     const needle = layerQuery.trim().toLocaleLowerCase()
@@ -390,22 +371,47 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     return matched
   }, [activeTypeFilters, expansion, figmaFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
   const rows = useMemo(() => {
-    if (!filterRelated) return allRows
-    const parents = editor.parentMap(s.doc), related = new Set<string>()
-    const pending = [...s.selection]
-    while (pending.length) {
-      const id = pending.pop()!
-      if (!s.doc.nodes[id] || related.has(id)) continue
-      related.add(id)
-      for (const child of s.doc.nodes[id].children) pending.push(child)
+    if (!filterRelated || !s.selection.length) return allRows
+    const parents = editor.parentMap(s.doc)
+    const scopes = new Set<string>()
+    for (const selected of s.selection) {
+      // Focus applies inside an enclosing frame (or section). Selecting
+      // the frame itself keeps its siblings available in the list.
+      let scope: string | undefined
+      for (let id = parents.get(selected); id && s.doc.nodes[id]; id = parents.get(id)) {
+        const node = s.doc.nodes[id]
+        if (node.kind === 'section' && scope) break
+        if (node.kind === 'frame' || node.kind === 'section') scope = id
+      }
+      if (!scope) return allRows
+      scopes.add(scope)
     }
-    for (const target of s.selection)
-      for (let id = parents.get(target); id && s.doc.nodes[id]; id = parents.get(id)) related.add(id)
-    return allRows.filter(row => related.has(row.id))
+    const ancestors = new Set<string>()
+    for (const scope of scopes) {
+      for (let id = parents.get(scope); id && s.doc.nodes[id]; id = parents.get(id)) ancestors.add(id)
+    }
+    return allRows.filter(row => {
+      if (ancestors.has(row.id)) return true
+      for (let id: string | undefined = row.id; id && s.doc.nodes[id]; id = parents.get(id)) {
+        if (scopes.has(id)) return true
+      }
+      return false
+    })
   }, [allRows, editor, filterRelated, s.doc, s.selection])
-  useEffect(() => {
-    if (!s.selection.length) setRelatedOnly(false)
-  }, [s.selection.length])
+  const sections = useMemo(() => {
+    const result: {id: string; name: string}[] = []
+    const visit = (ids: string[], path: string) => {
+      for (const id of ids) {
+        const node = s.doc.nodes[id]
+        if (node.kind !== 'section') continue
+        const name = path + node.name
+        result.push({ id, name })
+        visit(node.children, name + ' / ')
+      }
+    }
+    if (uiMode === 'sketch') visit(s.doc.pages.find(page => page.id === s.page)?.children ?? [], '')
+    return result
+  }, [s.doc, s.page, uiMode])
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0
     setScroll(0)
@@ -422,7 +428,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     else if (bottom > list.current.scrollTop + height) list.current.scrollTop = bottom - height
     setScroll(list.current.scrollTop)
     reveal.current = null
-  }, [rows, s.selection, height, rowHeight])
+  }, [rows, s.selection, height, rowHeight, revealSerial])
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 6),
     end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 12)
   function choose(id: string, range = false, toggle = false, focus = false) {
@@ -468,62 +474,28 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   return (
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
-      {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
-        <div className="layer-search">
-          <details className="sketch-layer-filters" onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-          }} onKeyDown={event => {
-            if (event.key !== 'Escape' || !event.currentTarget.open) return
-            event.preventDefault()
-            event.stopPropagation()
-            event.currentTarget.open = false
-            event.currentTarget.querySelector('summary')?.focus()
-          }}>
-            <summary aria-label={filterLabel} title={filterLabel} data-active={activeTypeFilters || filterRelated || undefined}>
-              <Search size={13} /><ChevronDown size={9} />
-            </summary>
-            <div className="sketch-layer-filter-options" role="group" aria-label={filterLabel}>
-              <button type="button" aria-label={relatedLabel} aria-pressed={filterRelated} aria-keyshortcuts="Control+F"
-                title={`${relatedLabel} (Ctrl+F)`} disabled={!s.selection.length || s.busy}
-                onClick={() => setRelatedOnly(value => !value)}><Focus size={14}/>{relatedLabel}</button>
-              {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
-                className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
-                onClick={() => {
-                  setTypeFilters(previous => {
-                    const next = new Set(previous)
-                    if (next.has(key)) next.delete(key)
-                    else next.add(key)
-                    return next
-                  })
-                  setScroll(0)
-                  if (list.current) list.current.scrollTop = 0
-                }}>{locale === 'en' ? en : zh}</button>)}
-              <button type="button" onClick={collapseAllLayers}>{text.collapseAllLayers}</button>
-            </div>
-          </details>
-          <input ref={searchField} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={search}
-            onChange={event => {
-              setSearch(event.target.value); setScroll(0)
-              if (list.current) list.current.scrollTop = 0
-            }}
-            onKeyDown={event => {
-              if (event.key !== 'Escape') return
-              event.stopPropagation()
-              setSearch('')
-            }} />
-          {(activeTypeFilters || !!search) && <button type="button" className="sketch-layer-filter-clear"
-            data-testid="clear-layer-filters" aria-label={clearLabel} title={clearLabel} onClick={() => {
-              setSearch('')
-              setTypeFilters(new Set())
-              setScroll(0)
-              if (list.current) list.current.scrollTop = 0
-              searchField.current?.focus()
-            }}>×</button>}
-        </div>
-      </div>}
+      {documents}
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
         hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
+      {uiMode === 'sketch' && <div className="sketch-layers-heading">
+        <span>{locale === 'en' ? 'Layers' : '图层'}</span>
+        <button type="button" title={text.collapseAllLayers} aria-label={text.collapseAllLayers}
+          onClick={collapseAllLayers}><ChevronsDownUp size={14}/></button>
+        {sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
+          <List size={15} aria-hidden />
+          <select aria-label={locale === 'en' ? 'Go to Section…' : '转到分区…'} value="" disabled={s.busy}
+            onChange={event => {
+              const nodeId = event.target.value
+              if (!nodeId || !commitPendingEdits(editor)) return
+              setSearch(''); setTypeFilters(new Set())
+              void dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
+            }}>
+            <option value="" disabled>{locale === 'en' ? 'Go to Section…' : '转到分区…'}</option>
+            {sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
+      </div>}
       {uiMode === 'figma' && <div className="layer-heading">
         {railNavigation ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
           : <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">
@@ -583,7 +555,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   : container(n)
                     ? n.kind === 'group'
                       ? uiMode === 'sketch' ? Folder : LayersIcon
-                      : n.graphic ? Square : Frame
+                      : n.graphic ? uiMode === 'sketch' ? Box : Square : n.kind === 'section' && uiMode === 'sketch' ? SquareDashed : Frame
                     : n.kind === 'text'
                       ? Type
                       : n.kind === 'vector'
@@ -614,6 +586,11 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                       if (!e.repeat) choose(parent, false, false, true)
                       return
                     }
+                  }
+                  if (uiMode === 'sketch' && plainKey && (e.key === 'Home' || e.key === 'End')) {
+                    e.preventDefault(); e.stopPropagation()
+                    void dispatchEditorCommand(editor, e.key === 'End' ? 'zoom-next-frame' : 'zoom-previous-frame')
+                    return
                   }
                   if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
                     e.preventDefault(); e.stopPropagation()
@@ -651,9 +628,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   height: rowHeight,
                   left: 0,
                   right: 0,
-                  paddingLeft: 10 + Math.min(depth, 8) * 14,
+                  paddingLeft: uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 14,
                   boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
                 }}
+                data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
                 data-layer-id={id}
                 draggable={false}
                 onPointerDown={event => {
@@ -799,7 +777,60 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         </div>
       </div>}
       </div>
-      {documents}
+      {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
+        <div className="layer-search">
+          <details className="sketch-layer-filters" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+          }} onKeyDown={event => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return
+            event.preventDefault()
+            event.stopPropagation()
+            event.currentTarget.open = false
+            event.currentTarget.querySelector('summary')?.focus()
+          }}>
+            <summary aria-label={filterLabel} title={filterLabel} data-active={activeTypeFilters || undefined}>
+              <ListFilter size={14} />
+            </summary>
+            <div className="sketch-layer-filter-options" role="group" aria-label={filterLabel}>
+              {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
+                className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
+                onClick={() => {
+                  setTypeFilters(previous => {
+                    const next = new Set(previous)
+                    if (next.has(key)) next.delete(key)
+                    else next.add(key)
+                    return next
+                  })
+                  setScroll(0)
+                  if (list.current) list.current.scrollTop = 0
+                }}>{locale === 'en' ? en : zh}</button>)}
+            </div>
+          </details>
+          <input ref={searchField} aria-label={text.searchLayers} aria-keyshortcuts="Meta+Alt+F" placeholder={locale === 'en' ? 'Search layers…' : '搜索图层…'} value={search}
+            onChange={event => {
+              setSearch(event.target.value); setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+            }}
+            onKeyDown={event => {
+              if (event.key !== 'Escape') return
+              event.stopPropagation()
+              if (!search) {
+                document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+              } else setSearch('')
+            }} />
+          {(activeTypeFilters || !!search) && <button type="button" className="sketch-layer-filter-clear"
+            data-testid="clear-layer-filters" aria-label={clearLabel} title={clearLabel} onClick={() => {
+              setSearch('')
+              setTypeFilters(new Set())
+              setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+              searchField.current?.focus()
+            }}>×</button>}
+        </div>
+        <button type="button" className="sketch-focus-list" aria-label={relatedLabel} aria-pressed={relatedOnly}
+          aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={s.busy}
+          onClick={() => setRelatedOnly(value => !value)}><Focus size={16}/></button>
+      </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>

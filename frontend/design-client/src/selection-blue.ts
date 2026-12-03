@@ -1,10 +1,10 @@
 import type { UiMode } from './interface-preference'
 
 export const SELECTION_BLUE = '#4597f7'
-// Sketch 2025.1.3 light appearance: clr-accent-color in sRGB.
-export const SKETCH_SELECTION_ORANGE = '#ff5b00'
-export const SKETCH_HANDLE_BORDER = '#b3b3b3'
-export const selectionStroke = (mode: UiMode) => mode === 'sketch' ? SKETCH_SELECTION_ORANGE : SELECTION_BLUE
+// Sketch 2026.4 light appearance. Keep Figma selection colors independent.
+export const SKETCH_SELECTION = '#595bff'
+export const SKETCH_HANDLE_BORDER = '#ffffff'
+export const selectionStroke = (mode: UiMode) => mode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE
 /** Hover uses the same blue as the selection stroke. It has no handles and no size pill. */
 export const HOVER_BLUE = SELECTION_BLUE
 export const HOVER_STROKE_PX = 1

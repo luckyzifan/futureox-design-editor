@@ -256,7 +256,7 @@ test('switching presentation presets updates selected rectangles and retires the
     expect(mount.querySelector('[data-testid=canvas-selection-size]')).not.toBeNull()
     await present(figma)
     await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
-    expect(outline().getAttribute('stroke')).toBe('#ff5b00')
+    expect(outline().getAttribute('stroke')).toBe('#595bff')
     expect(mount.querySelector('[data-testid=canvas-selection-size]')).toBeNull()
     expect(boundary.props.overlay.commands.labels.some((label: {kind?: string}) => label.kind === 'selection-size')).toBe(false)
     expect(outline().getAttribute('opacity')).toBe('1')

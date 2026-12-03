@@ -4,7 +4,7 @@ import { interfaceText } from './interface-messages'
 export type InterfaceLocale = 'zh-CN' | 'en'
 export type UiMode = 'figma' | 'sketch'
 export type FigmaKeyboardLayout = 'us-qwerty' | 'de-qwertz'
-/** Official pages + layers column. Figma 126.10.13 is 240pt; Sketch 2025.1.3 is 230pt. */
+/** Official pages + layers column. Figma 126.10.13 is 240pt; Sketch 2026.4.1 is 230pt. */
 export const FIGMA_LAYERS_WIDTH = 240
 export const SKETCH_LAYERS_WIDTH = 230
 /** Shared width shipped before each layout had its own column. */
@@ -15,16 +15,31 @@ export function officialLayersWidth(mode: UiMode): number {
 }
 export const DEFAULT_LAYERS_WIDTHS: LayersWidths = Object.freeze({ figma: FIGMA_LAYERS_WIDTH, sketch: SKETCH_LAYERS_WIDTH })
 export const FIGMA_INSPECTOR_WIDTH = 241
-export const SKETCH_INSPECTOR_WIDTH = 240
+export const SKETCH_INSPECTOR_WIDTH = 262
 export const LEGACY_SHARED_INSPECTOR_WIDTH = 280
-export const RIGHT_PANEL_MIN = SKETCH_INSPECTOR_WIDTH
+export const RIGHT_PANEL_MIN = 240
 export const RIGHT_PANEL_MAX = 480
 export type InspectorWidths = Readonly<{ figma: number; sketch: number }>
 export const OFFICIAL_INSPECTOR_WIDTHS: InspectorWidths = Object.freeze({ figma: FIGMA_INSPECTOR_WIDTH, sketch: SKETCH_INSPECTOR_WIDTH })
 export function officialInspectorWidth(mode: UiMode) { return OFFICIAL_INSPECTOR_WIDTHS[mode] }
-export type InterfacePreferences = Readonly<{ leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
+type PanelVisibility = Readonly<{ leftOpen: boolean; rightOpen: boolean }>
+type PanelVisibilityByMode = Readonly<Record<UiMode, PanelVisibility>>
+const openPanels = Object.freeze({ leftOpen: true, rightOpen: true })
+const defaultVisibility = Object.freeze({ figma: openPanels, sketch: openPanels })
+
+function readVisibility(value: Record<string, unknown>, active: UiMode): PanelVisibilityByMode {
+  const saved = value.panelVisibility as Partial<PanelVisibilityByMode> | undefined
+  const forMode = (mode: UiMode) => {
+    // An old shared preference describes the layout that was open when saved.
+    const panels = saved?.[mode] ?? (mode === active ? value : openPanels)
+    return Object.freeze({ leftOpen: panels.leftOpen !== false, rightOpen: panels.rightOpen !== false })
+  }
+  return Object.freeze({ figma: forMode('figma'), sketch: forMode('sketch') })
+}
+
+export type InterfacePreferences = Readonly<{ leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -61,8 +76,10 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
     const uiMode: UiMode = value.uiMode === 'sketch' ? 'sketch' : 'figma'
     const leftWidths = layersWidthsFrom(value)
     const inspectorWidths = readInspectorWidths(value)
+    const panelVisibility = readVisibility(value, uiMode)
     return Object.freeze({ ...DEFAULT_INTERFACE_PREFERENCES,
-      ...Object.fromEntries(['leftOpen', 'rightOpen', 'reducedMotion', 'rememberViewport'].flatMap(key => typeof value[key] === 'boolean' ? [[key, value[key]]] : [])),
+      panelVisibility, ...panelVisibility[uiMode],
+      ...Object.fromEntries(['reducedMotion', 'rememberViewport'].flatMap(key => typeof value[key] === 'boolean' ? [[key, value[key]]] : [])),
       leftWidths,
       leftWidth: leftWidths[uiMode],
       inspectorWidths,
@@ -98,7 +115,12 @@ export function createInterfacePreference(storage: () => Pick<Storage, 'getItem'
         (typeof patch.rightWidth === 'number' && Number.isFinite(patch.rightWidth)
           ? { ...current.inspectorWidths, [nextMode]: patch.rightWidth }
           : current.inspectorWidths)
-      snapshot = sanitize({ ...current, ...patch, uiMode: nextMode, leftWidths, inspectorWidths })
+      const visibility = patch.panelVisibility ?? current.panelVisibility
+      const panelVisibility = { ...visibility, [nextMode]: {
+        leftOpen: patch.leftOpen ?? visibility[nextMode].leftOpen,
+        rightOpen: patch.rightOpen ?? visibility[nextMode].rightOpen,
+      } }
+      snapshot = sanitize({ ...current, ...patch, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
       listeners.forEach(listener => listener()); return persisted
     },

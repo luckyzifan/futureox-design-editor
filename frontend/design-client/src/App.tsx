@@ -312,7 +312,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
   const panelText = interfaceText[adaptivePanels.preferences.locale]
-  const [uiMinimized, setUiMinimized] = useState(false)
+  const [minimized, setMinimized] = useState({ figma: false, sketch: false })
+  const uiMinimized = minimized[uiMode]
+  const setUiMinimized = useCallback((value: boolean | ((current: boolean) => boolean)) => {
+    setMinimized(old => ({ ...old, [uiMode]: typeof value === 'function' ? value(old[uiMode]) : value }))
+  }, [uiMode])
   const [uiHidden, setUiHidden] = useState(false)
   useLayoutEffect(() => {
     if (!uiHidden) return
@@ -357,7 +361,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (hasPendingEdits(editor) || editor.interactionActive) return false
     setUiMinimized(value => !value)
     return true
-  }, [editor])
+  }, [editor, setUiMinimized])
   useEffect(() => {
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
@@ -669,6 +673,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [editor, exitBlurEdit])
   useEffect(() => { if (s.renamingLayer) { setShowToolPanel(false); setShowLayers(true); setUiMinimized(false); setUiHidden(false); setWorkspaceSection('layers') } }, [s.renamingLayer])
   useEffect(() => {
+    if (uiMode !== 'figma') return
     if (['select', 'hand', 'scale', 'zoom'].includes(s.tool)) setLastMoveTool(s.tool)
     if (['frame', 'section', 'slice'].includes(s.tool)) setLastRegionTool(s.tool)
     if (['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'star'].includes(s.tool)) setLastShapeTool(s.tool)
@@ -1420,7 +1425,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (command) void dispatchEditorCommand(editor, command)
       }
     }
-    const layout = (e: KeyboardEvent) => { applyInterfaceLayoutShortcut(e) }
+    const layout = (e: KeyboardEvent) => {
+      if (!editor.interactionActive && !editor.state.busy && !hasPendingEdits(editor)) applyInterfaceLayoutShortcut(e)
+    }
     const shortcut = (e: KeyboardEvent) => {
       if (largeDocument || source) return
       const settingsMod = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
@@ -2355,7 +2362,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <Layers editor={editor} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
-            documents={sketchDocuments} drawThumbnails={uiMode === 'figma' && figmaDraw}
+            documents={sketchDocuments} openSketchSidebar={() => {
+              if (uiMinimized) setUiMinimized(false)
+              if (!showLayers) setShowLayers(true)
+            }} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !source}
             onOpenLibraries={uiMode === 'figma' && !source ? () => setShowTools('libraries') : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}

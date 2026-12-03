@@ -7,7 +7,7 @@ import { getShortcutProfile } from './shortcut-preference'
  * before this runs (capture). This still refuses the switch if that listener
  * is absent, and it leaves text, menus, and modals in possession of the key. */
 export function applyInterfaceLayoutShortcut(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || shortcutTargetOwnsKeyboard(event.target)) return false
+  if (event.getModifierState?.('AltGraph') || event.defaultPrevented || event.isComposing || event.keyCode === 229 || shortcutTargetOwnsKeyboard(event.target)) return false
   if (sketchLayerFindOwnsChord(event, getShortcutProfile(), interfacePreference.getSnapshot().uiMode)) {
     event.preventDefault()
     return false

@@ -101,6 +101,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   )
   if (uiMode === 'sketch' && platform === 'mac' && desktop) bindings.unshift(
     { command: 'zoom-top-level-frame', combo: 'Mod+4' },
+    { command: 'zoom-previous-frame', combo: 'Home' },
+    { command: 'zoom-next-frame', combo: 'End' },
     { command: 'align-left', combo: 'Ctrl+Mod+ArrowLeft' },
     { command: 'align-right', combo: 'Ctrl+Mod+ArrowRight' },
     { command: 'align-top', combo: 'Ctrl+Mod+ArrowUp' },
