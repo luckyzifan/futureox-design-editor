@@ -1,6 +1,6 @@
 # 本机快捷键方案与右键菜单一致性
 
-核对日期：2026-10-19。适用于当前本机编辑器；名称为 **Figma-like / Sketch-like**，不承诺第三方产品完整兼容。
+2026-12-03 的 Sketch 布局对照 Mac 正式版 2026.4.1（238420）。Figma 保留自己的布局和按键方案。
 
 ## 使用方式
 
@@ -8,7 +8,7 @@
 
 | 常用动作 | Figma-like | Sketch-like |
 | --- | --- | --- |
-| 选择 / 框选工具 | V | 按住 X 临时框选；tap-X 持续模式未实现 |
+| 选择 / 框选工具 | V | 按住 X 临时框选，松开后回到原工具 |
 | 键盘框选 | macOS Option+Space，Windows Ctrl+Space；方向键移动，主修饰键调整选框 | — |
 | 选择父图层 | 反斜杠或 Shift+Enter | Shift+Enter |
 | 画板 | F 或 A | F |
@@ -44,7 +44,7 @@
 | 缩放到选区所在的顶层画框 | — | macOS 桌面 Cmd+4；浏览器用缩放菜单 |
 | 左、右、上、下对齐与水平、垂直居中 | — | macOS 桌面 Ctrl+Cmd+方向键 或 Ctrl+Cmd+H/V |
 | 原始大小 / 适合全部 / 适合选择 | Shift+0 / 1 / 2 | 桌面 Cmd+0 / 1 / 2；浏览器 Shift+0 / 1 / 2 |
-| 像素网格 | Shift+'（US QWERTY） | Mod+' |
+| 像素网格 | Shift+'（US QWERTY） | ⌃X |
 | 吸附到像素网格 | Mod+Shift+' | Mod+Shift+' |
 | 显示或隐藏全部布局参考线 | Shift+G，只改视图状态，不写入文档历史 | 既有 ⌃L（mac），不改 |
 
@@ -52,9 +52,23 @@ Figma-like 的 Shift+/ 对应官方键盘布局表中的 Remove stroke。US 键�
 
 Sketch 布局的命令搜索复用现有编辑命令、对齐和几何入口，按名称、别名和完整快捷键过滤，并显示禁用原因。查询、高亮和焦点只留在界面会话里，不进入文档历史。Figma 布局的 S 仍是切片。Sketch 文档已改为 F=Frame；不是旧版 Artboard 的 A。Windows/Linux 用 Ctrl 替代 Cmd。Sketch 的 stack layout 在此只对应已有自动布局命令，不代表布局语义完全一致。双方原有的本地编组、复制属性、导出 PNG、反选等命令继续保留；抓手 H、区域缩放 Z 等共用工具仍可使用。Mod+Shift+C 复制 PNG 与 Mod+Shift+O 切换轮廓只在 Figma 布局拦截。Figma Design 的 B 进入代码块；同一布局的 Draw 模式仍用 B 进入画笔。Sketch 的画笔和 PNG 仍可从菜单访问。Sketch-like 的 E 归切片使用，橡皮不再显示错误的 E 提示。
 
-浏览器保留 Cmd/Ctrl+R、Shift+Cmd/Ctrl+R、Cmd/Ctrl+F、Cmd/Ctrl+0/1/2/3/4；重命名用 F2，粘贴替换用菜单。桌面 Figma 方案的 Mod+F 打开左侧查找：默认当前页，可切到全部页面，按类型筛选，设置里有匹配大小写和全词匹配，上一条 / 下一条定位页面和图层，Escape 关闭并恢复焦点。查找和跳转不写入文档历史。文本输入、文本编辑和模态框仍拥有该快捷键。桌面 Sketch 的 Mod+F 仍是框选成画板，底栏 Ctrl+F 仍是相关图层过滤，Mod+Alt+F 仍是布局切换。Ctrl+Alt 输入在 Windows/Linux 原生入口交由 DOM 的 AltGraph 判断，避免把文本输入误当复制属性。
+浏览器保留 Cmd/Ctrl+R、Shift+Cmd/Ctrl+R、Cmd/Ctrl+F、Cmd/Ctrl+0/1/2/3/4；重命名用 F2，粘贴替换用菜单。桌面 Figma 方案的 Mod+F 打开左侧查找：默认当前页，可切到全部页面，按类型筛选，设置里有匹配大小写和全词匹配，上一条 / 下一条定位页面和图层，Escape 关闭并恢复焦点。查找和跳转不写入文档历史。文本输入、文本编辑和模态框仍拥有该快捷键。桌面 Sketch 的 Mod+F 将选区包入画框。Ctrl+Alt 输入在 Windows/Linux 原生入口交由 DOM 的 AltGraph 判断，避免把文本输入误当复制属性。
 
-Sketch 布局且快捷键方案为默认 Sketch-like 时，Option/Alt+Mod+F 聚焦左栏底部「搜索图层」，不切换界面布局、页面或选区。布局按钮和 Mod+Alt+S 仍切换布局。用户把快捷键方案改成 Figma-like 后，Mod+Alt+F 仍归布局切换。Ctrl+F 仍只切换相关图层过滤。文本输入、菜单和模态继续拥有键盘。Figma 布局的 Cmd/Ctrl+F 查找不在此变更内。
+两套布局分别保存侧栏和检查器的宽度、开合状态。快捷键会随布局切换。下表列的是 macOS 画布拥有焦点时的按键。输入框、菜单和对话框保留键盘操作权。
+
+| 操作 | 按键 |
+| --- | --- |
+| 切换到 Sketch 布局 | ⌥⌘S |
+| 切回 Figma 布局 | ⌥⇧⌘F |
+| 在 Sketch 左栏底部查找图层 | ⌥⌘F |
+| 显示选区所在画框内的图层，或恢复完整列表 | ⌃F |
+| 展开祖先并在列表中定位选区 | ⇧⌘J |
+| 循环选择顶层画框和图形，保持倍率 | fn← / fn→ |
+| 前后切换本地文档 | ⌃Tab / ⌃⇧Tab |
+| 切换左栏或检查器 | ⌥⌘1 / ⌥⌘2 |
+| 显示或隐藏编辑界面 | ⌘. |
+
+前两项是 Futureox 的布局切换键。Figma 的 ⌘F 查找和画布工具保持原来的按键。
 
 ## 安全与一致性
 
@@ -74,19 +88,19 @@ Sketch 布局且快捷键方案为默认 Sketch-like 时，Option/Alt+Mod+F 聚�
 - [Figma：缩放和视图](https://help.figma.com/hc/en-us/articles/360041065034-Adjust-your-zoom-and-view-options)
 - [Figma：铅笔工具](https://help.figma.com/hc/en-us/articles/4402723791511-Sketch-on-the-canvas-with-the-pencil-tool)
 - [Figma：Design 中的代码图层](https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design)
-- [Sketch：Mac 快捷键，页面更新于 2026-10-01](https://www.sketch.com/docs/shortcuts/mac/)
+- [Sketch：Mac 快捷键，页面更新于 2026-11-17](https://www.sketch.com/docs/shortcuts/mac/)
 - [Electron：before-input-event 的 isComposing、isAutoRepeat 与菜单抑制](https://www.electronjs.org/docs/latest/api/web-contents#event-before-input-event)
 
 ## 验证范围与剩余差距
 
 `shortcut-profiles.test.ts` 运行真实 Editor/WASM 的工具、复制、撤销、编组、显示隐藏和缩放状态变化，覆盖两种方案、三种平台、浏览器/桌面组合。`shortcut-dom.test.tsx` 使用真实 jsdom DOM 事件、React 选择控件和菜单；验证保存/重挂载、跨窗口 storage 事件、文本/模态保护、IME/repeat，以及菜单 Duplicate/Undo 和焦点恢复。原生 Node 测试覆盖真实 main 模块已注册的键盘处理器，替换的仅是 Electron/OS 边界。
 
-这些测试不证明真实浏览器排版、Chromium/Electron OS 焦点顺序、键盘驱动、系统布局或 GPU 输出。当前环境未运行浏览器/Electron GUI；需要用户运行环境验证。没有绕过沙箱启动浏览器。
+这些测试不证明真实浏览器排版、Chromium/Electron OS 焦点顺序、键盘驱动、系统布局或 GPU 输出。桌面回归使用独立工作区与当前构建。实测结果见[Sketch 2026.4.1 验证记录](../../docs/verification/SKETCH_GHENT_20261203.zh-CN.md)。
 
 本次审计仍有以下明确差距，未扩张为无关大改：
 
 1. Figma 文档中的“工具激活后 Enter 插入新对象”和键盘框选不是当前 Canvas 的行为；现有 Enter 分支用于结束钢笔、深入选择或进入编辑模式。
-2. Sketch-like 的 Mod+方向键尺寸微调（Shift 为 10，默认 1）与 macOS Figma-like 共用既有尺寸命令，复用 Inspector 尺寸函数，跳过隐藏/锁定路径；支持 undo/redo。Figma-like 在 Windows/Linux 上本批未增加尺寸键绑定，Sketch-like 的既有平台映射不变。它按每个图层调整尺寸，未实现自定义步长、仅改容器不改内容的 Mod+Alt 变体。按住 X 强制框选、Option 世界 AABB 完全包含、Shift 异或、Sketch Escape 父级导航已补齐并经实际 Canvas 测试；tap-X 持续模式、符号 Y 与完整 stack/矢量点操作仍有缺口。
+2. Sketch-like 的 Mod+方向键尺寸微调（Shift 为 10，默认 1）与 macOS Figma-like 共用既有尺寸命令，复用 Inspector 尺寸函数，跳过隐藏/锁定路径；支持 undo/redo。Figma-like 在 Windows/Linux 上本批未增加尺寸键绑定，Sketch-like 的既有平台映射不变。它按每个图层调整尺寸，未实现自定义步长、仅改容器不改内容的 Mod+Alt 变体。按住 X 强制框选、Option 世界 AABB 完全包含、Shift 异或、Sketch Escape 父级导航已补齐并经实际 Canvas 测试；在 Sketch 2026.4.1 实测短按 X 松开后拖动图形会移动图层。完整 Stack 和矢量点操作仍需进一步核验。
 3. 没有任意自定义按键、第三方插件快捷键或逐语言键盘布局配置；相应操作仍可从现有菜单访问。
 4. 右键多级菜单的位置、窄屏滚动、平台真实 ContextMenu 键和原生 IME 仍需实际桌面验证，不能以 jsdom 的零尺寸布局代替。
 
