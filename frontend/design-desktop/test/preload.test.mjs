@@ -81,6 +81,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'openCatalogFile',
       'openDocument',
       'openPickedFile',
+      'onSketchDownload',
       'inspectSketch',
       'sketchSession',
       'largeDocument',

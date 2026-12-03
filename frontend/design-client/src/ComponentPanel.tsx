@@ -1,3 +1,4 @@
+import { SketchLibraryActions } from './SketchLibraryActions'
 import { DraftInput } from './DraftInput'
 import { useId, useState } from 'react'
 import type { Editor } from './engine'
@@ -242,6 +243,7 @@ export function ComponentPanel({
               <button onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
             </div>
           ))}
+          {sketch && source && <SketchLibraryActions editor={editor} id={source.id} category="symbols" instance={target.id} />}
           <p className="component-source">{(sketch && set?.name) || source?.name || tr('主组件缺失')}</p>
           <label className="labeled-select">
             {tr('替换组件')}
@@ -286,7 +288,7 @@ export function ComponentPanel({
               />
             </div>
           ))}
-          <div className="component-actions">
+          {!sketch && <div className="component-actions">
             <button onClick={() => editor.goToMain(target.id)}>{tr('定位主组件')}</button>
             <button onClick={() => editor.resetInstance(n.id)}>
               {tr(n.id === owner ? '重置全部覆盖' : '重置当前覆盖')}
@@ -294,7 +296,7 @@ export function ComponentPanel({
             <button onClick={() => editor.detachInstance(n.id)}>
               {tr(n.instanceOrigin ? '分离最外层实例' : '分离实例')}
             </button>
-          </div>
+          </div>}
         </>
       )}
       {definition && definition !== n.id && !n.instanceOrigin && (

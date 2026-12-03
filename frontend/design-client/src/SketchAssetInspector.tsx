@@ -84,6 +84,7 @@ export function SketchAssetInspector({
   doc,
   editor,
   en,
+  children,
   title,
   nameRef,
   rename,
@@ -96,6 +97,7 @@ export function SketchAssetInspector({
   doc: DesignDocument
   editor?: Editor
   en: boolean
+  children?: React.ReactNode
   title: string
   nameRef: RefObject<HTMLInputElement | null>
   rename: (name: string) => boolean
@@ -145,7 +147,8 @@ export function SketchAssetInspector({
         commit={describe}
         finish={finish}
       />
-      {!!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
+      {!children && !!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
+      {children}
       {items.length === 1 && reveal && (
         <button type="button" onClick={reveal}>
           {t('编辑来源', 'Edit Source')}

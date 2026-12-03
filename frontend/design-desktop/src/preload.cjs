@@ -325,6 +325,9 @@ contextBridge.exposeInMainWorld(
         callback,
         (value) => value && typeof value.requestId === 'string' && (value.intent === undefined || value.intent === 'tab'),
       ),
+    onSketchDownload: callback => subscribe('design-desktop:sketch-download', callback, value =>
+      !!value && Object.keys(value).length === 2 && typeof value.url === 'string' &&
+      /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
         ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',

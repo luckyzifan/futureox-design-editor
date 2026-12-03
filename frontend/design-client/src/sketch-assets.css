@@ -156,3 +156,24 @@
 }
 
 .editor-shell[data-ui-mode="sketch"] .editor-header .sketch-workspace-switch .sketch-asset-switch[aria-pressed="true"] { color: var(--workspace-accent); }
+
+.editor-shell[data-ui-mode="sketch"] .sketch-source-actions {
+  display: flex; align-items: center; gap: 4px; padding: 5px 0;
+  b { margin-right: auto; font-size: 11.5px; font-weight: 650; }
+  button {
+    gap: 5px; border: 0; border-radius: 6px; min-width: 25px; height: 25px; padding: 0 4px;
+    display: inline-flex; justify-content:center; background: transparent; color: var(--workspace-text);
+  }
+  button:hover:enabled { background: var(--workspace-hover); }
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-library-trail {
+  position: absolute; z-index: 24; top: 54px;
+  left: calc((100% + var(--workspace-layers-width) - var(--workspace-inspector-width)) / 2);
+  translate: -50% 0; display: flex; gap: 4px; padding: 4px;
+  border-radius: 22px; background: var(--workspace-panel); box-shadow: 0 2px 14px #14141f1c;
+  button {
+    border: 0; background: none; color: var(--workspace-accent); font-size: 11.5px;
+    height: 27px; padding: 0 8px; border-radius: 16px; display: inline-flex; gap: 5px; align-items:center;white-space: nowrap;
+  }
+  button:hover:enabled { background: var(--workspace-hover); }
+}

@@ -15,6 +15,9 @@ import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen
 import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
+import { assetLink, librarySource } from './sketch-library-links'
+import { componentSourceId } from './component-navigation'
+import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -452,7 +455,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     try {
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const bytes = await exportSketchInWorker(request.document, request.signal)
+      const library = libraryWorkspace.library
+      const bytes = await exportSketchInWorker(library ? {...request.document,id:library.id} : request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
@@ -731,6 +735,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&
+    !sketchComponentsVisible && s.selection.length===1
+      ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined
+  const selectionLibrary=selectedMaster && assetLink(s.doc,'symbols',selectedMaster)
+  const libraryEdit = !selectionLibrary ? 'none'
+    : librarySource(editor,selectionLibrary.library) && desktopSession?.supportsWorkspace ? 'available' : 'unavailable'
   const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 2
     ? 'none' : s.selection.length ? 'selection' : 'all'
   useEffect(() => {setLibraryPreview(undefined);setFindColor(undefined)},[uiMode,showHome,s.doc.id])
@@ -742,12 +752,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
-    void desktop.setSketchViewOptions({ librarySwap, selection: sketchOutlines, highlight: sketchHighlights,
+    void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
       guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, librarySwap])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, librarySwap, libraryEdit])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1429,7 +1439,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     window.addEventListener('keydown', shortcut, true)
     return () => window.removeEventListener('keydown', shortcut, true)
   }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed])
+  const libraryWorkspace = useSketchLibraryWorkspace({
+    editor, session:desktopSession, imports:fileImports, ready:canUseSketchSelectionCommand,
+    category:sketchComponentsVisible ? sketchCategory : undefined,
+    open:(doc,request)=>switchDocument(doc,undefined,true,request),
+    show:(category,asset)=>{
+      flushSync(()=>{
+        setSketchComponents(!!category)
+        if(category)setSketchCategory(category)
+        setUiMinimized(false)
+      })
+      if(category && asset)assetCommand.current?.('reveal:'+asset)
+      else document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true})
+    },
+  })
   const saveCurrentDesign = useCallback(() => {
+    if (libraryWorkspace.saveAction.current()) return
     if (source) {
       if (source.ready && !source.busy && !source.locked) void source.save()
     } else if (desktopSession) {
@@ -2500,6 +2525,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onClose={() => setShowHistory(false)}
         />
       )}
+      {!showHome && libraryWorkspace.bar}
       {sketchComponentsVisible ? <main className="editor-workspace">
         <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           searchField={sketchComponentSearch} onInsert={id => {

@@ -29,6 +29,7 @@ const menuLabels = {
   'Hide Layer': '隐藏图层', 'Lock Layer': '锁定图层',
   'Ignore Underlying Mask': '忽略底层蒙版', 'Mask Mode': '蒙版模式', 'Outline Mask': '轮廓蒙版', 'Alpha Mask': '透明度蒙版',
   'Insert': '插入', 'Layer': '图层', 'Arrange': '排列', 'Text': '文本', 'Vector': '矢量', 'Path': '路径', 'Help': '帮助',
+  'Edit in Library': '在组件库中编辑',
   'Frame Selection': '编组为画框', 'Create Component': '创建组件', 'Detach Instance': '分离实例', 'Use as Mask': '用作蒙版',
   'Show/Hide Selection': '显示/隐藏所选图层', 'Lock/Unlock Selection': '锁定/解锁所选图层',
   'Boolean Groups': '布尔组合', 'Union Selection': '联集所选图层', 'Subtract Selection': '减去顶层所选图层',

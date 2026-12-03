@@ -29,6 +29,9 @@ import { ImportOwner, importStep } from './import-ownership'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
+import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
+import { interfacePreference as sketchPreferences } from './interface-preference'
+
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean }) {
   const { locale, tr } = useProfessionalDialogText()
   const { doc, selection, page } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
@@ -286,7 +289,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           return importStep(request, () => verifyLibrary(JSON.parse(source)))
                         })()
                     request.assertCurrent()
-                    editor.change('安装组件库', (d) => installLibrary(d, p))
+                    const result=editor.change('安装组件库', (d) => installLibrary(d, p))
+                    if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
+                      request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
+                      registerLibrarySource(editor,p.id,f)
+                      editor.notify('安装组件库')
+                    }
                     setError(editor.state.doc === target && editor.state.message !== '安装组件库' ? editor.state.message : warnings.join('；'))
                   } catch (e) {
                     if (request.isCurrent()) setError(String(e))
@@ -295,9 +303,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
               />
               {Object.values(system.libraries).length > 0 && (
                 <div className="dialog-list">
-                  {Object.values(system.libraries).map((l) => (
+                  {Object.entries(system.libraries).map(([library,l]) => (
                     <p className="local-file-row" style={{ margin: 0 }} key={l.digest}>
                       {libraryPublishedLine(l.name, l.version, l.componentIds.length, locale)}
+                      {sketchPreferences.getSnapshot().uiMode==='sketch' &&
+                        <button type="button" disabled={!librarySource(editor,library)} onClick={()=>{
+                          close(); requestAnimationFrame(()=>editLibrary(editor,{category:'symbols',library,id:''}))
+                        }}>{locale==='en'?'Edit Library':'编辑组件库'}</button>}
                     </p>
                   ))}
                 </div>

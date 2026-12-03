@@ -50,6 +50,7 @@ import {
 import { isSketchBooleanCommand, sketchBooleanCommands, sketchBooleanCommandIds, type SketchBooleanCommand } from './sketch-boolean-commands'
 import { closeSelectionPath, joinSelectionPaths, openSelectionPath, reverseSelectionPath } from './sketch-path-commands'
 import { flattenSelectionToBitmap, sketchConvertToOutlines } from './sketch-flatten-bitmap'
+import { visitSketchSource } from './sketch-library-links'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { applyCanvasTextFormatShortcut, isCanvasRichTextToggle } from './editor-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
@@ -620,6 +621,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const id = editor.state.selection[0], node = before.nodes[id]
         const source = componentSourceId(before, id, editor.parentMap())
         const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+        if (source && visitSketchSource(editor,source,id)) break
         if (source && jumpToNode(editor, source, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })) break
         if (!node?.component && editableFrameCrop(editor)) {
           editor.set({ tool: 'select', frameCrop: editor.state.frameCrop === id ? null : id })
