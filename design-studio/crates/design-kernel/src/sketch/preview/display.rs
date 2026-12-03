@@ -943,7 +943,10 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         pages: vec![Page {
             id: page_id.into(),
             name: "Sketch".into(),
-            background: "#f5f5f5".into(),
+            background: page.root().fields().get("style")
+                .and_then(|style| crate::interop::sketch_page_color(style, crate::color::ColorSpace::Srgb))
+                .filter(|(enabled, _)| *enabled)
+                .map_or_else(|| "#f5f5f5".to_owned(), |(_, color)| color),
             children: roots,
             guides: vec![],
         }],

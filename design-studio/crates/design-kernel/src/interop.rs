@@ -4080,6 +4080,55 @@ fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
     }
 }
 
+/// The page's single solid fill is the Sketch canvas color. Its disabled
+/// value remains editable, independent of the current display background.
+pub(crate) fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
+    let fill = style.get("fills")?.as_array()?.first()?;
+    if fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0 || fill.get("image").is_some() {
+        return None;
+    }
+    let color = fill.get("color")?.as_object()?;
+    let mut byte_aligned = true;
+    for key in ["red", "green", "blue"] {
+        let channel = color.get(key)?.as_f64().filter(|v| (0. ..=1.).contains(v))?;
+        // Sketch writes byte colors with about 15 significant digits. Do
+        // not quantize genuinely fractional channels to the nearest byte.
+        byte_aligned &= (channel - (255. * channel).round() / 255.).abs() <= 1e-15;
+    }
+    let alpha = color.get("alpha").and_then(Value::as_f64).unwrap_or(1.);
+    if !(0. ..=1.).contains(&alpha) { return None; }
+    let value = if byte_aligned && alpha == 1. {
+        color_hex(&fill["color"])
+    } else {
+        sketch_css_color(&fill["color"], space, alpha)
+    };
+    Some((sketch_bool(fill.get("isEnabled")).unwrap_or(true), value))
+}
+
+fn export_sketch_page_color(doc: &Document, authored: &Page, map: &mut Map<String, Value>) -> Result<()> {
+    let stored = doc.design_system.as_ref()
+        .and_then(|system| system.sketch_containers.get("sketchPageMetadata"))
+        .and_then(|pages| pages.get(&authored.id))
+        .and_then(|page| page.get("canvasColor"));
+    // Explicit colors from other layouts and earlier documents remain
+    // authoritative. The editor's legacy unconfigured backdrops are neutral.
+    let neutral = ["#ffffff", "#f5f5f5", "#eeeff3"].iter()
+        .any(|s| authored.background.eq_ignore_ascii_case(s));
+    let active = !neutral || stored.is_some_and(|color| color["enabled"].as_bool() == Some(true));
+    let value = if active {
+        authored.background.as_str()
+    } else if let Some(value) = stored.and_then(|color| color["color"].as_str()) {
+        value
+    } else {
+        return Ok(());
+    };
+    let color = hex_to_rgba(value, 1., doc.color_management.unwrap_or_default())?;
+    map.insert("style".into(), json!({"_class":"style","fills":[{
+        "_class":"fill", "fillType":0, "isEnabled":active, "color":color,
+    }]}));
+    Ok(())
+}
+
 fn sketch_page_metadata(page: &Value) -> Map<String, Value> {
     let mut fields = sketch_layer_flags(page);
     for key in [
@@ -4234,7 +4283,7 @@ fn overlay_sketch_page_metadata(doc: &Document, page_id: &str, page: &mut Map<St
         return;
     };
     for (key, value) in fields {
-        if matches!(key.as_str(), "_class" | "do_objectID" | "layers" | "name" | "frame" | "style" | "userInfo") {
+        if matches!(key.as_str(), "_class" | "do_objectID" | "layers" | "name" | "frame" | "style" | "userInfo" | "canvasColor") {
             continue;
         }
         page.insert(key.clone(), value.clone());
@@ -4664,7 +4713,12 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
         page_node.children = children.clone();
         let guides = crate::sketch::rulers::import(&mut page_node, &file_id, page_json, &mut importer.ruler_data);
-        let fields = sketch_page_metadata(page_json);
+        let mut fields = sketch_page_metadata(page_json);
+        let mut background = "#ffffff".to_owned();
+        if let Some((enabled, color)) = sketch_page_color(&page_json["style"], importer.color_space) {
+            if enabled { background.clone_from(&color); }
+            fields.insert("canvasColor".into(), json!({"enabled":enabled, "color":color}));
+        }
         if !fields.is_empty() {
             page_metadata.insert(kernel_id.clone(), Value::Object(fields));
         }
@@ -4674,7 +4728,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             id: kernel_id,
             name: page_name,
             children,
-            background: "#ffffff".into(),
+            background,
         });
     }
     // P0-4: color space (document.json colorSpace: 0 unmanaged, 1 sRGB, 2 P3).
@@ -11010,6 +11064,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 map.remove("frame");
                 map.remove("style");
                 overlay_sketch_page_metadata(doc, &page.id, map);
+                export_sketch_page_color(doc, page, map)?;
             }
             page_layer
         };

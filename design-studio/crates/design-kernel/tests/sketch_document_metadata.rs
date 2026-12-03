@@ -844,3 +844,55 @@ fn favicon_instance_scales_round_trip_without_changing_frames() {
     assert!(frames.iter().any(|frame| *frame == (56., 19.2)), "{frames:?}");
     assert!(frames.iter().any(|frame| *frame == (42., 14.4)), "{frames:?}");
 }
+
+// The native Add Canvas Color switch only changes isEnabled. Keep the
+// dormant color through FD, page reordering, and a compatible Sketch save.
+#[test]
+fn canvas_color_preserves_active_and_inactive_values_by_page_id() {
+    let page = |id: &str, enabled| json!({
+        "_class": "page", "do_objectID": id, "name": id, "layers": [],
+        "style": {"_class": "style", "fills": [{
+            "_class": "fill", "isEnabled": enabled, "fillType": 0,
+            "color": {"_class": "color", "alpha":1, "red":0.125490196078431,
+                "green":0.682352941176471, "blue":0.713725490196079}
+        }]}
+    });
+    let doc = json!({"_class":"document", "colorSpace":1, "pages":[
+        {"_ref":format!("pages/{PAGE_A}")},{"_ref":format!("pages/{PAGE_B}")}]});
+    let bytes = archive(doc, b"{}", &[(PAGE_A,page(PAGE_A,true)),(PAGE_B,page(PAGE_B,false))]);
+    let (mut decoded, files) = round_trip("canvas color", &bytes);
+    let states = &decoded.design_system.as_ref().unwrap().sketch_containers["sketchPageMetadata"];
+    for (id, enabled) in [(PAGE_A, true), (PAGE_B, false)] {
+        assert_eq!(states[id]["canvasColor"], json!({"enabled":enabled,"color":"#20aeb6"}));
+        let p = &files[&format!("pages/{id}.json")];
+        assert!(p.get("canvasColor").is_none());
+        assert_eq!(p["style"]["fills"][0]["isEnabled"], enabled);
+        assert_eq!(p["style"]["fills"][0]["color"]["red"].as_f64(), Some(32. / 255.));
+    }
+    assert_eq!(decoded.pages[0].background, "#20aeb6");
+    assert_eq!(decoded.pages[1].background, "#ffffff");
+    decoded.pages.swap(0, 1);
+    decoded.pages[0].background = "#aabbcc".into(); // Another layout changed the disabled page.
+    decoded.pages[1].background = "#ffffff".into(); // Active white is different from disabled.
+    let back = interop::import_sketch_report(&interop::export_sketch(&decoded).unwrap()).unwrap().document;
+    let states = &back.design_system.as_ref().unwrap().sketch_containers["sketchPageMetadata"];
+    assert_eq!(states[PAGE_B]["canvasColor"], json!({"enabled":true,"color":"#aabbcc"}));
+    assert_eq!(states[PAGE_A]["canvasColor"], json!({"enabled":true,"color":"#ffffff"}));
+}
+
+#[test]
+fn canvas_color_omits_unconfigured_defaults_and_retains_nonbyte_components() {
+    let doc = json!({"_class":"document","colorSpace":1,"pages":[{"_ref":format!("pages/{PAGE_A}")}]});
+    let page = json!({"_class":"page","name":"Default", "do_objectID":PAGE_A, "layers":[]});
+    let bytes = archive(doc, b"{}", &[(PAGE_A, page)]);
+    let mut decoded = interop::import_sketch_report(&bytes).unwrap().document;
+    for value in ["#ffffff", "#F5F5F5", "#eeeff3"] {
+        decoded.pages[0].background = value.into();
+        let files = export_document("default canvas color", &decoded);
+        assert!(files[&format!("pages/{PAGE_A}.json")].get("style").is_none());
+    }
+    let custom = "color(srgb 0.123456 0.25 0.75 / 0.5)";
+    decoded.pages[0].background = custom.into();
+    let back = interop::import_sketch_report(&interop::export_sketch(&decoded).unwrap()).unwrap().document;
+    assert_eq!(back.pages[0].background, custom);
+}
