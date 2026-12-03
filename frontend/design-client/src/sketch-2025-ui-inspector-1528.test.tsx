@@ -442,6 +442,10 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
 
     // Color Adjust: Hue edited in degrees (90° -> π/2 radians) + Reset button restores identity.
     const hueInput = () => document.querySelector<HTMLInputElement>('input[aria-label="色相 °"]')!
+    expect(hueInput()).toBeNull()
+    const adjust = document.querySelector<HTMLButtonElement>('[data-property-section="color-adjust"] .sketch-style-disclosure')!
+    expect(adjust.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => adjust.click())
     await commitInput(hueInput(), '90')
     await renderWorkspaceInspector()
     const colorFx = () => editor.state.doc.nodes[card.id].effects.find(e => e.kind === 'color-controls')!

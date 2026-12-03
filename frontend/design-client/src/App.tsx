@@ -1531,7 +1531,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else saveCurrentDesign()
       } else if (uiMode === 'sketch' && settingsMod && e.code === 'Comma' && e.shiftKey) {
         e.preventDefault(); command('sketch-document-settings')
-      } else if (sketchWorkspace && key === 'o') {
+      } else if (sketchWorkspace && shortcutPlatform() === 'mac' && key === 'o') {
         e.preventDefault(); command(e.shiftKey ? 'open' : 'sketch-open-workspace')
       } else if (desktopSession && key === 'o' && !e.shiftKey) {
         e.preventDefault(); command('open')
@@ -2233,7 +2233,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <FolderOpen size={15} />{menuText.projectFolder}
               </button>
               <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(String(error))) }}>
-                <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
+                <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
               </button>
               <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>
                 {menuText.recover}

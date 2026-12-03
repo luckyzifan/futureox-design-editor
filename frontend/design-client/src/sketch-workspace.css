@@ -496,7 +496,7 @@
   .sketch-fade-track { flex: 1; position: relative; height: 12px; background-size: 100% 100%, 10px 10px; cursor: copy; }
   .gradient-stop-thumb { width: 13px; height: 13px; border-radius: 50%; border: 2px solid white; cursor: grab; }
   .gradient-stop-thumb[aria-pressed=true] { box-shadow: 0 0 0 2px #595bff; z-index: 1; }
-  .number-field-with-slider { display: grid; align-items: center; grid-template-columns: 1fr 66px; gap: 8px; }
+  .number-field-with-slider { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 82px; gap: 8px; }
   .number-field-with-slider input { width: 100%; accent-color: #595bff; }
   .number-field { min-width: 0; border-radius: 7px; padding-inline: 4px; height: 25px; background: var(--sketch-field,#f2f2f4); }
   .number-field input { min-width: 0; color: inherit; width: 100%; }

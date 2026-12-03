@@ -1888,9 +1888,8 @@ test.each([
   for (const item of [first, last, absolute]) expect(authored().nodes[item.id]).toEqual(initial.nodes[item.id])
   const firstOnTop = authored()
   await order('last-on-top')
-  expect(layerNames()).toEqual(figma
-    ? ['First item', 'Absolute item', 'Last item']
-    : ['Last item', 'Absolute item', 'First item'])
+  // Both layer lists preserve visual stack order across the overlap switch.
+  expect(layerNames()).toEqual(['First item', 'Absolute item', 'Last item'])
   for (const item of [first, last, absolute]) expect(authored().nodes[item.id]).toEqual(initial.nodes[item.id])
   expect(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(authored()))))).toEqual(authored())
   await act(async () => editor!.undo())

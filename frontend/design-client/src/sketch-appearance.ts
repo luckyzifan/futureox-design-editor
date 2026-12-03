@@ -24,11 +24,17 @@ export function useSketchAppearance() {
 // immutable source identity for gesture acknowledgements, thumbnails and history.
 // No authored paint, image, explicit page color or exported pixel is inverted.
 const source = new WeakMap<DesignDocument, DesignDocument>()
+const backgrounds = new WeakMap<DesignDocument, { pageId: string; color: string; view: DesignDocument }>()
 export function paperDocument(doc: DesignDocument, pageId: string, color?: string) {
   if (!color) return doc
   const page = doc.pages.find(item => item.id === pageId)
   if (!page || sketchPageColor(doc, page).enabled || page.background === color) return doc
+  // Cancel/undo can return to exactly the document that was presented
+  // before the gesture. Reuse its projected identity for that frame too.
+  const cached = backgrounds.get(doc)
+  if (cached?.pageId === pageId && cached.color === color) return cached.view
   const projected = { ...doc, pages: doc.pages.map(p => p === page ? { ...p, background: color } : p) }
+  backgrounds.set(doc, { pageId, color, view: projected })
   source.set(projected, doc)
   return projected
 }

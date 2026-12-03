@@ -579,7 +579,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
-  const canvasFilterEdit = zoomFocusCanvas || progressiveBlurCanvas
+  const canvasFilterEdit = zoomFocusCanvas || progressiveBlurCanvas || (uiMode === 'sketch' && !!state.sketchFadeEdit)
   // Filter parameters change paint. The canvas planner supplies their native
   // footprint and avoids a concurrent transform capture of the same page.
   const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(state.doc, state.selection, state.view)
@@ -2336,6 +2336,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const hasSelection = editor.state.selection.length > 0
         if (!hasSelection && (mode !== 'sketch' || editor.state.tool !== 'select' || drag.current || editor.state.busy)) return
         if (penRef.current) { e.preventDefault(); finishPen(); return }
+        if (mode === 'sketch' && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
+          e.preventDefault()
+          if (drag.current || editor.interactionActive || editor.state.busy) return
+          const layer = editor.state.doc.nodes[editor.state.selection[0]]
+          const points = layer && editableNetwork(layer).vertices
+          if (!points?.length) return
+          const index = points.findIndex(v => v.id === editor.state.editingVertex)
+          const step = e.shiftKey ? -1 : 1
+          const next = index < 0 ? (e.shiftKey ? points.length - 1 : 0) : (index + step + points.length) % points.length
+          editor.set({ editingVertex: points[next].id, editingVertices: [points[next].id] })
+          return
+        }
         if (editor.selectSibling(e.shiftKey ? -1 : 1) || hasSelection) e.preventDefault()
         return
       }
