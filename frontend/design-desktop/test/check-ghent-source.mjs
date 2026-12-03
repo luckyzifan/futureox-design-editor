@@ -23,7 +23,8 @@ const tool=process.env.SKETCHTOOL
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
-const overrides=process.argv.includes('--overrides')
+const numeric=process.argv.includes('--numeric-visibility')
+const overrides=numeric || process.argv.includes('--overrides')
 const crossSet=overrides || process.argv.includes('--cross-set')
 const expectedOverrides=[
   {_class:'overrideValue',overrideName:id(72)+'_isVisible',value:false},
@@ -34,6 +35,7 @@ function workspace() {
   const member='pages/'+id(2)+'.json'
   const data=JSON.parse(strFromU8(files[member]))
   if(overrides) {
+    if(numeric)data.layers[1].overrideValues[0].value=0
     // Synthetic objects in an unattached document. No user document,
     // active selection or library installation is needed for the control.
     const script=`var dom=require("sketch/dom"), data=MSDocumentData.alloc().init();
@@ -213,7 +215,11 @@ try {
     const placement=saved.layers[0].layers[1]
     assert.equal(placement.symbolID,id(91))
     assert.deepEqual(placement.frame,original.layers[0].layers[1].frame)
-    if(overrides) assert.deepEqual(placement.overrideValues,expectedOverrides)
+    if(overrides) {
+      const expected=structuredClone(expectedOverrides)
+      if(numeric)expected[0].value=0
+      assert.deepEqual(placement.overrideValues,expected)
+    }
     execFileSync(tool,['migrate',written],{timeout:60000})
     const native=savedPage(await readFile(written))
     assert.equal(native.layers[0].layers[1].symbolID,id(91))
