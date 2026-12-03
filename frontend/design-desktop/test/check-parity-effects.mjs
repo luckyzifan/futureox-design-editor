@@ -34,7 +34,14 @@ const fade = radial => ({
 const ramps = process.argv.includes('--ramps')
 const blends = process.argv.includes('--blends')
 assert.ok(!ramps || !blends, 'Choose one fixture')
-const names = blends ? ['Multiply','Screen','Overlay','Color'] : ramps ? ['Linear','Radial','ColorMask','ConstantMask'] : ['Shape', 'Alpha', 'Nested', 'Hidden']
+const extraSets = ['--contrast', '--channels'].filter(option => process.argv.includes(option))
+assert.ok(!extraSets.length || (blends && extraSets.length === 1), 'Use --blends with just one extra set')
+const blendExamples = process.argv.includes('--contrast')
+  ? { Darken: 1, Lighten: 4, HardLight: 9, Difference: 10 }
+  : process.argv.includes('--channels')
+    ? { Exclusion: 11, Hue: 12, Saturation: 13, Luminosity: 15 }
+    : { Multiply: 2, Screen: 5, Overlay: 7, Color: 14 }
+const names = blends ? Object.keys(blendExamples) : ramps ? ['Linear','Radial','ColorMask','ConstantMask'] : ['Shape', 'Alpha', 'Nested', 'Hidden']
 const p3 = process.argv.includes('--p3')
 const colorSpace = p3 ? 'display-p3' : 'srgb'
 
@@ -70,8 +77,8 @@ function fixture() {
       outline.clippingMaskMode = i === 2 ? 1 : 0
       outline.style.fills[0].color = color(0.78,0.34,0.61,0.73)
       overlay.style.fills[0].color = color(0.24,0.07,0.98,0.49)
-      outline.style.contextSettings = {...fade(false), opacity:0.6, blendMode:[2,5,7,0][i]}
-      if (i === 3) overlay.style.contextSettings = {_class:'graphicsContextSettings', opacity:1, blendMode:14}
+      outline.style.contextSettings = {...fade(false), opacity:0.6, blendMode:i === 3 ? 0 : blendExamples[name]}
+      if (i === 3) overlay.style.contextSettings = {_class:'graphicsContextSettings', opacity:1, blendMode:blendExamples[name]}
     }
     if (ramps) {
       const gradient = {...fade(i === 1).gradient, colorInterpolation:0,
