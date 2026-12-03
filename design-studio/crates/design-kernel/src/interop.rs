@@ -1210,6 +1210,7 @@ fn blank_paint(kind: &str) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }
 }
@@ -1512,6 +1513,7 @@ fn gradient_paint(
         _ => return None,
     };
     let mut paint = blank_paint(kind);
+    paint.color_interpolation = crate::scene::GradientInterpolation::from_sketch(gradient["colorInterpolation"].as_u64());
     if let (Some(from), Some(to)) = (gradient.get("from"), gradient.get("to")) {
         let (mut x, mut y) = point_xy(from);
         let (tx, ty) = point_xy(to);
@@ -7127,10 +7129,17 @@ fn export_paint(
                 "diamond" => 1,
                 _ => 0,
             };
+            let mut gradient = json!({"_class": "gradient", "from": from, "to": to, "elipseLength": ellipse_length,
+                "stops": stops, "gradientType": gradient_type});
+            if let Some(mode) = paint.color_interpolation {
+                gradient["colorInterpolation"] = json!(match mode {
+                    crate::scene::GradientInterpolation::Oklab => 1,
+                    crate::scene::GradientInterpolation::Oklch => 2,
+                });
+            }
             Some(json!({
                 "_class": "fill", "isEnabled": paint.visible, "fillType": 1,
-                "gradient": {"_class": "gradient", "from": from, "to": to, "elipseLength": ellipse_length,
-                              "stops": stops, "gradientType": gradient_type},
+                "gradient": gradient,
                 "contextSettings": {"_class": "graphicsContextSettings",
                                      "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.),
                                      "isProgressive": false}
@@ -10915,7 +10924,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     }
     // Tag modern controls with a matching archive version. Older versions
     // cause Sketch to migrate modern pins and Section layouts as artboards.
-    let ghent = crate::individual_stroke::requires_schema38(doc) || doc.nodes.values().any(|n|
+    let ghent = doc.requires_schema38() || doc.nodes.values().any(|n|
         n.kind == "section" || n.component_set || n.graphic
             || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
             || sketch_binding(doc, n, "sketchModernLayout").is_some()

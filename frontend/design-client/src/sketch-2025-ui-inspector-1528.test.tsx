@@ -571,3 +571,34 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     expect(validateDocument(roundtripFd(editor.state.doc))).toBeTruthy()
   })
 })
+
+test('Sketch 2026 gradient interpolation edits survive undo and FD and Sketch saves', async () => {
+  const doc = blank('Ghent gradients')
+  const rect = node('rectangle', 0, 0, 48, 48)
+  rect.fills = [{ ...paint('#ff0000'), kind: 'linear',
+    stops: [{ color: '#ff0000', offset: 0 }, { color: '#0000ff', offset: 1 }] }]
+  doc.pages[0].children = [rect.id]
+  doc.nodes = { [rect.id]: rect }
+  const editor = makeEditor(doc)
+  editor.select([rect.id])
+  const render = async (mode: 'figma' | 'sketch' = 'sketch') => act(async () => {
+    interfacePreference.set({ uiMode: mode, locale: 'en' })
+    root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor}/></PendingEditContext.Provider>)
+  })
+  const field = () => document.querySelector<HTMLSelectElement>('select[aria-label="Gradient interpolation"]')!
+  await render()
+  expect(field().value).toBe('classic')
+  await setSelect(field(), 'oklab')
+  await setSelect(field(), 'oklch')
+  await render()
+  expect(field().value).toBe('oklch')
+  expect(roundtripSketch(roundtripFd(editor.state.doc)).nodes[rect.id].fills[0].colorInterpolation).toBe('oklch')
+  await act(async () => editor.undo())
+  await render()
+  expect(field().value).toBe('oklab')
+  await render('figma')
+  expect(field()).toBeNull()
+  await render()
+  await setSelect(field(), 'classic')
+  expect(editor.state.doc.nodes[rect.id].fills[0].colorInterpolation).toBeUndefined()
+})

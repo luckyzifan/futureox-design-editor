@@ -320,6 +320,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
     comp.bindings.insert("fills.0.color".into(), "var-brand".into());
@@ -391,6 +392,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            color_interpolation: None,
             mesh: None,
         },
         width: 2.0,
@@ -469,6 +471,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
     avatar.sizing = Some(Sizing {
@@ -501,6 +504,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
     grad_card.sizing = Some(Sizing {
@@ -549,6 +553,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
     }];
 

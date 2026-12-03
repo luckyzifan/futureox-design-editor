@@ -2359,7 +2359,7 @@ export class GpuRenderer {
       fixed.words.every(word=>word.length===4 && word.every(v=>Number.isInteger(v) && v>=0 && v<=65535))
   }
   private gradientFusionEligible(n:GpuNode,paint:GpuPaint,mask:Surface,dst:Surface,clip?:Surface,allowNormalizedCoverage=false){
-    if(paint.paintProjection)return false
+    if(paint.paintProjection || paint.colorInterpolation)return false
     if(!this.optimized||!this.gradientFusionActive||!this.driver.exactGradientPaintOver||!['linear','radial','angular','diamond'].includes(paint.kind))return false
     if(paint.blend!=='normal'||!paint.visible||dst.logicalBounds||n.rect.w*n.rect.h>262144||clip&&paint.stops.length>32){this.fastWork.add('fastGradientPaintReject');return false}
     if(!exactBlendLattice([n.rect,mask.rect,dst.rect,...(clip?[clip.rect]:[])])){this.fastWork.add('fastGradientLatticeReject');return false}
@@ -3859,7 +3859,11 @@ export class GpuRenderer {
       [
         p.opacity,
         (p.angle * Math.PI) / 180,
-        ['cover', 'contain', 'stretch'].indexOf(p.fit),
+        // Negative fit codes apply only to gradients. Match native compositor.rs.
+        p.colorInterpolation && [1,2,4,5].includes(kind)
+          ? -(1 + Number(p.colorInterpolation === 'oklch') +
+            (!this.scene.colorManagement ? 0 : this.scene.colorManagement.compositingSpace === 'display-p3' ? 4 : 2))
+          : ['cover', 'contain', 'stretch'].indexOf(p.fit),
         stops.length,
       ],
       32,

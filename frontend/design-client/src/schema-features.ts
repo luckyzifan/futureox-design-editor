@@ -22,10 +22,11 @@ export function hasSchema38Features(d: DesignDocument): boolean {
   if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   const hasBinding = (bindings: unknown) =>
     !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
-  const paintHasMesh = (p: unknown) =>
-    !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' || (p as { mesh?: unknown }).mesh != null)
+  const paintRequires38 = (p: unknown) =>
+    !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' ||
+      (p as { mesh?: unknown }).mesh != null || (p as { colorInterpolation?: unknown }).colorInterpolation != null)
   const strokeHas38 = (s: { paint?: unknown; sideWeights?: unknown }) =>
-    s?.sideWeights !== undefined || paintHasMesh(s?.paint)
+    s?.sideWeights !== undefined || paintRequires38(s?.paint)
   const brushHas38 = (b: unknown) =>
     !!b && typeof b === 'object' && (
       (b as { sourceBounds?: unknown }).sourceBounds != null ||
@@ -38,7 +39,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     if (
       n.sketchData !== undefined ||
       n.strokeWeights !== undefined || n.cornerStyle !== undefined || n.autoCorners ||
-      n.fills?.some(paintHasMesh) ||
+      n.fills?.some(paintRequires38) ||
       n.strokes?.some(strokeHas38) ||
       brushHas38(n.vectorBrush) ||
       n.layout?.alignContent !== undefined ||
@@ -57,7 +58,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
           const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
           if (
             Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'autoCorners') ||
-            (Array.isArray(ovFills) && ovFills.some(paintHasMesh)) ||
+            (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
             (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
             brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
             ovLayout?.alignContent !== undefined ||
@@ -75,13 +76,13 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     for (const style of Object.values(d.designSystem.styles)) {
       if (
         style.strokes?.some(strokeHas38) ||
-        (Array.isArray(style.value) && style.value.some(paintHasMesh)) ||
-        paintHasMesh(style.value)
+        (Array.isArray(style.value) && style.value.some(paintRequires38)) ||
+        paintRequires38(style.value)
       ) return true
     }
   }
   if (d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
-    kf.value.fills.some(paintHasMesh) || kf.value.strokes.some(strokeHas38)
+    kf.value.fills.some(paintRequires38) || kf.value.strokes.some(strokeHas38)
   )))) return true
   const hasAction38 = (actions: unknown): boolean =>
     Array.isArray(actions) && actions.some(a =>

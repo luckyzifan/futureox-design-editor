@@ -1249,6 +1249,66 @@ fn linearGradientStop(index:u32)->vec4<f32>{
  let color:vec4<f32>=gradientStop(index);let alpha:f32=gradientStopAlpha(index);
  return mulRN4(vec4<f32>(color.yzw,1.),vec4<f32>(alpha));
 }
+// Negative fit codes on gradients select Oklab or Oklch in the same
+// working spaces as gradient_color.rs. Images keep their normal fit codes.
+fn sketchDecode(v:f32)->f32{
+ if(abs(v)<=0.04045){return v/12.92;}
+ return sign(v)*pow((abs(v)+0.055)/1.055,2.4);
+}
+fn sketchEncode(v:f32)->f32{
+ if(abs(v)<=0.0031308){return v*12.92;}
+ return sign(v)*(1.055*pow(abs(v),1./2.4)-0.055);
+}
+fn sketchLab(c:vec3<f32>,space:i32)->vec3<f32>{
+ var rgb:vec3<f32>=c;
+ if(space!=1){rgb=vec3<f32>(sketchDecode(c.x),sketchDecode(c.y),sketchDecode(c.z));}
+ if(space==2){
+  rgb=vec3<f32>(dot(rgb,vec3<f32>(1.22494018,-0.22494018,0.)),
+    dot(rgb,vec3<f32>(-0.04205695,1.04205695,0.)),dot(rgb,vec3<f32>(-0.01963755,-0.07863605,1.09827360)));
+ }
+ let lms:vec3<f32>=vec3<f32>(dot(rgb,vec3<f32>(0.4122214708,0.5363325363,0.0514459929)),
+   dot(rgb,vec3<f32>(0.2119034982,0.6806995451,0.1073969566)),dot(rgb,vec3<f32>(0.0883024619,0.2817188376,0.6299787005)));
+ let root:vec3<f32>=sign(lms)*pow(abs(lms),vec3<f32>(1./3.));
+ return vec3<f32>(dot(root,vec3<f32>(0.2104542553,0.7936177850,-0.0040720468)),
+   dot(root,vec3<f32>(1.9779984951,-2.4285922050,0.4505937099)),dot(root,vec3<f32>(0.0259040371,0.7827717662,-0.8086757660)));
+}
+fn sketchRgb(lab:vec3<f32>,space:i32)->vec3<f32>{
+ let root:vec3<f32>=vec3<f32>(dot(lab,vec3<f32>(1.,0.3963377774,0.2158037573)),
+   dot(lab,vec3<f32>(1.,-0.1055613458,-0.0638541728)),dot(lab,vec3<f32>(1.,-0.0894841775,-1.2914855480)));
+ let lms:vec3<f32>=root*root*root;
+ var rgb:vec3<f32>=vec3<f32>(dot(lms,vec3<f32>(4.0767416621,-3.3077115913,0.2309699292)),
+   dot(lms,vec3<f32>(-1.2684380046,2.6097574011,-0.3413193965)),dot(lms,vec3<f32>(-0.0041960863,-0.7034186147,1.7076147010)));
+ if(space==1){return rgb;}
+ if(space==2){
+  rgb=vec3<f32>(dot(rgb,vec3<f32>(0.82246197,0.17753803,0.)),
+    dot(rgb,vec3<f32>(0.03319420,0.96680580,0.)),dot(rgb,vec3<f32>(0.01708263,0.07239744,0.91051993)));
+ }else{rgb=clamp(rgb,vec3<f32>(0.),vec3<f32>(1.));}
+ return vec3<f32>(sketchEncode(rgb.x),sketchEncode(rgb.y),sketchEncode(rgb.z));
+}
+fn sketchPerceptual(left:u32,right:u32,t:f32)->vec4<f32>{
+ if(t<=0.){return linearGradientStop(left);}
+ if(t>=1.){return linearGradientStop(right);}
+ let mode:i32=i32(-u(8).z)-1;
+ let space:i32=mode/2;
+ let a:vec3<f32>=sketchLab(gradientStop(left).yzw,space);
+ let b:vec3<f32>=sketchLab(gradientStop(right).yzw,space);
+ var lab:vec3<f32>=mix(a,b,t);
+ if(mode%2==1){
+  let ca:f32=length(a.yz);
+  let cb:f32=length(b.yz);
+  var ha:f32=0.;
+  var hb:f32=0.;
+  if(ca>=0.000004){ha=atan2(a.z,a.y);}
+  if(cb>=0.000004){hb=atan2(b.z,b.y);}else{hb=ha;}
+  if(ca<0.000004){ha=hb;}
+  if(hb-ha>3.141592654){hb=hb-6.283185307;}
+  if(hb-ha< -3.141592654){hb=hb+6.283185307;}
+  let h:f32=mix(ha,hb,t);
+  lab=vec3<f32>(lab.x,mix(ca,cb,t)*vec2<f32>(cos(h),sin(h)));
+ }
+ let alpha:f32=mix(gradientStopAlpha(left),gradientStopAlpha(right),t);
+ return vec4<f32>(sketchRgb(lab,space)*alpha,alpha);
+}
 fn linearGradient(p:vec2<f32>)->vec4<f32>{
  var address:vec2<i32>=vec2<i32>(floor(p-u(0).xy));
  let dimensions:vec2<i32>=vec2<i32>(textureDimensions(sourceD,0));
@@ -1259,6 +1319,7 @@ fn linearGradient(p:vec2<f32>)->vec4<f32>{
  if(grid.x<0.){return mulRN4(vec4<f32>(u(7).yzw,1.),vec4<f32>(u(60).y));}
  let left:vec4<f32>=linearGradientStop(u32(grid.x));
  if(grid.x==grid.y){return left;}
+ if(u(8).z<0.){return sketchPerceptual(u32(grid.x),u32(grid.y),grid.z);}
  let right:vec4<f32>=linearGradientStop(u32(grid.y));
  return addRN4(left,mulRN4(addRN4(right,-left),vec4<f32>(grid.z)));
 }
@@ -1641,7 +1702,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
   // The nonnegative fixed-gradient words also use this slot.
   let sketch=kind==1&&u(49).w==-1.;
   if(sketch){paint=sketchGradientPaint(q);}
-  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u(60).x<0.5){let t=gradientT(p,q,kind);let count=u32(u(8).w);if(count>0u){let bytePaint=u(46).w>0.5;let firstAlpha=gradientStopAlpha(0u);var rgba=vec4<f32>(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint){rgba=round(rgba*255.);}for(var i=1u;i<64u;i=i+1u){if(i>=count){break;}let l=gradientStop(i-1u);let r=gradientStop(i);if(t>l.x){let la=gradientStopAlpha(i-1u);let ra=gradientStopAlpha(i);var left=vec4<f32>(l.yzw*la,la);var right=vec4<f32>(r.yzw*ra,ra);if(bytePaint){left=round(left*255.);right=round(right*255.);}let k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(bytePaint){rgba=vec4<f32>(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k));}else{rgba=left+(right-left)*k;}}}paint=rgba*opacity;if(bytePaint){paint=round(rgba*opacity)/255.;}}}
+  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u(60).x<0.5){let t=gradientT(p,q,kind);let count=u32(u(8).w);if(count>0u){let bytePaint=u(46).w>0.5;let firstAlpha=gradientStopAlpha(0u);var rgba=vec4<f32>(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint){rgba=round(rgba*255.);}for(var i=1u;i<64u;i=i+1u){if(i>=count){break;}let l=gradientStop(i-1u);let r=gradientStop(i);if(t>l.x){let la=gradientStopAlpha(i-1u);let ra=gradientStopAlpha(i);var left=vec4<f32>(l.yzw*la,la);var right=vec4<f32>(r.yzw*ra,ra);if(bytePaint){left=round(left*255.);right=round(right*255.);}let k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(u(8).z<0.){rgba=sketchPerceptual(i-1u,i,k);if(bytePaint){rgba=rgba*255.;}}else if(bytePaint){rgba=vec4<f32>(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k));}else{rgba=left+(right-left)*k;}}}paint=rgba*opacity;if(bytePaint){paint=round(rgba*opacity)/255.;}}}
   if(u(60).x>0.5){
    if(kind==0){paint=mulRN4(mulRN4(vec4<f32>(u(7).yzw,1.),vec4<f32>(u(60).y)),vec4<f32>(opacity));}
    if(!sketch&&(kind==1||kind==2||kind==4||kind==5)){paint=mulRN4(linearGradient(p),vec4<f32>(opacity));}

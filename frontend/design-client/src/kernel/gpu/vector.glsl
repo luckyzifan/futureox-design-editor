@@ -955,6 +955,66 @@ vec4 linearGradientStop(uint index){
  vec4 color=gradientStop(index);float alpha=gradientStopAlpha(index);
  return mulRN4(vec4(color.yzw,1.),vec4(alpha));
 }
+// Negative fit codes on gradients select Oklab or Oklch in the same
+// working spaces as gradient_color.rs. Images keep their normal fit codes.
+float sketchDecode(float v){
+ if(abs(v)<=0.04045){return v/12.92;}
+ return sign(v)*pow((abs(v)+0.055)/1.055,2.4);
+}
+float sketchEncode(float v){
+ if(abs(v)<=0.0031308){return v*12.92;}
+ return sign(v)*(1.055*pow(abs(v),1./2.4)-0.055);
+}
+vec3 sketchLab(vec3 c,int space){
+ vec3 rgb=c;
+ if(space!=1){rgb=vec3(sketchDecode(c.x),sketchDecode(c.y),sketchDecode(c.z));}
+ if(space==2){
+  rgb=vec3(dot(rgb,vec3(1.22494018,-0.22494018,0.)),
+    dot(rgb,vec3(-0.04205695,1.04205695,0.)),dot(rgb,vec3(-0.01963755,-0.07863605,1.09827360)));
+ }
+ vec3 lms=vec3(dot(rgb,vec3(0.4122214708,0.5363325363,0.0514459929)),
+   dot(rgb,vec3(0.2119034982,0.6806995451,0.1073969566)),dot(rgb,vec3(0.0883024619,0.2817188376,0.6299787005)));
+ vec3 root=sign(lms)*pow(abs(lms),vec3(1./3.));
+ return vec3(dot(root,vec3(0.2104542553,0.7936177850,-0.0040720468)),
+   dot(root,vec3(1.9779984951,-2.4285922050,0.4505937099)),dot(root,vec3(0.0259040371,0.7827717662,-0.8086757660)));
+}
+vec3 sketchRgb(vec3 lab,int space){
+ vec3 root=vec3(dot(lab,vec3(1.,0.3963377774,0.2158037573)),
+   dot(lab,vec3(1.,-0.1055613458,-0.0638541728)),dot(lab,vec3(1.,-0.0894841775,-1.2914855480)));
+ vec3 lms=root*root*root;
+ vec3 rgb=vec3(dot(lms,vec3(4.0767416621,-3.3077115913,0.2309699292)),
+   dot(lms,vec3(-1.2684380046,2.6097574011,-0.3413193965)),dot(lms,vec3(-0.0041960863,-0.7034186147,1.7076147010)));
+ if(space==1){return rgb;}
+ if(space==2){
+  rgb=vec3(dot(rgb,vec3(0.82246197,0.17753803,0.)),
+    dot(rgb,vec3(0.03319420,0.96680580,0.)),dot(rgb,vec3(0.01708263,0.07239744,0.91051993)));
+ }else{rgb=clamp(rgb,vec3(0.),vec3(1.));}
+ return vec3(sketchEncode(rgb.x),sketchEncode(rgb.y),sketchEncode(rgb.z));
+}
+vec4 sketchPerceptual(uint left,uint right,float t){
+ if(t<=0.){return linearGradientStop(left);}
+ if(t>=1.){return linearGradientStop(right);}
+ int mode=int(-u[8].z)-1;
+ int space=mode/2;
+ vec3 a=sketchLab(gradientStop(left).yzw,space);
+ vec3 b=sketchLab(gradientStop(right).yzw,space);
+ vec3 lab=mix(a,b,t);
+ if(mode%2==1){
+  float ca=length(a.yz);
+  float cb=length(b.yz);
+  float ha=0.;
+  float hb=0.;
+  if(ca>=0.000004){ha=atan(a.z,a.y);}
+  if(cb>=0.000004){hb=atan(b.z,b.y);}else{hb=ha;}
+  if(ca<0.000004){ha=hb;}
+  if(hb-ha>3.141592654){hb=hb-6.283185307;}
+  if(hb-ha< -3.141592654){hb=hb+6.283185307;}
+  float h=mix(ha,hb,t);
+  lab=vec3(lab.x,mix(ca,cb,t)*vec2(cos(h),sin(h)));
+ }
+ float alpha=mix(gradientStopAlpha(left),gradientStopAlpha(right),t);
+ return vec4(sketchRgb(lab,space)*alpha,alpha);
+}
 vec4 linearGradient(vec2 p){
  ivec2 address=ivec2(floor(p-u[0].xy));
  ivec2 dimensions=ivec2(textureSize(sourceD,0));
@@ -965,6 +1025,7 @@ vec4 linearGradient(vec2 p){
  if(grid.x<0.){return mulRN4(vec4(u[7].yzw,1.),vec4(u[60].y));}
  vec4 left=linearGradientStop(uint(grid.x));
  if(grid.x==grid.y){return left;}
+ if(u[8].z<0.){return sketchPerceptual(uint(grid.x),uint(grid.y),grid.z);}
  vec4 right=linearGradientStop(uint(grid.y));
  return addRN4(left,mulRN4(addRN4(right,-left),vec4(grid.z)));
 }
@@ -1376,7 +1437,7 @@ vec4 shade(vec2 p){
   // The nonnegative fixed-gradient words also use this slot.
   bool sketch=kind==1&&u[49].w==-1.;
   if(sketch)paint=sketchGradientPaint(q);
-  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u[60].x<.5){float t=gradientT(p,q,kind);int count=int(u[8].w);if(count>0){bool bytePaint=u[46].w>.5;float firstAlpha=gradientStopAlpha(0u);vec4 rgba=vec4(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint)rgba=roundEven(rgba*255.);for(int i=1;i<64;i++){if(i>=count)break;vec4 l=gradientStop(uint(i-1)),r=gradientStop(uint(i));if(t>l.x){float la=gradientStopAlpha(uint(i-1)),ra=gradientStopAlpha(uint(i));vec4 left=vec4(l.yzw*la,la),right=vec4(r.yzw*ra,ra);if(bytePaint){left=roundEven(left*255.);right=roundEven(right*255.);}float k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);rgba=bytePaint?vec4(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k)):left+(right-left)*k;}}paint=rgba*opacity;if(bytePaint)paint=roundEven(rgba*opacity)/255.;}}
+  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u[60].x<.5){float t=gradientT(p,q,kind);int count=int(u[8].w);if(count>0){bool bytePaint=u[46].w>.5;float firstAlpha=gradientStopAlpha(0u);vec4 rgba=vec4(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint)rgba=roundEven(rgba*255.);for(int i=1;i<64;i++){if(i>=count)break;vec4 l=gradientStop(uint(i-1)),r=gradientStop(uint(i));if(t>l.x){float la=gradientStopAlpha(uint(i-1)),ra=gradientStopAlpha(uint(i));vec4 left=vec4(l.yzw*la,la),right=vec4(r.yzw*ra,ra);if(bytePaint){left=roundEven(left*255.);right=roundEven(right*255.);}float k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(u[8].z<0.){rgba=sketchPerceptual(uint(i-1),uint(i),k);if(bytePaint)rgba*=255.;}else rgba=bytePaint?vec4(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k)):left+(right-left)*k;}}paint=rgba*opacity;if(bytePaint)paint=roundEven(rgba*opacity)/255.;}}
   if(u[60].x>.5){
    if(kind==0)paint=mulRN4(mulRN4(vec4(u[7].yzw,1.),vec4(u[60].y)),vec4(opacity));
    if(!sketch&&(kind==1||kind==2||kind==4||kind==5)){paint=mulRN4(linearGradient(p),vec4(opacity));}

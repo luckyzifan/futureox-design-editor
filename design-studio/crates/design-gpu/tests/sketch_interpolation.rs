@@ -1,0 +1,38 @@
+use futureox_design_gpu::{Backends, NativeGpu};
+use futureox_design_kernel::{Engine, RenderOptions};
+use serde_json::json;
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a GPU host")]
+async fn oklab_and_oklch_match_cpu_across_the_ramp() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    for interpolation in ["oklab", "oklch"] {
+        for kind in ["linear", "radial", "angular"] {
+            let mut engine = Engine::new();
+            let doc = json!({"schemaVersion":38,"id":"doc","name":"Colors",
+                "pages":[{"id":"p","name":"P","background":"#ffffff","children":["r"]}],
+                "nodes":{"r":{"id":"r","kind":"rectangle","width":48,"height":48,
+                    "fills":[{"kind":kind,"color":"#ff0000","colorInterpolation":interpolation,
+                        "stops":[{"offset":0,"color":"#ff0000"},{"offset":1,"color":"#0000ff"}]}]}}
+            });
+            engine.load_document(&doc.to_string()).unwrap();
+            let options: RenderOptions = serde_json::from_value(json!({
+                "pageId":"p","width":48,"height":48,"view":{"x":0,"y":0,"zoom":1},
+                "rasterProfile":"analytic", "transparent":true
+            }))
+            .unwrap();
+            let scene = engine.compile_gpu(&options).unwrap();
+            let cpu = engine.render(&options).unwrap();
+            let rendered = gpu.render(&scene).unwrap();
+            assert_eq!(rendered.rgba.len(), cpu.len());
+            let max = cpu
+                .iter()
+                .zip(&rendered.rgba)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            eprintln!("{kind} {interpolation} CPU/GPU maximum absolute RGBA difference: {max}");
+            assert!(max <= 1, "{kind} {interpolation} CPU/GPU mismatch");
+        }
+    }
+}

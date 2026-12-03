@@ -415,8 +415,25 @@ impl Node {
         self.paint_projection.as_deref().copied()
     }
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientInterpolation { Oklab, Oklch }
+
+impl GradientInterpolation {
+    pub(crate) fn from_sketch(code: Option<u64>) -> Option<Self> {
+        match code {
+            Some(1) => Some(Self::Oklab),
+            Some(2) => Some(Self::Oklch),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Paint {
+    /// Absence preserves the document's classic gradient blending.
+    #[serde(default, rename = "colorInterpolation", skip_serializing_if = "Option::is_none")]
+    pub color_interpolation: Option<GradientInterpolation>,
     /// Maps unit paint coordinates into normalized node coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Transform>,
@@ -993,7 +1010,7 @@ impl Node {
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
         let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
-            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,mesh:None};
+            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,color_interpolation:None,mesh:None};
         let mut node=self.clone();
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
         if shape {
@@ -2171,6 +2188,7 @@ impl Document {
     }
     pub fn requires_schema38(&self) -> bool {
         self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
+            || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
     }

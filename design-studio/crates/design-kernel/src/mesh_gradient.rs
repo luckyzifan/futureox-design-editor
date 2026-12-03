@@ -574,6 +574,7 @@ mod tests {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            color_interpolation: None,
             mesh: Some(Box::new(MeshGradient {
                 rows: 2,
                 columns: 2,

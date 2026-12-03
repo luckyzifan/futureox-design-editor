@@ -157,6 +157,7 @@ fn solid(id: String, value: String) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        color_interpolation: None,
         mesh: None,
         transform: None,
     }
@@ -192,6 +193,7 @@ impl Projection<'_> {
             0 => {}
             1 => {
                 let g = &v["gradient"];
+                p.color_interpolation = crate::scene::GradientInterpolation::from_sketch(g["colorInterpolation"].as_u64());
                 let a = point(&g["from"])?;
                 let b = point(&g["to"])?;
                 let delta = b - a;

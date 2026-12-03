@@ -49,6 +49,7 @@ def translate(source):
     source=source.replace('bitcast<vec2<u32>>','floatBitsToUint').replace('bitcast<u32>','floatBitsToUint').replace('bitcast<f32>','uintBitsToFloat')
     for a,b in sorted(kinds.items(),key=lambda x:-len(x[0])):
         source=re.sub(r'\b'+re.escape(a)+r'\(',b+'(',source)
+    source=source.replace('atan2(', 'atan(')
     source=source.replace('textureLoad(', 'texelFetch(')
     source=source.replace('textureDimensions(', 'textureSize(')
     source=re.sub(r'\bu\(([^()]+)\)',r'u[\1]',source)

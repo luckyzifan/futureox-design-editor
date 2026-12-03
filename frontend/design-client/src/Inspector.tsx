@@ -341,6 +341,18 @@ function PaintEditor({
       </details> : paintOptions}
       {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && (
         <>
+          {!figma && <label className="labeled-select">{locale === 'en' ? 'Interpolation' : '插值方法'}
+            <select aria-label={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
+              value={p.colorInterpolation ?? 'classic'}
+              onChange={({currentTarget}) => {
+                const mode = currentTarget.value
+                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : undefined })
+              }}>
+              <option value="classic">{locale === 'en' ? 'Classic' : '经典'}</option>
+              <option value="oklab">{locale === 'en' ? 'Perceptual' : '感知'}</option>
+              <option value="oklch">{locale === 'en' ? 'Vibrant' : '鲜艳'}</option>
+            </select>
+          </label>}
           <NumberField historyLabel="渐变角度" diagnosticFamily={2} unit="angle"
             label={tr("渐变角度")}
             value={p.angle}
@@ -351,7 +363,7 @@ function PaintEditor({
             role="listbox"
             aria-label={tr('色标')}
             style={{
-              background: `linear-gradient(90deg,${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+              background: `linear-gradient(90deg${p.colorInterpolation ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
             }}
             onPointerDown={event => {
               if ((event.target as Element).closest('button')) return

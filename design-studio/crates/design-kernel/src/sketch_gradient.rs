@@ -81,6 +81,7 @@ pub(crate) fn source_paint<'a>(doc: &Document, node: &'a Node) -> Option<&'a Pai
     };
     if !paint.visible
         || paint.kind != "linear"
+        || paint.color_interpolation.is_some()
         || paint.opacity != 1.
         || paint.blend != "normal"
         || paint.angle != 0.

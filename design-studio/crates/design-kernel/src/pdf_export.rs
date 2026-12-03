@@ -158,6 +158,11 @@ fn visit(
     if !node.visible || node.mask || layer_opacity <= 0. {
         return Ok(());
     }
+    if node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
+        .any(|p| p.visible && p.color_interpolation.is_some() && matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond"))
+    {
+        return Err("Use a raster PDF to preserve Oklab and Oklch gradients".into());
+    }
     pdf.content.push_str("q\n");
     write_transform(&mut pdf.content, node.transform)?;
     // Plain horizontal text paints through native text operators with an

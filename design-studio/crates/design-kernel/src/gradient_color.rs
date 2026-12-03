@@ -1,0 +1,150 @@
+//! Sketch's Perceptual and Vibrant interpolation use straight color, with
+//! alpha interpolated separately. D65 Oklab matrices from Björn Ottosson,
+//! https://bottosson.github.io/posts/oklab/ . The working-space conversion
+//! belongs to the existing color pipeline.
+use crate::{
+    blend::Pixel,
+    color::{self, ColorSettings, ColorSpace},
+    scene::{Document, GradientInterpolation, Paint},
+};
+use std::f64::consts::{PI, TAU};
+
+fn to_lab([r, g, b]: [f64; 3]) -> [f64; 3] {
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ]
+}
+
+fn to_rgb([light, a, b]: [f64; 3]) -> [f64; 3] {
+    let l = (light + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+    let m = (light - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+    let s = (light - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+    [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ]
+}
+
+pub(crate) struct Ramp {
+    polar: bool,
+    colors: Vec<([f64; 3], f64)>,
+    space: Option<ColorSettings>,
+}
+
+impl Ramp {
+    pub(crate) fn new(
+        paint: &Paint,
+        space: Option<ColorSettings>,
+    ) -> Result<Option<Box<Self>>, String> {
+        let Some(mode) = paint.color_interpolation else {
+            return Ok(None);
+        };
+        if !matches!(
+            paint.kind.as_str(),
+            "linear" | "angular" | "radial" | "diamond"
+        ) {
+            return Ok(None);
+        }
+        let polar = mode == GradientInterpolation::Oklch;
+        let mut stops: Vec<_> = paint.stops.iter().collect();
+        stops.sort_by(|l, r| l.offset.total_cmp(&r.offset));
+        let colors = stops
+            .iter()
+            .map(|stop| {
+                let [r, g, b, alpha] = match space {
+                    None => color::unmanaged_straight(&stop.color)?,
+                    Some(settings) => settings.parse_straight(&stop.color)?,
+                }
+                .map(f64::from);
+                let rgb = [r, g, b];
+                let linear = space.map_or_else(
+                    || rgb.map(color::srgb_decode),
+                    |settings| settings.from_working(rgb, ColorSpace::LinearSrgb),
+                );
+                let [l, a, b] = to_lab(linear);
+                Ok((
+                    if polar {
+                        [l, a.hypot(b), b.atan2(a)]
+                    } else {
+                        [l, a, b]
+                    },
+                    alpha,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Some(Box::new(Self {
+            polar,
+            colors,
+            space,
+        })))
+    }
+
+    pub(crate) fn sample(&self, left: usize, right: usize, t: f32) -> Pixel {
+        let t = f64::from(t);
+        let (mut a, la) = self.colors[left];
+        let (mut b, ra) = self.colors[right];
+        if self.polar {
+            // Near-neutral stops borrow the chromatic stop's hue.
+            if a[1] < 0.000004 {
+                a[2] = b[2];
+            }
+            if b[1] < 0.000004 {
+                b[2] = a[2];
+            }
+            if b[2] - a[2] > PI {
+                b[2] -= TAU;
+            } else if b[2] - a[2] < -PI {
+                b[2] += TAU;
+            }
+        }
+        let mut lab = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        if self.polar {
+            let (sin, cos) = lab[2].sin_cos();
+            lab = [lab[0], lab[1] * cos, lab[1] * sin];
+        }
+        let linear = to_rgb(lab);
+        let rgb = match self.space {
+            None => linear.map(|x| color::srgb_encode(x.clamp(0., 1.))),
+            Some(settings) => settings.linear_srgb_to_working(linear),
+        };
+        let alpha = la + (ra - la) * t;
+        Pixel([rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha].map(|n| n as f32))
+    }
+}
+
+pub(crate) fn requires_schema38(doc: &Document) -> bool {
+    let present = |p: &Paint| p.color_interpolation.is_some();
+    let raw = |p: &serde_json::Value| p.get("colorInterpolation").is_some_and(|v| !v.is_null());
+    let array = |v: &serde_json::Value| v.as_array().is_some_and(|a| a.iter().any(raw));
+    doc.nodes.values().any(|n| {
+        n.fills.iter().any(present)
+            || n.strokes.iter().any(|s| present(&s.paint))
+            || n.instance.as_ref().is_some_and(|i| {
+                i.overrides.values().any(|o| {
+                    o.get("fills").is_some_and(array)
+                        || o.get("strokes")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|strokes| {
+                                strokes.iter().any(|s| s.get("paint").is_some_and(raw))
+                            })
+                })
+            })
+    }) || doc.design_system.as_ref().is_some_and(|ds| {
+        ds.styles.values().any(|s| {
+            raw(&s.value) || array(&s.value) || s.strokes.iter().any(|s| present(&s.paint))
+        })
+    }) || doc
+        .animations
+        .iter()
+        .flat_map(|a| &a.tracks)
+        .flat_map(|t| &t.keyframes)
+        .any(|k| {
+            k.value.fills.iter().any(present) || k.value.strokes.iter().any(|s| present(&s.paint))
+        })
+}

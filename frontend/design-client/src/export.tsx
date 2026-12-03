@@ -429,7 +429,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
-        (p) => p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
+        (p) => p.kind === 'angular' || p.kind === 'diamond' || ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation) || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
       )
     )
       issues.add('扩展渐变或图片裁切')

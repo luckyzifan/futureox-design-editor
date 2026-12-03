@@ -272,6 +272,9 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     if (!n.visible || n.opacity <= 0) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     if (maskChild(doc, n)?.visible) issues.add('蒙版')
+    if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
+      (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
+      issues.add('Oklab / Oklch')
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }

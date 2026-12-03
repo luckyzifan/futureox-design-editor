@@ -40,6 +40,7 @@ mod zoom_support;
 pub mod noise_fill;
 pub mod export;
 pub mod export_formats;
+mod gradient_color;
 pub mod heic_export;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffmpeg_encode;

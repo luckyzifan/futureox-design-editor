@@ -245,8 +245,8 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
       const stops = stopsFor()
       if (!stops.length) return {}
       const css = paint.kind === 'linear'
-        ? cssLinearGradient(width, height, paint.angle, paint.transform, stops)
-        : cssRadialGradient(stops, paint.transform)
+        ? cssLinearGradient(width, height, paint.angle, paint.transform, stops, paint.colorInterpolation)
+        : cssRadialGradient(stops, paint.transform, paint.colorInterpolation)
       if (!css) {
         if (paint.kind === 'radial' && paint.transform) warn('RADIAL_TRANSFORM', 'This radial transform cannot be written as an axis-aligned CSS ellipse, so the fill was omitted instead of a centered gradient.', nodeId)
         return {}
@@ -254,8 +254,8 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
       if (!percent) return pair(css)
       const scssStops = stopsFor(percent)
       const scss = paint.kind === 'linear'
-        ? cssLinearGradient(width, height, paint.angle, paint.transform, scssStops)
-        : cssRadialGradient(scssStops, paint.transform)
+        ? cssLinearGradient(width, height, paint.angle, paint.transform, scssStops, paint.colorInterpolation)
+        : cssRadialGradient(scssStops, paint.transform, paint.colorInterpolation)
       return pair(css, scss ?? css)
     }
     warn('UNSUPPORTED_GRADIENT', `${paint.kind} gradients are not supported in semantic HTML export.`, nodeId)
