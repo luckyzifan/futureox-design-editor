@@ -1,5 +1,5 @@
 import type { DesignSystem, LibraryPackage } from './design-system'
-import { uid } from './model'
+import { uid, type DesignNode } from './model'
 
 type Swatch = {do_objectID:string; name:string; value:unknown}
 type ForeignSwatch = {libraryID:string; remoteSwatchID:string; localSwatch:Swatch}
@@ -60,4 +60,16 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
     if(uuid.test(id) && !foreign.has(id) && Object.hasOwn(fidelity,id)) styles[namespace(id)]=pkg.id
   }
   if(Object.keys(styles).length) target.sketchInstalledStyles=styles
+}
+
+// Sketch stores the source size with the style, FD stores it on the layer.
+// Change inherited sizes only. Mixed runs or manual overrides keep their size.
+export function inheritLibraryTextSize(node: DesignNode, from: unknown, to: unknown) {
+  const before=(from as {fontSize?:number})?.fontSize
+  const after=(to as {fontSize?:number})?.fontSize
+  if (node.kind !== 'text' || typeof before !== 'number' ||
+      typeof after !== 'number' || !Number.isFinite(after) || after < 1 || after > 4096 ||
+      node.fontSize !== before || node.bindings?.fontSize) return
+  node.fontSize=after
+  for (const run of node.textRuns ?? []) if (run.fontSize===before) run.fontSize=after
 }

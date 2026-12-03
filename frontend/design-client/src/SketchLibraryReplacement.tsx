@@ -88,7 +88,7 @@ export function LibraryPreview({editor,base,selection,scope,close}:LibrarySessio
           <option value="selection" disabled={!selection.length}>{label('当前所选图层','Selected Layers')}</option>
         </select>
       </label>
-      {(kind==='all'||kind==='symbol') && <label className="check-row"><input type="checkbox" checked={preserve} onChange={e=>setPreserve(e.target.checked)}/>
+      {(kind==='symbol'||kind==='all' && rows.some(r=>!r.kind)) && <label className="check-row"><input type="checkbox" checked={preserve} onChange={e=>setPreserve(e.target.checked)}/>
         {label('保留实例尺寸','Preserve dimensions')}</label>}
       <div className="sketch-library-matches">{rows.map(row=>
         <label key={libraryRowKey(row)} data-replace-library-kind={row.kind??'symbol'} data-replace-library-id={row.id} title={row.field || row.id}>

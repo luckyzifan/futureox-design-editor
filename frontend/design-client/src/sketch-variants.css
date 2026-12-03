@@ -76,3 +76,14 @@
 .sketch-frame-template-list button:hover { background: var(--control-bg, #f0f0f2); }
 .sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sketch-frame-template-list button small { flex-shrink: 0; color: var(--muted, #797981); }
+
+.modal-backdrop .remote-modal.sketch-library-preview {
+  accent-color: #595bff;
+  > label:has(> select) {
+    display: grid; grid-template-columns: minmax(92px, 25%) minmax(0, 1fr);
+    width: 100%; margin: 5px 0;
+    select { width: 100%; margin: 0; }
+  }
+  .remote-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .primary:not(:disabled) { background-color: #595bff; }
+}

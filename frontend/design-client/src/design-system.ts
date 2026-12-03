@@ -8,7 +8,7 @@ import {
 } from './model'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
-import { installSketchResources } from './sketch-library-resources'
+import { installSketchResources, inheritLibraryTextSize } from './sketch-library-resources'
 import { importFonts } from './text'
 import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
@@ -481,6 +481,13 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
       for (const [mode, x] of Object.entries(v.values))
         if (typeof x === 'object') v.values[mode] = { alias: ns(x.alias) }
       s.variables[ns(id)] = v
+    }
+    const localStyles=s.sketchContainers?.sketchInstalledStyles as Record<string,string>|undefined
+    if (localStyles) for (const node of Object.values(doc.nodes)) {
+      const ref=node.styleRefs?.textStyle
+      if (!ref || localStyles[ref]!==p.id || node.instanceOrigin || node.instance) continue
+      const style=incoming.styles[ref.slice(p.id.length+1)]
+      if (style?.kind==='text') inheritLibraryTextSize(node,s.styles[ref]?.value,style.value)
     }
     for (const [id, v] of Object.entries(incoming.styles)) s.styles[ns(id)] = v
   }

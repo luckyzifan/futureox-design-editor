@@ -1,3 +1,4 @@
+import { inheritLibraryTextSize } from './sketch-library-resources'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
@@ -198,7 +199,12 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
     for (const {id,to,kind,field} of chosen) {
       const n=doc.nodes[id]
       if (kind==='color') { n.bindings![field!]=to!; continue }
-      if (kind==='text') { n.styleRefs!.textStyle=to!; continue }
+      if (kind==='text') {
+        const styles=doc.designSystem!.styles
+        inheritLibraryTextSize(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
+        n.styleRefs!.textStyle=to!
+        continue
+      }
       if (kind==='layer') {
         n.strokes=[];n.effects=[]
         applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
