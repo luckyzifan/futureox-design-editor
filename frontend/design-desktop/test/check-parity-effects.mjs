@@ -33,7 +33,8 @@ const fade = radial => ({
 })
 const ramps = process.argv.includes('--ramps')
 const blends = process.argv.includes('--blends')
-const rotated = process.argv.includes('--rotated')
+const opaque = process.argv.includes('--opaque')
+const rotated = opaque || process.argv.includes('--rotated')
 assert.ok(!rotated || (!ramps && !blends), '--rotated uses the original Nested fixture')
 assert.ok(!ramps || !blends, 'Choose one fixture')
 const extraSets = ['--contrast', '--channels'].filter(option => process.argv.includes(option))
@@ -70,6 +71,10 @@ function fixture() {
         style:{_class:'style'}, layers:[mask,overlay] }
       for (const corner of outline.points) corner.cornerRadius = 6
       outline.rotation = 21
+      if (opaque) {
+        contents[1] = overlay
+        overlay.style.fills[0].color.alpha = 1
+      }
     }
     if (blends) {
       const background = rectangle(n+4,box(0,0,64,64),color(0.24,0.73,0.37,0.8))
@@ -291,11 +296,17 @@ async function checkHost(file, scratch) {
       }
       const result = {name,kind,interior,max,mean:sum/control.length, green:observed.slice(40*64*4,40*64*4+4)}
       if (name === 'Nested') {
+        if (opaque) {
+          // At a partially covered edge an opaque blue sibling must
+          // completely hide the red mask paint, even at subpixel coverage.
+          const edge = 4*(27*64+4)
+          assert.ok(observed[edge] <= 2 && observed[edge+2] > 75 && observed[edge+3] < 160)
+        }
         Object.assign(result, {flat,overTen})
         // In addition to the interior and full-image mean, bound the
         // worst edge pixel and the number of significant deviations.
-        const [edgeLimit,flatLimit,countLimit] = kind === 'svg' ? [46,13,18]
-          : kind === 'pdf' ? [31,9,15] : p3 ? [46,24,45] : [36,10,16]
+        const [edgeLimit,flatLimit,countLimit] = kind === 'svg' ? [42,8,12]
+          : kind === 'pdf' ? [28,5,11] : p3 ? [46,24,45] : [32,5,12]
         assert.ok(max <= edgeLimit && flat <= flatLimit && overTen <= countLimit, JSON.stringify(result))
       }
       if (kind === 'svg' && ramps && i < 2) {

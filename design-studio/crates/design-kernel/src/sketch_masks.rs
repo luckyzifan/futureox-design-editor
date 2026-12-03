@@ -191,10 +191,39 @@ fn fade_interval(
     fade.apply_to_mask(doc, content, &mut gradient, fonts)?;
     gradient.transform = content.transform.concat(gradient.transform);
 
+    let shared = children.get(1).filter(|group| {
+        // Solid underpaint can fill the padded ramp box without changing
+        // material coordinates. Do not fold borders, effects or blends:
+        // they may extend beyond the silhouette or read another backdrop.
+        content.kind == "rectangle" && content.children.is_empty() && !content.clip
+            && content.network.is_none() && content.vector_geometry.is_none()
+            && content.derived_path.is_none() && content.path_offset == 0.
+            && (content.transform.0[1] != 0. || content.transform.0[2] != 0.)
+            && content.corner_style.is_none() && content.corner_styles.is_none()
+            && content.smoothing == 0. && content.radii == [content.radii[0]; 4]
+            && content.strokes.is_empty() && content.effects.is_empty()
+            && content.blend == "normal" && content.fills.len() == 1
+            && content.fills[0].kind == "solid" && content.fills[0].blend == "normal"
+            && doc.nodes[*group].children[1..].iter().all(|id| {
+                let child = &doc.nodes[id];
+                child.blend == "normal" && child.effects.is_empty()
+            })
+    });
     let mut scope = crate::facet::sample_node(&sketch_fade::interval_id(id), "group");
     scope.blend = "pass-through".into();
+    let box_size = (gradient.transform, gradient.width, gradient.height);
     scope.children.push(insert(doc, gradient, limit)?);
-    scope.children.extend(children);
+    if let Some(group) = shared {
+        // Compose the full colors under ONE silhouette. Otherwise a
+        // fully opaque sibling still leaks the underpaint at AA pixels.
+        let paint = doc.nodes.get_mut(id).unwrap();
+        paint.radii = [0.; 4];
+        (paint.transform, paint.width, paint.height) = box_size;
+        doc.nodes.get_mut(group).unwrap().children.insert(1, id.to_owned());
+        scope.children.push(group.clone());
+    } else {
+        scope.children.extend(children);
+    }
     let scope_id = insert(doc, scope, limit)?;
     let paint = doc.nodes.get_mut(id).expect("mask paint");
     paint.sketch_fade = None;

@@ -1039,7 +1039,7 @@ fn quartz_perceptual_and_vibrant_pdf_matches_native_multi_stop_gradient_pixels()
     }
 }
 
-fn rotated_mask_archive() -> Vec<u8> {
+fn rotated_mask_archive(opaque: bool) -> Vec<u8> {
     let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
     let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
     let mut frame = page["layers"][0].clone();
@@ -1047,6 +1047,9 @@ fn rotated_mask_archive() -> Vec<u8> {
     mask["rotation"] = json!(21);
     for corner in mask["points"].as_array_mut().unwrap() {
         corner["cornerRadius"] = json!(6);
+    }
+    if opaque {
+        return archive(vec![frame]);
     }
     // Match the Nested Electron panel: the single sibling contains a
     // radial alpha mask, with an independent horizontal break above it.
@@ -1074,38 +1077,65 @@ fn rotated_mask_archive() -> Vec<u8> {
 
 #[test]
 fn rotated_fade_masks_do_not_square_edge_coverage() {
-    let doc = interop::import_sketch_report(&rotated_mask_archive()).unwrap().document;
+    let doc = interop::import_sketch_report(&rotated_mask_archive(false))
+        .unwrap()
+        .document;
     let pixels = render(&doc, 1);
     // At x=11.5, y=45.5 this pixel is 0.02 pt inside the left edge.
     // The opacity gradient starts at 100%, so coverage is about one
     // half, even though both the shape and ramp have a 48-point box.
-    assert!(pixels.get_pixel(11,45)[3].abs_diff(134) <= 6);
+    assert!(pixels.get_pixel(11, 45)[3].abs_diff(134) <= 6);
 }
 
 #[test]
 #[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
 fn rotated_mask_edge_coverage_matches_sketch_at_multiple_scales() {
-    let raw = rotated_mask_archive();
-    let doc = interop::import_sketch_report(&raw).unwrap().document;
-    let inverse = doc.nodes[&id(10)].transform.inverse().unwrap();
-    for scale in [1,2,4] {
-        let sketch = native("rotated-mask",&raw,scale);
-        let cpu = render(&doc,scale);
-        assert_eq!(cpu.dimensions(), sketch.dimensions());
-        let mut maximum = [0u8;2];
-        for (x,y,p) in sketch.enumerate_pixels() {
-            let local = inverse.point(futureox_design_kernel::math::Point::new(
-                (f64::from(x)+0.5)/f64::from(scale),(f64::from(y)+0.5)/f64::from(scale)));
-            let curve = (local.x-24.).abs() > 17.5 && (local.y-24.).abs() > 17.5;
-            let max = &mut maximum[usize::from(curve)];
-            let q = cpu.get_pixel(x,y);
-            *max = (*max).max(p[3].abs_diff(q[3]));
-            for k in 0..3 {
-                let premul = |s:&image::Rgba<u8>| ((u32::from(s[k])*u32::from(s[3])+127)/255) as u8;
-                *max = (*max).max(premul(p).abs_diff(premul(q)));
+    for opaque in [false, true] {
+        let raw = rotated_mask_archive(opaque);
+        let doc = interop::import_sketch_report(&raw).unwrap().document;
+        let inverse = doc.nodes[&id(10)].transform.inverse().unwrap();
+        for scale in [1, 2, 4] {
+            let sketch = native(&format!("rotated-mask-{opaque}"), &raw, scale);
+            let cpu = render(&doc, scale);
+            assert_eq!(cpu.dimensions(), sketch.dimensions());
+            let mut maximum = [0u8; 2];
+            for (x, y, p) in sketch.enumerate_pixels() {
+                let local = inverse.point(futureox_design_kernel::math::Point::new(
+                    (f64::from(x) + 0.5) / f64::from(scale),
+                    (f64::from(y) + 0.5) / f64::from(scale),
+                ));
+                let curve = (local.x - 24.).abs() > 17.5 && (local.y - 24.).abs() > 17.5;
+                let max = &mut maximum[usize::from(curve)];
+                let q = cpu.get_pixel(x, y);
+                *max = (*max).max(p[3].abs_diff(q[3]));
+                for k in 0..3 {
+                    let premul = |s: &image::Rgba<u8>| {
+                        ((u32::from(s[k]) * u32::from(s[3]) + 127) / 255) as u8
+                    };
+                    *max = (*max).max(premul(p).abs_diff(premul(q)));
+                }
             }
+            eprintln!("Rotated mask opaque={opaque} {scale}x maximum flat/curve {maximum:?}");
+            assert!(maximum[0] <= 11 && maximum[1] <= 38);
         }
-        eprintln!("Rotated mask {scale}x maximum flat/curve {maximum:?}");
-        assert!(maximum[0] <= 11 && maximum[1] <= 38);
     }
+}
+
+#[test]
+fn an_opaque_clipped_layer_does_not_leak_underpaint_at_an_edge() {
+    let doc = interop::import_sketch_report(&rotated_mask_archive(true))
+        .unwrap()
+        .document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let merged = isolated_fade_layer(&mut engine, &[id(13)]);
+    assert_eq!(&merged.get_pixel(4, 27).0[..3], &[0, 0, 255]);
+    let paint = isolated_fade_layer(&mut engine, &[id(10)]);
+    assert_eq!(&paint.get_pixel(4, 27).0[..3], &[255, 0, 0]);
+    assert_eq!(paint.get_pixel(0, 0)[3], 0);
+    let ink = isolated_fade_layer(&mut engine, &[id(11)]);
+    assert_eq!(ink.get_pixel(32, 20).0, [0, 0, 255, 255]);
+    assert_eq!(ink.get_pixel(0, 20)[3], 0);
 }

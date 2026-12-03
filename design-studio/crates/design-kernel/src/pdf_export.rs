@@ -152,6 +152,12 @@ impl Engine {
     }
 }
 
+/// The solid paint of a rotated Sketch mask can live inside its clip.
+/// Verify the private group ID before interpreting an authored child.
+fn shared_mask_paint(node: &Node) -> Option<&String> {
+    node.children.get(1).filter(|id| node.id == crate::sketch_masks::group_id(id))
+}
+
 /// Scene traversal in authored order: fills paint below children, strokes on
 /// top, exactly like the CPU renderer's node bundle.
 fn visit_siblings(
@@ -174,6 +180,7 @@ fn visit_siblings(
             let previous = children[..i].last();
             if *id == crate::sketch_masks::group_id(&mask.id)
                 || previous.is_some_and(|paint| *id == crate::sketch_masks::group_id(paint))
+                || shared_mask_paint(node).is_some()
             {
                 fade::write_chain(pdf, settings, fonts, doc, node, opacity, mask)?;
                 continue;
@@ -198,12 +205,15 @@ fn visit_node(
     if !node.visible || layer_opacity <= 0. { return Ok(()); }
     // The opacity belongs to the completed underpaint plus clipped
     // interval, in their common parent coordinates.
-    if let [mask, paint, ..] = node.children.as_slice()
-        && node.kind == "group"
-        && node.id == crate::sketch_fade::interval_id(paint)
-        && *mask == crate::sketch_fade::mask_id(paint)
+    if let [mask, source, ..] = node.children.as_slice()
+        && node.kind == "group" && doc.nodes.get(mask).is_some_and(|n| n.mask)
     {
-        return fade::write(pdf, settings, fonts, doc, node, layer_opacity, &doc.nodes[mask], node);
+        let paint = doc.nodes.get(source).and_then(shared_mask_paint).unwrap_or(source);
+        if node.id == crate::sketch_fade::interval_id(paint)
+            && *mask == crate::sketch_fade::mask_id(paint)
+        {
+            return fade::write(pdf, settings, fonts, doc, node, layer_opacity, &doc.nodes[mask], node);
+        }
     }
     // An isolated Fade can also supply coverage for a parent alpha mask.
     if let [mask, content] = node.children.as_slice()

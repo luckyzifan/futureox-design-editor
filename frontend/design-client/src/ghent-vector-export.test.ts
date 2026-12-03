@@ -321,7 +321,10 @@ test('rotated uniform Sketch rounded masks preserve the native SVG rect and its 
   frame.children = [mask.id,ink.id]
   const output = () => svgSource(structuredClone(doc),page.id,target).source
   const svg = output()
-  expect(svg.match(/rx="6" ry="6"/g)).toHaveLength(2)
+  expect(svg.match(/rx="6" ry="6"/g)).toHaveLength(1)
+  mask.fills.push(paint('#aa2244'))
+  expect(output().match(/rx="6" ry="6"/g)).toHaveLength(3)
+  mask.fills.pop()
   expect(svg).not.toContain('<image')
   mask.radii[2] = 5
   expect(output()).not.toContain('rx="6"')
