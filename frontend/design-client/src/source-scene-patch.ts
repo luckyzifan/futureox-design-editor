@@ -2,6 +2,7 @@ import type { DesignDocument, DesignNode, VectorGeometry } from './model'
 import { equalValue, peekChangedNodes } from './document-patch'
 import { emptySystem } from './design-system'
 import { sketchPageColor } from './sketch-page-color'
+import { remapInstance } from './components'
 
 export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string}}
 // This is a transport proof, not a second mutation implementation. The native
@@ -95,7 +96,8 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
     const old=before.nodes[id]
     if (!old?.instance || !node?.instance || old.instanceOrigin || node.instanceOrigin ||
         old.instance.componentId===node.instance.componentId) continue
-    if (!equalValue({...old.instance,componentId:node.instance.componentId},node.instance)) throw Error(structureError)
+    const remapped=remapInstance(before,old.instance,node.instance.componentId,'zh-CN')
+    if (!equalValue(remapped,node.instance)) throw Error(structureError)
     swaps.add(id)
   }
   const oldGenerated=swapChildren(before,swaps), nextGenerated=swapChildren(after,swaps)

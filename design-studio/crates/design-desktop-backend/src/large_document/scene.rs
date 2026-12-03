@@ -477,6 +477,7 @@ pub(super) fn commit_nodes(
         let root_id = s.parts[p].index.entries[root].id.clone();
         let page_edit=page_edit.map(|change|page_color::stage(s,p,&mut scene.document,change)).transpose()?;
         let mut source_nodes = Vec::new();
+        let mut override_swaps = BTreeMap::new();
         let mut hierarchy = BTreeMap::new();
         let variant_edit = updates.values().any(|e|e.variant_catalog.is_some() ||
             ["component","componentSet","instance"].iter().any(|k|e.patch.contains_key(*k)));
@@ -529,10 +530,16 @@ pub(super) fn commit_nodes(
                 }
                 variants::set_catalog(&mut scene.document,id,catalog,&members)?;
             }
+            if !instance_resize_only(old, &node, &edit.patch) {
+                let names = variants::swap_names(&baseline,old,&node,&members).ok_or_else(||
+                    issue("This swap requires complete local variant sets and unique matching override targets"))?;
+                if !names.is_empty(){
+                    variants::check_target(s,p,&node.instance.as_ref().unwrap().component_id)?;
+                    override_swaps.insert(id.clone(),names);
+                }
+            }
             if id != &node.id
                 || old.kind != node.kind
-                || (!instance_resize_only(old, &node, &edit.patch)
-                    && !variants::accepts_swap(&baseline,old,&node,&members))
                 || old.boolean_operation != node.boolean_operation
             {
                 return Err(issue(
@@ -674,8 +681,18 @@ pub(super) fn commit_nodes(
             )?;
             let old: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_str(&original).map_err(issue)?;
-            let new: BTreeMap<String, Box<RawValue>> =
+            let mut new: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_slice(&merged).map_err(issue)?;
+            if let Some(names)=override_swaps.get(&id) {
+                // A concurrent source edit in the same transaction must not
+                // change the path that justified a swap on the baseline.
+                if variants::swap_names(codec_after,&codec_before.nodes[&id],&codec_after.nodes[&id],&members).as_ref()!=Some(names) {
+                    return Err(issue("Sketch override targets changed during the swap"));
+                }
+                let raw=old.get("overrideValues").ok_or_else(|| issue("Sketch override values are outside this working set"))?;
+                let rebased=variants::rebase_overrides(names,raw,&before["overrideValues"],&after["overrideValues"])?;
+                new.insert("overrideValues".into(),rebased);
+            }
             let entry = s.parts[p].index.entry(n, &s.directory)?;
             let removed: HashSet<_> = old.keys().filter(|key| !new.contains_key(*key)).collect();
             if removed.iter().any(|key| matches!(key.as_str(), "do_objectID" | "_class" | "layers")) {

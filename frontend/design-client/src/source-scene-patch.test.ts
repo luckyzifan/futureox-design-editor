@@ -76,3 +76,41 @@ test('a source swap sends the actual symbol link without inserting or deleting g
     expect(()=>sourceSceneEdits(old,customized)).toThrow()
   }finally{editor.dispose()}
 })
+
+test('source family replacement remaps only a complete, unique set of equal-valued overrides',async()=>{
+  const {matchingOverrideFixture,variantId:id}=await import('../scripts/ghent-variant-fixture')
+  const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
+  const {sourceSceneEdits}=await import('./source-scene-patch')
+  const {Editor}=await import('./engine')
+  const {interfacePreference}=await import('./interface-preference')
+  const doc=JSON.parse(import_sketch_json(matchingOverrideFixture())).document
+  doc.rasterProfile='analytic'
+  interfacePreference.set({uiMode:'sketch'})
+  const editor=new Editor(doc)
+  try{
+    const before=editor.authoredDocument
+    expect(editor.swapInstance(id(8),id(92)).status).toBe('committed')
+    const next=editor.authoredDocument
+    expect(next.nodes[id(8)].instance!.overrides).toEqual({[id(65)]:{text:'Ada'},[id(72)]:{visible:false}})
+    const [host]=next.nodes[id(8)].children
+    const [label,marker]=next.nodes[host].children
+    expect(next.nodes[label].text).toBe('Ada')
+    expect(next.nodes[marker].visible).toBe(false)
+    expect(sourceSceneEdits(before,next)).toEqual({[id(8)]:{patch:{instance:next.nodes[id(8)].instance}}})
+    expect(sourceSceneEdits(next,before)).toEqual({[id(8)]:{patch:{instance:before.nodes[id(8)].instance}}})
+    const forged=structuredClone(next)
+    forged.nodes[id(8)].instance!.overrides[id(65)].text='altered'
+    expect(()=>sourceSceneEdits(before,forged)).toThrow()
+    editor.undo()
+    editor.change('Duplicate label',doc=>{
+      doc.nodes[id(83)]={...doc.nodes[id(65)],id:id(83),componentKey:id(83)}
+      doc.nodes[id(64)].children.push(id(83))
+    })
+    const ambiguous=editor.authoredDocument
+    expect(editor.swapInstance(id(8),id(92)).status).not.toBe('committed')
+    expect(editor.authoredDocument).toBe(ambiguous)
+    editor.undo()
+    editor.change('Different path',doc=>{doc.nodes[id(64)].name='Another group'})
+    expect(editor.swapInstance(id(8),id(92)).status).not.toBe('committed')
+  }finally{editor.dispose();interfacePreference.reset()}
+})

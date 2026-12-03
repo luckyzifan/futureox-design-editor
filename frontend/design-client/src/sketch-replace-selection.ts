@@ -61,7 +61,7 @@ export function sketchReplacementCandidates(target:ReplaceSelection) {
 function replaceComponent(doc:DesignDocument, page:string, n:DesignNode, source:string, parent:string|undefined) {
   const bounds={width:n.width,height:n.height}
   if (n.instance) {
-    swapInstance(doc,n.id,source)
+    swapInstance(doc,n.id,source,interfacePreference.getSnapshot().locale)
     const overrides=doc.nodes[n.id].instance!.overrides
     overrides.$root={...overrides.$root,...bounds}
     return
