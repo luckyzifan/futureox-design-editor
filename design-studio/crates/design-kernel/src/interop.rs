@@ -488,6 +488,22 @@ impl LegacyConstraintReceipt {
 }
 
 const SKETCH_TRIM_EXPORT: &str = "sketchTrimTransparentPixels";
+const SKETCH_FADE: &str = "sketchSourceFade";
+pub(crate) const FADE_WARNING: &str =
+    "Sketch Fade is preserved in .sketch files but unavailable in this canvas, inspector and image exports.";
+
+fn sketch_fade(style: &Value) -> Option<Value> {
+    let context = style.get("contextSettings")?;
+    let gradient = context.get("gradient").filter(|v| v.is_object())?;
+    Some(json!({"isProgressive": context.get("isProgressive").is_some_and(sketch_flag), "gradient": gradient}))
+}
+
+fn restore_fade(context: &mut Value, fade: &Value) {
+    if let Some(gradient) = fade.get("gradient").filter(|v| v.is_object()) {
+        context["gradient"] = gradient.clone();
+        context["isProgressive"] = json!(fade.get("isProgressive").is_some_and(sketch_flag));
+    }
+}
 const SKETCH_FIXED_UNPINNED_AXES: &str = "sketchFixedUnpinnedAxes";
 const SKETCH_RESPONSIVE_MASTER: &str = "sketchResponsiveSymbolMaster";
 const SKETCH_RESPONSIVE_INSTANCE: &str = "sketchResponsiveSymbolInstance";
@@ -2265,6 +2281,12 @@ impl<'a> Importer<'a> {
         let style = layer.get("style").unwrap_or(&Value::Null);
         if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
             node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
+        }
+        if let Some(fade) = sketch_fade(style) {
+            if fade["isProgressive"] == true {
+                import_lossy.push(FADE_WARNING.into());
+            }
+            node.bindings.insert(SKETCH_FADE.into(), fade.to_string());
         }
         if !style.is_null() {
             if ["fills","borders"].iter().any(|key|style.get(key).and_then(Value::as_array).into_iter().flatten().any(|part|matches!(part.pointer("/contextSettings/blendMode").and_then(Value::as_u64),Some(16|17)))) {
@@ -4792,6 +4814,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             let mut colors = Map::new();
             let mut swatches = Map::new();
             let mut entry = Map::new();
+            if let Some(fade) = sketch_fade(&style_object) {
+                entry.insert(SKETCH_FADE.into(), fade);
+            }
             for (key, raw) in fidelity {
                 if key == "updatableColors" || key == "importLossy" {
                     entry.insert(key, serde_json::from_str(&raw).unwrap_or(Value::Null));
@@ -9051,6 +9076,11 @@ fn export_prepared_layer(
                                           "blendMode": blend_code(&n.blend), "opacity": n.opacity.clamp(0., 1.),
                                           "isProgressive": false}),
         );
+        if let Some(fade) = n.bindings.get(SKETCH_FADE)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            restore_fade(style.get_mut("contextSettings").unwrap(), &fade);
+        }
         layer.insert("style".into(), Value::Object(style));
         if n.kind == "frame" && n.instance.is_none() {
             crate::sketch::rulers::export(doc, id, &n.guides, &mut layer);
@@ -10934,6 +10964,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         n.kind == "section" || n.component_set || n.graphic
             || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
             || sketch_binding(doc, n, "sketchModernLayout").is_some()
+            || sketch_binding(doc, n, SKETCH_FADE).is_some()
             || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
     let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
         doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
@@ -11155,6 +11186,13 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 .get("sharedStyleFidelity")
                 .and_then(|f| f.get(style_id))
             {
+                if let Some(fade) = fidelity.get(SKETCH_FADE) {
+                    let context = &mut object["value"]["contextSettings"];
+                    if !context.is_object() {
+                        *context = json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
+                    }
+                    restore_fade(context, fade);
+                }
                 if fidelity.get("model") == Some(&json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects})) {
                     adaptable_apply_shared_style(&mut object, fidelity);
                 }

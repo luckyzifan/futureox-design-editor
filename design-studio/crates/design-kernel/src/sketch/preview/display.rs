@@ -423,6 +423,9 @@ impl Projection<'_> {
             ],
         );
         let style = &v["style"];
+        if style.pointer("/contextSettings/isProgressive").and_then(Value::as_bool) == Some(true) {
+            self.warnings.insert(crate::interop::FADE_WARNING.into());
+        }
         n.opacity = number(&style["contextSettings"], "opacity", 1.)?;
         n.blend = blend(&style["contextSettings"])?;
         for (i, p) in array(style, "fills")

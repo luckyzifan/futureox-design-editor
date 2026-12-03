@@ -28,6 +28,10 @@ fn panel() -> Vec<u8> {
                 "stops":stops,"colorInterpolation":mode}}]}})
         })
         .collect::<Vec<_>>();
+    archive(layers)
+}
+
+fn archive(layers: Vec<Value>) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let page = format!("pages/{}", id(2));
     for (name, value) in [
@@ -107,33 +111,11 @@ fn ghent_interpolation_uses_three_distinct_colors_and_survives_stop_edits() {
 #[test]
 #[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
 fn ghent_pixel_comparison() {
-    let tool = env::var_os("SKETCHTOOL").unwrap();
-    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
     let source = panel();
     let doc = interop::import_sketch_report(&source).unwrap().document;
     let roundtrip = interop::export_sketch(&doc).unwrap();
     for scale in [1, 2] {
-        let export = |name: &str, bytes: &[u8]| {
-            let output = dir.join(format!("{name}-{scale}"));
-            fs::create_dir(&output).unwrap();
-            let file = dir.join(format!("{name}.sketch"));
-            fs::write(&file, bytes).unwrap();
-            let run = Command::new(&tool)
-                .args(["export", "pages"])
-                .arg(&file)
-                .arg(format!("--output={}", output.display()))
-                .args(["--bounds=0,0,192,64", "--formats=png"])
-                .arg(format!("--scales={scale}"))
-                .output()
-                .unwrap();
-            assert!(
-                run.status.success(),
-                "{}",
-                String::from_utf8_lossy(&run.stderr)
-            );
-            let png = fs::read_dir(&output).unwrap().next().unwrap().unwrap();
-            image::open(png.path()).unwrap().into_rgba8()
-        };
+        let export = |name: &str, bytes: &[u8]| native(name, bytes, scale);
         let reference = export("source", &source);
         assert_eq!(reference, export("roundtrip", &roundtrip));
         let cpu = render(&doc, scale);
@@ -160,5 +142,92 @@ fn ghent_pixel_comparison() {
         }
         eprintln!("{scale}x maximum absolute differences {delta:?}");
         assert!(delta.iter().all(|d| *d <= 3));
+    }
+}
+
+fn native(name: &str, bytes: &[u8], scale: u32) -> image::RgbaImage {
+    let tool = env::var_os("SKETCHTOOL").unwrap();
+    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    let output = dir.join(format!("{name}-{scale}"));
+    fs::create_dir(&output).unwrap();
+    let file = dir.join(format!("{name}.sketch"));
+    fs::write(&file, bytes).unwrap();
+    let run = Command::new(&tool)
+        .args(["export", "pages"])
+        .arg(&file)
+        .arg(format!("--output={}", output.display()))
+        .args(["--bounds=0,0,192,64", "--formats=png"])
+        .arg(format!("--scales={scale}"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let png = fs::read_dir(&output).unwrap().next().unwrap().unwrap();
+    image::open(png.path()).unwrap().into_rgba8()
+}
+
+fn fade_panel() -> Vec<u8> {
+    let files = interop::read_zip_public(&panel()).unwrap();
+    let mut page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let layers = page["layers"].as_array_mut().unwrap();
+    for (i, layer) in layers.iter_mut().enumerate() {
+        let mut gradient = layer["style"]["fills"][0]["gradient"].take();
+        gradient["colorInterpolation"] = json!(0);
+        if i == 1 {
+            gradient["gradientType"] = json!(1);
+            gradient["from"] = json!("{0.5, 0.5}");
+            gradient["elipseLength"] = json!(1);
+        }
+        for (j, s) in gradient["stops"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            s["color"] = json!({"_class":"color","red":1,"green":1,"blue":1,"alpha":1-j});
+        }
+        layer["style"]["fills"] = json!([{"_class":"fill","fillType":0,"isEnabled":true,"color":
+            {"_class":"color","red":1,"green":0,"blue":0,"alpha":1}}]);
+        layer["style"]["contextSettings"] = json!({"_class":"graphicsContextSettings","opacity":1,"blendMode":0,
+            "isProgressive":i!=2,"gradient":gradient});
+    }
+    archive(std::mem::take(layers))
+}
+
+#[test]
+fn native_fade_survives_an_unrelated_opacity_edit() {
+    let report = interop::import_sketch_report(&fade_panel()).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("Sketch Fade")));
+    let mut doc = report.document;
+    doc.nodes.get_mut(&id(10)).unwrap().opacity = 0.75;
+    let files = interop::read_zip_public(&interop::export_sketch(&doc).unwrap()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    for i in 0..3 {
+        let context = &page["layers"][i]["style"]["contextSettings"];
+        assert_eq!(context["isProgressive"], i != 2);
+        assert_eq!(context["gradient"]["gradientType"], usize::from(i == 1));
+        assert_eq!(context["gradient"]["stops"][1]["color"]["alpha"], 0);
+    }
+    assert_eq!(
+        page["layers"][0]["style"]["contextSettings"]["opacity"],
+        0.75
+    );
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn ghent_native_fade_round_trip() {
+    let source = fade_panel();
+    let mut doc = interop::import_sketch_report(&source).unwrap().document;
+    doc.nodes.get_mut(&id(10)).unwrap().name = "Edited".into();
+    let roundtrip = interop::export_sketch(&doc).unwrap();
+    for scale in [1, 2] {
+        assert_eq!(
+            native("fade", &source, scale),
+            native("fade-rt", &roundtrip, scale)
+        );
     }
 }

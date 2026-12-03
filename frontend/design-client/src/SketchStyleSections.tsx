@@ -21,6 +21,7 @@ import {
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import type { PropertyUnits } from './property-units'
 import { rememberDocumentEditor } from './sketch-document-editor'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 import { clearStyleStack } from './style-stack'
 import { StylePropertyRow } from './StylePropertyRow'
 import { clearWholeTextRunColor } from './text'
@@ -509,6 +510,15 @@ export function SketchStyleSections({
             : <p className="muted">{en ? 'No inner shadows' : '无内阴影'}</p>
         )}
       </section>
+
+      {readSketchNodeBinding(doc, n, 'sketchSourceFade') && (
+        <section aria-label={en ? 'Fade' : '淡化'}>
+          <h3>{en ? 'Fade' : '淡化'}</h3>
+          <p className="muted" role="note">{en
+            ? 'Retained in Sketch files. Fade editing, canvas rendering and image export are unavailable.'
+            : 'Sketch 文件会保留淡化效果。当前无法编辑，画布和图像导出也不会显示该效果。'}</p>
+        </section>
+      )}
 
       <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
         <CollapsibleHeader

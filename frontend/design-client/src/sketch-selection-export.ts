@@ -6,7 +6,7 @@ import { validateDocument, type DesignDocument } from './model'
 const layerBindings = [
   'sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchTrimTransparentPixels',
   'sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchLayerFlags', 'sketchLayerFromLibraryObjectID',
-  'sketchVariantProperties', 'sketchInactiveVariantSpecs',
+  'sketchVariantProperties', 'sketchInactiveVariantSpecs', 'sketchSourceFade',
 ] as const
 const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
 const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', 'sketchOverrideProperties'] as const
