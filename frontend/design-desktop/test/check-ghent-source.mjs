@@ -47,7 +47,8 @@ try {
     env:scratch.environment(),chromiumSandbox:true,timeout:60000})
   const page=await app.firstWindow()
   page.setDefaultTimeout(30000)
-  page.on('pageerror',e=>errors.push(e.message))
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e)})
+  page.on('console',entry=>{if(entry.type()==='error') console.error(entry.text())})
   await app.evaluate(({BrowserWindow})=>{
     const win=BrowserWindow.getAllWindows()[0]
     win.setContentSize(1440,900)
@@ -204,6 +205,17 @@ try {
   assert.deepEqual(await readFile(source),Buffer.from(input))
   assert.deepEqual(errors,[])
   console.log(JSON.stringify({input:hash(input),manifest:hash(manifest),revision:(await status()).revision}))
+}catch(error){
+  console.error(error)
+  const page=app?.windows()[0]
+  if(page && !page.isClosed()) console.error('Source workspace',await page.evaluate(async()=>({
+    status:await window.coreDesktop.largeDocument.status(),
+    alert:Array.from(document.querySelectorAll('[role=alert],.source-error')).map(e=>e.textContent),
+    footer:document.querySelector('.editor-shell footer')?.textContent,
+    saving:document.querySelector('.save-status-label')?.getAttribute('title'),
+    selected:Array.from(document.querySelectorAll('[data-layer-id][aria-selected=true]')).map(e=>e.getAttribute('data-layer-id')),
+  })).catch(e=>String(e)))
+  throw error
 }finally{
   await closeTestElectron(scratch,app)
 }
