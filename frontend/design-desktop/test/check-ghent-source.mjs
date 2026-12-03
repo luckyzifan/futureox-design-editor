@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { variantFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
+import { variantFixture, matchingVariantFixture, variantId as id } from '../../design-client/scripts/ghent-variant-fixture.ts'
 import * as builds from '../scripts/build-inputs.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
@@ -16,14 +16,25 @@ if (builds.assertCurrentDesktopBuild) await builds.assertCurrentDesktopBuild(des
 else assert.deepEqual(JSON.parse(manifest).sources,await builds.buildInputs(path.resolve(desktop,'../..')))
 const client=createRequire(path.join(desktop,'../design-client/package.json'))
 const { _electron, expect:assertions } = client('@playwright/test')
-const {unzipSync,strFromU8} = client('fflate')
+const {unzipSync,strFromU8,zipSync,strToU8} = client('fflate')
 const executablePath=createRequire(path.join(desktop,'package.json'))('electron')
 const expect=assertions.configure({timeout:30000})
 const tool=process.env.SKETCHTOOL
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
-const input=variantFixture(true,false,8)
+const crossSet=process.argv.includes('--cross-set')
+function workspace() {
+  const files=unzipSync(matchingVariantFixture(false))
+  const member='pages/'+id(2)+'.json'
+  const data=JSON.parse(strFromU8(files[member]))
+  data.layers=[{_class:'group',do_objectID:id(97),groupBehavior:4,name:'Sources',
+    frame:{_class:'rect',x:0,y:0,width:864,height:320},groupLayout:{_class:'MSImmutableSectionGroupLayout'},layers:data.layers},
+    {_class:'rectangle',do_objectID:id(98),name:'Cold',frame:{_class:'rect',x:880,y:20,width:8,height:8}}]
+  files[member]=strToU8(JSON.stringify(data))
+  return zipSync(files,{mtime:new Date(2026,0,1)})
+}
+const input=crossSet ? workspace() : variantFixture(true,false,8)
 const scratch=await createTestScratch('ghent-source-')
 const errors=[]
 let app
@@ -89,40 +100,6 @@ try {
     await expect(page.locator('.source-history').getByLabel('撤销已保存修改')).toBeEnabled()
     return (await status()).revision
   }
-  await material(3,true)
-  let revision=(await status()).revision
-  const manage=page.locator('[data-sketch-edit-variants]')
-  await expect(manage).toHaveText('解决问题（3）')
-  await manage.click()
-  const dialog=page.getByRole('dialog',{name:'编辑变体'})
-  const inputFor=n=>dialog.locator('[data-variant-id="'+id(n)+'"]').getByLabel('State')
-  await inputFor(5).fill('On')
-  await inputFor(6).fill('Hover')
-  await dialog.getByRole('button',{name:'应用',exact:true}).click()
-  await expect(dialog).toHaveCount(0)
-  revision=await save(revision)
-  await shortcut('Meta+z')
-  await expect(manage).toHaveText('解决问题（3）')
-  revision=await save(revision)
-  await shortcut('Meta+Shift+z')
-  await expect(manage).toHaveText('编辑变体…')
-  revision=await save(revision)
-  await material(8,false)
-  const state=page.getByRole('combobox',{name:'变体 State'})
-  await state.selectOption('On')
-  await expect(state).toHaveValue('On')
-  revision=await save(revision)
-  console.log('PASS source repair, undo, redo, dependent material switch',revision)
-
-  await shortcut('Escape')
-  const enabled=page.getByRole('switch',{name:'添加画布颜色'})
-  const hex=page.getByRole('textbox',{name:'画布颜色',exact:true})
-  await expect(enabled).not.toBeChecked()
-  await hex.fill('#123456');await hex.press('Enter')
-  await expect(enabled).toBeChecked()
-  revision=await save(revision)
-  await enabled.uncheck()
-  revision=await save(revision)
   const savedPage=bytes=>JSON.parse(strFromU8(unzipSync(bytes)['pages/'+id(2)+'.json']))
   const original=savedPage(input)
   const exportFile=async name=>{
@@ -136,32 +113,97 @@ try {
     await expect.poll(async()=>readFile(file).then(bytes=>bytes.length).catch(()=>0)).toBeGreaterThan(0)
     return file
   }
-  const check=async(file,enabled,raw)=>{
-    const doc=savedPage(await readFile(file))
-    const fill=doc.style.fills[0]
-    assert.equal(fill.isEnabled,enabled)
-    assert.deepEqual(['red','green','blue'].map(k=>Math.round(fill.color[k]*255)),[18,52,86])
-    assert.equal(doc.layers[0].variantProperties[0].do_objectID,id(30))
-    assert.equal(doc.layers[0].layers[1].layers[0].variantSpecs[id(30)],id(32))
-    assert.equal(doc.layers[1].symbolID,id(15))
-    if(raw) assert.deepEqual(doc.layers.slice(2),original.layers.slice(2))
+
+  if (crossSet) {
+    await material(97,true)
+    const item=page.getByTestId('layer-'+id(8))
+    if (!await item.isVisible()) await page.getByTestId('layer-'+id(97)).press('ArrowRight')
+    await item.click()
+    const chooser=page.getByLabel('替换组件',{exact:true})
+    await expect(chooser).toHaveValue(id(4))
+    let revision=(await status()).revision
+    await chooser.selectOption(id(92))
+    await expect(chooser).toHaveValue(id(92))
+    revision=await save(revision)
+    await shortcut('Meta+z')
+    await expect(chooser).toHaveValue(id(4))
+    revision=await save(revision)
+    await shortcut('Meta+Shift+z')
+    await expect(chooser).toHaveValue(id(92))
+    await save(revision)
+    const written=await exportFile('Cross-set')
+    const saved=savedPage(await readFile(written))
+    assert.deepEqual(saved.layers[1],original.layers[1])
+    for (const i of [0,2]) assert.deepEqual(saved.layers[0].layers[i],original.layers[0].layers[i])
+    const placement=saved.layers[0].layers[1]
+    assert.equal(placement.symbolID,id(91))
+    assert.deepEqual(placement.frame,original.layers[0].layers[1].frame)
+    execFileSync(tool,['migrate',written],{timeout:60000})
+    const native=savedPage(await readFile(written))
+    assert.equal(native.layers[0].layers[1].symbolID,id(91))
+    console.log('PASS source cross-set switch, undo, redo, both unchanged sets, cold root and native reopen')
+  } else {
+    await material(3,true)
+    let revision=(await status()).revision
+    const manage=page.locator('[data-sketch-edit-variants]')
+    await expect(manage).toHaveText('解决问题（3）')
+    await manage.click()
+    const dialog=page.getByRole('dialog',{name:'编辑变体'})
+    const inputFor=n=>dialog.locator('[data-variant-id="'+id(n)+'"]').getByLabel('State')
+    await inputFor(5).fill('On')
+    await inputFor(6).fill('Hover')
+    await dialog.getByRole('button',{name:'应用',exact:true}).click()
+    await expect(dialog).toHaveCount(0)
+    revision=await save(revision)
+    await shortcut('Meta+z')
+    await expect(manage).toHaveText('解决问题（3）')
+    revision=await save(revision)
+    await shortcut('Meta+Shift+z')
+    await expect(manage).toHaveText('编辑变体…')
+    revision=await save(revision)
+    await material(8,false)
+    const state=page.getByRole('combobox',{name:'变体 State'})
+    await state.selectOption('On')
+    await expect(state).toHaveValue('On')
+    revision=await save(revision)
+    console.log('PASS source repair, undo, redo, dependent material switch',revision)
+
+    await shortcut('Escape')
+    const enabled=page.getByRole('switch',{name:'添加画布颜色'})
+    const hex=page.getByRole('textbox',{name:'画布颜色',exact:true})
+    await expect(enabled).not.toBeChecked()
+    await hex.fill('#123456');await hex.press('Enter')
+    await expect(enabled).toBeChecked()
+    revision=await save(revision)
+    await enabled.uncheck()
+    revision=await save(revision)
+    const check=async(file,enabled,raw)=>{
+      const doc=savedPage(await readFile(file))
+      const fill=doc.style.fills[0]
+      assert.equal(fill.isEnabled,enabled)
+      assert.deepEqual(['red','green','blue'].map(k=>Math.round(fill.color[k]*255)),[18,52,86])
+      assert.equal(doc.layers[0].variantProperties[0].do_objectID,id(30))
+      assert.equal(doc.layers[0].layers[1].layers[0].variantSpecs[id(30)],id(32))
+      assert.equal(doc.layers[1].symbolID,id(15))
+      if(raw) assert.deepEqual(doc.layers.slice(2),original.layers.slice(2))
+    }
+    await check(await exportFile('Disabled'),false,true)
+    await shortcut('Meta+z')
+    await expect(enabled).toBeChecked()
+    revision=await save(revision)
+    await material(3,false)
+    await shortcut('Escape')
+    await expect(enabled).toBeChecked()
+    await expect(hex).toHaveValue(/#?123456/)
+    const written=await exportFile('Saved')
+    await check(written,true,true)
+    execFileSync(tool,['migrate',written],{timeout:60000})
+    await check(written,true,false)
+    console.log('PASS active and disabled page colors, original and cold roots, native reopen')
   }
-  await check(await exportFile('Disabled'),false,true)
-  await shortcut('Meta+z')
-  await expect(enabled).toBeChecked()
-  revision=await save(revision)
-  await material(3,false)
-  await shortcut('Escape')
-  await expect(enabled).toBeChecked()
-  await expect(hex).toHaveValue(/#?123456/)
-  const written=await exportFile('Saved')
-  await check(written,true,true)
-  execFileSync(tool,['migrate',written],{timeout:60000})
-  await check(written,true,false)
   assert.deepEqual(await readFile(source),Buffer.from(input))
   assert.deepEqual(errors,[])
-  console.log(JSON.stringify({stage:'PASS active and disabled page colors, original and cold roots, native reopen',
-    input:hash(input),manifest:hash(manifest),revision}))
+  console.log(JSON.stringify({input:hash(input),manifest:hash(manifest),revision:(await status()).revision}))
 }finally{
   await closeTestElectron(scratch,app)
 }

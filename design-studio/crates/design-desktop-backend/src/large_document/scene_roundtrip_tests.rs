@@ -1623,3 +1623,37 @@ fn source_set_under_an_outer_section_is_not_also_a_dependency_page_root() {
     assert!(doc.nodes[SET].component_set);
     assert!(doc.pages[1].children.is_empty());
 }
+
+#[test]
+fn ghent_source_cross_set_swap_requires_complete_local_families() {
+    const TARGET:&str = "10000000-0000-4000-8000-000000000801";
+    const SYMBOL:&str = "10000000-0000-4000-8000-000000000802";
+    let mut page=ghent_variants_page();
+    let mut target=page["layers"][0].clone();
+    target["do_objectID"]=json!("second-set");
+    let prop="10000000-0000-4000-8000-000000000803";
+    let value="10000000-0000-4000-8000-000000000804";
+    target["variantProperties"][0]["do_objectID"]=json!(prop);
+    target["variantProperties"][0]["values"].as_array_mut().unwrap().pop();
+    target["variantProperties"][0]["values"][0]["do_objectID"]=json!(value);
+    target["layers"].as_array_mut().unwrap().pop();
+    target["layers"][0]["variantSpecs"]=json!({prop:value});
+    target["layers"][0]["do_objectID"]=json!(TARGET);
+    target["layers"][0]["symbolID"]=json!(SYMBOL);
+    page["layers"].as_array_mut().unwrap().insert(2,target);
+    let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":2})).unwrap();
+    let swap=json!({"key":key,"requestId":"cross-set","json":json!({USE:{"patch":{"instance":{"componentId":TARGET}}}}).to_string()});
+    let snapshot=f.snapshot();
+    assert!(f.call(&opened,"large.sceneCommit",swap.clone()).is_err());
+    assert_eq!(f.snapshot(),snapshot);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":3})).unwrap();
+    let updated=f.call(&opened,"large.sceneCommit",swap).unwrap();
+    let members=f.export_members(&updated,"cross-set.sketch");
+    let saved:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    for index in [0,2,3] { assert_eq!(saved["layers"][index],page["layers"][index]); }
+    assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
+    let undo=f.call(&updated,"large.undo",json!({"requestId":"undo-swap"})).unwrap();
+    assert_eq!(f.export_members(&undo,"undo-swap.sketch"),f.members);
+}

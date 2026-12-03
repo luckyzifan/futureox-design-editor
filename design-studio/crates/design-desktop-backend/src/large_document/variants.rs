@@ -149,14 +149,70 @@ pub(super) fn accepts_swap(
     let (Some(a), Some(b)) = (&old.instance, &next.instance) else {
         return false;
     };
-    let Some(set) = members.get(&a.component_id) else {
+    let (Some(source), Some(target)) = (members.get(&a.component_id), members.get(&b.component_id))
+    else {
         return false;
     };
-    doc.nodes[set].component_set
-        && members.get(&b.component_id) == Some(set)
-        && a.property_values == b.property_values
-        && a.overrides == b.overrides
-        && a.slot_contents == b.slot_contents
+    if !doc.nodes[source].component_set
+        || !doc.nodes[target].component_set
+        || a.property_values != b.property_values
+        || a.overrides != b.overrides
+        || a.slot_contents != b.slot_contents
+    {
+        return false;
+    }
+    if source == target {
+        return true;
+    }
+
+    // Between sets a similarly named layer key may have another identity.
+    // Accept uncustomized local placements, never migrate unresolved slots
+    // or overrides or mutate definitions from the cold dependency page.
+    if !a.slot_contents.is_empty()
+        || !a.property_values.is_empty()
+        || a.overrides.iter().any(|(key, fields)| {
+            key != "$root"
+                || fields
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "width" | "height" | "transform" | "name"))
+        })
+    {
+        return false;
+    }
+    let Some(metadata) = doc
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("nodeMetadata"))
+    else {
+        return false;
+    };
+    if metadata[&old.id]["bindings"]
+        .get("sketchStaleOverrides")
+        .is_some()
+    {
+        return false;
+    }
+    for id in [&a.component_id, &b.component_id] {
+        let data = &metadata[id]["bindings"];
+        if data.get("sketchForeignLibraryID").is_some()
+            || !data
+                .get("symbolID")
+                .and_then(Value::as_str)
+                .is_some_and(uuid)
+        {
+            return false;
+        }
+    }
+    let mut required = HashSet::from([old.id.as_str(), source.as_str(), target.as_str()]);
+    let mut pending: Vec<_> = doc.pages[0].children.iter().collect();
+    while let Some(id) = pending.pop() {
+        required.remove(id.as_str());
+        if required.is_empty() {
+            return true;
+        }
+        pending.extend(doc.nodes[id].children.iter());
+    }
+    false
 }
 
 /// A property catalog contains its own indexed UUIDs. Read that one bounded
