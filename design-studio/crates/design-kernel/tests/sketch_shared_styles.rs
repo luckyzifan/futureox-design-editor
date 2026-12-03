@@ -233,7 +233,7 @@ fn swatch_edit_and_detach_follow_the_bound_uuid_and_keep_unknown_records() {
     const ID: &str = "8EB4D3DC-156A-4AE2-9FD0-024E3312BA68";
     let color = json!({"_class":"color", "red":0, "green":1, "blue":0, "alpha":1});
     let swatches = json!({"_class":"swatchContainer","objects":[
-        {"_class":"swatch","do_objectID":ID,"name":"Icons/Accent","value":color},
+        {"_class":"swatch","do_objectID":ID,"name":"Icons/Accent","userDescription":"原名","value":color},
         {"_class":"swatch","do_objectID":"legacy","name":"Other","data":[7,13]}
     ]});
     let mut linked=color.clone();
@@ -248,11 +248,14 @@ fn swatch_edit_and_detach_follow_the_bound_uuid_and_keep_unknown_records() {
     let layer=doc.pages[0].children[0].clone();
     assert_eq!(doc.nodes[&layer].bindings["fills.0.color"],ID);
     let var=doc.design_system.as_mut().unwrap().variables.get_mut(ID).unwrap();
+    assert_eq!(var.description,"原名");
+    var.description="Baltic, Ochre sand".into();
     var.name="Icons/Blue".into();
     var.values.insert("Default".into(),json!("#0000ff"));
     let rewritten=export_sketch(&doc).unwrap();
     let data=exported_document(&rewritten);
     assert_eq!(data["sharedSwatches"]["objects"][0]["name"],"Icons/Blue");
+    assert_eq!(data["sharedSwatches"]["objects"][0]["userDescription"],"Baltic, Ochre sand");
     assert_eq!(data["sharedSwatches"]["objects"][0]["value"]["blue"].as_f64(),Some(1.));
     assert_eq!(data["sharedSwatches"]["objects"][1],swatches["objects"][1]);
     let loaded=import_sketch_report(&rewritten).unwrap().document;

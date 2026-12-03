@@ -33,10 +33,16 @@ fn decoded(raw: &Value, space: ColorSpace) -> Option<String> {
     })
 }
 
-fn candidates(
-    system: &DesignSystem,
-    space: ColorSpace,
-) -> Vec<(String, String, String, String, String)> {
+struct Candidate {
+    wire: String,
+    key: String,
+    library: String,
+    name: String,
+    value: String,
+    description: String,
+}
+
+fn candidates(system: &DesignSystem, space: ColorSpace) -> Vec<Candidate> {
     let mut out = Vec::new();
     for (table, external) in [("sharedSwatches", false), ("foreignSwatches", true)] {
         let Some(data) = system.sketch_containers.get(table) else {
@@ -75,7 +81,18 @@ fn candidates(
                     .unwrap_or("Library")
                     .to_owned();
             }
-            out.push((wire.to_owned(), key, collection, name.into(), value));
+            let description = swatch["userDescription"]
+                .as_str()
+                .filter(|v| crate::design_system::valid_variable_description(v))
+                .unwrap_or_default();
+            out.push(Candidate {
+                wire: wire.to_owned(),
+                key,
+                library: collection,
+                name: name.into(),
+                value,
+                description: description.into(),
+            });
             // Do not import a prefix of a collection where later IDs could collide.
             if out.len() > 4096 {
                 return vec![];
@@ -95,7 +112,7 @@ pub(super) fn admit(doc: &mut Document) {
     let mut wires = BTreeSet::new();
     let mut keys = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
-    for (wire, key, _, _, _) in &entries {
+    for Candidate { wire, key, .. } in &entries {
         for (s, set) in [(wire, &mut wires), (key, &mut keys)] {
             let folded = s.to_ascii_uppercase();
             if !set.insert(folded.clone()) {
@@ -104,7 +121,15 @@ pub(super) fn admit(doc: &mut Document) {
         }
     }
     let mut ids = Map::new();
-    for (wire, key, library, name, value) in entries {
+    for Candidate {
+        wire,
+        key,
+        library,
+        name,
+        value,
+        description,
+    } in entries
+    {
         if conflicts.contains(&wire.to_ascii_uppercase())
             || conflicts.contains(&key.to_ascii_uppercase())
             || system.variables.contains_key(&key)
@@ -133,7 +158,7 @@ pub(super) fn admit(doc: &mut Document) {
             kind: "color".into(),
             values: BTreeMap::from([("Default".into(), json!(value))]),
             scopes: None,
-            description: String::new(),
+            description,
             code_syntax: Default::default(),
         };
         system.variables.insert(key.clone(), variable);
@@ -305,6 +330,11 @@ pub(super) fn export(document: &mut Value, doc: &Document) -> Result<()> {
                 swatch["value"] = hex_to_rgba(color, 1., settings)?;
             }
             swatch["name"] = json!(variable.name);
+            // Older FD documents can have an empty description alongside
+            // unadmitted keyword metadata. Keep it until explicitly edited.
+            if !variable.description.is_empty() {
+                swatch["userDescription"] = json!(variable.description);
+            }
         }
     }
     // Only local assets created in the Sketch editor may introduce a new
@@ -330,10 +360,12 @@ pub(super) fn export(document: &mut Value, doc: &Document) -> Result<()> {
             .pointer_mut("/sharedSwatches/objects")
             .and_then(Value::as_array_mut)
             .ok_or_else(|| Error::Unsupported("Invalid native color table".into()))?;
-        entries.push(
-            json!({"_class":"swatch","do_objectID":wire,"name":variable.name,
-            "value":hex_to_rgba(raw,1.,settings)?}),
-        );
+        let mut swatch = json!({"_class":"swatch","do_objectID":wire,"name":variable.name,
+            "value":hex_to_rgba(raw,1.,settings)?});
+        if !variable.description.is_empty() {
+            swatch["userDescription"] = json!(variable.description);
+        }
+        entries.push(swatch);
     }
     Ok(())
 }
