@@ -562,6 +562,45 @@ impl Surface {
             (top * (1. - v) + bottom * v).round_ties_even() as f32 / 255.
         }))
     }
+    fn paint_rows<F>(&mut self, source: &Self, region: Rect, row: F) -> bool
+    where
+        F: Fn(i32, &mut [Pixel], &[Pixel]) + Sync,
+    {
+        if region.w == 0
+            || region.h == 0
+            || !crate::scanline_parallel::worth(u64::from(region.w).saturating_mul(u64::from(region.h)), region.h)
+        {
+            return false;
+        }
+        let stride = self.rect.w as usize;
+        let src_stride = source.rect.w as usize;
+        let y0 = (region.y - self.rect.y) as usize;
+        let src_y0 = (region.y - source.rect.y) as usize;
+        let x_off = (region.x - self.rect.x) as usize;
+        let src_x = (region.x - source.rect.x) as usize;
+        let width = region.w as usize;
+        let height = region.h as usize;
+        let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+        let src_end = src_y0.saturating_mul(src_stride).saturating_add(height.saturating_mul(src_stride));
+        if stride == 0
+            || src_stride == 0
+            || x_off + width > stride
+            || src_x + width > src_stride
+            || end > self.pixels.len()
+            || src_end > source.pixels.len()
+        {
+            return false;
+        }
+        let src_pixels = source.pixels.as_slice();
+        let rows = &mut self.pixels[y0 * stride..end];
+        crate::scanline_parallel::map_rows(rows, stride, |local, dest| {
+            let y = region.y + local as i32;
+            let src = &src_pixels[(src_y0 + local) * src_stride + src_x..(src_y0 + local) * src_stride + src_x + width];
+            row(y, &mut dest[x_off..x_off + width], src);
+            Ok::<(), String>(())
+        })
+        .is_ok()
+    }
     pub fn composite(
         &mut self,
         source: &Self,
@@ -591,6 +630,26 @@ impl Surface {
         let mode = BlendMode::from_name(mode);
         let width = r.w as usize;
         if mode == BlendMode::Normal && opacity == 1. {
+            if self.paint_rows(source, r, |_y, dst, src| {
+                let mut x = 0;
+                while x < dst.len() {
+                    if src[x].0[3] == 1. {
+                        let start = x;
+                        x += 1;
+                        while x < dst.len() && src[x].0[3] == 1. {
+                            x += 1;
+                        }
+                        dst[start..x].copy_from_slice(&src[start..x]);
+                    } else if src[x].0[3] <= 0. {
+                        x += 1;
+                    } else {
+                        dst[x] = over_mode(dst[x], src[x], BlendMode::Normal);
+                        x += 1;
+                    }
+                }
+            }) {
+                return;
+            }
             for y in r.y..r.bottom() {
                 let dst = self.rect.index(r.x, y).expect("intersection");
                 let src = source.rect.index(r.x, y).expect("intersection");
@@ -613,6 +672,13 @@ impl Surface {
                     }
                 }
             }
+            return;
+        }
+        if self.paint_rows(source, r, |_y, dst, src| {
+            for (dst, src) in dst.iter_mut().zip(src) {
+                *dst = over_mode(*dst, src.opacity(opacity), mode);
+            }
+        }) {
             return;
         }
         for y in r.y..r.bottom() {
