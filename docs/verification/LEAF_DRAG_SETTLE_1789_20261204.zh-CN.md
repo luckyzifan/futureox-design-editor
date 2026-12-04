@@ -31,3 +31,12 @@ LIBRARY_PATH=/usr/lib/gcc/x86_64-linux-gnu/13 CARGO_BUILD_JOBS=1 \
 ```
 
 44 通过，0 失败。其中包括宽背景模糊只重绘叶子邻域，以及改动像素必须落在损伤矩形内的对照。
+
+## 编辑器操作
+
+用本次 debug WASM 启动前端，在无头 Chrome（SwiftShader 参数，实际状态条为 CPU）里打开同一份 `117.sketch`。
+
+- Sketch 布局、缩放约 42%：在画布上拖动文字 `87,859`。右侧位置从 X 613.8、Y 165 变为 X 939.6、Y 327.7。撤销后回到 X 613.8、Y 165，提示「撤销：移动图层」。
+- 再切到 Figma 布局：同一文字仍是 X 613.84、Y 165，画板画面还在，缩放 42.9%。
+- 状态条出现过 `CPU · 4633 ms`、`CPU · 5210 ms`、`CPU · 4149 ms`。这是 Linux / CPU 呈现上的状态字符串，不是官方桌面 WebGPU 松手时间，也不能和 macOS 上的 442–1187 ms 对比。
+- Electron、Metal、硬件 WebGPU、官方 Figma Desktop、官方 Sketch 2026.4.1：**NOT_RUN**。
