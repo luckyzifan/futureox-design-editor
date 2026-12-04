@@ -85,6 +85,7 @@ mod text_path_cache;
 mod read_cache;
 pub mod freehand;
 mod geometry_snapshot;
+mod pose_geometry;
 mod cpu_frame_plan;
 mod geometry_support;
 mod display_cull;
