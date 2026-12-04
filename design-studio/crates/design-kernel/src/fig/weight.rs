@@ -96,6 +96,15 @@ impl WeightSlots {
             && self.ranges.windows(2).all(|pair| pair[0][1] <= pair[1][0])
     }
 
+    pub fn from_receipt(receipt: &serde_json::Value) -> Option<Self> {
+        let raw = receipt.get("weightSlots")?;
+        let ranges = raw.get("ranges")?.as_array()?;
+        if ranges.len() > 4096 {
+            return None;
+        }
+        Self::deserialize(raw).ok().filter(Self::valid)
+    }
+
     pub fn read(doc: &Document, node: &Node) -> Self {
         let Some(Bound {
             mut slots,

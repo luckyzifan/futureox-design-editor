@@ -650,6 +650,14 @@ fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
     assert!(list[2].get("fontVariations").is_none());
     assert!(list[3].get("fontVariations").is_none()); // Fixed Bold.
     assert_eq!(list[4]["fontVariations"],json!([axis("wght",700.)]));
+    let sketch = futureox_design_kernel::interop::export_sketch(&doc).unwrap();
+    let opened = futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
+    let exchanged = download(&opened);
+    assert_eq!(exchanged["fontVariations"],base);
+    assert_eq!(exchanged["textData"]["characterStyleIDs"],row["textData"]["characterStyleIDs"]);
+    assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],custom);
+    assert!(exchanged["textData"]["styleOverrideTable"][3].get("fontVariations").is_none());
+    assert_eq!(exchanged["textData"]["styleOverrideTable"][4]["fontVariations"],json!([axis("wght",700.)]));
     doc.nodes.get_mut("fig-1-3").unwrap().text_runs[0].weight=Some(435.25);
     assert_eq!(download(&doc)["textData"]["styleOverrideTable"][0]["fontVariations"][1],axis("wght",435.25));
 

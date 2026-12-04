@@ -3235,11 +3235,41 @@ impl<'a> Importer<'a> {
                 node.text_style = Some((style).into());
                 weight_slots.store(&mut node);
                 let parsed_style_font = node.text_style.as_ref().map(|style| style.font_id.clone());
-                if let Some(receipt) = user_ns.get("textModel")
-                    && receipt.get("native") == Some(&native_text_projection(layer)) {
+                let matching_model = user_ns.get("textModel").and_then(|receipt| {
+                    let weights = crate::fig::weight::WeightSlots::from_receipt(receipt);
+                    let mut native = native_text_projection(layer);
+                    // Ghent replaces textBehaviour with two sizing fields.
+                    // Normalize only this equivalent representation. Faces,
+                    // UTF-16 ranges, variation values and every other native
+                    // projection field must still match the saved text model.
+                    if weights.is_some() && layer.get("textBehaviour").is_none()
+                        && matches!(horizontal, Some(0 | 1)) && matches!(vertical, Some(0 | 1)) {
+                        native["textBehaviour"] = json!(behaviour);
+                    }
+                    (receipt.get("native") == Some(&native)).then_some((receipt, weights))
+                });
+                if let Some((receipt, weights)) = matching_model {
+                    let mut saved_style = receipt["style"].clone();
+                    let mut saved_runs = receipt["runs"].clone();
+                    if weights.is_some() {
+                        // Sketch also writes userInfo booleans as NSNumber
+                        // 0/1. Decode only the boolean fields of this model.
+                        let booleans = |entry: &mut Value, keys: &[&str]| {
+                            for key in keys {
+                                if let Some(v) = entry.get_mut(*key)
+                                    && let Some(n @ 0..=1) = v.as_u64() {
+                                    *v = Value::Bool(n == 1);
+                                }
+                            }
+                        };
+                        booleans(&mut saved_style, &["wrap", "lineHeightAuto"]);
+                        if let Some(items) = saved_runs.as_array_mut() {
+                            for item in items { booleans(item, &["underline", "italic", "strikethrough"]); }
+                        }
+                    }
                     if let (Ok(saved_style),Ok(saved_runs)) = (
-                        serde_json::from_value::<Option<crate::font::TextStyle>>(receipt["style"].clone()),
-                        serde_json::from_value::<Vec<crate::font::TextRun>>(receipt["runs"].clone())) {
+                        serde_json::from_value::<Option<crate::font::TextStyle>>(saved_style),
+                        serde_json::from_value::<Vec<crate::font::TextRun>>(saved_runs)) {
                         // A native editor can remove document-level identity metadata
                         // while retaining per-layer receipts. In that case the native
                         // PostScript descriptors own the font mapping, not dangling IDs.
@@ -3279,6 +3309,13 @@ impl<'a> Importer<'a> {
                                 && let Some(name) = faces["style"].as_str().filter(|name|
                                     !name.is_empty() && name.len() <= 128) {
                                 style.font_id = name.to_owned();
+                            }
+                            // Native descriptors include gap and fixed Bold
+                            // values. Rebind only the original explicit axis
+                            // positions to the restored editable ranges.
+                            if let Some(weights) = weights {
+                                node.bindings.remove(crate::fig::weight::KEY);
+                                weights.store(&mut node);
                             }
                         }
                     }
@@ -10802,7 +10839,11 @@ fn export_prepared_layer(
             if !preserved_source_faces.is_empty() {
                 user_info.insert("preservedSourceFaces".into(), Value::Object(preserved_source_faces));
             }
-            user_info.insert("textModel".into(),json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs}));
+            let mut model = json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs});
+            if sketch_binding(doc,n,crate::fig::weight::KEY).is_some() {
+                model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc,n));
+            }
+            user_info.insert("textModel".into(),model);
             let behaviour = sketch_text_behaviour(n);
             let wrap = n.text_style.as_ref().is_some_and(|s| s.wrap);
             if wrap != (behaviour != 0) {
