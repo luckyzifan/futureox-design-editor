@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { withGhentWindow } from './ghent-window.mjs'
 
-await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot, native }) => {
+await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot, native, camera }) => {
   const shell = page.locator('.editor-shell')
   const layout = mode => expect(shell).toHaveAttribute('data-ui-mode', mode)
   const currentMenu = () => app.evaluate(({ Menu }) => Boolean(Menu.getApplicationMenu().getMenuItemById('sketch-find-color')))
@@ -115,6 +115,7 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     await expect(grouped).not.toHaveAttribute('data-layer-id', await row(10).getAttribute('data-layer-id'))
     await press('Meta+z')
     await selected()
+    await camera()
     await shot('sketch-isolated')
 
     // Repeat the transitions and verify the Figma layer search and PNG
@@ -131,6 +132,7 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
       await expect(find).toHaveCount(0)
       await press('Meta+Shift+c')
       await expect.poll(async () => (await pngCopies()).length).toBe(i + 3)
+      await camera()
       await shot('figma-isolated')
       await press('Meta+Alt+s')
       await checkMode('sketch')
