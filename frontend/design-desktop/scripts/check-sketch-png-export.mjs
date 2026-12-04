@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
@@ -24,6 +25,7 @@ const output = requestedOutput ?? scratch.root
 const result = { fixture: path.basename(fixture), originalHash, exports: [], pageErrors: [] }
 let app, child, scale
 try {
+  await assertCurrentDesktopBuild(application)
   if (requestedOutput) await mkdir(output, { mode: 0o700 })
   const dist = path.join(application, 'dist')
   result.build = {

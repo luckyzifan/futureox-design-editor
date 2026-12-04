@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),client=path.resolve(desktop,'../design-client')
 const require=createRequire(path.join(client,'package.json'))
@@ -48,7 +49,8 @@ try{
    '../../design-studio/crates/design-kernel/shaders/vector.wgsl',
    '../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl',
   ].map(async name=>({name,sha256:createHash('sha256').update(await readFile(path.join(client,name))).digest('hex')})))},null,2))
- app=await _electron.launch({executablePath:path.join(desktop,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
+  await assertCurrentDesktopBuild(desktop)
+  app=await _electron.launch({executablePath:path.join(desktop,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
   args:[host,'--desktop-gui-test'],chromiumSandbox:true,timeout:60000,
   env:scratch.environment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k))))})
  child=app.process()

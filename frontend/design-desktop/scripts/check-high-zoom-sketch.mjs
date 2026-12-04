@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
@@ -32,6 +33,7 @@ const save = () => writeFile(path.join(output, 'result.json'), JSON.stringify(re
 const scratch = await createTestScratch('srcab-')
 let app, child
 try {
+  await assertCurrentDesktopBuild(application)
   app = await _electron.launch({
     executablePath: path.join(desktop, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
     args: [application, '--desktop-isolated-profile'], env: scratch.environment(), chromiumSandbox: true, timeout: 30000,
