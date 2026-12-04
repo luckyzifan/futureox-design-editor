@@ -2862,6 +2862,12 @@ mod wasm {
         interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Bind the known FIG variable-weight slots to the imported faces and ranges.
+    #[wasm_bindgen]
+    pub fn fig_weight_slots_json(input: &str) -> Result<String, JsValue> {
+        fig::weight::WeightSlots::bind_json(input).map_err(|e| JsValue::from_str(&e))
+    }
+
     /// Native `.fig` archive export from an authored Futureox document.
     #[wasm_bindgen]
     pub fn export_fig_json(json: &str, page_id: Option<String>, preview_font: Option<Vec<u8>>) -> Result<Vec<u8>, JsValue> {

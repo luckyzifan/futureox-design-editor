@@ -298,7 +298,7 @@ function splitShortcutCombo(combo: string): { modifiers: string[]; key: string }
   const key = parts.pop() ?? ''
   return { modifiers: parts.filter(Boolean), key }
 }
-function matches(event: ShortcutKey, { combo, physicalCode }: ShortcutBinding, platform: ShortcutPlatform) {
+function matches(event: ShortcutKey, { combo, physicalCode, command }: ShortcutBinding, platform: ShortcutPlatform, desktop = false) {
   const { modifiers, key } = splitShortcutCombo(combo)
   const mod = modifiers.includes('Mod')
   const meta = modifiers.includes('Meta') || (mod && platform === 'mac')
@@ -312,6 +312,9 @@ function matches(event: ShortcutKey, { combo, physicalCode }: ShortcutBinding, p
   // Shift+/ produces "?" on US keyboards. Match the Slash key, not every "?".
   if (key === '/' && shift && event.code === 'Slash') return true
   if (event.key.toLowerCase() === key.toLowerCase()) return true
+  // The Mac desktop used KeyA for Figma's Option+Command+A even when
+  // the keyboard layout supplies a different Option character.
+  if (desktop && platform === 'mac' && command === 'select-matching' && alt && event.code === 'KeyA') return true
   if (physicalCode && event.code === physicalCode && !/^[a-z]$/i.test(event.key)) return true
   // Explicit US/Generic Option outputs only. Preserve logical ASCII keys on
   // other layouts; never guess a base key for unknown symbols or dead keys.
@@ -365,7 +368,7 @@ export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
 
 export function resolveShortcut(event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.getModifierState?.('AltGraph')) return null
-  return shortcutBindings(context).find(binding => (event.key !== 'Dead' || binding.physicalCode) && matches(event, binding, context.platform)) || null
+  return shortcutBindings(context).find(binding => (event.key !== 'Dead' || binding.physicalCode) && matches(event, binding, context.platform, context.desktop)) || null
 }
 function normalizedShortcutCommand(command: ShortcutAction): ShortcutAction {
   return command === 'lock-selection' || command === 'unlock-selection' ? 'toggle-lock' : command === 'hide-selection' || command === 'show-selection' ? 'toggle-visibility' : command

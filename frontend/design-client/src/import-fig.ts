@@ -1,5 +1,6 @@
 import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json, fig_singular_container_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
+import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate } from './import-fig-archive'
 import { assertFigSourceLayerCount } from './import-fig-limits'
 export { figArchive } from './import-fig-archive'
@@ -906,7 +907,15 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     return ids.get(source)
   }
   const keepFonts = (layer: DesignNode, record: any) => {
-    const importedFonts = importFigTextRuns(layer, record, warnings, colorSpace)
+    const slots: import('./import-fig-text').WeightSlots = {ranges:[]}
+    const importedFonts = importFigTextRuns(layer, record, warnings, colorSpace, slots)
+    if (slots.layer !== undefined || slots.ranges.length || slots.names) {
+      const base = importedFonts.style ?? 'default'
+      const runs = (layer.textRuns ?? []).map((r,i) =>
+        [r.start, r.end, importedFonts.runs[String(i)] ?? base, r.variations !== undefined])
+      const sourceWeightAxes = fig_weight_slots_json(JSON.stringify([slots,layer.text,base,runs]))
+      receipts.set(layer.id, {...receipts.get(layer.id), sourceWeightAxes})
+    }
     if (importedFonts.style || Object.keys(importedFonts.runs).length) {
       doc.designSystem ??= emptySystem()
       doc.designSystem.fontSources ??= {}

@@ -49,13 +49,13 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
           if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
           document.title = value.locale === 'en' ? 'Preview' : '预览'
           interfacePreference.set({ uiMode: 'sketch', locale: value.locale, sketchFrameOrder:value.frameOrder ?? 'ltr' })
-          let target = current.current ?? value.start
-          // Opening honors the explicit start point. Later selection changes
-          // and re-enabling Follow jump to the active frame immediately.
-          if (value.selection && previous && value.follow &&
+          const replay = previous?.playbackRequest !== value.playbackRequest
+          let target = replay ? value.start : current.current ?? value.start
+          // A deliberate Play is independent of Follow Selection.
+          if (!replay && value.selection && previous && value.follow &&
               (!previous.follow || value.selection !== previous.selection)) target = value.selection
           if (doc.nodes[target]?.kind !== 'frame') target = value.start
-          const restart = !previous || previous.revision !== value.revision || target !== current.current
+          const restart = !previous || replay || previous.revision !== value.revision || target !== current.current
           current.current = target
           previous = { ...value, doc, initial: restart ? target : previous!.initial,
             generation: (previous?.generation ?? 0) + (restart ? 1 : 0) }

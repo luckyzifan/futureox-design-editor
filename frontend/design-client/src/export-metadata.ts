@@ -5,6 +5,7 @@ import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { rectangularGradientBorder } from './stroke-profile'
 
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
 export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
@@ -374,11 +375,13 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const encodedP3 = doc.colorManagement?.compositingSpace === 'display-p3'
   let opacityGroup = false, dependentBlend = false, transparentRamp = false, gradientStroke = false
+  let rectangularBorder = false, maskOrFade = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
     if (hasExtendedSketchPreview(doc,n)) issues.add('扩展 sRGB 预览')
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
-    if (orderedSketchMask(n) || n.sketchFade?.enabled || n.children.some(id => orderedSketchMask(doc.nodes[id]))) opacityGroup = true
+    if (orderedSketchMask(n) || n.sketchFade?.enabled || n.children.some(id => orderedSketchMask(doc.nodes[id])))
+      maskOrFade = opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
     const mask = maskChild(doc, n)
@@ -386,9 +389,20 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
     if (encodedP3 && !boundedVectorColors(n))
       issues.add('线性光广色域/HDR 合成')
-    const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
-    for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
-      const stroke = !n.fills.includes(p)
+    const strokes = n.strokes.filter(s => s.visible)
+    const paints = [...n.fills, ...strokes.map(s => s.paint)]
+    for (const [i,p] of paints.entries()) {
+      if (!p.visible || (p.kind !== 'linear' && p.kind !== 'radial')) continue
+      const stroke = strokes[i - n.fills.length]
+      if (!scopePageRoots && stroke && p.colorInterpolation && p.blend === 'normal' &&
+          p.stops.length >= 2 && p.stops.length <= 64 && n.opacity === 1 && n.blend === 'normal' &&
+          n.fills.every(f => !f.visible || f.kind === 'solid' && f.blend === 'normal') &&
+          rectangularGradientBorder(n,stroke)) {
+        // Rust rechecks the contour, material and inherited opacity before
+        // it writes either the color shading or the soft mask.
+        rectangularBorder = opacityGroup = true
+        continue
+      }
       if (stroke) gradientStroke = true
       if (p.colorInterpolation) {
         if (stroke) issues.add('Sketch gradient interpolation')
@@ -421,10 +435,17 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   } else {
     for (const entry of scene(doc, pageId)) {
       if (selected && !selected.has(entry.id) && !entry.ancestors.some(id => selected.has(id))) continue
-      inspect(doc.nodes[entry.id])
+      const n = doc.nodes[entry.id]
+      if (n.strokes.some(s=>s.visible && s.paint.visible && s.paint.colorInterpolation)) {
+        // Selection export drops ancestors above the selected root.
+        const start = selected ? entry.ancestors.findIndex(id=>selected.has(id)) : 0
+        if (start >= 0 && entry.ancestors.slice(start).some(id=>doc.nodes[id].opacity < 1))
+          issues.add('渐变描边')
+      }
+      inspect(n)
     }
   }
-  if ((opacityGroup || encodedP3) && gradientStroke) issues.add('渐变描边')
+  if (((opacityGroup || encodedP3) && gradientStroke) || (rectangularBorder && maskOrFade)) issues.add('渐变描边')
   if ((opacityGroup || encodedP3) && transparentRamp) issues.add('透明渐变')
   if (opacityGroup && dependentBlend) issues.add('蒙版混合效果')
   if (opacityGroup && doc.colorManagement && !encodedP3) issues.add('线性光广色域/HDR 合成')

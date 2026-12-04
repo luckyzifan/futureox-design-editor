@@ -1,5 +1,5 @@
 import { color_controls_matrix } from './generated/design-kernel/design_kernel'
-import type {CompatibleRamp,CompatibleRamps} from './svg-perceptual'
+import {plainGradientBorder, type CompatibleRamp, type CompatibleRamps} from './svg-perceptual'
 import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
@@ -267,16 +267,18 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
     </filter>
   )
 }
-const Surface = React.memo(function Surface({ n, fonts, textMode, nativeRect }: {
-  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean
+const Surface = React.memo(function Surface({ n, fonts, textMode, nativeRect, rectBorder }: {
+  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean; rectBorder?: Stroke
 }) {
   const fillD = shapeD(n, true),
     strokeD = shapeD(n)
   const hasIndividualStroke = (s: Stroke) => !!individualStrokeWeights(n, s)
-  const outlineStroke = (s: Stroke) => hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none'))
+  const outlineStroke = (s: Stroke) => s !== rectBorder && (hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none')))
   const expanded = n.strokes.some(outlineStroke) ? kernelStrokePaths(n) : null
   const radius = nativeRect ? Math.min(n.radii[0], n.width/2, n.height/2) : 0
-  const shape = (props: React.SVGProps<SVGPathElement>, key: string) =>
+  const shape = (props: React.SVGAttributes<SVGElement>, key: string) =>
+    rectBorder ? <rect key={key} width={n.width} height={n.height}
+      data-futureox-center-dashes={rectBorder.centerDashes ? 'true' : undefined} {...props} /> :
     radius > 0 && props.fill !== 'none' ? (
       <rect key={key} width={n.width} height={n.height} rx={radius} ry={radius}
         fill={props.fill} fillOpacity={props.fillOpacity} fillRule={props.fillRule} style={props.style} />
@@ -452,6 +454,12 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
         {visible.map(({ id, ancestors, matrix }) => {
           const original = outlineMaskForRendering(doc.nodes[id],ancestors.some(id=>doc.nodes[id].mask&&doc.nodes[id].maskType==='outline'))
           const n = exporting && doc.colorManagement?.compositingSpace==='display-p3' ? svgP3Node(original) : original
+          // Sketch enables centerDashes even for an empty dash pattern.
+          // Expanding that solid stroke would move the gradient to the
+          // larger ink bounds. Keep the authored path and editable stroke.
+          const rectBorder = exporting && !doc.colorManagement &&
+            (svgRamps?.has(`stroke-${id}-0`) || doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1)
+            ? n.strokes.find(s=>s.visible && plainGradientBorder(n,s)) : undefined
           // Sketch exports these as rounded rectangles. In Chromium a
           // rotated rect has more accurate coverage than the equivalent
           // arc path. Keep the same primitive on the paint and silhouette.
@@ -487,7 +495,8 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
               {n.strokes
                 .filter((s) => s.visible)
                 .map((s, i) => (
-                  <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n} />
+                  <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n}
+                    compatible={exporting ? svgRamps?.get(`stroke-${id}-${i}`) : undefined} />
                 ))}
               {(n.clip || background || n.strokes.some(s => s.visible && s.align === 'inside')) && <clipPath id={`clip-${id}`}>
                 <path d={shapeD(n, true)} fillRule={n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'} />
@@ -558,7 +567,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 </>
               )}
               <g id={`surface-${id}`}>
-                <Surface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} />
+                <Surface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} rectBorder={rectBorder} />
               </g>
               <g
                 id={`visual-${id}`}

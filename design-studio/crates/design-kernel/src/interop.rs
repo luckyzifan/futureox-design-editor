@@ -22,6 +22,7 @@ mod extended_fills;
 mod foreign_sets;
 mod swatches;
 mod sections;
+mod start_points;
 #[cfg(not(target_arch="wasm32"))]
 pub use sections::sketch_variant_source_changes;
 #[cfg(not(target_arch="wasm32"))]
@@ -649,6 +650,56 @@ fn sketch_layout_value<'a>(layer: &'a Value, field: &str) -> Option<&'a Value> {
 /// Sketch draws it from `backgroundColor`, and instances include it only when
 /// `includeBackgroundColorInInstance` is set.
 pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
+
+/// Figma Desktop paints a Sketch artboard from `hasBackgroundColor` and
+/// `backgroundColor`, and does not take the frame fill from `style.fills`.
+/// Official Sketch does paint `style.fills`. Copying the first visible normal
+/// solid into the background fields keeps both readers on the same color.
+/// The marker records that the background is that copy, so a matching style
+/// fill is not inserted again when this archive is opened here.
+const SKETCH_FRAME_BACKGROUND_MIRROR: &str = "sketchFrameBackgroundMirrored";
+
+fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<Value> {
+    let fill = fill?;
+    if fill.get("image").is_some()
+        || fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0
+        || !bool_at(fill, "isEnabled")
+    {
+        return None;
+    }
+    let blend = fill
+        .pointer("/contextSettings/blendMode")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if blend != 0 {
+        return None;
+    }
+    let opacity = fill
+        .pointer("/contextSettings/opacity")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.);
+    if !opacity.is_finite() || (opacity - 1.).abs() > 1e-9 {
+        return None;
+    }
+    fill.get("color").filter(|color| color.is_object()).cloned()
+}
+
+pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
+    let pointer = format!("/userInfo/com.futureox.design-kernel/{SKETCH_FRAME_BACKGROUND_MIRROR}");
+    if layer.pointer(&pointer).and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(background) = layer.get("backgroundColor").filter(|color| color.is_object()) else {
+        return false;
+    };
+    let Some(fill) = layer.pointer("/style/fills/0") else {
+        return false;
+    };
+    bool_at(fill, "isEnabled")
+        && fill.get("image").is_none()
+        && fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) == 0
+        && fill.get("color") == Some(background)
+}
 pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
 pub(crate) const SKETCH_MASTER_STYLE_FILL: &str = "sketch-master-style-fill";
 
@@ -1804,8 +1855,8 @@ struct Importer<'a> {
     /// Node ids whose interactions came from the userInfo payload verbatim
     /// (they must not be double-mapped from a native flow dict).
     has_user_prototype: std::collections::HashSet<String>,
-    /// First layer flagged isFlowHome becomes the prototype start node.
-    flow_home: Option<String>,
+    /// Native isFlowHome flags in archive order across the imported pages.
+    flow_homes: Vec<String>,
 }
 
 impl<'a> Importer<'a> {
@@ -3221,13 +3272,54 @@ impl<'a> Importer<'a> {
                 }) {
                     style.line_box_baseline = sketch_fixed_line_baseline(raw_spacing_behaviour).into();
                 }
+                // Sketch weight coordinates are explicit; a fixed face
+                // name never marks the range as a variable font.
+                let mut weight_slots = crate::fig::weight::WeightSlots::default();
+                let base = layer.pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/variation/2003265652");
+                if base.and_then(Value::as_f64).is_some_and(|w| w as f32 == style.weight) {
+                    weight_slots.layer = Some(0);
+                }
+                for run in node.text_runs.iter().filter(|r| r.weight.is_some()) {
+                    weight_slots.ranges.push([run.start, run.end, 0]);
+                }
                 node.text_style = Some((style).into());
+                weight_slots.store(&mut node);
                 let parsed_style_font = node.text_style.as_ref().map(|style| style.font_id.clone());
-                if let Some(receipt) = user_ns.get("textModel")
-                    && receipt.get("native") == Some(&native_text_projection(layer)) {
+                let matching_model = user_ns.get("textModel").and_then(|receipt| {
+                    let weights = crate::fig::weight::WeightSlots::from_receipt(receipt);
+                    let mut native = native_text_projection(layer);
+                    // Ghent replaces textBehaviour with two sizing fields.
+                    // Normalize only this equivalent representation. Faces,
+                    // UTF-16 ranges, variation values and every other native
+                    // projection field must still match the saved text model.
+                    if weights.is_some() && layer.get("textBehaviour").is_none()
+                        && matches!(horizontal, Some(0 | 1)) && matches!(vertical, Some(0 | 1)) {
+                        native["textBehaviour"] = json!(behaviour);
+                    }
+                    (receipt.get("native") == Some(&native)).then_some((receipt, weights))
+                });
+                if let Some((receipt, weights)) = matching_model {
+                    let mut saved_style = receipt["style"].clone();
+                    let mut saved_runs = receipt["runs"].clone();
+                    if weights.is_some() {
+                        // Sketch also writes userInfo booleans as NSNumber
+                        // 0/1. Decode only the boolean fields of this model.
+                        let booleans = |entry: &mut Value, keys: &[&str]| {
+                            for key in keys {
+                                if let Some(v) = entry.get_mut(*key)
+                                    && let Some(n @ 0..=1) = v.as_u64() {
+                                    *v = Value::Bool(n == 1);
+                                }
+                            }
+                        };
+                        booleans(&mut saved_style, &["wrap", "lineHeightAuto"]);
+                        if let Some(items) = saved_runs.as_array_mut() {
+                            for item in items { booleans(item, &["underline", "italic", "strikethrough"]); }
+                        }
+                    }
                     if let (Ok(saved_style),Ok(saved_runs)) = (
-                        serde_json::from_value::<Option<crate::font::TextStyle>>(receipt["style"].clone()),
-                        serde_json::from_value::<Vec<crate::font::TextRun>>(receipt["runs"].clone())) {
+                        serde_json::from_value::<Option<crate::font::TextStyle>>(saved_style),
+                        serde_json::from_value::<Vec<crate::font::TextRun>>(saved_runs)) {
                         // A native editor can remove document-level identity metadata
                         // while retaining per-layer receipts. In that case the native
                         // PostScript descriptors own the font mapping, not dangling IDs.
@@ -3267,6 +3359,13 @@ impl<'a> Importer<'a> {
                                 && let Some(name) = faces["style"].as_str().filter(|name|
                                     !name.is_empty() && name.len() <= 128) {
                                 style.font_id = name.to_owned();
+                            }
+                            // Native descriptors include gap and fixed Bold
+                            // values. Rebind only the original explicit axis
+                            // positions to the restored editable ranges.
+                            if let Some(weights) = weights {
+                                node.bindings.remove(crate::fig::weight::KEY);
+                                weights.store(&mut node);
                             }
                         }
                     }
@@ -3485,7 +3584,15 @@ impl<'a> Importer<'a> {
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")
                 {
-                    node.fills.insert(0, solid_paint(bg, 1., "normal", self.color_space));
+                    // A Futureox export mirrors style.fills[0] into backgroundColor
+                    // for Figma. The style fill is already the editable paint.
+                    let carried = !node.fills.is_empty()
+                        && node.fills[0].visible
+                        && node.fills[0].kind == "solid"
+                        && sketch_frame_background_already_in_style(layer);
+                    if !carried {
+                        node.fills.insert(0, solid_paint(bg, 1., "normal", self.color_space));
+                    }
                 } else if class == "artboard"
                     && crate::sketch::implicit_white_artboard_background(
                         layer, inside_artboard, self.legacy_transparent_artboards,
@@ -3680,8 +3787,8 @@ impl<'a> Importer<'a> {
                 _ => import_lossy.push("unsupported-prototype-visibility".into()),
             }
         }
-        if bool_at(layer, "isFlowHome") && self.flow_home.is_none() {
-            self.flow_home = Some(id.clone());
+        if bool_at(layer, "isFlowHome") {
+            self.flow_homes.push(id.clone());
         }
 
         if bool_at(layer, "shouldBreakMaskChain") {
@@ -4858,7 +4965,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         flows: Vec::new(),
         visibility: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
-        flow_home: None,
+        flow_homes: Vec::new(),
     };
     // Native page order is authored data. Resolve archive identities directly;
     // originalId only renames the resulting kernel identity, never its file.
@@ -5414,16 +5521,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             });
         }
     }
-    let start = importer
-        .flow_home
-        .clone()
-        .filter(|id| doc.nodes.contains_key(id));
-    if !interactions.is_empty() || start.is_some() {
-        doc.prototype = Some(crate::prototype::Prototype {
-            start_node: start,
-            interactions,
-            flows: None,
-        });
+    let mut prototype = start_points::read(&doc, document, &importer.flow_homes);
+    if !interactions.is_empty() || prototype.default_start().is_some() {
+        prototype.interactions = interactions;
+        doc.prototype = Some(prototype);
     }
     // honest serialization version, mirroring the fig importer gates: the
     // newly imported constraints/layouts/components/text styles need 4+,
@@ -5693,7 +5794,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         flows: Vec::new(),
         visibility: Vec::new(),
         has_user_prototype: Default::default(),
-        flow_home: None,
+        flow_homes: Vec::new(),
     };
     let mut lossy = Vec::new();
     for key in ["fills", "borders"] {
@@ -7341,7 +7442,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     for node in document.nodes.values_mut() {
         let mut bindings = BTreeMap::new();
         node.bindings.retain(|key, value| {
-            if key.starts_with("sketch")
+            if key.starts_with("sketch") || key == crate::fig::weight::KEY
                 || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
             {
                 bindings.insert(key.clone(), value.clone());
@@ -7411,6 +7512,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
 
 struct ExportedImages {
     archive_version: u32,
+    flow_homes: BTreeSet<String>,
     font_weight_axes: BTreeMap<String, bool>,
     color_settings: Option<ColorSettings>,
     entries: Vec<(String, Vec<u8>)>,
@@ -9668,12 +9770,7 @@ fn export_prepared_layer(
                     "backgroundColor".into(),
                     hex_to_rgba("#ffffff", 0., images.color_settings.unwrap_or_default())?,
                 );
-                layer.insert(
-                    "isFlowHome".into(),
-                    json!(
-                        doc.prototype.as_ref().and_then(|p| p.default_start()) == Some(n.id.as_str())
-                    ),
-                );
+                layer.insert("isFlowHome".into(), json!(images.flow_homes.contains(&n.id)));
                 layer.insert("includeInCloudUpload".into(), json!(true));
                 layer.insert("presetItemType".into(), json!(0));
                 layer.insert("resizesContent".into(), json!(false));
@@ -10089,11 +10186,13 @@ fn export_prepared_layer(
                 let style = n.text_style.as_ref();
                 let absent_default = crate::abeezee_font::exported_absent_face(doc, n);
                 let default_font = style.map(|s| s.font_id.as_str()).unwrap_or("default");
+                let weight_slots = crate::fig::weight::WeightSlots::read(doc, n);
+                let fig_faces = (!weight_slots.names.empty()).then(|| weight_slots.names.source(&n.text_runs));
                 let retained_faces = n.bindings.get("sketchSourceFonts")
                     .and_then(|raw| serde_json::from_str::<crate::design_system::FontSource>(raw).ok());
                 let source_faces = doc.design_system.as_ref()
                     .and_then(|system| system.font_sources.get(&n.id))
-                    .or(retained_faces.as_ref());
+                    .or(retained_faces.as_ref()).or(fig_faces.as_ref());
                 let requested_default = if default_font == "default" {
                     if let Some(source) = source_faces {
                         exportable_sketch_source_face(source, source.style.as_deref())
@@ -10146,7 +10245,11 @@ fn export_prepared_layer(
                     // Installed, unembedded faces have no document fvar
                     // table. A named source with an authored weight still
                     // needs its coordinate in the native descriptor.
-                    if requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
+                    let explicit = match run.filter(|r| r.weight.is_some()) {
+                        Some(r) => weight_slots.position(r).is_some(),
+                        None => weight_slots.layer.is_some(),
+                    };
+                    if explicit || requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
                         let number = weight.to_string().parse::<f64>().unwrap_or(f64::from(weight));
                         attrs_font["variation"]["2003265652"] = json!(number);
                     }
@@ -10795,7 +10898,11 @@ fn export_prepared_layer(
             if !preserved_source_faces.is_empty() {
                 user_info.insert("preservedSourceFaces".into(), Value::Object(preserved_source_faces));
             }
-            user_info.insert("textModel".into(),json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs}));
+            let mut model = json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs});
+            if sketch_binding(doc,n,crate::fig::weight::KEY).is_some() {
+                model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc,n));
+            }
+            user_info.insert("textModel".into(),model);
             let behaviour = sketch_text_behaviour(n);
             let wrap = n.text_style.as_ref().is_some_and(|s| s.wrap);
             if wrap != (behaviour != 0) {
@@ -10933,6 +11040,23 @@ fn export_prepared_layer(
         adaptable_apply_layer(&mut layer, n);
         swatches::link_layer(doc, n, &mut layer);
         apply_sketch_layer_flags(&mut layer, n);
+        // After swatches and adaptable colors, style.fills[0] is final.
+        // Figma Desktop reads the artboard background fields, not this fill.
+        if class == "artboard"
+            && let Some(color) = layer
+                .get("style")
+                .and_then(|style| sketch_artboard_style_background(style.pointer("/fills/0")))
+        {
+            layer.insert("hasBackgroundColor".into(), json!(true));
+            layer.insert("backgroundColor".into(), color);
+            if let Some(info) = layer
+                .get_mut("userInfo")
+                .and_then(|info| info.get_mut("com.futureox.design-kernel"))
+                .and_then(Value::as_object_mut)
+            {
+                info.insert(SKETCH_FRAME_BACKGROUND_MIRROR.into(), json!(true));
+            }
+        }
         if images.archive_version >= 196 && class == "artboard" {
             layer.insert("groupBehavior".into(), json!(1));
         }
@@ -11079,6 +11203,7 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
+        flow_homes: start_points::ids(doc),
         // Field diffs must not migrate an existing source archive.
         archive_version: 0,
         font_weight_axes: BTreeMap::new(),
@@ -11672,6 +11797,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
     let archive_version = if ghent { 197 } else if has_glass { 196 } else { 160 };
     let mut images = ExportedImages {
+        flow_homes: start_points::ids(doc),
         archive_version,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
@@ -11958,6 +12084,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             .collect();
         document["userInfo"] = json!({"com.futureox.design-kernel":{"sharedStyleIds":ids}});
     }
+    start_points::write_names(doc, &mut document);
     let linear_composite_marker = doc.color_management.and_then(|settings| {
         match settings.document_space {
             crate::color::ColorSpace::Srgb => Some("linearSrgbComposite"),
@@ -14802,6 +14929,48 @@ mod tests {
         assert_eq!(events[0].trigger, "click");
         assert_eq!(events[0].actions[0].duration_ms, 600);
         assert_eq!(events[1].actions[0].value, Some(json!("show")));
+    }
+
+    #[test]
+    fn ghent_keeps_start_flags_and_flow_names_until_unmarked_in_sketch() {
+        let frame = |id: &str, home: bool| json!({
+            "_class":"group","groupBehavior":1,"do_objectID":id,"name":id,
+            "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":50},
+            "isFlowHome":home
+        });
+        let archive = gap_test_files(json!([frame("cart",true),frame("order",false),frame("welcome",true)]), json!({}));
+        let mut doc = import_sketch(&archive).unwrap();
+        assert!(doc.schema_version >= 35);
+        let starts = doc.prototype.as_mut().unwrap();
+        let children = &doc.pages[0].children;
+        assert_eq!(starts.start_node.as_ref(), Some(&children[0]));
+        let flows = starts.flows.as_mut().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].start_node, children[2]);
+        flows[0].name = "Onboarding".into();
+        flows[0].id = "custom-name".into();
+        let bytes = export_sketch(&doc).unwrap();
+        assert_eq!(doc.prototype, import_sketch(&bytes).unwrap().prototype);
+
+        let mut parts = read_zip(&bytes).unwrap();
+        let name = parts.keys().find(|key| key.starts_with("pages/")).unwrap().clone();
+        let mut page: Value = serde_json::from_slice(&parts[&name]).unwrap();
+        let layers = page["layers"].as_array_mut().unwrap();
+        assert_eq!(layers.iter().map(|l| l["isFlowHome"].as_bool().unwrap()).collect::<Vec<_>>(),
+            [true, false, true]);
+        layers[0]["isFlowHome"] = json!(false);
+        layers[1]["isFlowHome"] = json!(true);
+        parts.insert(name.clone(), serde_json::to_vec(&page).unwrap());
+        let edited = import_sketch_files(&parts).unwrap();
+        let p = edited.prototype.as_ref().unwrap();
+        assert!(p.start_node.is_none());
+        assert_eq!(p.flows.as_ref().unwrap()[0].name, "Onboarding");
+        assert_eq!(start_points::ids(&edited), [children[1].clone(), children[2].clone()].into());
+        assert_eq!(edited.prototype, import_sketch(&export_sketch(&edited).unwrap()).unwrap().prototype);
+        page["layers"][1]["isFlowHome"] = json!(false);
+        page["layers"][2]["isFlowHome"] = json!(false);
+        parts.insert(name, serde_json::to_vec(&page).unwrap());
+        assert!(import_sketch_files(&parts).unwrap().prototype.is_none());
     }
 
     #[test]

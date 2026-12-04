@@ -1,5 +1,6 @@
 import { variantOwner } from './sketch-variants'
 import type { UiMode } from './interface-preference'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 import type {DesignDocument,DesignNode} from './model'
 import {allParents,scene,type ParentMap} from './geometry'
 export type SelectionQuery='fill'|'stroke'|'effect'|'text'|'font'|'instance'|'properties'|'matching'|'inverse'
@@ -37,17 +38,24 @@ function twinIndex(d:DesignDocument,parent:string,id:string,cache?:MatchingKeyCa
   }
   return table.get(id)??-1
 }
-function hierarchyKey(d:DesignDocument,id:string,parents:ParentMap,cache?:MatchingKeyCache):string|undefined{
-  if(cache?.keys.has(id))return cache.keys.get(id)
+function matchingPathPart(d: DesignDocument, parent: string, id: string, cache: MatchingKeyCache | undefined, matchTextStyle: boolean) {
+  const node = d.nodes[id]
+  return matchTextStyle
+    ? ['text-style', normalized(signature(node, 'text'))]
+    : [node.kind, node.name, twinIndex(d, parent, id, cache)]
+}
+
+function hierarchyKey(d:DesignDocument,id:string,parents:ParentMap,cache?:MatchingKeyCache, matchTextStyle = false):string|undefined{
+  if(!matchTextStyle&&cache?.keys.has(id))return cache.keys.get(id)
   const path:unknown[]=[],section=(()=>{let p=parents.get(id);while(p&&d.nodes[p]){if(d.nodes[p].kind==='section')return p;p=parents.get(p)}return null})()
   let current=id
   while(true){
-    const parent=parents.get(current),n=d.nodes[current]
+    const parent=parents.get(current)
     if(!parent||!d.nodes[parent]||d.nodes[parent].kind==='section')break
-    path.unshift([n.kind,n.name,twinIndex(d,parent,current,cache)]);current=parent
+    path.unshift(matchingPathPart(d,parent,current,cache,matchTextStyle && current === id));current=parent
   }
   const result=path.length?JSON.stringify([section,path]):undefined
-  cache?.keys.set(id,result)
+  if (!matchTextStyle) cache?.keys.set(id,result)
   return result
 }
 export function matchingLayerKey(d:DesignDocument,id:string,parents:ParentMap=allParents(d),cache?:MatchingKeyCache){
@@ -76,7 +84,7 @@ export function shiftMatchingClickTarget(d:DesignDocument,page:string,selected:r
 }
 /** In Sketch, subsections organize variant sources. They are outside the
  * compared layer path, and never broaden the search to another set. */
-function variantMatchingKey(d:DesignDocument,id:string,parents:ParentMap,cache:MatchingKeyCache) {
+function variantMatchingKey(d:DesignDocument,id:string,parents:ParentMap,cache:MatchingKeyCache,matchTextStyle = false) {
   const path:unknown[]=[]
   let current=id
   while (true) {
@@ -87,17 +95,49 @@ function variantMatchingKey(d:DesignDocument,id:string,parents:ParentMap,cache:M
     }
     const parent=parents.get(current)
     if (!parent || !d.nodes[parent]) return
-    path.push([node.kind,node.name,twinIndex(d,parent,current,cache)])
+    path.push(matchingPathPart(d,parent,current,cache,matchTextStyle && current === id))
     current=parent
   }
 }
+function automaticallyNamedText(d: DesignDocument, id: string) {
+  const node = d.nodes[id]
+  if (node?.kind !== 'text') return false
+  const firstLine = node.text.split(/\r?\n/,1)[0].trim()
+  if (!firstLine || node.name !== firstLine) return false
+  const raw = readSketchNodeBinding(d,node,'sketchLayerFlags')
+  if (raw === undefined) return true
+  try {
+    const flags = JSON.parse(raw)
+    return !!flags && typeof flags === 'object' && !Array.isArray(flags) && flags.nameIsFixed !== true
+  } catch {
+    return false
+  }
+}
+
 export function querySelection(d:DesignDocument,page:string,selected:string[],kind:SelectionQuery,mode?:UiMode):string[]{
   const entries=scene(d,page).filter(e=>!e.locked),ids=new Set(selected)
   if(kind==='inverse')return entries.filter(e=>e.depth===0&&!ids.has(e.id)).map(e=>e.id)
   const parents=allParents(d),cache=createMatchingKeyCache()
-  const key=(id:string)=>kind!=='matching' ? signature(d.nodes[id],kind)
-    : (mode==='sketch' ? variantMatchingKey(d,id,parents,cache) : undefined) ?? hierarchyKey(d,id,parents,cache)
-  const keys=new Set(selected.filter(id=>d.nodes[id]).map(key).filter(v=>v!==undefined).map(v=>JSON.stringify(normalized(v))))
-  if(!keys.size)return [...selected]
-  return entries.filter(e=>{const value=key(e.id);return value!==undefined&&keys.has(JSON.stringify(normalized(value)))}).map(e=>e.id)
+  const key=(id:string, matchTextStyle = false)=>kind!=='matching' ? signature(d.nodes[id],kind)
+    : (mode==='sketch' ? variantMatchingKey(d,id,parents,cache,matchTextStyle) : undefined) ?? hierarchyKey(d,id,parents,cache,matchTextStyle)
+  const keys = new Set<string>(), textKeys = new Set<string>()
+  for (const id of selected) {
+    if (!d.nodes[id]) continue
+    // Sketch uses the formatting of an automatically named source text
+    // layer. Candidate text names can be explicit, and multiple siblings
+    // at the same relative level can match the same style.
+    const textStyle = kind === 'matching' && mode === 'sketch' && automaticallyNamedText(d,id)
+    const value = key(id,textStyle)
+    if (value !== undefined) (textStyle ? textKeys : keys).add(JSON.stringify(normalized(value)))
+  }
+  if(!keys.size && !textKeys.size)return [...selected]
+  return entries.filter(e=>{
+    if (textKeys.size && d.nodes[e.id]?.kind === 'text') {
+      const textKey = key(e.id,true)
+      if (textKey !== undefined && textKeys.has(JSON.stringify(normalized(textKey)))) return true
+    }
+    if (!keys.size) return false
+    const value=key(e.id)
+    return value!==undefined&&keys.has(JSON.stringify(normalized(value)))
+  }).map(e=>e.id)
 }

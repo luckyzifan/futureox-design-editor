@@ -259,6 +259,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [findColor,setFindColor] = useState<LibrarySession['base']>()
   const [libraryPreview, setLibraryPreview] = useState<LibrarySession>()
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
+  const openLibraries = useCallback(() => setShowTools('libraries'), [])
   const [showToolPanel, setShowToolPanel] = useState(false)
   const toolsRailTrigger = useRef<HTMLButtonElement>(null)
   const [showPresentationMenu, setShowPresentationMenu] = useState(false)
@@ -298,11 +299,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => subscribePrototypeTab(() => setPropertiesTabState(getPrototypeTab())), [])
   const [sketchPropertiesTab, setSketchPropertiesTab] = useState<'design' | 'prototype'>('design')
   const [showPrototype, setShowPrototype] = useState<{ kind: 'inline' | 'present'; startNode?: string } | false>(false)
-  const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number }>()
-  const requestSketchPreview = () => {
+  const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number; from?: string }>()
+  const requestSketchPreview = (from?: string) => {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const session = editor.sessionGeneration
-    setSketchPreview(current => ({ session, request: (current?.request ?? 0) + 1 }))
+    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
   }
   useEffect(() => { if (uiMode !== 'figma') setShowPrototype(false) }, [uiMode])
   const [showCommands, setShowCommands] = useState(false)
@@ -676,8 +677,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [editor, variablesExpanded, returnFromVariables])
   const sketchHotspotArmed = uiMode === 'sketch' && s.tool === 'hotspot'
   const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed || s.sketchWire ? 'prototype' : sketchPropertiesTab
-  const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0]) : undefined,
-    [uiMode, s.doc, s.page, s.selection[0]])
+  const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0] ?? sketchPreview?.from) : undefined,
+    [uiMode, s.doc, s.page, s.selection[0], sketchPreview?.from])
   useEffect(() => {
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
@@ -864,7 +865,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       event.preventDefault()
       event.stopPropagation()
       if (hideAll) { setUiHidden(value => !value); return }
-      if (altPage![1] === '3') { setShowTools('variables'); return }
+      if (altPage![1] === '3') { openLibraries(); return }
       setShowToolPanel(false)
       setVariableWorkspace(null)
       setWorkspaceSection(altPage![1] === '2' ? 'assets' : 'layers')
@@ -874,7 +875,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard])
+  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, openLibraries])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -1872,7 +1873,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
-      { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: () => setShowTools('libraries') },
+      { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
       { label: english ? 'Motion' : '动效', icon: Clapperboard, activate: () => setShowAnimation(true) },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setShowPlugins(true) },
     ] },
@@ -1890,6 +1891,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : <PendingEditContext.Provider value={editor} key={`${editor.sessionGeneration}:${s.selection.join(',')}`}>
         <Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
+              onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
               onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
@@ -2496,8 +2498,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
         (desktop?.prototypePreview
           ? <SketchDesktopPreview key={editor.sessionGeneration} editor={editor} host={desktop.prototypePreview}
-              locale={locale} start={sketchStart} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
-          : <PrototypePlayer sketch key={editor.sessionGeneration} document={s.doc} pageId={s.page} startNode={sketchStart}
+              locale={locale} start={sketchStart} restart={!!sketchPreview.from} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
+          : <PrototypePlayer sketch key={sketchPreview.request} document={s.doc} pageId={s.page} startNode={sketchStart}
               onClose={() => setSketchPreview(undefined)} />)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}
@@ -2578,7 +2580,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !source}
-            onOpenLibraries={uiMode === 'figma' && !source ? () => setShowTools('libraries') : undefined}
+            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>

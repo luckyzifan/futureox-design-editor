@@ -1,5 +1,6 @@
 import type { ImportWarningSink } from './import-warnings'
 import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
+import { validRangeAxes } from './model'
 
 export type FigInstanceTextLayout = {
   owner: string
@@ -122,14 +123,48 @@ function figFontDigests(record: any) {
   return byKey
 }
 
-/** Embedded-schema UTF-16 style IDs, indexed once rather than searching the
- * style table per character. Original text stays editable and unmodified. */
-export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb') {
+// Only the positions of explicit wght entries are needed on export. The
+// numbers always come from the current editable weight, never this record.
+type NativeFace = {family:string; style:string; postscript:string}
+type NativeFaces = {layer?:NativeFace; ranges:[number,number,NativeFace][]}
+export type WeightSlots = {layer?: number; ranges: [number, number, number][]; names?:NativeFaces}
+
+function nativeFace(raw: any): NativeFace | undefined {
+  const plain = (v:unknown) => typeof v==='string' && v.trim().length > 0 && v.length<=200
+    && !/\p{Cc}/u.test(v) && new TextEncoder().encode(v).byteLength<=200
+  if(!plain(raw?.family) || !plain(raw.style) || raw.postscript!=='' && !plain(raw.postscript)) return
+  const {family,style,postscript} = raw
+  return {family,style,postscript}
+}
+
+/** Figma Desktop archives have one style ID per code point. Document
+ * offsets use UTF-16. Preserve old arrays with more IDs than code points
+ * and expand only the supplied prefix of a sparse native array. */
+function utf16StyleIds(text: string, ids: readonly number[]) {
+  if (!ids.length || ids.length >= text.length) return ids
+  const expanded: number[] = []
+  let count = 0
+  for (const ch of text) {
+    if (count === ids.length) break
+    const id = ids[count++]
+    expanded.push(id)
+    if (ch.length === 2) expanded.push(id)
+  }
+  return count === ids.length ? expanded : ids
+}
+
+/** Index the style table once. The text and grapheme boundaries stay intact. */
+export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb',
+  slots?: WeightSlots) {
   const styles = new Map<number, any>((record.textData?.styleOverrideTable || []).map((s: any)=>[s.styleID,s]))
-  const ids = record.textData?.characterStyleIDs || []
+  const ids = utf16StyleIds(node.text ?? '', record.textData?.characterStyleIDs || [])
   const runs: TextRun[] = [], fonts: Record<string,string> = {}, runDigests: Record<string, string> = {}
   const digests = figFontDigests(record)
-  if (node.textStyle) node.textStyle.weight = weight(record.fontName?.style)
+  const named = weight(record.fontName?.style)
+  const layer = rangeAxes(record.fontVariations)
+  const names:NativeFaces = {layer:nativeFace(record.fontName),ranges:[]}
+  if (node.textStyle) node.textStyle.weight = layer?.weight ?? named
+  if (slots && layer?.slot !== undefined) slots.layer = layer.slot
   let previous: unknown
   if (ids.length && styles.size && node.text) {
     for (const segment of graphemeSegmenter.segment(node.text)) {
@@ -167,6 +202,39 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
       runs.push(run); previous=id
     }
+  }
+  // Do not promote a partial surrogate pair or combining sequence to a
+  // whole-grapheme variation. Other typography retains its existing path.
+  for (const run of runs) {
+    const entry = styles.get(ids[run.start])
+    const face = nativeFace(entry?.fontName)
+    const values = entry?.fontVariations
+    if (!face && values === undefined) continue
+    let i = run.start + 1
+    while (i < run.end && ids[i] === ids[run.start]) i++
+    if (i < run.end) {
+      warnings.add('FIG 文字区段的字体或字体轴在字符内部发生变化。请保留原始 .fig 文件。')
+      continue
+    }
+    if (face) names.ranges.push([run.start,run.end,face])
+    if (values === undefined) continue
+    const settings = rangeAxes(values)
+    if (!settings) {
+      warnings.add('无法应用此 FIG 文字区段的字体轴。请保留原始 .fig 文件。')
+      continue
+    }
+    run.variations = settings.axes
+    if (settings.slot !== undefined) {
+      run.weight = settings.weight
+      slots?.ranges.push([run.start, run.end, settings.slot])
+    } else if (layer?.weight !== undefined) run.weight ??= named
+  }
+  if (slots && (names.layer || names.ranges.length)) {
+    if (new TextEncoder().encode(JSON.stringify(names)).byteLength > 64*1024) {
+      names.ranges = []
+      warnings.add('FIG 文字区段的字体名称超出存储上限。请保留原始 .fig 文件。')
+    }
+    if (names.layer || names.ranges.length) slots.names = names
   }
   if (runs.length && (record.textDecoration === 'UNDERLINE' || record.textDecoration === 'STRIKETHROUGH')) {
     const baseFlags = record.textDecoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }
@@ -208,17 +276,29 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
 }
 
 const featureTag = /^-?[a-z0-9]{4}$/
-function axisTag(variation: any): string | undefined {
+function axisTag(variation: any, strict = false): string | undefined {
   const bits = variation?.axisTag
   if (typeof bits === 'number' && Number.isInteger(bits) && bits >= 0 && bits <= 0xffffffff) {
     const bytes = [(bits >>> 24) & 255, (bits >>> 16) & 255, (bits >>> 8) & 255, bits & 255]
     const tag = String.fromCharCode(...bytes)
-    if (/^[A-Za-z0-9]{4}$/.test(tag)) return tag.toLowerCase()
+    if (/^[A-Za-z0-9]{4}$/.test(tag)) return tag
   }
-  if (typeof variation?.axisName === 'string' && /^[A-Za-z0-9]{4}$/.test(variation.axisName)) {
-    return variation.axisName.toLowerCase()
+  if ((!strict || bits === undefined) && typeof variation?.axisName === 'string' && /^[A-Za-z0-9]{4}$/.test(variation.axisName)) {
+    return variation.axisName
   }
   return undefined
+}
+
+// Missing NodeChange.fontVariations inherits the layer. An empty vector
+// explicitly resets all its axes. Never turn an invalid list into a reset.
+function rangeAxes(values: unknown) {
+  if (!Array.isArray(values) || values.length > 17) return
+  const axes = values.map(axis => ({ tag: axisTag(axis,true) ?? '', value: axis?.value }))
+  const slot = axes.findIndex(a => a.tag === 'wght')
+  if (slot < 0) return validRangeAxes(axes) ? {axes} : undefined
+  const [{value}] = axes.splice(slot, 1)
+  if (!finite(value) || value < 1 || value > 1000 || !validRangeAxes(axes)) return
+  return {axes, weight:value, slot}
 }
 
 /** Node-level OpenType toggles, variation axes, vertical alignment and decoration.
@@ -248,13 +328,17 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
       const tag = axisTag(variation)
       if (tag === 'wght') continue
-      if (!tag || !/^[a-z0-9]{4}$/.test(tag) || Math.abs(value) > 10000) {
+      if (!tag || Math.abs(value) > 10000) {
         throw new Error(`FIG 字体变体轴 ${tag || variation?.axisTag || variation?.axisName || ''} 无效；原文件未修改`)
       }
       axes.push({ tag, value })
     }
     if (axes.length > 16) throw new Error('FIG 字体变体轴超过 16 项；原文件未修改')
     if (axes.length) style.variations = axes
+    const resolved = rangeAxes(record.fontVariations)
+    if (resolved?.weight !== undefined) style.weight = resolved.weight
+    else if (record.fontVariations.some((axis: unknown) => axisTag(axis,true) === 'wght'))
+      warnings.add('无法应用 FIG 图层的可变字重。请保留原始 .fig 文件。')
   }
   const vertical = record.textAlignVertical
   if (vertical !== undefined && vertical !== 'TOP') {

@@ -20,7 +20,7 @@ import { geometry_bounds_json } from './generated/design-kernel/design_kernel'
 import { svgPaintValue, svgPresentation, svgRootPresentation } from './svg-presentation'
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
 import { pathNetwork } from './path-network'
-import { svgAbsoluteLength, svgNumberList, svgFraction, svgStrokeDasharray } from './svg-values'
+import { svgAbsoluteLength, svgNumber, svgNumberList, svgFraction, svgStrokeDasharray } from './svg-values'
 import { assignSvgProfile, svgColorParser } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
 export { pathNetwork } from './path-network'
@@ -378,6 +378,16 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       s.join = (style['stroke-linejoin'] || 'miter') as typeof s.join
       s.dash = svgStrokeDasharray(style['stroke-dasharray'] || '')
       s.dashOffset = svgAbsoluteLength(style['stroke-dashoffset'] || '0', 'stroke-dashoffset')
+      if (n.kind === 'rectangle' && (s.paint.kind === 'linear' || s.paint.kind === 'radial')) {
+        if (style['stroke-miterlimit']) {
+          const limit = svgNumber(style['stroke-miterlimit'], 'stroke-miterlimit')
+          if (limit < 1 || limit > 1000) throw Error('SVG stroke-miterlimit 超出可编辑范围')
+          if (limit !== 4) s.miterLimit = limit
+        }
+        // Preserve an inactive Sketch preference only. A third-party edit
+        // introducing real SVG dashes must never turn on native centering.
+        if (!s.dash && el.getAttribute('data-futureox-center-dashes') === 'true') s.centerDashes = true
+      }
       n.strokes = [s]
     }
     doc.nodes[n.id] = n

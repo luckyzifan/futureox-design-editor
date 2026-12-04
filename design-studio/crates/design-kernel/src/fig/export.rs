@@ -19,6 +19,24 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const FIG_KIWI_VERSION: u32 = 106;
 
+// Layer defaults and TextData.styleOverrideTable entries are both
+// NodeChange messages, with the same FontVariation[] field.
+fn font_variations(axes: &[crate::font::TextVariation], weight: Option<(usize, f32)>) -> Result<Value, Error> {
+    let mut values = Vec::with_capacity(axes.len());
+    for axis in axes {
+        let bytes = axis.tag.as_bytes().try_into()
+            .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
+        values.push(json!({"axisTag": u32::from_be_bytes(bytes),
+                           "axisName": axis.tag, "value": axis.value}));
+    }
+    if let Some((slot, value)) = weight {
+        values.insert(slot.min(values.len()), json!({
+            "axisTag": u32::from_be_bytes(*b"wght"), "axisName":"wght", "value":value
+        }));
+    }
+    Ok(Value::Array(values))
+}
+
 // In Kiwi these are numeric enum values, not strings or OpenType tag bytes.
 // Array positions are the ordinals in figma-materials-native-2026-10-08.fig.
 const OPEN_TYPE_FEATURES: [&str; 229] = [
@@ -109,6 +127,34 @@ fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
 
 fn color_json(rgba: [f64; 4]) -> Value {
     json!({ "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] })
+}
+
+/// Hidden canvas that holds variable records for Sketch's converter.
+///
+/// fig2sketch treats every document child that is not `internalOnly` as a page
+/// and looks the type up in `converter/tree.py` `convert_node`. A
+/// `VARIABLE_SET` there raises `KeyError: 'VARIABLE_SET'` and aborts. Parking
+/// the records on one internal canvas keeps the Figma variable payload and
+/// stays out of that page walk. The name is the recognizable carrier.
+const SKETCH_VARIABLE_CANVAS: &str = "Futureox Variables";
+
+/// Figma paints `backgroundColor.a * backgroundOpacity` and skips the page when
+/// `backgroundEnabled` is false. fig2sketch before the optional lookup reads
+/// `backgroundOpacity` directly and aborts with `KeyError` when only
+/// `backgroundColor` is present. Store straight RGB in the color and the
+/// authored alpha in `backgroundOpacity`.
+fn insert_page_background(
+    canvas: &mut Map<String, Value>,
+    doc: &Document,
+    background: &str,
+) -> Result<(), Error> {
+    let mut rgba = parse_color_rgba(doc, background)?;
+    let opacity = rgba[3].clamp(0., 1.);
+    rgba[3] = 1.;
+    canvas.insert("backgroundColor".into(), color_json(rgba));
+    canvas.insert("backgroundOpacity".into(), json!(opacity));
+    canvas.insert("backgroundEnabled".into(), json!(true));
+    Ok(())
 }
 
 fn matrix_json(t: Transform) -> Value {
@@ -530,6 +576,7 @@ struct FigExporter<'a> {
     grid_track_guids: HashMap<(String, bool, usize), (u32, u32)>,
     used_guids: HashSet<(u32, u32)>,
     next_local_by_session: HashMap<u32, u32>,
+    font_names: HashMap<String, Option<super::face::Name>>,
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
 }
@@ -546,6 +593,7 @@ impl<'a> FigExporter<'a> {
             grid_track_guids: HashMap::new(),
             used_guids: HashSet::from([(0, 0)]),
             next_local_by_session: HashMap::new(),
+            font_names: HashMap::new(),
             images: BTreeMap::new(),
             blobs: Vec::new(),
         };
@@ -862,16 +910,22 @@ impl<'a> FigExporter<'a> {
         Ok(Value::Object(m))
     }
 
-    fn build_variable_changes(&self, out: &mut Vec<Value>, next_root_pos: &mut usize) -> Result<(), Error> {
+    fn build_variable_changes(
+        &self,
+        out: &mut Vec<Value>,
+        carrier: (u32, u32),
+        next_child: &mut usize,
+    ) -> Result<(), Error> {
         let Some(ds) = &self.doc.design_system else {
             return Ok(());
         };
+        let mut variable_pos = 0usize;
         for (col_id, col) in &ds.collections {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
-            let pos = position_key(*next_root_pos);
-            *next_root_pos += 1;
+            let pos = position_key(*next_child);
+            *next_child += 1;
             let modes: Vec<Value> = col
                 .modes
                 .iter()
@@ -888,7 +942,7 @@ impl<'a> FigExporter<'a> {
             out.push(json!({
                 "guid": guid_json(col_gid),
                 "phase": "CREATED",
-                "parentIndex": { "guid": guid_json((0, 0)), "position": pos },
+                "parentIndex": { "guid": guid_json(carrier), "position": pos },
                 "type": "VARIABLE_SET",
                 "key": col_id,
                 "name": col.name,
@@ -963,8 +1017,8 @@ impl<'a> FigExporter<'a> {
                     "variableData": vdata,
                 }));
             }
-            let pos = position_key(*next_root_pos);
-            *next_root_pos += 1;
+            let pos = position_key(variable_pos);
+            variable_pos += 1;
             out.push(json!({
                 "guid": guid_json(v_gid),
                 "phase": "CREATED",
@@ -1477,24 +1531,34 @@ impl<'a> FigExporter<'a> {
         Ok(())
     }
 
+    fn selected_face(&mut self, id: &str, source: Option<&super::face::Name>, fallback: &str) -> super::face::Name {
+        use super::face::Name;
+        if let Some(resource) = self.doc.fonts.get(id) {
+            let face = self.font_names.entry(id.to_owned()).or_insert_with(|| Name::resource(resource));
+            if let Some(face) = face {
+                // A named instance and the variable font's default instance
+                // can share a PostScript name. Keep the attested source
+                // style only for the same family and physical face.
+                if let Some(original) = source.filter(|n| n.family == face.family &&
+                    ((!n.postscript.is_empty() && n.postscript == face.postscript) ||
+                        (n.postscript.is_empty() && n.style == face.style))) {
+                    return original.clone();
+                }
+                return face.clone();
+            }
+        }
+        if id == "default" && let Some(name) = source {
+            return name.clone();
+        }
+        Name::fallback(fallback)
+    }
+
     fn encode_text_fields(&mut self, n: &Node, m: &mut Map<String, Value>) -> Result<(), Error> {
         let style = n.text_style.as_deref().cloned().unwrap_or_default();
         let font_style = if style.weight >= 600. { "Bold" } else { "Regular" };
-        fn family_name(fid: &str) -> &str {
-            if fid.is_empty() || fid == "default" {
-                "Inter"
-            } else {
-                fid
-            }
-        }
-        m.insert(
-            "fontName".into(),
-            json!({
-                "family": family_name(&style.font_id),
-                "style": font_style,
-                "postscript": "",
-            }),
-        );
+        let weights = super::weight::WeightSlots::read(self.doc,n);
+        let base = self.selected_face(&style.font_id, weights.names.layer.as_ref(), font_style);
+        m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         let h_align = match style.align.as_str() {
             "center" => "CENTER",
@@ -1563,15 +1627,9 @@ impl<'a> FigExporter<'a> {
             m.insert("listSpacing".into(), json!(spacing));
         }
         encode_open_type(&style.features, m);
-        if !style.variations.is_empty() {
-            let mut axes = Vec::with_capacity(style.variations.len());
-            for axis in &style.variations {
-                let bytes = axis.tag.as_bytes().try_into()
-                    .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
-                axes.push(json!({"axisTag": u32::from_be_bytes(bytes),
-                                 "axisName": axis.tag, "value": axis.value}));
-            }
-            m.insert("fontVariations".into(), Value::Array(axes));
+        let weight = weights.layer.filter(|_|n.text_style.is_some()).map(|i|(i,style.weight));
+        if weight.is_some() || !style.variations.is_empty() {
+            m.insert("fontVariations".into(), font_variations(&style.variations, weight)?);
         }
 
         let mut td = Map::new();
@@ -1592,15 +1650,23 @@ impl<'a> FigExporter<'a> {
                 }
                 let mut entry = Map::new();
                 entry.insert("styleID".into(), json!(style_id));
+                let weight = weights.position(run).zip(run.weight);
+                if weight.is_some() || run.variations.is_some() {
+                    let axes = run.variations.as_deref().unwrap_or(&style.variations);
+                    entry.insert("fontVariations".into(), font_variations(axes, weight)?);
+                }
                 if let Some(sz) = run.font_size {
                     entry.insert("fontSize".into(), json!(sz));
                 }
-                if run.font_id.is_some() || run.weight.is_some() || run.italic {
-                    let fam = run
-                        .font_id
-                        .as_deref()
-                        .map(family_name)
-                        .unwrap_or_else(|| family_name(&style.font_id));
+                let original = weights.names.range(run);
+                let id = run.font_id.as_deref().unwrap_or(&style.font_id);
+                // With an attested base, a clear or an explicit numeric axis
+                // needs no new FontName. Keep an absent override inherited.
+                let inherits = original.is_none() && weights.names.layer.is_some()
+                    && id == style.font_id && !run.italic &&
+                    (weight.is_some() || run.weight.is_none() ||
+                        run.weight == super::style_weight(&base.style));
+                if !inherits && (original.is_some() || run.font_id.is_some() || run.weight.is_some() || run.italic) {
                     let bold = run.weight.unwrap_or(style.weight) >= 600.;
                     let fstyle = match (bold, run.italic) {
                         (true, true) => "Bold Italic",
@@ -1608,10 +1674,12 @@ impl<'a> FigExporter<'a> {
                         (false, true) => "Italic",
                         (false, false) => "Regular",
                     };
-                    entry.insert(
-                        "fontName".into(),
-                        json!({ "family": fam, "style": fstyle, "postscript": "" }),
-                    );
+                    let name = if original.is_none() && id == style.font_id && weights.names.layer.is_some() {
+                        super::face::Name { family: base.family.clone(), style: fstyle.into(), postscript:String::new() }
+                    } else {
+                        self.selected_face(id, original, fstyle)
+                    };
+                    entry.insert("fontName".into(), json!(name));
                 }
                 if let Some(col) = &run.color {
                     let mut rgba = parse_color_rgba(self.doc, col)?;
@@ -1662,7 +1730,7 @@ impl<'a> FigExporter<'a> {
             if !table.is_empty() {
                 td.insert(
                     "characterStyleIDs".into(),
-                    Value::Array(char_ids.into_iter().map(Value::from).collect()),
+                    super::text_indices::native_ids(&n.text, &char_ids),
                 );
                 td.insert("styleOverrideTable".into(), Value::Array(table));
             }
@@ -2336,7 +2404,7 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
+fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: bool) -> Vec<TypeDef> {
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
         ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
@@ -2929,6 +2997,8 @@ fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
                 ("flowStartingPoints", "FlowStartingPoint", true),
                 ("prototypeStartNodeID", "GUID", false),
                 ("prototypeInteractions", "PrototypeInteraction", true),
+                ("backgroundEnabled", "bool", false),
+                ("backgroundOpacity", "float", false),
             ],
         ),
         (
@@ -2968,6 +3038,10 @@ fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
             ("toggledOffOTFeatures", "OpenTypeFeature", true),
         ]);
     }
+    if internal_pages {
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.push(("internalOnly", "bool", false));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -3002,6 +3076,9 @@ fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
                     ordinal: match (name, fname) {
+                        ("NodeChange", "backgroundEnabled") => 116,
+                        ("NodeChange", "backgroundOpacity") => 117,
+                        ("NodeChange", "internalOnly") => 142,
                         ("NodeChange", "toggledOnOTFeatures") => 205,
                         ("NodeChange", "toggledOffOTFeatures") => 206,
                         ("NodeChange", "fontVariations") => 260,
@@ -3033,8 +3110,10 @@ fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]
             continue;
         }
         let value = match field.name.as_str() {
-            "type" => &Value::String("JOIN_START".into()),
-            "sessionID" => &Value::from(1),
+            // A saved FIG is a node snapshot. Figma Desktop rejects the
+            // live-session JOIN_START message here. Layer GUIDs stay intact.
+            "type" => &Value::String("NODE_CHANGES".into()),
+            "sessionID" => &Value::from(0),
             "ackID" => &Value::from(0),
             "nodeChanges" => &nodes,
             other => return Err(Error::Unsupported(format!("unexpected FIG message field {other}"))),
@@ -3145,6 +3224,14 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         "name": if doc.name.trim().is_empty() { "Untitled" } else { &doc.name },
     }));
 
+    // Both FIG readers keep the mapped page IDs. These canvases can own
+    // component masters or other dependencies, so never omit their nodes.
+    let internal: HashSet<&str> = doc.design_system.as_ref()
+        .and_then(|s| s.sketch_containers.get("figDocument"))
+        .filter(|r| r["source"] == "figma")
+        .and_then(|r| r["internalPages"].as_array())
+        .into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut has_internal_page = false;
     let mut root_pos = 0usize;
     for page in &doc.pages {
         let canvas_gid = exporter.node_guids[&page.id];
@@ -3158,10 +3245,12 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         root_pos += 1;
         canvas.insert("type".into(), json!("CANVAS"));
         canvas.insert("name".into(), json!(page.name));
-        canvas.insert(
-            "backgroundColor".into(),
-            color_json(parse_color_rgba(doc, &page.background)?),
-        );
+        if internal.contains(page.id.as_str()) {
+            canvas.insert("internalOnly".into(), json!(true));
+            canvas.insert("visible".into(), json!(false));
+            has_internal_page = true;
+        }
+        insert_page_background(&mut canvas, doc, &page.background)?;
         if !page.guides.is_empty() {
             let guides: Vec<Value> = page
                 .guides
@@ -3205,13 +3294,52 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         }
     }
 
-    exporter.build_variable_changes(&mut node_changes, &mut root_pos)?;
+    // Variable collections stay in the message for Figma. They are not
+    // document children: fig2sketch would convert those children as pages.
+    let wants_variables = doc
+        .design_system
+        .as_ref()
+        .is_some_and(|system| !system.collections.is_empty());
+    let carrier = if wants_variables {
+        if let Some(page) = doc
+            .pages
+            .iter()
+            .rev()
+            .find(|page| internal.contains(page.id.as_str()))
+        {
+            Some((exporter.node_guids[&page.id], page.children.len()))
+        } else {
+            let gid = exporter.alloc_guid(2);
+            let mut canvas = Map::new();
+            canvas.insert("guid".into(), guid_json(gid));
+            canvas.insert("phase".into(), json!("CREATED"));
+            canvas.insert(
+                "parentIndex".into(),
+                json!({ "guid": guid_json((0, 0)), "position": position_key(root_pos) }),
+            );
+            canvas.insert("type".into(), json!("CANVAS"));
+            canvas.insert("name".into(), json!(SKETCH_VARIABLE_CANVAS));
+            canvas.insert("internalOnly".into(), json!(true));
+            canvas.insert("visible".into(), json!(false));
+            insert_page_background(&mut canvas, doc, "#ffffff")?;
+            node_changes.push(Value::Object(canvas));
+            has_internal_page = true;
+            Some((gid, 0usize))
+        }
+    } else {
+        None
+    };
+    if let Some((gid, mut next_child)) = carrier {
+        exporter.build_variable_changes(&mut node_changes, gid, &mut next_child)?;
+    }
 
     let extended_text = node_changes.iter().any(|n|
-        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some());
+        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some()
+            || n["textData"]["styleOverrideTable"].as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some())));
     let open_type = node_changes.iter().any(|n|
         n.get("toggledOnOTFeatures").is_some() || n.get("toggledOffOTFeatures").is_some());
-    let types = build_export_schema(extended_text, open_type);
+    let types = build_export_schema(extended_text, open_type, has_internal_page);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;

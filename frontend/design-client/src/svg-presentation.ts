@@ -5,7 +5,7 @@ export type SvgStyle = Record<string, string>
 
 const inheritedProperties = [
   'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity',
-  'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset',
+  'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset',
   'font-size', 'font-family', 'font-weight', 'text-anchor', 'visibility', 'color',
 ]
 

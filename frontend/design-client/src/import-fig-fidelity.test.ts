@@ -1040,6 +1040,81 @@ test('FIG re-export keeps the native layer typography fields and message types',
     variations: [{ tag: 'wdth', value: 90 }, { tag: 'slnt', value: -8 }] })
 })
 
+test('FIG range axes round-trip in the native NodeChange dictionary without replacing inherited defaults', () => {
+  const axis = (tag: string, value: number) => ({ axisTag: Buffer.from(tag).readUInt32BE(), axisName: tag, value })
+  const axes = [axis('GRAD', .25), axis('slnt', Math.fround(-7.1))]
+  const characters = 'A🙂e\u0301Z'
+  const ids = [0, 1, 1, 2, 2, 3]
+  const overrides = [
+    { styleID: 1, fontVariations: axes },
+    { styleID: 2, fontVariations: [] },
+    { styleID: 3, fontSize: 20 },
+  ]
+  for (const base of [undefined, [axis('wdth', 97.25)]]) {
+    const payload = { type: 'TEXT', fontSize: 16, fontVariations: base,
+      textData: { characters, characterStyleIDs: ids, styleOverrideTable: overrides } }
+    const doc = validateDocument(importFig(encoded(payload)).document)
+    const layer = Object.values(doc.nodes).find(n => n.kind === 'text')!
+    expect(doc.schemaVersion).toBe(38)
+    expect(layer.textRuns?.map(r => [r.start, r.end, r.variations])).toEqual([
+      [1, 3, axes.map(a => ({tag:a.axisName, value:a.value}))],
+      [3, 5, []], [5, 6, undefined],
+    ])
+    const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
+    const row = decodeFig(bytes).data.nodeChanges.find((n: {type:string}) => n.type==='TEXT')
+    expect(row.fontVariations).toEqual(base)
+    expect(row.textData.characterStyleIDs).toEqual([0,1,2,2,3])
+    expect(row.textData.styleOverrideTable).toMatchObject(overrides)
+    expect(row.textData.styleOverrideTable[2].fontVariations).toBeUndefined()
+    // Independently encode the actual output with the original file's schema.
+    const restored = importFig(encoded({ ...payload, textData:row.textData })).document
+    expect(Object.values(restored.nodes).find(n=>n.kind==='text')?.textRuns).toEqual(layer.textRuns)
+    // Arbitrary FD decimals remain exportable at the target Kiwi float precision.
+    layer.textRuns![0].variations![0].value = .123456789
+    const changed = importFig(geometryKernel.export_fig_json(JSON.stringify(doc))).document
+    expect(Object.values(changed.nodes).find(n=>n.kind==='text')?.textRuns?.[0].variations?.[0].value)
+      .toBe(Math.fround(.123456789))
+  }
+})
+
+test('FIG separates an explicit numeric wght from named Bold and stores no duplicate editable axis', () => {
+  const axis = (tag:string, value:number) => ({axisTag:Buffer.from(tag).readUInt32BE(),axisName:tag,value})
+  const base = [axis('wght',510.25),axis('wdth',97.25)]
+  const custom = [axis('GRAD',.25),axis('wght',675.5)]
+  const explicit = [axis('wght',700)]
+  const bold = {family:'Kefa III',style:'Bold',postscript:'KefaIII-Regular'}
+  const ids = [0,1,1,2,2,3,4,5]
+  const fig = encoded({type:'TEXT',fontSize:22,fontVariations:base,fontName:{...bold,style:'Regular'},
+    textData:{characters:'A🙂e\u0301BCD',characterStyleIDs:ids,styleOverrideTable:[
+      {styleID:1,fontName:bold,fontVariations:custom}, {styleID:2,fontVariations:[]},
+      {styleID:3,fontSize:18}, {styleID:4,fontName:bold}, {styleID:5,fontVariations:explicit},
+    ]},
+  })
+  const doc = validateDocument(importFig(fig).document)
+  const n = Object.values(doc.nodes).find(n=>n.kind==='text')!
+  expect(n.textStyle).toMatchObject({weight:510.25,variations:[{tag:'wdth',value:97.25}]})
+  expect(n.textRuns?.map(r=>[r.weight,r.variations])).toEqual([
+    [675.5,[{tag:'GRAD',value:.25}]],[400,[]],[undefined,undefined],[700,undefined],[700,[]],
+  ])
+  const exported = () => decodeFig(geometryKernel.export_fig_json(JSON.stringify(doc)))
+    .data.nodeChanges.find((n:{type:string})=>n.type==='TEXT')
+  const row = exported()
+  expect(row.textData.characterStyleIDs).toEqual([0,1,2,2,3,4,5])
+  expect(row.fontName).toEqual({...bold,style:'Regular'})
+  expect(row.textData.styleOverrideTable.map((r:{fontName?:unknown}) => r.fontName))
+    .toEqual([bold,undefined,undefined,bold,undefined])
+  expect(row.fontVariations).toEqual(base)
+  expect(row.textData.styleOverrideTable.map((r:{fontVariations?:unknown}) => r.fontVariations))
+    .toEqual([custom,[],undefined,undefined,explicit])
+  n.textRuns![0].weight = 521.25
+  expect(exported().textData.styleOverrideTable[0].fontVariations[1]).toEqual(axis('wght',521.25))
+  n.text = 'X🙂e\u0301BCD'
+  expect(exported().textData.styleOverrideTable[4].fontVariations).toEqual([])
+  expect(exported().textData.styleOverrideTable[0].fontName?.postscript).not.toBe(bold.postscript)
+  doc.designSystem!.fontSources![n.id].resolved = [bold.postscript]
+  expect(exported().fontName).not.toEqual({...bold,style:'Regular'})
+})
+
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
   const original = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
   const document = JSON.parse(import_sketch_json(original)).document
@@ -1047,9 +1122,9 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
-  // Changing the outer ZIP must not change the 6cc72fd22 canvas payload.
+  // Keep a known canvas payload with the standalone NODE_CHANGES envelope.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('c4f11fed56e0939b3e1a93c849b2a3c98e10d6931414449255bbf5adbec97903')
+    .toBe('fbcb451e7aa7b68701fec5f269d462207b461f42f42e75b6f9ed020337bbbe4e')
   const output = decodeFig(bytes).data.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
 }, 30000)

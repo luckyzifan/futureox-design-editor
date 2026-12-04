@@ -18,6 +18,26 @@ test('mixed native FIG styles preserve UTF-16 ranges, casing, alpha and font ide
   expect(warnings.size).toBe(0)
 })
 
+test('Figma Desktop sizes use code points and legacy files use UTF-16 units', () => {
+  const runs = (ids: number[]) => {
+    const n = node('text')
+    n.text = 'A🙂e\u0301Z'
+    const styleOverrideTable = [34,36,40].map((fontSize,i) => ({ styleID:i+1, fontSize, fontVariations:[] }))
+    const warnings = new Set<string>()
+    importFigTextRuns(n, {textData:{characterStyleIDs:ids,styleOverrideTable}}, warnings)
+    return { warnings, spans:n.textRuns?.map(r => [r.start,r.end,r.fontSize,r.variations]) ?? [] }
+  }
+  const expected = [[1,3,34,[]], [3,5,36,[]], [5,6,40,[]]]
+  for (const ids of [[0,1,2,2,3],[0,1,1,2,2,3]]) {
+    expect(runs(ids)).toEqual({spans:expected,warnings:new Set()})
+  }
+  expect(runs([]).spans).toEqual([])
+  expect(runs([0,1]).spans).toEqual(expected.slice(0,1))
+  const partial = runs([0,1,2,0,3])
+  expect(partial.warnings.size).toBe(1)
+  expect(partial.spans).toEqual([expected[0],[3,5,36,undefined],expected[2]])
+})
+
 test('FIG fontDigest is kept with the source face and is not a family name', () => {
   const n = node('text'); n.text = 'Ag'; n.textStyle = defaultTextStyle()
   const digest = Uint8Array.from({ length: 20 }, (_, i) => i + 1)
@@ -39,6 +59,32 @@ test('per-run Figma line height and letter spacing become schema 21 metrics', ()
   expect(n.textRuns?.[0]).toMatchObject({start:0,end:1,fontSize:10,lineHeight:2,letterSpacing:1})
   expect(warnings.size).toBe(0)
 })
+test('uncertain range axes do not become an explicit reset or block other attributes', () => {
+  const axis = { axisName: 'wdth', value: 80 }
+  const numeric = {axisName:'wght',value:600}
+  for (const values of [[axis,axis], [{ ...axis, axisTag:0 }], [{...numeric, value:0}],
+    [axis,{...numeric,value:1001}], [axis,numeric,numeric],
+    [{ ...axis, value:10001 }], [{ axisName:'wdth' }]]) {
+    const text = node('text')
+    text.text = 'x'
+    const warnings = new Set<string>()
+    importFigTextRuns(text, { textData: { characterStyleIDs:[1],
+      styleOverrideTable: [{ styleID:1, fontSize:20, fontVariations:values }],
+    } }, warnings)
+    expect(text.textRuns?.[0].variations).toBeUndefined()
+    expect(text.textRuns?.[0].fontSize).toBe(20)
+    expect([...warnings]).toContainEqual(expect.stringContaining('字体轴'))
+  }
+  const text = node('text')
+  text.text = '🙂'
+  const warnings = new Set<string>()
+  importFigTextRuns(text, { textData: { characterStyleIDs:[1,0],
+    styleOverrideTable:[{ styleID:1, fontVariations:[axis] }],
+  } }, warnings)
+  expect(text.textRuns?.[0].variations).toBeUndefined()
+  expect([...warnings]).toContainEqual(expect.stringContaining('字符内部'))
+})
+
 test('node-level OpenType toggles, variation axes, vertical alignment and decoration are kept', () => {
   const n = node('text')
   n.text = 'fi'

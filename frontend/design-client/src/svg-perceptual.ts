@@ -1,8 +1,9 @@
 // The visible part is an ordinary, standalone SVG gradient. Optional
 // metadata preserves the original stops only while that visible ramp agrees.
-import type { DesignDocument, Paint } from './model'
+import type { DesignDocument, DesignNode, Paint, Stroke } from './model'
 import { svg_perceptual_stops_json } from './generated/design-kernel/design_kernel'
 import {validColor} from './color'
+import {rectangularGradientBorder} from './stroke-profile'
 
 type Mode = 'oklab'|'oklch'
 type Stop = {offset:number; rgb:number[]; alpha:number}
@@ -13,9 +14,23 @@ export type CompatibleRamps = ReadonlyMap<string,CompatibleRamp>
 const wireKey='data-futureox-gradient'
 const perceptual=(p:Paint)=>p.colorInterpolation==='oklab'||p.colorInterpolation==='oklch'
 
+// SVG's object bounding box excludes the stroke. For this closed rectangle
+// that is exactly the box Sketch uses to anchor the gradient. An expanded
+// outline or a clipped inside/outside stroke would use different geometry.
+export function plainGradientBorder(n: DesignNode, s: Stroke) {
+  return rectangularGradientBorder(n,s) && n.radii[0]===0 &&
+    s.align==='center' && !n.fills.some(p=>p.visible)
+}
+
 function inspect(doc:DesignDocument,roots:readonly string[]) {
   const paints=new Map<string,Paint>()
   let blocked=!!doc.colorManagement,requested=false
+  function add(id:string,p:Paint){
+    requested=true
+    if(!['linear','radial'].includes(p.kind) || p.stops.length<2 || p.stops.length>64 ||
+       !p.stops.every(s=>validColor(s.color)))blocked=true
+    paints.set(id,p)
+  }
   function visit(id:string){
     const n=doc.nodes[id]
     if(!n?.visible)return
@@ -23,16 +38,16 @@ function inspect(doc:DesignDocument,roots:readonly string[]) {
        n.effects.some(e=>e.visible) || n.spatial || n.repeat || n.vectorBrush)blocked=true
     n.fills.filter(p=>p.visible).forEach((p,i)=>{
       if(p.blend!=='normal' || ['image','mesh','angular','diamond'].includes(p.kind))blocked=true
-      if(!perceptual(p))return
-      requested=true
-      if(!['linear','radial'].includes(p.kind) || p.stops.length<2 || p.stops.length>64 ||
-         !p.stops.every(s=>validColor(s.color)))blocked=true
-      paints.set('paint-'+id+'-'+i,p)
+      if(perceptual(p))add('paint-'+id+'-'+i,p)
     })
-    for(const s of n.strokes)if(s.visible && s.paint.visible){
-      if(perceptual(s.paint))requested=blocked=true
+    n.strokes.filter(s=>s.visible).forEach((s,i)=>{
+      if(!s.paint.visible)return
       if(s.paint.blend!=='normal' || s.paint.kind==='image')blocked=true
-    }
+      if(perceptual(s.paint)){
+        if(!plainGradientBorder(n,s))blocked=true
+        add('stroke-'+id+'-'+i,s.paint)
+      }
+    })
     n.children.forEach(visit)
   }
   roots.forEach(visit)

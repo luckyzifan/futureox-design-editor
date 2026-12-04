@@ -8,7 +8,7 @@ import { outerPrototypeFrame } from './prototype-flows'
 import type { PrototypeHost, PrototypePreferences } from './prototype-window-contract'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
-import { setSketchStart, sketchFrameTargets } from './sketch-prototype-actions'
+import { setSketchStart, sketchFrameTargets, sketchPreviewStart } from './sketch-prototype-actions'
 
 const preferencesKey = 'futureox.sketch.preview'
 function preferences(): PrototypePreferences {
@@ -20,21 +20,22 @@ function preferences(): PrototypePreferences {
 
 /** Keep the independent window bound to one editor session. Selection
  * updates send an ID only. Never serialize a gesture or property preview. */
-export function SketchDesktopPreview({ editor, host, locale, sequence, start, close }: {
+export function SketchDesktopPreview({ editor, host, locale, sequence, start, restart, close }: {
   editor: Editor
   host: PrototypeHost
   locale: InterfaceLocale
   sequence: number
   start: string
+  restart: boolean
   close: () => void
 }) {
   const active = useRef<{ key: string; request: number; version?: number } | undefined>(undefined)
-  const [inWindow,setInWindow] = useState(false)
+  const [inlineStart,setInlineStart] = useState<string>()
   const {sketchFrameOrder:frameOrder}=useInterfacePreferences()
   const onClose = useRef(close)
   onClose.current = close
   useEffect(()=>{
-    if (!inWindow) return
+    if (!inlineStart) return
     // Navigating replaces the focused hotspot. Esc must still close this
     // modal when Chromium restores focus to the now-inert editor body.
     const dismiss=(event:KeyboardEvent)=>{
@@ -46,12 +47,12 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
     }
     window.addEventListener('keydown',dismiss,true)
     return ()=>window.removeEventListener('keydown',dismiss,true)
-  },[inWindow])
+  },[inlineStart])
   const { doc, page, selection, version, busy } = editor.state
   const selected = selection.length ? outerPrototypeFrame(doc, selection[0], editor.parentMap()) ?? null : null
   const paused = busy || editor.interactionActive || editor.propertyPreviewActive
   useEffect(() => {
-    if(inWindow)return
+    if(inlineStart)return
     const owner = crypto.randomUUID(), session = editor.sessionGeneration
     active.current = { key: owner, request: 0 }
     const stop = host.subscribe(event => {
@@ -83,36 +84,39 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
       active.current = undefined
       void host.close(owner).catch(error => editor.notify(String(error)))
     }
-  }, [editor, host,inWindow])
+  }, [editor, host,inlineStart])
   useEffect(() => {
     const state = active.current
     if (!state || paused) return
-    const request = { owner: state.key, revision: version, locale, frameOrder, start, page, selection: selected }
     const opening = state.request !== sequence
-    const snapshot = opening || version !== state.version ? JSON.stringify(sketchPreviewSnapshot(editor.authoredDocument, start)) : undefined
+    const prefs = opening ? preferences() : null
+    const initial = prefs && !prefs.follow && !restart
+      ? sketchPreviewStart(doc, page, selected ?? undefined, false) ?? start : start
+    const request = { owner: state.key, revision: version, locale, frameOrder, start: initial, page, selection: selected }
+    const snapshot = opening || version !== state.version ? JSON.stringify(sketchPreviewSnapshot(editor.authoredDocument, initial)) : undefined
     if(snapshot!==undefined && !fitsPreviewWindow(snapshot)) {
       // Retire an earlier reader before playing the full document locally.
       // The first effect unsubscribes and closes only this session's owner.
       // No oversized payload or partial graph crosses the desktop bridge.
       active.current=undefined
-      setInWindow(true)
+      setInlineStart(initial)
       return
     }
     state.version = version
     state.request = sequence
     const fail = (error: unknown) => {
-      if (active.current !== state || state.version !== version) return
+      if (active.current !== state || state.version !== version || state.request !== sequence) return
       editor.notify(String(error))
       onClose.current()
     }
-    const result = opening ? host.open({ ...request, snapshot: snapshot!, ...preferences() })
+    const result = prefs ? host.open({ ...request, snapshot: snapshot!, restart, ...prefs })
       : host.update({ ...request, snapshot })
     void result.then(reply => {
       if (reply.status === 'error' || reply.status === 'conflict') fail(reply.message)
-      if (reply.status === 'cancelled' && active.current === state) onClose.current()
+      if (reply.status === 'cancelled' && active.current === state && state.version === version && state.request === sequence) onClose.current()
     }).catch(fail)
-  }, [editor, host, sequence, version, locale, frameOrder, start, page, selected, paused])
-  return inWindow ? <PrototypePlayer sketch document={doc} pageId={page} startNode={start}
+  }, [editor, host, sequence, version, locale, frameOrder, start, restart, page, selected, paused])
+  return inlineStart ? <PrototypePlayer sketch key={sequence} document={doc} pageId={page} startNode={inlineStart}
     onClose={close} previewNotice={locale==='en'
       ? 'This preview exceeds the 64 MiB separate-window limit. Playing in the editor. Press Esc to close.'
       : '原型超出独立窗口的 64 MiB 上限，正在编辑器中预览。按 Esc 退出。'} /> : null

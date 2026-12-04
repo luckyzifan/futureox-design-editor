@@ -30,6 +30,7 @@ test('Preview receives one current document and tears down without closing a new
       }
       destroyed = false
       isDestroyed() { return this.destroyed }
+      isMinimized() { return false }
       loadURL(url) { this.webContents.mainFrame.url = url }
       show() {}
       setAlwaysOnTop(value) { this.floating = value }
@@ -50,12 +51,26 @@ test('Preview receives one current document and tears down without closing a new
   assert.equal(next.frameOrder, 'rtl')
   assert.equal(next.selection, 'b')
   assert.equal(next.snapshot, undefined)
+  assert.equal(next.playbackRequest, 0)
+  await assert.rejects(host.open({ ...input, restart: 'yes' }), /playback request/)
+  assert.throws(() => host.update({ ...input, restart: true }))
+  const firstWindow = child
+  await host.open({ ...input, start: 'b', restart: true })
+  assert.equal(child, firstWindow)
+  assert.equal(read(sender, 2).start, 'b')
+  assert.equal(read(sender, 2).playbackRequest, 1)
+  assert.equal(read(sender, 2).snapshot, undefined)
+  await host.open({ ...input, start: 'b', restart: true })
+  await host.open({ ...input, start: 'b' })
+  assert.equal(read(sender, 2).playbackRequest, 2)
   action(sender, { kind: 'floating', enabled: true })
   assert.equal(child.floating, true)
   assert.deepEqual(received.pop(), { owner: input.owner, kind: 'settings', follow: true, floating: true })
   host.update({ ...input, revision: 3, snapshot: '{"new":true}' })
   assert.equal(read(sender, 2).snapshot, '{"new":true}')
   assert.equal(host.update(input).status, 'cancelled')
+  assert.equal((await host.open({ ...input, restart: true })).status, 'cancelled')
+  assert.equal(read(sender, 3).playbackRequest, 2)
   action(sender, { kind: 'reveal', id: 'a', revision: 2 })
   action(sender, { kind: 'flag', id: 'a', revision: 2, page: 'p', enabled: true })
   action(sender, { kind: 'flag', id: 'a', revision: 3, page: 'other', enabled: true })

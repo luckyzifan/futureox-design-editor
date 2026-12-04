@@ -437,8 +437,8 @@ test('macOS Electron nativeShortcutRoute leaves Sketch ⇧⌘A, ⇧⌘M, ⌥⌘O
   const sketchShiftCmdA = nativeShortcutRoute(key('A', { meta: true, shift: true }), 'darwin', 'sketch')
   assert.equal(sketchShiftCmdA.consume, false)
   assert.equal(sketchShiftCmdA.command, undefined)
-  // Figma macOS: ⇧⌘A stays select-inverse.
-  assert.equal(nativeShortcutRoute(key('A', { meta: true, shift: true }), 'darwin', 'figma').command, 'select-inverse')
+  // Figma resolves the same key in its renderer to avoid using a stale host mode.
+  assert.deepEqual(nativeShortcutRoute(key('A', { meta: true, shift: true }), 'darwin', 'figma'), { suppressMenu: true, consume: false })
 
   // Sketch macOS leaves ⇧⌘M, ⌥⌘O (including US Option 'ø'), ⌘Enter, and ⌃X unconsumed for renderer dispatch.
   for (const event of [

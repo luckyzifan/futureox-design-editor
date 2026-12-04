@@ -24,6 +24,7 @@ assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
 const rtl=process.argv.includes('--rtl')
+const pinned=process.argv.includes('--pinned')
 const scratch=await createTestScratch('ghent-large-preview-')
 const errors=[]
 let app
@@ -79,6 +80,11 @@ try {
     await page.getByTestId('sketch-frame-order').selectOption('rtl')
     await page.keyboard.press('Escape')
     await expect(page.locator('.settings-dialog')).toHaveCount(0)
+  }
+  if(pinned){
+    await page.evaluate(() => localStorage.setItem('futureox.sketch.preview',JSON.stringify({follow:false,floating:false})))
+    await row(4).click()
+    await expect(row(4)).toHaveAttribute('aria-selected','true')
   }
   const originalWindows=app.windows().length
   let extraWindows=0
@@ -147,7 +153,7 @@ try {
   assert.equal(extraWindows,0)
   assert.equal(app.windows().length,originalWindows)
   await expect(row(3)).toHaveAttribute('aria-label','Edited')
-  await expect(row(3)).toHaveAttribute('aria-selected','true')
+  await expect(row(pinned?4:3)).toHaveAttribute('aria-selected','true')
   await shortcut('Meta+z')
   await expect(row(3)).toHaveAttribute('aria-label','Home')
   await shortcut('Meta+Shift+z')

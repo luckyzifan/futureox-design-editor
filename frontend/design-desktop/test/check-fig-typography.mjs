@@ -15,6 +15,10 @@ const native = fileURLToPath(new URL('../../../testing/fixtures/design/figma-mat
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const tool = process.env.SKETCHTOOL
 const sketchToggles = process.argv.includes('--sketch-toggles')
+const rangeAxes = process.argv.includes('--range-axes')
+const weightAxes = process.argv.includes('--weight-axes')
+if (weightAxes) assert.ok(tool, 'Supply SKETCHTOOL for native weight descriptors')
+if (rangeAxes) assert.ok(tool, 'Supply SKETCHTOOL for the native Sketch range reader')
 if (sketchToggles) assert.ok(tool, 'Supply SKETCHTOOL for the native Sketch selector round trip')
 if (tool) assert.match(execFileSync(tool, ['--version'], {encoding: 'utf8'}), /2026\.4\.1 \(238420\)/)
 await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspector, press }) => {
@@ -63,7 +67,13 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     const label = ext === '.sketch' ? /导出 Sketch（兼容格式）/ : /导出 Figma（原生 .fig）|Export Figma \(native .fig\)/
     await page.getByRole('button', { name: label }).click()
     await app.evaluate(async () => { await globalThis.figResult; delete globalThis.figResult })
-    if (ext === '.sketch') return reopenSketch(out)
+    if (name === 'Weights' && process.env.FIG_WEIGHT_EVIDENCE_DIR)
+      await writeFile(path.join(process.env.FIG_WEIGHT_EVIDENCE_DIR, 'Weights' + ext), await readFile(out), {flag:'wx'})
+    if (ext === '.sketch') {
+      const nativeFile = path.join(scratch.root, name + '-native.sketch')
+      await writeFile(nativeFile, await readFile(out))
+      return reopenSketch(nativeFile)
+    }
     const result = await readFile(out)
     const { codec, message, definition } = schema(result)
     const layers = codec.decodeMessage(inflateSync(message)).nodeChanges.filter(n => n.type === 'TEXT')
@@ -179,6 +189,137 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
   await open(edited.out, 'Phrase')
   await expectFeatures('Phrase', 'ss01,-liga,-ss02')
   console.log('PASS 117 strings, native OpenType schema, Sketch edit, undo, redo and FIG reimport')
+  if (weightAxes) {
+    const axis = (tag,value) => ({axisTag:Buffer.from(tag).readUInt32BE(),axisName:tag,value})
+    const defaults = [axis('wght',510.25),axis('wdth',97.25)]
+    const custom = [axis('GRAD',.25),axis('wght',675.5)]
+    const explicit = [axis('wght',700)]
+    const face = {family:'Kefa III',style:'Regular',postscript:'KefaIII-Regular'}
+    const bold = {...face,style:'Bold'}
+    const characters = 'W🙂Xe\u0301ZNN'
+    const characterStyleIDs = [0,1,1,1,2,2,3,4,5]
+    const block = deflateSync(codec.encodeMessage({blobs:[],nodeChanges:[
+      {guid:guid(1),type:'DOCUMENT',name:'Weight settings',documentColorProfile:'SRGB'},
+      {guid:guid(2),type:'CANVAS',name:'Page',parentIndex:{guid:guid(1),position:'a'}},
+      {guid:guid(3),type:'TEXT',name:'Weights',parentIndex:{guid:guid(2),position:'a'},
+        size:{x:384,y:76},fontSize:36,fontName:face,fontVariations:defaults,
+        fillPaints:[{type:'SOLID',color:{r:0,g:0,b:0,a:1}}],
+        textData:{characters,characterStyleIDs,styleOverrideTable:[
+          {styleID:1,fontName:bold,fontVariations:custom}, {styleID:2,fontVariations:[]},
+          {styleID:3,fontSize:30}, {styleID:4,fontName:bold}, {styleID:5,fontVariations:explicit},
+        ]}},
+    ]}))
+    const size = Buffer.alloc(4)
+    size.writeUInt32LE(block.length)
+    const source = path.join(scratch.root,'WeightSource.fig')
+    const fixture = zipSync({
+      'canvas.fig':Buffer.concat([header,size,block]),
+      'thumbnail.png':await readFile(new URL('../assets/branding/futureox-desgin-32.png',import.meta.url)),
+    },{level:0})
+    await writeFile(source,fixture)
+    const evidence = process.env.FIG_WEIGHT_EVIDENCE_DIR
+    if(evidence)await writeFile(path.join(evidence,'WeightSource.fig'),fixture,{flag:'wx'})
+    await open(source,'Weights')
+    await page.getByRole('treeitem',{name:'Weights',exact:true}).click()
+    const field=inspector.getByLabel('字重',{exact:true})
+    console.log('Layer weight in inspector',await field.inputValue())
+    await expect(field).toHaveValue('510.25')
+    await field.fill('559.5')
+    await field.press('Enter')
+    await expect(field).toHaveValue('559.5')
+    await press('Meta+z')
+    await expect(field).toHaveValue('510.25')
+    const check = result => {
+      const [row]=result.layers
+      assert.deepEqual(row.fontVariations,defaults)
+      assert.equal(row.textData.characters,characters)
+      assert.deepEqual(row.textData.characterStyleIDs,[0,1,1,2,2,3,4,5])
+      const table=row.textData.styleOverrideTable
+      assert.deepEqual(table.map(r=>r.fontVariations),[custom,[],undefined,undefined,explicit])
+      assert.equal(table[3].fontName.style,'Bold')
+    }
+    const result = await download('Weights')
+    check(result)
+    const opened = await download('Weights','.sketch')
+    if(evidence)await writeFile(path.join(evidence,'Reopened.sketch'),await readFile(opened.file),{flag:'wx'})
+    const words=opened.layers[0].attributedString
+    assert.equal(words.string,characters)
+    const spans=words.attributes.map(r=>{
+      const f=r.attributes.MSAttributedStringFontAttribute.attributes
+      const axes = {...f.variation}
+      const weight=axes[0x77676874] ?? 400
+      delete axes[0x77676874]
+      return [r.location,r.length,f.name,weight,axes]
+    })
+    console.log('Native Sketch weight ranges',spans)
+    const wide = {[0x77647468]:97.25}
+    assert.deepEqual(spans,[
+      [0,1,face.postscript,510.25,wide], [1,3,face.postscript,675.5,{[0x47524144]:.25}],
+      [4,2,face.postscript,400,{}], [6,1,face.postscript,510.25,wide],
+      [7,1,face.postscript,700,wide], [8,1,face.postscript,700,{}],
+    ])
+    await open(caption.out,'Caption')
+    await open(result.out,'Weights')
+    check(await download('ReadWeights'))
+    await open(caption.out,'Caption')
+    await open(path.join(scratch.root,'Weights-result.sketch'),'Weights')
+    check(await download('SketchWeights'))
+    await open(caption.out,'Caption')
+    await open(opened.file,'Weights')
+    check(await download('NativeSketchWeights'))
+    assert.deepEqual(await readFile(source),Buffer.from(fixture))
+    console.log('PASS FIG explicit wght, named Bold, mixed axes, clear, inheritance and both Sketch round trips')
+  }
+  if (rangeAxes) {
+    const axis = (tag, value) => ({axisTag:Buffer.from(tag).readUInt32BE(),axisName:tag,value})
+    const defaults = [axis('wdth',97.25)]
+    const override = [axis('GRAD',.25),axis('slnt',-7.125)]
+    const characters = 'A🙂e\u0301Z'
+    const characterStyleIDs = [0,1,1,2,2,3]
+    const block = deflateSync(codec.encodeMessage({blobs:[],nodeChanges:[
+      {guid:guid(1), type:'DOCUMENT',name:'Example',documentColorProfile:'SRGB'},
+      {guid:guid(2), type:'CANVAS', name:'Page',parentIndex:{guid:guid(1),position:'a'}},
+      {guid:guid(3), type:'TEXT', name:'Axes',parentIndex:{guid:guid(2),position:'a'},
+        size:{x:160,y:56},fontSize:16,fontVariations:defaults,
+        fillPaints:[{type:'SOLID',color:{r:0,g:0,b:0,a:1}}],
+        textData:{characters,characterStyleIDs,styleOverrideTable:[
+          {styleID:1,fontVariations:override},{styleID:2,fontVariations:[]},{styleID:3,fontSize:20},
+        ]}},
+    ]}))
+    const size = Buffer.alloc(4)
+    size.writeUInt32LE(block.length)
+    const input = path.join(scratch.root,'Ranges.fig')
+    const fixture = zipSync({'canvas.fig':Buffer.concat([header,size,block])})
+    await writeFile(input,fixture)
+    await open(input,'Axes')
+    await page.getByRole('treeitem',{name:'Axes',exact:true}).click()
+    const field = inspector.getByLabel('变体轴数值 1',{exact:true})
+    await expect(field).toHaveValue('97.25')
+    await field.fill('75')
+    await field.press('Enter')
+    await press('Meta+z')
+    await expect(field).toHaveValue('97.25')
+    const out = await download('Ranges')
+    const [text] = out.layers
+    assert.deepEqual(text.fontVariations,defaults)
+    assert.equal(text.textData.characters,characters)
+    assert.deepEqual(text.textData.characterStyleIDs,[0,1,2,2,3])
+    const table = text.textData.styleOverrideTable
+    assert.deepEqual(table.map(r=>r.fontVariations),[override,[],undefined])
+    await open(caption.out,'Caption')
+    await open(out.out,'Axes')
+    const restored = (await download('Ranges','.sketch')).layers[0].attributedString
+    assert.equal(restored.string,characters)
+    const spans = restored.attributes.map(r => {
+      const axes = {...r.attributes.MSAttributedStringFontAttribute.attributes.variation}
+      delete axes[0x77676874] // wght is a separate font-weight control.
+      return [r.location,r.length,axes]
+    })
+    const coords = list => Object.fromEntries(list.map(a=>[a.axisTag,a.value]))
+    assert.deepEqual(spans,[[0,1,coords(defaults)],[1,2,coords(override)],[3,2,{}],[5,1,coords(defaults)]])
+    assert.deepEqual(await readFile(input),Buffer.from(fixture))
+    console.log('PASS FIG range axes, default inheritance, reset, UTF-16, edit/undo and native Sketch descriptors')
+  }
   if (tool) {
     const restored = await converted(real)
     assert.equal(restored.layers.length, 752)
