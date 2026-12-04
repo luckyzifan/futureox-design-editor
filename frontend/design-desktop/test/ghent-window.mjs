@@ -5,13 +5,12 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { buildInputs } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
 import { ghentUIFixture, layerId } from './ghent-ui-fixture.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
-const manifest = JSON.parse(await readFile(path.join(desktop, 'dist/build-manifest.json'), 'utf8'))
-assert.deepEqual(manifest.sources, await buildInputs(path.resolve(desktop, '../..')), 'Rebuild Electron')
+await assertCurrentDesktopBuild(desktop)
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect: assertions } = client('@playwright/test')
 const expect = assertions.configure({timeout:10000})

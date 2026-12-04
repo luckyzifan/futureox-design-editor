@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { writeDesktopFixture } from './desktop-build-fixture.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -13,6 +14,7 @@ test('desktop package staging includes the preparation worker and its frame deco
  try{
   for(const directory of ['scripts','src','assets/branding','dist/renderer','node_modules/@electron/packager'])
    await mkdir(path.join(root,directory),{recursive:true})
+  await cp(new URL('../scripts/build-inputs.mjs',import.meta.url),path.join(root,'scripts/build-inputs.mjs'))
   await cp(new URL('../scripts/package.mjs',import.meta.url),path.join(root,'scripts/package.mjs'))
   await cp(new URL('../scripts/package-source.mjs',import.meta.url),path.join(root,'scripts/package-source.mjs'))
   await cp(new URL('../scripts/mcp-bundle.mjs',import.meta.url),path.join(root,'scripts/mcp-bundle.mjs'))
@@ -31,7 +33,22 @@ test('desktop package staging includes the preparation worker and its frame deco
   await writeFile(path.join(root,'node_modules/@electron/packager/package.json'),JSON.stringify({type:'module',exports:'./index.mjs'}))
   await writeFile(path.join(root,'node_modules/@electron/packager/index.mjs'),'export async function packager(){return []}\n')
   const env={...process.env};delete env.ELECTRON_ZIP_DIR
-  const result=spawnSync(process.execPath,[path.join(root,'scripts/package.mjs')],{encoding:'utf8',env,timeout:10000})
+  const stage = () => spawnSync(process.execPath, [path.join(root, 'scripts/package.mjs')], { encoding: 'utf8', env, timeout: 10000 })
+  const sentinel = path.join(root, 'dist/package-app/keep')
+  await mkdir(path.dirname(sentinel), { recursive: true })
+  await writeFile(sentinel, 'prior staging')
+  const unbuilt = stage()
+  assert.notEqual(unbuilt.status, 0)
+  assert.match(unbuilt.stderr, /Missing desktop build-manifest\.json/)
+  const { files } = await writeDesktopFixture(temporary)
+  const entry = path.join(temporary, 'frontend/design-client/prototype.html')
+  await writeFile(entry, 'changed after build')
+  const stale = stage()
+  assert.notEqual(stale.status, 0)
+  assert.match(stale.stderr, /stale/)
+  assert.equal(await readFile(sentinel, 'utf8'), 'prior staging')
+  await writeFile(entry, 'source')
+  const result = stage()
   assert.equal(result.status,0,result.stderr||result.error?.message)
   assert.deepEqual(await readFile(path.join(root,'dist/project-license/LICENSE')),
    await readFile(new URL('../../../LICENSE',import.meta.url)))
@@ -46,24 +63,19 @@ test('desktop package staging includes the preparation worker and its frame deco
   assert.equal(list.formalRelease,false)
   assert.equal(list.signature,'not_run')
   assert.equal(list.role,'unsigned_development_bundle_inputs')
-  assert.equal(list.profile,null)
+  assert.equal(list.profile,'debug')
   assert.equal(list.platform,process.platform)
   assert.equal(list.arch,process.arch)
   const worker=list.entries.find(entry=>entry.installPath==='app.asar/src/preparation-worker.mjs')
   assert.equal(worker.present,true)
   assert.equal(worker.kind,'js')
   assert.equal(worker.sha256,createHash('sha256').update(await readFile(path.join(staged,'preparation-worker.mjs'))).digest('hex'))
-  assert.equal(list.entries.filter(entry=>entry.kind==='native'&&entry.present).length,0)
+  const native = list.entries.filter(entry => entry.kind === 'native')
+  const required = files.filter(name => name.startsWith('bin/') || name.startsWith('sidecar/'))
+  assert.deepEqual(native.filter(entry => entry.present).map(entry => entry.installPath).sort(), required.sort())
   const suffix = process.platform === 'win32' ? '.exe' : ''
-  const absentNative = list.entries.filter(entry => entry.kind === 'native' && !entry.present)
-  assert.deepEqual(absentNative.map(entry => entry.installPath).sort(), [
-    `sidecar/futureox-design-desktop-backend${suffix}`,
-    `bin/design-render${suffix}`,
-    `bin/design-prepare${suffix}`,
-    ...(process.platform === 'darwin' ? ['bin/futureox-sketch-font-outlines'] : []),
-    `bin/futureox-design-agent${suffix}`,
-    `bin/ffmpeg${suffix}`,
-  ].sort())
+  assert.deepEqual(native.filter(entry => !entry.present).map(entry => entry.installPath), ['bin/ffmpeg' + suffix])
+  assert.equal(await readFile(path.join(root,'dist/package-app/renderer/prototype.html'),'utf8'), 'generated fixture')
   const mcp=list.entries.find(entry=>entry.installPath==='design-mcp/src/server.mjs')
   assert.equal(mcp.present,true)
   assert.equal(mcp.sha256,createHash('sha256').update(await readFile(path.join(root,'dist/design-mcp/src/server.mjs'))).digest('hex'))

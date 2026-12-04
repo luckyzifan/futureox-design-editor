@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { buildInputs, buildOutput, buildProfile, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
+import { writeDesktopFixture } from './desktop-build-fixture.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, BUILD_DIRECTORIES, BUILD_FILES } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -88,6 +89,47 @@ test('build provenance detects vendored compiler source and manifest changes, ex
     await writeFile(source, 'original')
     await writeFile(path.join(root, 'vendor/moxcms/Cargo.toml'), 'changed manifest')
     assert.notDeepEqual(await buildInputs(root), baseline)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('desktop preflight requires a current manifest, both renderer entries and non-empty runtimes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'forma-current-build-'))
+  try {
+    const { desktop, output, files, manifest } = await writeDesktopFixture(root)
+    const check = () => assertCurrentDesktopBuild(desktop)
+    assert.deepEqual(await check(), manifest)
+    await assert.rejects(assertCurrentDesktopBuild(desktop, { expectedProfile: 'release' }), /profile/)
+    for (const name of ['build-manifest.json', ...files]) {
+      const file = path.join(output, name), contents = await readFile(file)
+      await rm(file)
+      await assert.rejects(check(), error => error.message.includes('Missing') && error.message.includes(name))
+      await writeFile(file, '')
+      await assert.rejects(check(), /non-empty regular file/)
+      await writeFile(file, contents)
+    }
+    const receipt = path.join(output, 'build-manifest.json')
+    for (const [field, value] of Object.entries({ format: 2, arch: 'wrong', platform: 'wrong', profile: 'invalid' })) {
+      await writeFile(receipt, JSON.stringify({ ...manifest, [field]: value }))
+      await assert.rejects(check(), /Unsupported|mismatch/)
+    }
+    await writeFile(receipt, JSON.stringify(manifest))
+    const prototype = path.join(root, 'frontend/design-client/prototype.html')
+    await writeFile(prototype, 'changed entry')
+    await assert.rejects(check(), /stale/)
+    await writeFile(prototype, 'source')
+    assert.deepEqual(await check(), manifest)
+
+    const target = path.join(output, 'renderer/prototype.html')
+    await rm(target)
+    await mkdir(target)
+    await assert.rejects(check(), /regular file/)
+    if (process.platform !== 'win32') {
+      await rm(target, { recursive: true })
+      await symlink(prototype, target)
+      await assert.rejects(check(), /regular file/)
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -2,10 +2,12 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 
 const require = createRequire(import.meta.url)
-const electron = require('electron')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+await assertCurrentDesktopBuild(root)
+const electron = require('electron')
 // Prepared for an explicitly authorized CPU-only host; do not run in the cloud GPU-ban cohort.
 // Requires a working OS display and Chromium's normal sandbox.
 // Never add --no-sandbox or --disable-setuid-sandbox to make a container pass.
