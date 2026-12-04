@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Build the portable kernel; SIMD/wasm-opt experiments use isolated output."""
+"""Build the production kernel with standard wasm simd128.
+
+Relaxed SIMD stays disabled. `--no-simd` builds the portable scalar module.
+wasm-opt stays isolated: Binaryen 108 rewrites the wasm-bindgen externref
+table and the optimized module fails to instantiate.
+"""
 import argparse
 import os
 from pathlib import Path
@@ -80,9 +85,14 @@ def _atomic_write(path, data):
         temporary.unlink(missing_ok=True)
 
 
+def reject_unisolated_experiment(args):
+    """wasm-opt may not replace the production kernel. simd128 may."""
+    if args.wasm_opt and args.output_dir is None:
+        raise ValueError('wasm-opt experiments require --output-dir; they do not replace the production kernel')
+
+
 def build(args):
-    if (args.simd or args.wasm_opt) and args.output_dir is None:
-        raise ValueError('SIMD and wasm-opt experiments require --output-dir; portable assets are not overwritten')
+    reject_unisolated_experiment(args)
     binder = _tool('WASM_BINDGEN', 'wasm-bindgen', str(ROOT / '.local/design-tools/bin/wasm-bindgen'))
     optimizer = _tool('WASM_OPT', 'wasm-opt') if args.wasm_opt else None
     env = build_environment(args.simd)
@@ -120,14 +130,19 @@ def build(args):
                 'originalBytes': original_bytes, 'bytes': wasm.stat().st_size, 'output': str(output)}
 
 
-def main():
+def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', default='release')
     parser.add_argument('--output-dir', type=Path)
-    parser.add_argument('--simd', action='store_true', help='Standard simd128 only; isolated output required')
+    parser.add_argument('--simd', action=argparse.BooleanOptionalAction, default=True,
+                        help='Standard simd128 (default). --no-simd keeps the portable scalar module. Never enables relaxed-simd.')
     parser.add_argument('--wasm-opt', action='store_true', help='Run installed wasm-opt -O2; isolated output required')
     parser.add_argument('--keep-names', action='store_true', help='Retain function names for profiling')
-    result = build(parser.parse_args())
+    return parser
+
+
+def main():
+    result = build(argument_parser().parse_args())
     print(f"Kernel built: {result}")
 
 
