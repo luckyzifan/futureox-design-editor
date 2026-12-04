@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+pub(super) const DOCUMENT_LIMIT: usize = 1024 * 1024;
+const LAYER_LIMIT: usize = 64 * 1024;
 const RECEIPT: &str = "sketchSourceOpenTypeRanges";
 const SETTINGS: &str = "/attributes/MSAttributedStringFontAttribute/attributes/featureSettings";
 const STYLE: &str =
@@ -107,8 +109,74 @@ struct Ranges {
     runs: Vec<(u64, u64, Vec<Selector>)>,
 }
 
-fn digest(text: &str) -> [u8; 32] {
-    Sha256::digest(text.as_bytes()).into()
+// Bind unknown selectors to the actual PostScript faces, not the editor's
+// temporary fallback font IDs. Size changes do not change the face.
+fn digest(text: &str, style: &Value, runs: &[Value]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    let mut add = |value: &str| {
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value.as_bytes());
+    };
+    add(text);
+    add(style
+        .pointer("/encodedAttributes/MSAttributedStringFontAttribute/attributes/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default());
+    for run in runs {
+        add(run
+            .pointer("/attributes/MSAttributedStringFontAttribute/attributes/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default());
+    }
+    hash.finalize().into()
+}
+
+fn whole_layer(base: Option<&Value>, runs: &[Value], text: &str) -> Option<Vec<String>> {
+    let first = runs.first()?.pointer(SETTINGS)?;
+    if base.is_some_and(|value| value != first) {
+        return None;
+    }
+    let tags = decode(&settings(Some(first))?)?;
+    let mut end = 0_u64;
+    for r in runs {
+        let start = r["location"].as_u64()?;
+        let len = r["length"].as_u64()?;
+        if start != end || len == 0 || r.pointer(SETTINGS) != Some(first) {
+            return None;
+        }
+        end = start.checked_add(len)?;
+    }
+    (end == text.encode_utf16().count() as u64).then_some(tags)
+}
+
+fn save_ranges(layer: &Value, runs: &[Value], text: &str, remaining: &mut usize) -> Option<String> {
+    // Bound temporary vectors as well as the serialized receipt. Exceeding
+    // either limit never changes the existing admission of the text layer.
+    if runs.len() > 1024 || *remaining == 0 {
+        return None;
+    }
+    let style = settings(layer.pointer(STYLE))?;
+    let mut count = style.len();
+    let mut ranges = Vec::new();
+    for r in runs {
+        let selectors = settings(r.pointer(SETTINGS))?;
+        count += selectors.len();
+        if count > 1024 {
+            return None;
+        }
+        ranges.push((r["location"].as_u64()?, r["length"].as_u64()?, selectors));
+    }
+    let saved = Ranges {
+        digest: digest(text, &layer["style"]["textStyle"], runs),
+        style,
+        runs: ranges,
+    };
+    let raw = serde_json::to_string(&saved).ok()?;
+    if raw.len() > LAYER_LIMIT.min(*remaining) {
+        return None;
+    }
+    *remaining -= raw.len();
+    Some(raw)
 }
 
 pub(super) fn import(
@@ -117,49 +185,20 @@ pub(super) fn import(
     node: &mut Node,
     style: &mut TextStyle,
     losses: &mut Vec<String>,
+    remaining: &mut usize,
 ) {
     let base = layer.pointer(STYLE);
     if base.is_none() && !runs.iter().any(|r| r.pointer(SETTINGS).is_some()) {
         return;
     }
-    let native = settings(base);
-    let mut complete = native.is_some();
-    let mut end = 0_u64;
-    let mut ranges = Vec::new();
-    for r in runs {
-        let (Some(start), Some(len), Some(values)) = (
-            r["location"].as_u64(),
-            r["length"].as_u64(),
-            settings(r.pointer(SETTINGS)),
-        ) else {
-            complete = false;
-            continue;
-        };
-        complete &= start == end && len > 0;
-        end = start.saturating_add(len);
-        ranges.push((start, len, values));
-    }
-    let native = native.unwrap_or_default();
-    if complete
-        && end == node.text.encode_utf16().count() as u64
-        && let Some((_, _, first)) = ranges.first()
-        && (base.is_none() || native == *first)
-        && ranges.iter().all(|(_, _, s)| s == first)
-        && let Some(tags) = decode(first)
-    {
+    if let Some(tags) = whole_layer(base, runs, &node.text) {
         style.features = tags;
-        return;
+    } else if let Some(raw) = save_ranges(layer, runs, &node.text, remaining) {
+        node.bindings.insert(RECEIPT.into(), raw);
+        losses.push("Some OpenType settings could not be applied. Keep the text, ranges and fonts unchanged to retain their native selectors.".into());
+    } else {
+        losses.push("OpenType settings are invalid or exceed the storage limit. Keep the original Sketch file.".into());
     }
-    // Do not execute an unrecognized selector or promote one run. Only
-    // typed numeric pairs are admitted to the opaque export receipt.
-    let retained = Ranges {
-        digest: digest(&node.text),
-        style: native,
-        runs: ranges,
-    };
-    node.bindings
-        .insert(RECEIPT.into(), json!(retained).to_string());
-    losses.push("Some OpenType settings could not be applied. Only valid numeric selectors on unchanged ranges can be preserved.".into());
 }
 
 fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
@@ -221,9 +260,10 @@ pub(super) fn export(node: &Node, runs: &mut [Value], style: &mut Value, losses:
     let retained = node
         .bindings
         .get(RECEIPT)
+        .filter(|raw| raw.len() <= LAYER_LIMIT)
         .and_then(|raw| serde_json::from_str::<Ranges>(raw).ok())
         .filter(|r| {
-            r.digest == digest(&node.text)
+            r.digest == digest(&node.text, style, runs)
                 && r.style.len() <= 256
                 && r.runs.len() == runs.len()
                 && runs.iter().zip(&r.runs).all(|(run, (start, len, s))| {

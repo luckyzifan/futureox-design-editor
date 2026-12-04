@@ -25,6 +25,10 @@ fn layer(first: Value, second: Value) -> Value {
 }
 
 fn read(layer: Value) -> interop::SketchImportReport {
+    read_many(vec![layer])
+}
+
+fn read_many(layers: Vec<Value>) -> interop::SketchImportReport {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, value) in [
         (
@@ -37,7 +41,7 @@ fn read(layer: Value) -> interop::SketchImportReport {
         ),
         (
             "pages/page.json",
-            json!({"_class":"page","do_objectID":"page","name":"Page","layers":[layer]}),
+            json!({"_class":"page","do_objectID":"page","name":"Page","layers":layers}),
         ),
     ] {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
@@ -161,4 +165,67 @@ fn partial_coverage_and_conflicting_descriptors_never_set_global_features() {
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn an_unknown_selector_does_not_cross_a_postscript_face_change() {
+    let alias = json!([selector(4, 0)]);
+    let mut report = read(layer(alias.clone(), alias.clone()));
+    assert_eq!(exported(&report).pointer(BASE), Some(&alias));
+    let system = report.document.design_system.as_mut().unwrap();
+    let source = system.sketch_containers["nodeMetadata"]["T"]["bindings"]["sketchSourceFonts"]
+        .as_str()
+        .unwrap();
+    let mut faces: futureox_design_kernel::design_system::FontSource =
+        serde_json::from_str(source).unwrap();
+    faces.runs.insert("1".into(), "Times-Roman".into());
+    system.font_sources.insert("T".into(), faces);
+    let changed = exported(&report);
+    let run = &changed["attributedString"]["attributes"][1];
+    assert_eq!(
+        run["attributes"]["MSAttributedStringFontAttribute"]["attributes"]["name"],
+        "Times-Roman"
+    );
+    assert!(run.pointer(FIELD).is_none());
+    assert!(changed.pointer(BASE).is_none());
+}
+
+#[test]
+fn opaque_numeric_receipts_share_one_budget_without_blocking_text_import() {
+    let layers = (0..32)
+        .map(|i| {
+            let values = json!((0..256).map(|s| selector(100 + i, s)).collect::<Vec<_>>());
+            let mut item = layer(values.clone(), values);
+            item["do_objectID"] = json!(format!("T{i}"));
+            item
+        })
+        .collect();
+    let report = read_many(layers);
+    assert_eq!(report.document.nodes.len(), 32);
+    assert!(report.warnings.iter().any(|w| w.contains("storage limit")));
+    let metadata = report
+        .document
+        .design_system
+        .as_ref()
+        .unwrap()
+        .sketch_containers["nodeMetadata"]
+        .as_object()
+        .unwrap();
+    let mut saved = 0;
+    let mut count = 0;
+    for n in metadata.values() {
+        let b = &n["bindings"];
+        assert!(
+            !b["sketchSourceStyleFontDescriptor"]
+                .as_str()
+                .unwrap()
+                .contains("featureSettings")
+        );
+        if let Some(raw) = b["sketchSourceOpenTypeRanges"].as_str() {
+            assert!(raw.len() <= 64 * 1024);
+            saved += raw.len();
+            count += 1;
+        }
+    }
+    assert!(saved <= 1024 * 1024 && count > 0 && count < 32);
 }
