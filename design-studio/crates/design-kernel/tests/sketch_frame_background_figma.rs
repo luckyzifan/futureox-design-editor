@@ -1,8 +1,8 @@
 //! Figma Desktop paints a Sketch artboard from `hasBackgroundColor` and
 //! `backgroundColor`. Official Sketch paints `style.fills`. A clipped frame
-//! whose only fill is `#EEF3FA` must keep that fill in both places, stay one
-//! editable fill when this editor reads the archive back, and must not gain
-//! an `isClosed` flag on an unrelated rectangle.
+//! whose only fill is `#EEF3FA` must keep it in both places and stay one
+//! editable fill when this editor reads the archive back. Its rectangle
+//! child keeps the closed path that Figma needs for all four corners.
 use futureox_design_kernel::{
     fidelity::RasterProfile, interop, scene::Document, sketch, Engine, RenderOptions, View,
 };
@@ -130,7 +130,7 @@ fn clipped_frame_color_is_mirrored_for_figma_without_doubling_the_fill() {
         .find(|child| child["name"] == "Card")
         .unwrap();
     assert_eq!(card["_class"], "rectangle");
-    assert!(card.get("isClosed").is_none(), "rectangle closure is unchanged");
+    assert_eq!(card["isClosed"], true);
 
     let reopened = interop::import_sketch_report(&archive).unwrap().document;
     let frame = &reopened.nodes["frame"];
