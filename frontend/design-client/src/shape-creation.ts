@@ -1,5 +1,5 @@
-import { MAX_SHAPE_POINTS, node, uid, type Bounds, type DesignDocument, type DesignNode, type Point } from './model'
-import { regularShapePoints } from './geometry'
+import { MAX_SHAPE_POINTS, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 
 export type ShapeCreationKind = 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'frame' | 'section' | 'text'
@@ -158,6 +158,24 @@ export function creationGhostNode<T extends { id: string }>(
   if (preview) return preview
   if (!held || committedAndPresented(held.id)) return null
   return held
+}
+
+/** In-progress creation is already in page space. A committed node stores a
+ * parent-local transform, so the same camera group must use its world matrix.
+ * Otherwise a shape drawn inside a frame is replayed over a different sibling. */
+export function creationGhostWorldTransform(
+  document: DesignDocument,
+  ghost: { id: string; transform: Matrix },
+  livePreview: boolean,
+): Matrix {
+  if (livePreview || !document.nodes[ghost.id]) return ghost.transform
+  return worldMatrix(document, ghost.id)
+}
+
+/** Keep the ghost only until the committed document is presented once.
+ * A later drag replaces that document object and must not resurrect it. */
+export function retainHeldCreation(nodeStillExists: boolean, committedDocumentPresented: boolean): boolean {
+  return nodeStillExists && !committedDocumentPresented
 }
 
 /** True when `siblingIds` (before `stopAtId`, if present) leaves a sibling

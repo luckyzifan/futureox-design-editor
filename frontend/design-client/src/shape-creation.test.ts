@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, uid, validateDocument } from './model'
 import { primitivePoints } from './geometry'
-import { breakOpenPageMaskChain, createShapeSeed, creationGhostNode, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, hasOpenSiblingMaskChain, resolveShapeCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
+import { breakOpenPageMaskChain, createShapeSeed, creationGhostNode, creationGhostWorldTransform, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, hasOpenSiblingMaskChain, resolveShapeCreation, retainHeldCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
 
 const anchor = { x: 10.25, y: -9.75 }
 const options = { anchor, pointer: { x: 31.875, y: 5.125 }, screenDistance: 30, snap: false }
@@ -88,6 +88,22 @@ test('the creation fill stays until the committed document is the presented fram
   expect(creationGhostNode(null, node, () => false)).toBe(node)
   expect(creationGhostNode(null, node, () => true)).toBeNull()
   expect(creationGhostNode(null, null, () => false)).toBeNull()
+})
+
+test('a nested creation ghost is projected into page space and is not revived after presentation', () => {
+  const doc = blank()
+  const frame = node('frame', 140, 40, 400, 300)
+  const shape = node('rectangle', 80, 60, 110, 90)
+  frame.children = [shape.id]
+  doc.nodes[frame.id] = frame
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [frame.id]
+  const preview = { ...shape, transform: [1, 0, 0, 1, 220, 100] as const }
+  expect(creationGhostWorldTransform(doc, preview, true)).toEqual(preview.transform)
+  expect(creationGhostWorldTransform(doc, shape, false)).toEqual([1, 0, 0, 1, 220, 100])
+  expect(retainHeldCreation(true, false)).toBe(true)
+  expect(retainHeldCreation(true, true)).toBe(false)
+  expect(retainHeldCreation(false, false)).toBe(false)
 })
 
 test('line clicks create a 100px horizontal path with stable endpoints and compatibility height', () => {
