@@ -24,6 +24,9 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(nativeShortcutRoute(input('d', { ...mod, isComposing: true }), platform).suppressMenu, true)
   })
   test(`${platform}: native aliases and renderer profile commands remain distinct`, () => {
+    const png = nativeShortcutRoute(input('c', { ...mod, shift: true }), platform)
+    assert.deepEqual(png, { suppressMenu: true, consume: false })
+
     for (const [key, extra, expected] of [['z', { shift: true }, 'redo'], ['v', { shift: true }, 'paste-over-selection'], ['r', { shift: true }, 'paste-to-replace'], ['g', { shift: true }, 'ungroup'], ['c', {}, 'copy']]) assert.equal(nativeShortcutRoute(input(key, { ...mod, ...extra }), platform).command, expected)
     for (const key of ['1', '2', 'f', 'p', 'e']) {
       const route = nativeShortcutRoute(input(key, mod), platform)

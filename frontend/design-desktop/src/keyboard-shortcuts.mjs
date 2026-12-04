@@ -13,6 +13,11 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   // Electron does not expose AltGraph here. Let renderer getModifierState make
   // that distinction on Windows/Linux, without a native accelerator racing it.
   if (platform !== 'darwin' && input.alt) return { suppressMenu: true, consume: false }
+  // Copy as PNG is a Figma shortcut. Route it through the renderer so a
+  // frame can use its current layout even before the native menu finishes
+  // synchronizing after a switch.
+  if (!input.alt && input.shift && key === 'c')
+    return { suppressMenu: true, consume: false }
   // German Figma assigns this chord to the renderer's Quick actions route.
   if (!input.alt && !input.shift && key === ',' && !nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout))
     return { suppressMenu: true, consume: false }
@@ -24,7 +29,7 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
     if (!input.shift) command = { KeyC: 'copy-properties', KeyV: 'paste-properties',
       KeyA: interfaceMode === 'sketch' ? undefined : 'select-matching' }[input.code]
   } else if (zoom) command = key === '-' ? 'zoomOut' : 'zoomIn'
-  else if (input.shift) command = { z: 'redo', c: 'copy-as-png', r: 'paste-to-replace', v: 'paste-over-selection',
+  else if (input.shift) command = { z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
     a: platform === 'darwin' && interfaceMode === 'sketch' ? undefined : 'select-inverse', g: 'ungroup' }[key]
   else command = { ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }

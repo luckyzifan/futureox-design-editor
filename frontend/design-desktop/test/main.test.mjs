@@ -415,12 +415,34 @@ test('native modified clipboard shortcuts retain their meaning before menu dispa
   state.startupStopCalls = state.stopCalls
   state.stopCalls = 0
   state.sent=[]
-  for(const [key,shift,command] of [['c',false,'copy'],['c',true,'copy-as-png'],['r',true,'paste-to-replace']]){
+  for(const [key,shift,command] of [['c',false,'copy'],['r',true,'paste-to-replace']]){
    let prevented=false
    state.window.webContents.emit('before-input-event',{preventDefault(){prevented=true}},{type:'keyDown',key,meta:true,control:false,alt:false,shift})
    assert.equal(prevented,true);assert.deepEqual(state.sent.at(-1),['design-desktop:command',command])
   }
  }finally{await state.dispose()}
+})
+
+test('Copy as PNG uses the active layout shortcut and a separate native menu action', async () => {
+  const state = await host()
+  try {
+    await state.invoke('renderer-ready')
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    const copyAsPng = () => state.menu.find(menu => menu.label === 'Edit').submenu
+      .find(item => item.label === 'Copy as PNG')
+    for (const mode of ['figma', 'sketch', 'figma']) {
+      await state.invoke('set-interface-mode', mode)
+      assert.equal(copyAsPng().accelerator, mode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined)
+      assert.equal(copyAsPng().registerAccelerator, false)
+      state.sent = []
+      state.window.webContents.emit('before-input-event', {
+        preventDefault() { assert.fail('Clipboard shortcut must remain available to the renderer') },
+      }, { type: 'keyDown', key: 'C', code: 'KeyC', meta: true, control: false, alt: false, shift: true })
+      assert.deepEqual(state.sent, [])
+      copyAsPng().click()
+      assert.deepEqual(state.sent, [['design-desktop:command', 'copy-as-png']])
+    }
+  } finally { await state.dispose() }
 })
 
 test('Save As confirms the normalized existing .fd target and Cancel performs no write', async () => {
