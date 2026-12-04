@@ -46,6 +46,7 @@ import { focusClipCovers, focusPrefixWitness, sameFocusPrefix, snapshotFocusPref
 import { planNestedPrefix, type NestedPrefixPlan } from './nested-prefix-plan'
 import { planDisplayMaterialSource } from './display-material-source'
 import { planSequentialDisplay, type SequentialDisplayPlan } from './sequential-display-plan'
+import { isFloatImageBudgetError } from './display-budget'
 import { isRecoverablePreviewBudget } from '../preview-budget-recovery'
 import { planExactImageXTable } from './exact-image-x-table'
 import type { BackdropRegion, BoxRegion, ExactImageTable } from './types'
@@ -2843,15 +2844,22 @@ export class GpuRenderer {
     if(this.images.has(fullKey)&&this.bytes<this.frameBudget/2)return
     const dims=this.baseDims(uri),source=n.previewSource||n,b=source.rect
     const limit=this.driver.sourceImageLimit||16384
-    const oversize=dims[0]*dims[1]*16>this.frameBudget||dims[0]>limit||dims[1]>limit
-    if(!this.scene.sourceDetailTile&&!oversize)return
-    if((dims[0]*dims[1]<1024*1024&&!oversize)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
+    const fullBytes=dims[0]*dims[1]*16
+    const oversize=fullBytes>this.frameBudget||dims[0]>limit||dims[1]>limit
+    // Display only. A full float upload that does not fit the remaining host
+    // budget is sampled from the exact visible texels. Readback and export
+    // keep the original full-image admission and the same budget.
+    const display=this.outputFrame?.present===true&&this.outputFrame.readback!==true
+    const pressure=display&&this.workingBytes+fullBytes>this.frameBudget
+    if(!this.scene.sourceDetailTile&&!oversize&&!pressure)return
+    if((dims[0]*dims[1]<1024*1024&&!oversize&&!pressure)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
     const sketchBitmap=p.sketchBitmapSampling===true&&!this.imageMips&&!p.adjust
     const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile})
     const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
       new Uint32Array(dims),paint,this.sampleIndex,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
-    const window=sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
+    const wide=oversize||pressure
+    const window=sourceImageWindow(axes,b,dims[0],dims[1],256,wide?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,wide?limit:undefined)
     if(!window)return
     this.requireImageResidencyCurrent()
     const {x,y,w,h}=window,local=[imageAdjustActive(p.adjust)?imageAdjustTag(p.adjust):'',x,y,w,h].join('/')
@@ -6230,7 +6238,14 @@ export class GpuRenderer {
     const paint = { ...fills[0] }, node = { ...n, rect: region, fills: [paint] }
     this.sampleIndex = sample
     const level = this.imageLevel(node, paint), intoAtlas = this.imageAtlas
-    const image = this.imageFor(paint.image || '', level, intoAtlas, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image || '', level, intoAtlas, paint.adjust) }
+    catch (error) {
+      // The fused sample is optional. The ordinary filter source paints the
+      // same pixels and can window a float image that does not fit whole.
+      if (!isFloatImageBudgetError(error)) throw error
+      return
+    }
     // Atlas partial writes deliberately carry no whole-texture finite proof.
     // Nonfinite or unknown uploads must keep integerSample's NaN-neighbour path.
     if (image.texture.finitePixels !== true || !exactBlendLattice([image.rect])) return
@@ -7031,7 +7046,12 @@ export class GpuRenderer {
     // The sampled image owns a complete upload certificate. Four positive
     // coverage/opacity samples remain bounded; HDR and unknown uploads keep
     // the original operator rather than borrow this SDR prefix arithmetic.
-    const image=this.imageFor(paint.image,this.imageLevel(n,paint),false,paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image,this.imageLevel(n,paint),false,paint.adjust) }
+    catch (error) {
+      if (!isFloatImageBudgetError(error)) throw error
+      return
+    }
     const range=this.driver.immutableImageRange(image.texture)
     if(!range?.unitAlpha||range.maximum.length!==4||
       !range.maximum.every(v=>Number.isInteger(v)&&v>=0&&v<=127))return

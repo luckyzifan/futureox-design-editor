@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, viewportOverlapFraction } from './navigation-coverage'
+import { captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, viewportOverlapFraction } from './navigation-coverage'
 import { navigationPreviewDensity } from './navigation-zoom'
 import { compositeDrawPlan, compositeRasterQuad } from './gpu/composite-draw-plan'
 import { physicalCoverage } from './gpu/physical-coverage'
@@ -200,6 +200,11 @@ test('low-density residents do not count as finished coverage for a zoomed-out v
   expect(retainedPressureError(Error('Combined filter dependency halo exceeds 2048 device pixels'))).toBe(true)
   expect(retainedPressureError(Error('Layer surface exceeds 16 million pixels'))).toBe(true)
   expect(retainedPressureError(Error('Page not found'))).toBe(false)
+  expect(retainedPressureError(Error('GPU 浮点图片内存预算超限'))).toBe(true)
+  expect(retainedPressureError(Error('webgpu: GPU 浮点图片内存预算超限'))).toBe(true)
+  expect(retainedPreviewStatus(Error('GPU 浮点图片内存预算超限'))).toBe('GPU 浮点图片内存预算超限，已保留可用预览')
+  expect(retainedPreviewStatus(Error('Layer surface exceeds 16 million pixels'))).toBe('当前视口精修受限，已保留缓存画面')
+  expect(retainedPressureError(Error('GPU 表面内存预算超限'))).toBe(false)
 })
 
 test('bounded coverage density is temporary and never raises the native sampling contract', () => {
