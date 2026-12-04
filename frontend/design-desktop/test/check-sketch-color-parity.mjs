@@ -23,6 +23,7 @@ const tool=process.env.SKETCHTOOL
 const svgMode=process.argv.includes('--svg')
 const svgImport=process.argv.includes('--svg-import')
 const pdfMode=process.argv.includes('--pdf')
+const perceptual=process.argv.includes('--perceptual-svg')
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
@@ -108,6 +109,69 @@ try {
     await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件',{timeout:30000})
     await download(dest,()=>panel.getByRole('link',{name,exact:true}).click())
   }
+  const svgDelta=async(actual,expected,stripMetadata=false)=>{
+    const args={data:[actual,expected].map(name=>({name})),stripMetadata}
+    for(const input of args.data)input.bytes=Array.from(await readFile(input.name))
+    return page.evaluate(async({data,stripMetadata})=>{
+      const frames=await Promise.all(data.map(async ({bytes,name},i)=>{
+        const type=name.endsWith('.svg')?'image/svg+xml':'image/png'
+        let input=Uint8Array.from(bytes)
+        if(i===0 && stripMetadata){
+          const svg=new DOMParser().parseFromString(new TextDecoder().decode(input),type)
+          svg.querySelector('[data-futureox-gradient]').removeAttribute('data-futureox-gradient')
+          input=new TextEncoder().encode(new XMLSerializer().serializeToString(svg))
+        }
+        const src=URL.createObjectURL(new Blob([input],{type}))
+        try {
+          const bitmap=new Image()
+          bitmap.src=src
+          await bitmap.decode()
+          if(bitmap.width!==128 || bitmap.height!==32)throw Error('Unexpected gradient dimensions')
+          const ctx=new OffscreenCanvas(128,32).getContext('2d',{colorSpace:'srgb'})
+          ctx.drawImage(bitmap,0,0)
+          return ctx.getImageData(0,0,128,32,{colorSpace:'srgb'}).data
+        } finally {URL.revokeObjectURL(src)}
+      }))
+      const [a,b]=frames
+      const premul=(p,i)=>i%4===3?p[i]:Math.round(p[i]*p[i-i%4+3]/255)
+      let max=0,sum=0
+      for(let i=0;i<a.length;i++){
+        const diff=Math.abs(premul(a,i)-premul(b,i))
+        sum+=diff
+        max=Math.max(max,diff)
+      }
+      return {max,mean:sum/a.length}
+    },args)
+  }
+  const compatible=async(source,n)=>{
+    await row(n).click()
+    await format.selectOption('svg')
+    await expect(preview).toBeDisabled()
+    const option=panel.getByRole('checkbox',{name:'用 sRGB 色标近似渐变'})
+    await expect(option).not.toBeChecked()
+    await expect(panel).toContainText('0.5/255')
+    await option.check()
+    const saved=path.join(scratch.root,'Compatible'+n+'.svg')
+    await asset('Paint'+n+'.svg',saved)
+    const output=await readFile(saved,'utf8')
+    assert.match(output,/data-futureox-gradient=/)
+    assert.doesNotMatch(output,/<image|<script|<filter|<foreignObject/)
+    const count=(output.match(/<stop /g)||[]).length
+    assert.ok(count>3 && count<=4096)
+    execFileSync(tool,['export','layers',source,'--item='+id(n),'--formats=png,svg','--output='+scratch.root],{timeout:60000})
+    const png=path.join(scratch.root,'Paint'+n+'.png')
+    const native=path.join(scratch.root,'Paint'+n+'.svg')
+    assert.equal(((await readFile(native,'utf8')).match(/<stop /g)||[]).length,3)
+    const degraded=await svgDelta(native,png)
+    const ours=await svgDelta(saved,png)
+    assert.deepEqual(await svgDelta(saved,saved,true),{max:0,mean:0})
+    console.log('sRGB SVG vs Sketch PNG',n,{degraded,ours,count,sha256:hash(output)})
+    assert.ok(degraded.max>=35 && degraded.mean>5)
+    assert.ok(ours.max<=8 && ours.mean<=1)
+    await option.uncheck()
+    await expect(preview).toBeDisabled()
+    await expect(panel.getByRole('link')).toHaveCount(0)
+  }
   const svg=async(source,n)=>{
     await row(n).click()
     await format.selectOption('svg')
@@ -165,8 +229,26 @@ try {
     execFileSync(tool,['migrate',saved],{timeout:60000})
     const files=unzipSync(await readFile(saved))
     const doc=JSON.parse(strFromU8(files['document.json']))
-    assert.equal(doc.colorSpace,2)
     const root=JSON.parse(strFromU8(files[doc.pages[0]._ref+'.json']))
+    if(name==='Compatible'){
+      assert.ok([0,1].includes(doc.colorSpace))
+      const visit=n=>[n,...(n.layers??[]).flatMap(visit)]
+      const shape=visit(root).find(n=>n.style?.fills?.some(f=>f.fillType===1))
+      const gradient=shape.style.fills[0].gradient
+      assert.equal(gradient.stops.length,3)
+      assert.equal(gradient.stops[1].color.red,0.214123456789)
+      assert.equal(gradient.stops[2].color.blue,1)
+      assert.equal(gradient.stops[2].color.alpha,0)
+      assert.equal(gradient.colorInterpolation,n%2===0?1:2)
+      assert.equal(gradient.gradientType,n>=8?1:0)
+      execFileSync(tool,['export','layers',saved,'--item='+shape.do_objectID,'--formats=png',
+        '--use-id-for-name','--output='+scratch.root],{timeout:60000})
+      const delta=await svgDelta(path.join(scratch.root,shape.do_objectID+'.png'),path.join(scratch.root,'Paint'+n+'.png'))
+      assert.deepEqual(delta,{max:0,mean:0})
+      console.log('PASS source stops, interpolation and exact native pixels restored',n)
+      return
+    }
+    assert.equal(doc.colorSpace,2)
     const fills=layer=>[...(layer.style?.fills??[]),...(layer.layers??[]).flatMap(fills)]
     const [p]=root.layers.flatMap(fills)
     const original=name==='Ours'
@@ -225,6 +307,25 @@ try {
     const before=hash(await readFile(source))
     await color(source,space,.75)
     await open(source)
+    if(perceptual){
+      if(space===1){
+        for(const n of [4,5,8,9])await compatible(source,n)
+        await layout('Figma')
+        await expect(page.getByRole('checkbox',{name:'用 sRGB 色标近似渐变'})).toHaveCount(0)
+        await layout('Sketch')
+        for(const n of [4,5,8,9])await readSvg('Compatible',n)
+      }else{
+        await row(4).click()
+        await format.selectOption('svg')
+        await encoding.selectOption('display-p3')
+        await expect(preview).toBeDisabled()
+        await expect(panel.getByRole('checkbox',{name:'用 sRGB 色标近似渐变'})).toHaveCount(0)
+        await expect(panel).toContainText('有界 sRGB')
+      }
+      assert.equal(hash(await readFile(source)),before)
+      console.log('PASS portable SVG approximation scope',space,hash(manifest))
+      continue
+    }
     if(svgImport){
       for(const n of [3,7]){
         execFileSync(tool,['export','layers',source,'--item='+id(n),'--formats=svg','--output='+scratch.root],{timeout:60000})
