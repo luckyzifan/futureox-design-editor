@@ -48,8 +48,17 @@ fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
 
 #[cfg(not(target_os = "macos"))]
 fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
-    let size = lz4_flex::block::compress_into(bytes, destination).ok()?;
-    (size > 0 && size < destination.len()).then_some(size)
+    // `compress_into` refuses the write unless the destination can hold the
+    // worst case, about 110% of the input. The pose scratch is only 75%, so
+    // that call never stored a compressible packet and the raw multi-megabyte
+    // body crossed the host. Compress into the library's own buffer, then
+    // keep the block only when it fits the existing 75% gate.
+    let compressed = lz4_flex::block::compress(bytes);
+    if compressed.is_empty() || compressed.len() >= destination.len() {
+        return None;
+    }
+    destination[..compressed.len()].copy_from_slice(&compressed);
+    Some(compressed.len())
 }
 
 fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, usize)> {
@@ -80,6 +89,21 @@ fn pack_pose_packet(bytes: &[u8], two_blocks: bool, scratch: &mut Vec<u8>) -> Op
     }
     let size = compress_pose_block(bytes, scratch)?;
     Some(PackedPose { bytes: scratch[..size].to_vec(), split: None })
+}
+
+#[cfg(test)]
+mod pose_block_tests {
+    #[test]
+    fn linux_pose_block_round_trips_a_repetitive_block_under_the_size_gate() {
+        let bytes = vec![7u8; 2 * 1024 * 1024];
+        let mut destination = vec![0u8; bytes.len() * 3 / 4];
+        let size = super::compress_pose_block(&bytes, &mut destination).expect("compressible pose block");
+        assert!(size * 4 < bytes.len(), "wire {size}");
+        let mut restored = vec![0u8; bytes.len()];
+        let written = lz4_flex::block::decompress_into(&destination[..size], &mut restored).expect("lz4");
+        assert_eq!(written, bytes.len());
+        assert_eq!(restored, bytes);
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -151,6 +175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         in_flight.lock().unwrap_or_else(|e|e.into_inner()).remove(&request.id);
         let pack = metadata.as_object_mut().and_then(|fields| fields.remove("packPose"))
             .and_then(|value| value.as_bool()) == Some(true);
+        let mut native_packed = false;
         if pack && !cancelled.load(Ordering::Acquire) && (262_144..=33_554_432).contains(&bytes.len()) {
             let encoding = metadata["compileStats"]["nativeEncodeMs"].as_f64();
             let start = encoding.map(|_| std::time::Instant::now());
@@ -162,12 +187,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     metadata["packedPoseSplit"] = json!(split);
                 }
                 bytes = packed.bytes;
+                native_packed = true;
             }
             if pose_scratch.capacity() > 8 * 1024 * 1024 {
                 pose_scratch.shrink_to(8 * 1024 * 1024);
             }
             if let (Some(encoding), Some(start)) = (encoding, start) {
                 metadata["compileStats"]["nativeEncodeMs"] = json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        // Canvas pan and any other compile that did not take the native pose
+        // envelope still ships a raw FGSC. Keep an FGSZ envelope when that
+        // shrinks a multi-megabyte body. Inflation restores those bytes.
+        if !native_packed
+            && request.method == "compile_gpu_packet"
+            && !cancelled.load(Ordering::Acquire)
+            && bytes.starts_with(b"FGSC")
+            && bytes.len() >= 1024 * 1024
+        {
+            let encoding = metadata["compileStats"]["nativeEncodeMs"].as_f64();
+            let start = encoding.map(|_| std::time::Instant::now());
+            match futureox_design_kernel::gpu::compact_large_scene_packet(std::mem::take(&mut bytes)) {
+                Ok(next) => bytes = next,
+                Err(error) => {
+                    metadata = json!({"error": error});
+                    bytes.clear();
+                }
+            }
+            if let (Some(encoding), Some(start)) = (encoding, start) {
+                if metadata.get("error").is_none() {
+                    metadata["compileStats"]["nativeEncodeMs"] = json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
+                }
             }
         }
         if request.method == "compile_gpu_packet" && cancelled.load(Ordering::Acquire) {
