@@ -1,10 +1,17 @@
 import {defaultColorSettings,validColor} from './color'
+import {emptySystem} from './design-system'
 import type { DesignDocument } from './model'
 
 /** SVG #RGB literals always describe sRGB, even beside a P3 shape.
  * Assign a profile only for explicit colors on actually admitted layers. */
 export function assignSvgProfile(doc:DesignDocument) {
   const paints=Object.values(doc.nodes).flatMap(n=>[...n.fills,...n.strokes.map(s=>s.paint)])
+  if(paints.some(p=>p.colorInterpolation==='oklab'||p.colorInterpolation==='oklch')) {
+    doc.schemaVersion=38
+    const system=doc.designSystem ??= emptySystem()
+    const metadata=system.sketchContainers ??= {}
+    metadata.sketchDocumentColorSpace=1
+  }
   const p3=(color:string)=>color.startsWith('color(display-p3 ')
   if(!paints.some(p=>p3(p.color)||p.stops.some(s=>p3(s.color))))return
   const tagged=(color:string)=>/^#[0-9a-f]{6}$/i.test(color)

@@ -7,6 +7,19 @@ import { validateDocument, type DesignDocument, type Matrix } from './model'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { svgSource } from './export'
+import * as picking from './kernel/picking'
+
+test('SVG path bounds use exact curve extrema before a worker has a picking context',()=>{
+  const unavailable=vi.spyOn(picking,'kernelBounds').mockReturnValue(null)
+  try {
+    const xml='<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64"><path fill="#00ffff" d="M13 7 Q77 71 141 7 Z"/></svg>'
+    const shape=Object.values(validateDocument(importSvg(xml).document).nodes).find(n=>n.network)!
+    expect(shape.width).toBe(128)
+    expect(shape.height).toBeCloseTo(32,12)
+    expect(shape.transform).toEqual([1,0,0,1,13,7])
+    expect([shape.network!.vertices[0].x,shape.network!.vertices[0].y]).toEqual([0,0])
+  } finally { unavailable.mockRestore() }
+})
 
 const host = new JSDOM('')
 beforeAll(() => { vi.stubGlobal('DOMParser', host.window.DOMParser); vi.stubGlobal('document', host.window.document) })

@@ -7,6 +7,7 @@ import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
+import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
@@ -450,6 +451,10 @@ export function filename(name: string) {
   )
 }
 export function svgExportIssues(doc: DesignDocument, pageId: string) {
+  return svgIssues(doc,pageId)
+}
+
+function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps) {
   doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const p3=doc.colorManagement?.compositingSpace==='display-p3'
@@ -470,9 +475,12 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
     if (n.sketchFade?.enabled) hasFade = true
     if (unsupportedMaskBlend(doc,n)) dependentBlend = true
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
+    const fills=ramps && n.fills.filter(p=>p.visible)
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
-        (p) => p.kind === 'angular' || p.kind === 'diamond' || ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation && p.colorInterpolation !== 'rgb') || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
+        (p) => p.kind === 'angular' || p.kind === 'diamond' ||
+          ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation && p.colorInterpolation !== 'rgb' &&
+            !ramps?.has('paint-'+id+'-'+fills?.indexOf(p))) || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
       )
     )
       issues.add('扩展渐变或图片裁切')
@@ -527,6 +535,7 @@ function svgSourceFromAuthored(
   fontByteLimit = 4 * 1024 * 1024,
   embeddedFonts?: DesignDocument['fonts'],
   sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
+  allowCompatibleRamps = false,
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : []))
@@ -572,6 +581,9 @@ function svgSourceFromAuthored(
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
   if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
   const localOrigin = trim || !!clip
+  const ramps=allowCompatibleRamps ? compatibleRamps(doc,doc.pages.find(page=>page.id===pageId)!.children) : undefined
+  const issues=svgIssues(doc,pageId,ramps)
+  if (ramps && issues.length)throw new Error(`SVG 暂不能保留${issues.join('、')}`)
   const source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -581,12 +593,22 @@ function svgSourceFromAuthored(
       colorInterpolation="sRGB"
     >
       <title>{doc.name}</title>
+      {ramps && <desc>Perceptual gradients use an sRGB vector approximation. The stop interpolation error is bounded by 0.5/255 per RGB component before rendering.</desc>}
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
-      {localOrigin ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} /></g>
-        : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} />}
+      {localOrigin ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
+        : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/>}
     </svg>,
   )
-  return { source: roundSvgCoordinates(source, precision), box: b, issues: svgExportIssues(doc, pageId) }
+  return { source: roundSvgCoordinates(source, precision), box: b, issues }
+}
+
+/** Opt-in, static vector approximation. Keep strict SVG and visual raster
+ * exports on their original paths. No projection edits the input document. */
+export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1):ExportImageAsset {
+  const authored=resolveExportLayout(doc)
+  const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
+    false,0,undefined,undefined,true)
+  return {name:filename(targetName(authored,target))+'.svg',blob:new Blob([source],{type:'image/svg+xml'})}
 }
 
 export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {

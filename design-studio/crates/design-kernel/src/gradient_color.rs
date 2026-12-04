@@ -36,6 +36,14 @@ pub(crate) fn cones_to_rgb([l, m, s]: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+pub(crate) fn perceptual_rgb(mut coordinates: [f64; 3], polar: bool) -> [f64; 3] {
+    if polar {
+        let (sin, cos) = coordinates[2].sin_cos();
+        coordinates = [coordinates[0], coordinates[1] * cos, coordinates[1] * sin];
+    }
+    cones_to_rgb(lab_to_cones(coordinates).map(|v| v.powi(3)))
+}
+
 pub(crate) struct Ramp {
     mode: GradientInterpolation,
     colors: Vec<([f64; 3], f64)>,
@@ -117,18 +125,14 @@ impl Ramp {
         let t = f64::from(t);
         let (a, b) = self.endpoints(left, right);
         let (la, ra) = (self.colors[left].1, self.colors[right].1);
-        let mut lab = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
-        if self.mode == GradientInterpolation::Oklch {
-            let (sin, cos) = lab[2].sin_cos();
-            lab = [lab[0], lab[1] * cos, lab[1] * sin];
-        }
+        let lab = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
         if self.mode == GradientInterpolation::Rgb {
             let alpha = la + (ra - la) * t;
             return Pixel(
                 [lab[0] * alpha, lab[1] * alpha, lab[2] * alpha, alpha].map(|n| n as f32),
             );
         }
-        let linear = cones_to_rgb(lab_to_cones(lab).map(|v| v.powi(3)));
+        let linear = perceptual_rgb(lab, self.mode == GradientInterpolation::Oklch);
         let rgb = match self.space {
             None => linear.map(|x| color::srgb_encode(x.clamp(0., 1.))),
             Some(settings) => settings.linear_srgb_to_working(linear),

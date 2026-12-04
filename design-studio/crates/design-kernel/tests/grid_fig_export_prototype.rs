@@ -879,3 +879,30 @@ fn conditional_else_does_not_consume_an_extra_level_of_the_fig_action_budget() {
     }
     assert_eq!(action.kind, "back");
 }
+
+#[test]
+fn layer_text_flow_survives_fig_export_without_a_line_cap() {
+    let mut doc = base_doc();
+    let mut text = sample_node("label", "text");
+    text.text = "Caption".into();
+    text.text_style = Some(TextStyle {
+        wrap: true,
+        wrap_style: "balance".into(),
+        truncation: "ending".into(),
+        list_spacing: Some(0.),
+        variations: vec![futureox_design_kernel::font::TextVariation { tag: "slnt".into(), value: -8. }],
+        line_box_baseline: "sketch-font-leading".into(),
+        features: vec!["kern=0".into()],
+        ..Default::default()
+    }.into());
+    doc.pages[0].children.push(text.id.clone());
+    doc.nodes.insert(text.id.clone(), text);
+    let result = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+    let style = result.nodes.values().find(|n| n.kind == "text").unwrap().text_style.as_ref().unwrap();
+    assert_eq!(style.wrap_style, "balance");
+    assert_eq!(style.truncation, "ending");
+    assert_eq!(style.max_lines, None);
+    assert_eq!(style.list_spacing, Some(0.));
+    assert_eq!(style.variations[0].tag, "slnt");
+    assert_eq!(style.variations[0].value, -8.);
+}
