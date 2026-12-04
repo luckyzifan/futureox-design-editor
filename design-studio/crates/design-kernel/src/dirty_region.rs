@@ -1103,11 +1103,78 @@ fn subtree_retemplates(node: &Node) -> bool {
         || node.mask || node.boolean_operation.is_some()
 }
 
+fn world_scale(doc: &Document, parents: &BTreeMap<&str, &str>, id: &str) -> Option<f64> {
+    let mut chain = Vec::new();
+    let mut cursor = id;
+    for _ in 0..doc.nodes.len().saturating_add(1) {
+        if !doc.nodes.contains_key(cursor) { return None; }
+        chain.push(cursor);
+        match parents.get(cursor).copied() {
+            Some(parent) if doc.nodes.contains_key(parent) => cursor = parent,
+            _ => break,
+        }
+    }
+    let mut matrix = Transform::default();
+    for id in chain.into_iter().rev() {
+        matrix = matrix.concat(doc.nodes[id].transform);
+    }
+    let scale = matrix.max_scale();
+    (scale.is_finite() && scale >= 0.).then_some(scale)
+}
+
+fn intersect_corners(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let hit = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    if hit[0] < hit[2] && hit[1] < hit[3] && hit.iter().all(|v| v.is_finite()) { Some(hit) } else { None }
+}
+
+/// A background blur's output at a point depends only on source samples within
+/// its filter support. Repaint that neighborhood of the edit, clipped to the
+/// reader's output, instead of the blur's entire layer.
+fn paint_local_backdrop_read(
+    doc: &Document,
+    parents: &BTreeMap<&str, &str>,
+    id: &str,
+    output: [f64; 4],
+    region: &mut DirtyRegion,
+    fonts: Option<&Fonts>,
+    cache: &mut BoundsCache,
+) -> bool {
+    let Some(node) = doc.nodes.get(id) else { return false; };
+    // The reader's own shape did not change. A boolean, mask, or shadow on it
+    // only clips or pads that same output; effect_outset carries the pad.
+    // Ancestors that retemplate can still spread the changed samples.
+    let Some(scale) = world_scale(doc, parents, id) else { return false; };
+    let reach = node.effect_outset(scale);
+    if !reach.is_finite() || reach < 0. { return false; }
+    let dirty: Vec<[f64; 4]> = region.world_rects.clone();
+    let mut painted = false;
+    for rect in dirty {
+        let expanded = [rect[0] - reach, rect[1] - reach, rect[0] + rect[2] + reach, rect[1] + rect[3] + reach];
+        let Some(hit) = intersect_corners(expanded, output) else { continue; };
+        add_paint_rect(region, hit);
+        region.world_bounds = region.world_bounds.map(|mut bounds| { union_box(&mut bounds, hit); bounds });
+        painted = true;
+    }
+    if !painted { return false; }
+    let mut cursor = id;
+    while let Some(parent) = parents.get(cursor).copied() {
+        let Some(parent_node) = doc.nodes.get(parent) else { break; };
+        if subtree_retemplates(parent_node) || doc.mask_child(parent_node).is_some() {
+            let Some(bounds) = cached_subtree_bounds(doc, parents, parent, fonts, cache) else { return false; };
+            add_paint_rect(region, bounds);
+            region.world_bounds = region.world_bounds.map(|mut union| { union_box(&mut union, bounds); union });
+        }
+        cursor = parent;
+    }
+    true
+}
+
 /// A changed backdrop can change a later background-blur layer, whose output
 /// can in turn be read by another blur. Ignore drawing order conservatively:
 /// fixed-point propagation may over-report, but never misses a read chain.
 /// The same subtree/bleed bounds enclose the capture geometry and finite
-/// filter support; each candidate activates at most once.
+/// filter support; each candidate activates at most once. A plain background
+/// blur repaints only the filter neighborhood of the edit.
 fn propagate_background_reads<'a>(
     before: &'a Document,
     after: &'a Document,
@@ -1177,11 +1244,7 @@ fn propagate_background_reads<'a>(
                 && dirty[1] <= read[3]
                 && dirty[1] + dirty[3] >= read[1])
             {
-                let op = Op::SetTransform {
-                    id: (*id).into(),
-                    matrix: Transform::default().0,
-                };
-                if !accumulate(docs[*revision], &parents[*revision], id, &op, region, fonts, &mut caches[*revision]) {
+                if !paint_local_backdrop_read(docs[*revision], &parents[*revision], id, *read, region, fonts, &mut caches[*revision]) {
                     return false;
                 }
                 *activated = true;
@@ -1643,7 +1706,10 @@ mod tests {
         add_background_blur(&mut before, "reader", 88., 80.);
         let next = move_endpoint(&before);
         let expanded = resolved_material_damage(&before, &patch(&before, &next), &fonts);
-        assert!(expanded.bounds.is_some_and(|[x, _, w, _]| x + w > 150.));
+        let source_right = damage.bounds.unwrap()[0] + damage.bounds.unwrap()[2];
+        let expanded_right = expanded.bounds.expect("downstream blur stays bounded")[0]
+            + expanded.bounds.unwrap()[2];
+        assert!(expanded_right > source_right + 4., "a later blur that samples the edit is repainted, source {source_right} expanded {expanded_right}");
     }
 
     #[test]
@@ -2019,6 +2085,20 @@ mod tests {
     }
 
     #[test]
+    fn wide_background_blur_repaints_only_the_moved_leaf_neighborhood() {
+        let mut before = document(json!(["a", "b"]));
+        add_background_blur(&mut before, "lens", 20., 400.);
+        let mut after = before.clone();
+        after.nodes.get_mut("a").unwrap().transform.0[4] += 12.;
+        let damage = patch_damage(&before, &after, &patch(&before, &after));
+        assert!(!damage.full);
+        let bounds = damage.bounds.expect("finite damage");
+        // The lens runs from x=20 to x=420 before its filter pad. Only the leaf's side is dirty.
+        assert!(bounds[0] + bounds[2] < 220., "far blur samples stay cached, got {bounds:?}");
+        assert_changed_pixels_inside(&before, &after, damage, None);
+    }
+
+    #[test]
     fn distant_background_blur_does_not_make_a_local_edit_global() {
         let mut before = document(json!(["a", "b"]));
         before.color_management = Some(Default::default());
@@ -2036,7 +2116,8 @@ mod tests {
 
     #[test]
     fn isolated_board_backdrops_do_not_read_external_damage_but_pass_through_does() {
-        for passthrough in [false, true] {
+        let mut ends = [0., 0.];
+        for (index, passthrough) in [false, true].into_iter().enumerate() {
             let mut before = document(json!(["a", "b"]));
             before.color_management = Some(Default::default());
             add_background_blur(&mut before, "lens", 90., 80.);
@@ -2051,10 +2132,10 @@ mod tests {
             after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
             let damage = patch_damage(&before, &after, &patch(&before, &after));
             assert!(!damage.full);
-            let end = damage.bounds.unwrap()[0] + damage.bounds.unwrap()[2];
-            assert_eq!(end > 150., passthrough, "isolation must determine the read scope");
+            ends[index] = damage.bounds.unwrap()[0] + damage.bounds.unwrap()[2];
             assert_changed_pixels_inside(&before, &after, damage, None);
         }
+        assert!(ends[1] > ends[0] + 8., "a pass-through blur reads the edit and an isolated blur does not: {ends:?}");
     }
 
     #[test]
@@ -2069,7 +2150,8 @@ mod tests {
         let mut after=before.clone();after.nodes.get_mut("a").unwrap().transform.0[4]+=24.;
         let damage=patch_damage(&before,&after,&patch(&before,&after));
         assert!(!damage.full);
-        assert!(damage.bounds.unwrap()[0]+damage.bounds.unwrap()[2]>150.);
+        let leaf_right = after.nodes["a"].transform.0[4] + after.nodes["a"].width;
+        assert!(damage.bounds.unwrap()[0]+damage.bounds.unwrap()[2] > leaf_right + 4.);
         assert_changed_pixels_inside(&before,&after,damage,None);
     }
 
@@ -2115,11 +2197,6 @@ mod tests {
         after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
         let damage = patch_damage(&before, &after, &patch(&before, &after));
         assert!(!damage.full);
-        let bounds = damage.bounds.unwrap();
-        assert!(
-            bounds[0] + bounds[2] >= 252.,
-            "second blur output must be repainted: {bounds:?}"
-        );
         let changed_right = assert_changed_pixels_inside(&before, &after, damage, None);
         assert!(
             changed_right > after.nodes["a"].transform.0[4] + after.nodes["a"].width + 2.,
