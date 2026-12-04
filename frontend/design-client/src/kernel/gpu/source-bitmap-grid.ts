@@ -20,6 +20,13 @@ export function compactSourceAxes(axes:Float32Array,b:Rect,width:number,height:n
  }
  return {xs:indices[0],ys:indices[1]}
 }
+function writeSourceFloats(raw:Uint8Array,out:Float32Array,offset:number,lut:Float32Array){
+ for(let j=0;j<raw.length;j+=4){
+  const dest=offset+j,a=lut[256+raw[j+3]]
+  out[dest]=lut[raw[j]]*a;out[dest+1]=lut[raw[j+1]]*a;out[dest+2]=lut[raw[j+2]]*a;out[dest+3]=a
+ }
+}
+
 export function readSourceGrid(uri:string,xs:number[],ys:number[],lut:Float32Array){
  const width=xs.length,height=ys.length,out=new Float32Array(width*height*4)
  // Bound each local response independently of the source image and view.
@@ -29,8 +36,7 @@ export function readSourceGrid(uri:string,xs:number[],ys:number[],lut:Float32Arr
   payload.set([width,band.length]);payload.set(xs,2);payload.set(band,2+width)
   const xhr=new XMLHttpRequest();xhr.open('POST',uri,false);xhr.responseType='arraybuffer';xhr.send(payload)
   if(xhr.status!==200||!(xhr.response instanceof ArrayBuffer)||xhr.response.byteLength!==width*band.length*4)throw Error('无法读取原图采样区域')
-  const raw=new Uint8Array(xhr.response)
-  for(let j=0;j<raw.length;j+=4){const dest=y*width*4+j,a=lut[256+raw[j+3]];out[dest]=lut[raw[j]]*a;out[dest+1]=lut[raw[j+1]]*a;out[dest+2]=lut[raw[j+2]]*a;out[dest+3]=a}
+  writeSourceFloats(new Uint8Array(xhr.response),out,y*width*4,lut)
  }
  return out
 }
@@ -72,6 +78,13 @@ function postSpan(uri:string,span:SourceSpan){
  if(xhr.status===503)return
  if(xhr.status!==200||!(xhr.response instanceof ArrayBuffer)||xhr.response.byteLength!==span.w*span.h*4)throw Error('无法读取旋转图片的原始采样区域')
  return new Uint8Array(xhr.response)
+}
+export function readSourceWindow(uri:string,window:Rect,lut:Float32Array){
+ const raw=postSpan(uri,window)
+ if(!raw)return
+ const pixels=new Float32Array(raw.length)
+ writeSourceFloats(raw,pixels,0,lut)
+ return pixels
 }
 function noteRead(read:DenseSourceRead,bytes:number){
  read.requests++;read.sourceBytes+=bytes

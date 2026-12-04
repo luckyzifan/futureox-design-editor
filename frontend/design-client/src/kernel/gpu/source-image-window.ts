@@ -36,6 +36,14 @@ export function sourceImageWindow(
   return {x:x[0],y:y[0],w,h}
 }
 
+/** The native PNG row decoder accepts at most 524,288 output pixels.
+ * Prefer aligned reuse when it fits, then try the exact bilinear footprint. */
+export function boundedPngSourceWindow(axes:Float32Array,target:Rect,width:number,height:number,maxPixels:number,maxDimension:number){
+  const budget=Math.min(524_288,maxPixels)
+  return sourceImageWindow(axes,target,width,height,256,budget,maxDimension)
+    ??sourceImageWindow(axes,target,width,height,1,budget,maxDimension)
+}
+
 export function copySourceWindow(image:{width:number;height:number;pixels:Float32Array;linearRows?:()=>LinearImageRows;linearWindow?:(x:number,y:number,w:number,h:number)=>Float32Array}, window:Rect){
   const {x,y,w,h}=window
   if(x<0||y<0||w<1||h<1||x+w>image.width||y+h>image.height)throw Error('Invalid source image window')
