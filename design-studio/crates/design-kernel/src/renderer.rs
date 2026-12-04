@@ -3917,6 +3917,7 @@ impl Engine {
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
             Ok(vec![target])
         };
+        drop(painter);
         rendered
     }
 
@@ -5053,6 +5054,110 @@ impl Drop for Painter<'_> {
         self.stats.peak_compositing_bytes = self.stats.peak_compositing_bytes.max(usage.peak_bytes);
     }
 }
+struct SharedShade {
+    blend_mode: crate::blend::BlendMode,
+    software: bool,
+    compatible: bool,
+    sample: Option<usize>,
+    post_byte_opacity: Option<f32>,
+    direct_constant: Option<Pixel>,
+    quantized_solid: Option<Pixel>,
+    solid: Option<Pixel>,
+}
+
+fn fill_opaque_row(
+    mask: &(impl Coverage + Sync),
+    y: i32,
+    origin_x: i32,
+    row: &mut [Pixel],
+    src: Pixel,
+) -> usize {
+    let mut x = 0usize;
+    let mut shaded = 0usize;
+    while x < row.len() {
+        let coverage = mask.at(origin_x + x as i32, y);
+        if coverage <= 0. {
+            x += 1;
+            continue;
+        }
+        if coverage == 1. {
+            let start = x;
+            x += 1;
+            while x < row.len() && mask.at(origin_x + x as i32, y) == 1. {
+                x += 1;
+            }
+            row[start..x].fill(src);
+            shaded += x - start;
+        } else {
+            row[x] = crate::blend::over_mode(
+                row[x],
+                src.opacity(coverage),
+                crate::blend::BlendMode::Normal,
+            );
+            shaded += 1;
+            x += 1;
+        }
+    }
+    shaded
+}
+
+fn shade_shared_row(
+    mask: &(impl Coverage + Sync),
+    shared: &crate::paint::SharedPaint<'_>,
+    flags: &SharedShade,
+    y: i32,
+    origin_x: i32,
+    row: &mut [Pixel],
+) -> usize {
+    let mut shaded = 0usize;
+    for (local, pixel) in row.iter_mut().enumerate() {
+        let x = origin_x + local as i32;
+        let alpha = mask.at(x, y);
+        if alpha <= 0. {
+            continue;
+        }
+        if (0. ..=1.).contains(&alpha)
+            && let Some(source) = flags.direct_constant
+        {
+            let source = source.opacity(alpha);
+            if flags.software {
+                *pixel = Pixel(crate::software_raster::over(pixel.0, source.0));
+            } else {
+                let factor = 1. - source.0[3];
+                *pixel = Pixel(std::array::from_fn(|c| {
+                    let value = pixel.0[c].mul_add(factor, source.0[c]);
+                    f32::from(crate::figma_sampling::encode_unorm8(value.clamp(0., 1.))) / 255.
+                }));
+            }
+            shaded += 1;
+            continue;
+        }
+        let painted = if let Some(painted) = flags.quantized_solid.filter(|_| alpha == 1.) {
+            painted
+        } else {
+            let (sx, sy) = flags
+                .sample
+                .map_or((0.5, 0.5), |i| crate::fidelity::SAMPLE_OFFSETS[i]);
+            let mut painted = if let Some(solid) = flags.solid {
+                solid
+            } else {
+                shared.at(Point::new(x as f64 + sx, y as f64 + sy))
+            }
+            .opacity(alpha);
+            if flags.compatible && flags.sample.is_some() {
+                painted = painted.rgba8_quantized();
+            }
+            painted
+        };
+        *pixel = crate::blend::over_mode(*pixel, painted, flags.blend_mode);
+        if flags.compatible {
+            *pixel = pixel.rgba8_quantized();
+        }
+        shaded += 1;
+    }
+    shaded
+}
+
 impl Painter<'_> {
     fn clipped_backdrop_base(&self, node: &Node) -> Option<Pixel> {
         let parent = self.parents?.ancestors(&node.id).next()?;
@@ -6394,7 +6499,7 @@ impl Painter<'_> {
         n: &Node,
         p: &Paint,
         m: Transform,
-        mask: &impl Coverage,
+        mask: &(impl Coverage + Sync),
         layer: &mut Surface,
         unit_extra: bool,
         extra: impl Fn(i32, i32) -> f32,
@@ -6403,7 +6508,7 @@ impl Painter<'_> {
         self.paint_region(n, p, m, mask, layer, basis, unit_extra, extra)
     }
     fn paint_region(
-        &mut self, n: &Node, p: &Paint, m: Transform, mask: &impl Coverage,
+        &mut self, n: &Node, p: &Paint, m: Transform, mask: &(impl Coverage + Sync),
         layer: &mut Surface, basis: Rect, unit_extra: bool, extra: impl Fn(i32, i32) -> f32,
     ) -> Result<(), String> {
         if !p.visible {
@@ -6496,6 +6601,48 @@ impl Painter<'_> {
                 sampler.cover_rotated_rows(window.y0, window.y1, &self.budget)?;
             }
             let area = window.rect;
+            if unit_extra
+                && measured_gradient.is_none()
+                && area.w > 0
+                && area.h > 0
+                && let Some(shared) = sampler.shared_paint()
+            {
+                let stride = layer.rect.w as usize;
+                let y0 = (area.y - layer.rect.y) as usize;
+                let x_off = (area.x - layer.rect.x) as usize;
+                let width = area.w as usize;
+                let height = area.h as usize;
+                let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+                if stride > 0 && x_off + width <= stride && end <= layer.pixels.len() {
+                    let shaded = std::sync::atomic::AtomicUsize::new(0);
+                    let flags = SharedShade {
+                        blend_mode,
+                        software: self.profile.is_software(),
+                        compatible: self.compatible,
+                        sample: self.sample,
+                        post_byte_opacity: self.post_byte_opacity,
+                        direct_constant,
+                        quantized_solid,
+                        solid,
+                    };
+                    let rows = &mut layer.pixels[y0 * stride..end];
+                    crate::scanline_parallel::map_rows(rows, stride, |local, row| {
+                        let y = area.y + local as i32;
+                        let count = shade_shared_row(
+                            mask,
+                            &shared,
+                            &flags,
+                            y,
+                            area.x,
+                            &mut row[x_off..x_off + width],
+                        );
+                        shaded.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                        Ok::<(), String>(())
+                    })?;
+                    self.stats.shaded_pixels += shaded.load(std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+            }
             for y in area.y..area.bottom() {
                 for x in area.x..area.right() {
                     let alpha = mask.at(x, y) * extra(x, y);
@@ -6685,38 +6832,35 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn fill_opaque_solid(&mut self, mask: &impl Coverage, layer: &mut Surface, r: Rect, src: Pixel) {
-        for y in r.y..r.bottom() {
-            let mut x = r.x;
-            let right = r.right();
-            while x < right {
-                let coverage = mask.at(x, y);
-                if coverage <= 0. {
-                    x += 1;
-                    continue;
-                }
-                if coverage == 1. {
-                    let start = x;
-                    x += 1;
-                    while x < right && mask.at(x, y) == 1. {
-                        x += 1;
-                    }
-                    let i0 = layer.rect.index(start, y).expect("opaque solid run");
-                    let count = (x - start) as usize;
-                    layer.pixels[i0..i0 + count].fill(src);
-                    self.stats.shaded_pixels += count;
-                } else {
-                    let i = layer.rect.index(x, y).expect("opaque solid edge");
-                    layer.pixels[i] = crate::blend::over_mode(
-                        layer.pixels[i],
-                        src.opacity(coverage),
-                        crate::blend::BlendMode::Normal,
-                    );
-                    self.stats.shaded_pixels += 1;
-                    x += 1;
-                }
-            }
+    fn fill_opaque_solid(&mut self, mask: &(impl Coverage + Sync), layer: &mut Surface, r: Rect, src: Pixel) {
+        if r.w == 0 || r.h == 0 {
+            return;
         }
+        let stride = layer.rect.w as usize;
+        let y0 = (r.y - layer.rect.y) as usize;
+        let x_off = (r.x - layer.rect.x) as usize;
+        let width = r.w as usize;
+        let height = r.h as usize;
+        let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+        if stride == 0 || x_off + width > stride || end > layer.pixels.len() {
+            for y in r.y..r.bottom() {
+                let i0 = match layer.rect.index(r.x, y) {
+                    Some(index) => index,
+                    None => continue,
+                };
+                let count = fill_opaque_row(mask, y, r.x, &mut layer.pixels[i0..i0 + width], src);
+                self.stats.shaded_pixels += count;
+            }
+            return;
+        }
+        let shaded = std::sync::atomic::AtomicUsize::new(0);
+        let rows = &mut layer.pixels[y0 * stride..end];
+        let _ = crate::scanline_parallel::map_rows(rows, stride, |local, row| {
+            let count = fill_opaque_row(mask, r.y + local as i32, r.x, &mut row[x_off..x_off + width], src);
+            shaded.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+            Ok::<(), String>(())
+        });
+        self.stats.shaded_pixels += shaded.load(std::sync::atomic::Ordering::Relaxed);
     }
     fn resolve_effect_planes(&mut self, planes: &[Arc<Surface>; 4]) -> Result<Surface, String> {
         let mut resolved = self.allocate(planes[0].rect)?;

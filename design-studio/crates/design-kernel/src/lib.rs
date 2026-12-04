@@ -87,6 +87,7 @@ pub mod freehand;
 mod geometry_snapshot;
 mod pose_geometry;
 mod cpu_frame_plan;
+mod scanline_parallel;
 mod geometry_support;
 mod display_cull;
 mod world_support;
