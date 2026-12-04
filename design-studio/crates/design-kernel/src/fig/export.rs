@@ -129,6 +129,34 @@ fn color_json(rgba: [f64; 4]) -> Value {
     json!({ "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] })
 }
 
+/// Hidden canvas that holds variable records for Sketch's converter.
+///
+/// fig2sketch treats every document child that is not `internalOnly` as a page
+/// and looks the type up in `converter/tree.py` `convert_node`. A
+/// `VARIABLE_SET` there raises `KeyError: 'VARIABLE_SET'` and aborts. Parking
+/// the records on one internal canvas keeps the Figma variable payload and
+/// stays out of that page walk. The name is the recognizable carrier.
+const SKETCH_VARIABLE_CANVAS: &str = "Futureox Variables";
+
+/// Figma paints `backgroundColor.a * backgroundOpacity` and skips the page when
+/// `backgroundEnabled` is false. fig2sketch before the optional lookup reads
+/// `backgroundOpacity` directly and aborts with `KeyError` when only
+/// `backgroundColor` is present. Store straight RGB in the color and the
+/// authored alpha in `backgroundOpacity`.
+fn insert_page_background(
+    canvas: &mut Map<String, Value>,
+    doc: &Document,
+    background: &str,
+) -> Result<(), Error> {
+    let mut rgba = parse_color_rgba(doc, background)?;
+    let opacity = rgba[3].clamp(0., 1.);
+    rgba[3] = 1.;
+    canvas.insert("backgroundColor".into(), color_json(rgba));
+    canvas.insert("backgroundOpacity".into(), json!(opacity));
+    canvas.insert("backgroundEnabled".into(), json!(true));
+    Ok(())
+}
+
 fn matrix_json(t: Transform) -> Value {
     let [a, b, c, d, tx, ty] = t.0;
     json!({
@@ -882,16 +910,22 @@ impl<'a> FigExporter<'a> {
         Ok(Value::Object(m))
     }
 
-    fn build_variable_changes(&self, out: &mut Vec<Value>, next_root_pos: &mut usize) -> Result<(), Error> {
+    fn build_variable_changes(
+        &self,
+        out: &mut Vec<Value>,
+        carrier: (u32, u32),
+        next_child: &mut usize,
+    ) -> Result<(), Error> {
         let Some(ds) = &self.doc.design_system else {
             return Ok(());
         };
+        let mut variable_pos = 0usize;
         for (col_id, col) in &ds.collections {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
-            let pos = position_key(*next_root_pos);
-            *next_root_pos += 1;
+            let pos = position_key(*next_child);
+            *next_child += 1;
             let modes: Vec<Value> = col
                 .modes
                 .iter()
@@ -908,7 +942,7 @@ impl<'a> FigExporter<'a> {
             out.push(json!({
                 "guid": guid_json(col_gid),
                 "phase": "CREATED",
-                "parentIndex": { "guid": guid_json((0, 0)), "position": pos },
+                "parentIndex": { "guid": guid_json(carrier), "position": pos },
                 "type": "VARIABLE_SET",
                 "key": col_id,
                 "name": col.name,
@@ -983,8 +1017,8 @@ impl<'a> FigExporter<'a> {
                     "variableData": vdata,
                 }));
             }
-            let pos = position_key(*next_root_pos);
-            *next_root_pos += 1;
+            let pos = position_key(variable_pos);
+            variable_pos += 1;
             out.push(json!({
                 "guid": guid_json(v_gid),
                 "phase": "CREATED",
@@ -2963,6 +2997,8 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
                 ("flowStartingPoints", "FlowStartingPoint", true),
                 ("prototypeStartNodeID", "GUID", false),
                 ("prototypeInteractions", "PrototypeInteraction", true),
+                ("backgroundEnabled", "bool", false),
+                ("backgroundOpacity", "float", false),
             ],
         ),
         (
@@ -3040,6 +3076,8 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
                     ordinal: match (name, fname) {
+                        ("NodeChange", "backgroundEnabled") => 116,
+                        ("NodeChange", "backgroundOpacity") => 117,
                         ("NodeChange", "internalOnly") => 142,
                         ("NodeChange", "toggledOnOTFeatures") => 205,
                         ("NodeChange", "toggledOffOTFeatures") => 206,
@@ -3212,10 +3250,7 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             canvas.insert("visible".into(), json!(false));
             has_internal_page = true;
         }
-        canvas.insert(
-            "backgroundColor".into(),
-            color_json(parse_color_rgba(doc, &page.background)?),
-        );
+        insert_page_background(&mut canvas, doc, &page.background)?;
         if !page.guides.is_empty() {
             let guides: Vec<Value> = page
                 .guides
@@ -3259,7 +3294,44 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         }
     }
 
-    exporter.build_variable_changes(&mut node_changes, &mut root_pos)?;
+    // Variable collections stay in the message for Figma. They are not
+    // document children: fig2sketch would convert those children as pages.
+    let wants_variables = doc
+        .design_system
+        .as_ref()
+        .is_some_and(|system| !system.collections.is_empty());
+    let carrier = if wants_variables {
+        if let Some(page) = doc
+            .pages
+            .iter()
+            .rev()
+            .find(|page| internal.contains(page.id.as_str()))
+        {
+            Some((exporter.node_guids[&page.id], page.children.len()))
+        } else {
+            let gid = exporter.alloc_guid(2);
+            let mut canvas = Map::new();
+            canvas.insert("guid".into(), guid_json(gid));
+            canvas.insert("phase".into(), json!("CREATED"));
+            canvas.insert(
+                "parentIndex".into(),
+                json!({ "guid": guid_json((0, 0)), "position": position_key(root_pos) }),
+            );
+            canvas.insert("type".into(), json!("CANVAS"));
+            canvas.insert("name".into(), json!(SKETCH_VARIABLE_CANVAS));
+            canvas.insert("internalOnly".into(), json!(true));
+            canvas.insert("visible".into(), json!(false));
+            insert_page_background(&mut canvas, doc, "#ffffff")?;
+            node_changes.push(Value::Object(canvas));
+            has_internal_page = true;
+            Some((gid, 0usize))
+        }
+    } else {
+        None
+    };
+    if let Some((gid, mut next_child)) = carrier {
+        exporter.build_variable_changes(&mut node_changes, gid, &mut next_child)?;
+    }
 
     let extended_text = node_changes.iter().any(|n|
         n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some()
