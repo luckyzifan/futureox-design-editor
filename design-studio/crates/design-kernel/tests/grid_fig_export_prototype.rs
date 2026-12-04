@@ -2,12 +2,14 @@ use futureox_design_kernel::{
     components::{Component, Instance, Property, PropertyKind},
     facet::sample_node,
     fig,
-    font::{FontResource, Fonts, TextCase, TextRun, TextStyle},
+    font::{FontResource, Fonts, TextCase, TextParagraph, TextRun, TextStyle, TextVariation},
+    text_path::TextPath,
+    vector_brush::DynamicStroke,
     interop,
     layout::{self, Align, Flow, GridTrack, Layout, SizeMode, Sizing},
     math::Transform,
     prototype::{Action, Flow as ProtoFlow, Interaction, Prototype},
-    scene::{Document, Edge, Effect, Network, Page, Paint, Stop, Stroke, Vertex},
+    scene::{Document, Edge, Effect, ExportSetting, Network, Page, Paint, Stop, Stroke, Vertex},
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -878,4 +880,139 @@ fn conditional_else_does_not_consume_an_extra_level_of_the_fig_action_budget() {
         action = &action.else_actions.as_ref().unwrap()[0];
     }
     assert_eq!(action.kind, "back");
+}
+
+fn text_node(id: &str, text: &str, style: TextStyle) -> futureox_design_kernel::scene::Node {
+    let mut node = sample_node(id, "text");
+    node.text = text.into();
+    node.text_style = Some(Box::new(style));
+    node
+}
+
+fn put(doc: &mut Document, node: futureox_design_kernel::scene::Node) {
+    doc.pages[0].children.push(node.id.clone());
+    doc.nodes.insert(node.id.clone(), node);
+}
+
+#[test]
+fn fig_export_keeps_opentype_axes_wrap_truncation_and_named_presets() {
+    let mut doc = base_doc();
+    let mut style = TextStyle::default();
+    style.features = vec!["liga".into(), "-dlig".into(), "ss01".into()];
+    style.variations = vec![TextVariation { tag: "slnt".into(), value: -8. }];
+    style.wrap = true;
+    style.wrap_style = "balance".into();
+    style.truncation = "ending".into();
+    style.max_lines = Some(3);
+    style.list_spacing = Some(6.);
+    put(&mut doc, text_node("copy", "fi", style));
+    let mut preset = sample_node("preset", "rectangle");
+    preset.export_settings.push(ExportSetting {
+        id: "webp".into(), format: "webp".into(), scale: 2., suffix: "@2x".into(),
+    });
+    preset.export_settings.push(ExportSetting {
+        id: "tiff".into(), format: "tiff".into(), scale: 1., suffix: String::new(),
+    });
+    put(&mut doc, preset);
+    let reopened = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+    let text = reopened.nodes.values().find(|n| n.kind == "text").expect("text");
+    let style = text.text_style.as_ref().unwrap();
+    assert_eq!(style.features, ["liga".to_string(), "ss01".to_string(), "-dlig".to_string()]);
+    assert_eq!(style.variations.len(), 1);
+    assert_eq!(style.variations[0].tag, "slnt");
+    assert!((style.variations[0].value + 8.).abs() < 1e-9);
+    assert_eq!(style.wrap_style, "balance");
+    assert_eq!(style.truncation, "ending");
+    assert_eq!(style.max_lines, Some(3));
+    assert_eq!(style.list_spacing, Some(6.));
+    let preset = reopened.nodes.values().find(|n| n.export_settings.len() == 2).expect("presets");
+    assert_eq!(preset.export_settings[0].format, "webp");
+    assert_eq!(preset.export_settings[0].scale, 2.);
+    assert_eq!(preset.export_settings[0].suffix, "@2x");
+    assert_eq!(preset.export_settings[1].format, "tiff");
+}
+
+#[test]
+fn fig_export_rejects_text_and_presets_it_cannot_represent() {
+    let reject = |mutate: fn(&mut Document), needle: &str| {
+        let mut doc = base_doc();
+        mutate(&mut doc);
+        let message = fig::export_fig(&doc).unwrap_err().to_string();
+        assert!(message.contains(needle), "{message}");
+    };
+    reject(|doc| {
+        let mut style = TextStyle::default();
+        style.writing_mode = "vertical".into();
+        put(doc, text_node("copy", "文", style));
+    }, "vertical writing mode");
+    reject(|doc| {
+        let mut style = TextStyle::default();
+        style.direction = "rtl".into();
+        put(doc, text_node("copy", "A", style));
+    }, "right-to-left");
+    reject(|doc| {
+        let mut style = TextStyle::default();
+        style.fallbacks = vec!["default".into()];
+        put(doc, text_node("copy", "A", style));
+    }, "font fallbacks");
+    reject(|doc| {
+        let mut style = TextStyle::default();
+        style.line_box_baseline = "sketch-font-leading".into();
+        put(doc, text_node("copy", "A", style));
+    }, "Sketch text line box");
+    reject(|doc| {
+        let mut style = TextStyle::default();
+        style.features = vec!["kern=0".into()];
+        put(doc, text_node("copy", "A", style));
+    }, "OpenType feature");
+    reject(|doc| {
+        let mut node = text_node("copy", "Ag", TextStyle::default());
+        node.text_runs.push(TextRun {
+            start: 0, end: 2,
+            variations: Some(vec![TextVariation { tag: "wdth".into(), value: 75. }]),
+            ..TextRun::default()
+        });
+        put(doc, node);
+    }, "font variations on a text run");
+    reject(|doc| {
+        let mut node = text_node("copy", "A", TextStyle::default());
+        node.text_runs.push(TextRun {
+            start: 0, end: 1,
+            paragraph: Some(TextParagraph { list: "bullet".into(), ..TextParagraph::default() }),
+            ..TextRun::default()
+        });
+        put(doc, node);
+    }, "per-paragraph text layout");
+    reject(|doc| {
+        let mut node = text_node("copy", "Hi", TextStyle::default());
+        node.text_path = Some(Box::new(TextPath {
+            network: Network {
+                filled_faces: None, curve_modes: None, fill_rule: "nonzero".into(),
+                vertices: vec![Vertex { id: "a".into(), x: 0., y: 0. }, Vertex { id: "b".into(), x: 40., y: 0. }],
+                edges: vec![Edge { id: "e".into(), from: "a".into(), to: "b".into(), c1: None, c2: None }],
+            },
+            offset: 0., normal: 0., reverse: false,
+        }));
+        put(doc, node);
+    }, "text on a path");
+    reject(|doc| {
+        let mut node = sample_node("shape", "rectangle");
+        node.dynamic_stroke = Some(Box::new(DynamicStroke { frequency: 1., wiggle: 0., smoothen: 0., seed: None }));
+        put(doc, node);
+    }, "dynamic stroke");
+    reject(|doc| {
+        let mut node = sample_node("preset", "rectangle");
+        node.export_settings.push(ExportSetting { id: "heic".into(), format: "heic".into(), scale: 1., suffix: String::new() });
+        put(doc, node);
+    }, "heic export settings");
+    reject(|doc| {
+        let mut node = sample_node("preset", "rectangle");
+        node.export_settings.push(ExportSetting { id: "abs".into(), format: "png".into(), scale: 0., suffix: String::new() });
+        let mut system = futureox_design_kernel::design_system::DesignSystem::default();
+        system.sketch_containers.insert("nodeMetadata".into(), json!({
+            "preset": { "bindings": { "sketchExportFormatFields": "[{\"index\":0,\"fields\":{\"visibleScaleType\":1}}]" } }
+        }));
+        doc.design_system = Some(system);
+        put(doc, node);
+    }, "zero-scale");
 }

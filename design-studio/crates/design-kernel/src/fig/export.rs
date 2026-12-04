@@ -37,6 +37,47 @@ fn position_key(idx: usize) -> String {
     format!("p{idx:06x}")
 }
 
+/// Plain four-character OpenType tags round-trip as FIG feature names.
+/// HarfBuzz value syntax such as `kern=0` has no field in this schema.
+fn open_type_toggle(feature: &str) -> Result<(bool, String), Error> {
+    let (enabled, tag) = match feature.strip_prefix('-') {
+        Some(tag) => (false, tag),
+        None => (true, feature),
+    };
+    if tag.len() == 4 && tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Ok((enabled, tag.to_ascii_uppercase()))
+    } else {
+        Err(Error::Unsupported(format!(
+            "FIG export cannot preserve OpenType feature `{feature}`"
+        )))
+    }
+}
+
+fn font_axis_tag(tag: &str) -> Result<u64, Error> {
+    let bytes: [u8; 4] = tag.as_bytes().try_into().map_err(|_| {
+        Error::Unsupported(format!("FIG export cannot preserve font axis `{tag}`"))
+    })?;
+    if !bytes.iter().all(u8::is_ascii_alphanumeric) || tag.eq_ignore_ascii_case("wght") {
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve font axis `{tag}`"
+        )));
+    }
+    Ok(u64::from(u32::from_be_bytes(bytes)))
+}
+
+fn paragraph_follows_style(
+    paragraph: &crate::font::TextParagraph,
+    style: &crate::font::TextStyle,
+) -> bool {
+    paragraph.align == style.align
+        && paragraph.spacing == style.paragraph_spacing
+        && paragraph.indent == style.paragraph_indent
+        && paragraph.minimum_line_height == 0.
+        && paragraph.maximum_line_height == 0.
+        && paragraph.list == style.list
+        && paragraph.list_level == style.list_level
+}
+
 fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
     let settings = doc.color_management.unwrap_or_default();
@@ -1236,29 +1277,36 @@ impl<'a> FigExporter<'a> {
             m.insert("layoutGrids".into(), Value::Array(encoded_grids));
         }
 
-        // Export Settings
+        // Export Settings. Formats FIG can name are written; the rest reject
+        // instead of disappearing from the archive.
         if !n.export_settings.is_empty() {
-            let exps: Vec<Value> = n
-                .export_settings
-                .iter()
-                .filter_map(|es| {
-                    let img_type = match es.format.to_ascii_lowercase().as_str() {
-                        "png" => "PNG",
-                        "jpg" | "jpeg" => "JPG",
-                        "svg" => "SVG",
-                        "pdf" => "PDF",
-                        _ => return None,
-                    };
-                    Some(json!({
-                        "suffix": es.suffix,
-                        "imageType": img_type,
-                        "constraint": { "type": "CONTENT_SCALE", "value": es.scale },
-                    }))
-                })
-                .collect();
-            if !exps.is_empty() {
-                m.insert("exportSettings".into(), Value::Array(exps));
+            let mut exps = Vec::with_capacity(n.export_settings.len());
+            for es in &n.export_settings {
+                if es.scale == 0. {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve a zero-scale export setting".into(),
+                    ));
+                }
+                let img_type = match es.format.to_ascii_lowercase().as_str() {
+                    "png" => "PNG",
+                    "jpg" | "jpeg" => "JPG",
+                    "svg" => "SVG",
+                    "pdf" => "PDF",
+                    "webp" => "WEBP",
+                    "tiff" => "TIFF",
+                    other => {
+                        return Err(Error::Unsupported(format!(
+                            "FIG export cannot preserve {other} export settings"
+                        )));
+                    }
+                };
+                exps.push(json!({
+                    "suffix": es.suffix,
+                    "imageType": img_type,
+                    "constraint": { "type": "CONTENT_SCALE", "value": es.scale },
+                }));
             }
+            m.insert("exportSettings".into(), Value::Array(exps));
         }
 
         // Text
@@ -1490,9 +1538,83 @@ impl<'a> FigExporter<'a> {
                 m.insert("textCase".into(), json!(fcase));
             }
         }
+        if style.writing_mode != "horizontal" {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve vertical writing mode".into(),
+            ));
+        }
+        if style.direction == "rtl" {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve right-to-left text".into(),
+            ));
+        }
+        if !style.fallbacks.is_empty() {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve font fallbacks".into(),
+            ));
+        }
+        if matches!(
+            style.line_box_baseline.as_str(),
+            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+        ) {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve this Sketch text line box".into(),
+            ));
+        }
+        if !matches!(style.wrap_style.as_str(), "" | "auto" | "balance") {
+            return Err(Error::Unsupported(format!(
+                "FIG export cannot preserve text wrap {}",
+                style.wrap_style
+            )));
+        }
+        if style.wrap_style == "balance" {
+            m.insert("textWrapStyle".into(), json!("BALANCE"));
+        }
+        match style.truncation.as_str() {
+            "" | "none" => {}
+            "ending" => {
+                m.insert("textTruncation".into(), json!("ENDING"));
+            }
+            other => {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve text truncation {other}"
+                )));
+            }
+        }
         if let Some(max_lines) = style.max_lines {
+            if style.truncation != "ending" {
+                return Err(Error::Unsupported(
+                    "FIG export cannot preserve a line cap without ending truncation".into(),
+                ));
+            }
             m.insert("maxLines".into(), json!(max_lines as i64));
-            m.insert("textTruncation".into(), json!("ENDING"));
+        }
+        if let Some(spacing) = style.list_spacing {
+            m.insert("listSpacing".into(), json!(spacing));
+        }
+        let (mut on_features, mut off_features) = (Vec::new(), Vec::new());
+        for feature in &style.features {
+            match open_type_toggle(feature)? {
+                (true, tag) => on_features.push(Value::String(tag)),
+                (false, tag) => off_features.push(Value::String(tag)),
+            }
+        }
+        if !on_features.is_empty() {
+            m.insert("toggledOnOTFeatures".into(), Value::Array(on_features));
+        }
+        if !off_features.is_empty() {
+            m.insert("toggledOffOTFeatures".into(), Value::Array(off_features));
+        }
+        if !style.variations.is_empty() {
+            let mut variations = Vec::with_capacity(style.variations.len());
+            for axis in &style.variations {
+                variations.push(json!({
+                    "axisTag": font_axis_tag(&axis.tag)?,
+                    "axisName": axis.tag,
+                    "value": axis.value,
+                }));
+            }
+            m.insert("fontVariations".into(), Value::Array(variations));
         }
 
         let mut td = Map::new();
@@ -1507,6 +1629,18 @@ impl<'a> FigExporter<'a> {
                 let end = run.end.min(utf16_len);
                 if start >= end {
                     continue;
+                }
+                if run.variations.is_some() {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve font variations on a text run".into(),
+                    ));
+                }
+                if let Some(paragraph) = &run.paragraph
+                    && !paragraph_follows_style(paragraph, &style)
+                {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve per-paragraph text layout".into(),
+                    ));
                 }
                 for slot in &mut char_ids[start..end] {
                     *slot = style_id;
@@ -2416,12 +2550,22 @@ fn build_export_schema() -> Vec<TypeDef> {
         ),
         ("TextDecoration", 0, vec![("NONE", "", false), ("UNDERLINE", "", false), ("STRIKETHROUGH", "", false)]),
         ("TextTruncation", 0, vec![("DISABLED", "", false), ("ENDING", "", false)]),
+        ("TextWrapStyle", 0, vec![("AUTO", "", false), ("BALANCE", "", false)]),
+        (
+            "FontVariation",
+            1,
+            vec![
+                ("axisTag", "uint", false),
+                ("axisName", "string", false),
+                ("value", "float", false),
+            ],
+        ),
         ("NumberUnits", 0, vec![("RAW", "", false), ("PIXELS", "", false), ("PERCENT", "", false)]),
         ("LineType", 0, vec![("PLAIN", "", false), ("ORDERED_LIST", "", false), ("UNORDERED_LIST", "", false)]),
         ("Axis", 0, vec![("X", "", false), ("Y", "", false)]),
         ("LayoutGridType", 0, vec![("MIN", "", false), ("CENTER", "", false), ("STRETCH", "", false), ("MAX", "", false)]),
         ("LayoutGridPattern", 0, vec![("STRIPES", "", false), ("GRID", "", false)]),
-        ("ImageType", 0, vec![("PNG", "", false), ("JPG", "", false), ("SVG", "", false), ("PDF", "", false)]),
+        ("ImageType", 0, vec![("PNG", "", false), ("JPG", "", false), ("SVG", "", false), ("PDF", "", false), ("WEBP", "", false), ("TIFF", "", false)]),
         ("ExportConstraintType", 0, vec![("CONTENT_SCALE", "", false), ("CONTENT_WIDTH", "", false), ("CONTENT_HEIGHT", "", false)]),
         ("ScrollDirection", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("BOTH", "", false)]),
         ("ScrollBehavior", 0, vec![("SCROLLS", "", false), ("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME", "", false), ("STICKY_SCROLLS", "", false)]),
@@ -2795,6 +2939,11 @@ fn build_export_schema() -> Vec<TypeDef> {
                 ("textDecoration", "TextDecoration", false),
                 ("maxLines", "int", false),
                 ("textTruncation", "TextTruncation", false),
+                ("textWrapStyle", "TextWrapStyle", false),
+                ("listSpacing", "float", false),
+                ("toggledOnOTFeatures", "string", true),
+                ("toggledOffOTFeatures", "string", true),
+                ("fontVariations", "FontVariation", true),
                 ("hyperlink", "Hyperlink", false),
                 ("textData", "TextData", false),
                 ("styleID", "uint", false),
@@ -2993,6 +3142,18 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
     if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
         return Err(Error::Unsupported(format!(
             "FIG export cannot preserve repeat group on layer `{}`",
+            node.id
+        )));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.text_path.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve text on a path on layer `{}`",
+            node.id
+        )));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.dynamic_stroke.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve an editable dynamic stroke on layer `{}`",
             node.id
         )));
     }

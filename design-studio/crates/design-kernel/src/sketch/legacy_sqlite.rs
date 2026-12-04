@@ -1149,4 +1149,108 @@ mod tests {
         let mut bytes = ExpansionBudget { visits: 1, bytes: 2 };
         assert!(matches!(bytes.charge(0, 3), Err(Error::Limit(_))));
     }
+
+    #[test]
+    fn diamond_keyed_archive_rejects_before_exponential_expansion() {
+        let mut objects = vec![Plist::String("$null".into())];
+        let push = |objects: &mut Vec<Plist>, value: Plist| -> Plist {
+            let uid = Plist::Uid(plist::Uid::new(objects.len() as u64));
+            objects.push(value);
+            uid
+        };
+        let mut array_class = Dictionary::new();
+        array_class.insert("$classname".into(), Plist::String("NSArray".into()));
+        let array_class = push(&mut objects, Plist::Dictionary(array_class));
+        let mut document_class = Dictionary::new();
+        document_class.insert("$classname".into(), Plist::String("MSDocumentData".into()));
+        let document_class = push(&mut objects, Plist::Dictionary(document_class));
+        let leaf = push(&mut objects, Plist::String("x".into()));
+        let mut current = leaf;
+        for _ in 0..32 {
+            let mut array = Dictionary::new();
+            array.insert("$class".into(), array_class.clone());
+            array.insert("NS.objects".into(), Plist::Array(vec![current.clone(), current.clone()]));
+            current = push(&mut objects, Plist::Dictionary(array));
+        }
+        let mut document = Dictionary::new();
+        document.insert("$class".into(), document_class);
+        document.insert("do_objectID".into(), Plist::String("doc".into()));
+        document.insert("pages".into(), current);
+        let root = push(&mut objects, Plist::Dictionary(document));
+        let mut top = Dictionary::new();
+        top.insert("root".into(), root);
+        let mut archive = Dictionary::new();
+        archive.insert("$version".into(), Plist::Integer(100_000.into()));
+        archive.insert("$archiver".into(), Plist::String("NSKeyedArchiver".into()));
+        archive.insert("$objects".into(), Plist::Array(objects));
+        archive.insert("$top".into(), Plist::Dictionary(top));
+        let mut bplist = Vec::new();
+        Plist::Dictionary(archive).to_writer_binary(&mut bplist).unwrap();
+        assert!(bplist.len() < 4 * 1024, "attack fixture grew to {} bytes", bplist.len());
+
+        let page_size = 8192usize;
+        let mut sqlite = vec![0u8; page_size * 2];
+        sqlite[..16].copy_from_slice(b"SQLite format 3\0");
+        sqlite[16..18].copy_from_slice(&(page_size as u16).to_be_bytes());
+        sqlite[18] = 1;
+        sqlite[19] = 1;
+        sqlite[28..32].copy_from_slice(&2u32.to_be_bytes());
+        sqlite[56..60].copy_from_slice(&1u32.to_be_bytes());
+        let varint = |mut v: u64| {
+            let mut groups = vec![(v & 0x7f) as u8];
+            v >>= 7;
+            while v > 0 {
+                groups.push(((v & 0x7f) as u8) | 0x80);
+                v >>= 7;
+            }
+            groups.reverse();
+            groups
+        };
+        let sql = b"CREATE TABLE payload (name text, value blob)";
+        let mut header = Vec::new();
+        for field in [13 + 5 * 2, 13 + 7 * 2, 13 + 7 * 2, 1, 13 + (sql.len() as u64) * 2] {
+            header.extend(varint(field));
+        }
+        let mut record = varint((header.len() + 1) as u64);
+        record.extend(header);
+        record.extend_from_slice(b"tablepayloadpayload");
+        record.push(2);
+        record.extend(sql);
+        let mut cell = varint(record.len() as u64);
+        cell.extend(varint(1));
+        cell.extend(record);
+        let offset = page_size - cell.len();
+        sqlite[100] = 0x0d;
+        sqlite[103..105].copy_from_slice(&1u16.to_be_bytes());
+        sqlite[105..107].copy_from_slice(&(offset as u16).to_be_bytes());
+        sqlite[108..110].copy_from_slice(&(offset as u16).to_be_bytes());
+        sqlite[offset..page_size].copy_from_slice(&cell);
+
+        let mut payload_header = Vec::new();
+        payload_header.extend(varint(13 + 4 * 2));
+        payload_header.extend(varint(12 + (bplist.len() as u64) * 2));
+        let mut payload = varint((payload_header.len() + 1) as u64);
+        payload.extend(payload_header);
+        payload.extend_from_slice(b"main");
+        payload.extend_from_slice(&bplist);
+        let mut payload_cell = varint(payload.len() as u64);
+        payload_cell.extend(varint(1));
+        payload_cell.extend(payload);
+        let payload_offset = page_size - payload_cell.len();
+        let page = page_size;
+        sqlite[page] = 0x0d;
+        sqlite[page + 3..page + 5].copy_from_slice(&1u16.to_be_bytes());
+        sqlite[page + 5..page + 7].copy_from_slice(&(payload_offset as u16).to_be_bytes());
+        sqlite[page + 8..page + 10].copy_from_slice(&(payload_offset as u16).to_be_bytes());
+        sqlite[page + payload_offset..page + page_size].copy_from_slice(&payload_cell);
+
+        let started = std::time::Instant::now();
+        assert!(crate::interop::is_sketch_file(&sqlite));
+        let error = read_sqlite_sketch(&sqlite).unwrap_err();
+        assert!(started.elapsed().as_secs() < 2, "diamond import took {:?}", started.elapsed());
+        match error {
+            Error::Limit(message) => assert!(message.contains("expanded object"), "{message}"),
+            other => panic!("{other}"),
+        }
+    }
 }
