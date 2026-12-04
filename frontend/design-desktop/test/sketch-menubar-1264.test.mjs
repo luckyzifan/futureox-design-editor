@@ -234,6 +234,15 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.equal(allowPreload('sketch-move-to-frame'), 'sketch-move-to-frame')
     arrange.find(item => item.label === 'Move to Top').click()
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'])
+    const send = arrange.find(item => item.label === 'Send To')
+    const componentActions = top('Layer').submenu.find(item => item.label === 'Component')
+    for (const command of ['sketch-send-to', 'sketch-send-new-page', 'sketch-send-components']) {
+      state.sent = []
+      const menu = command === 'sketch-send-components' ? componentActions : send
+      menu.submenu.find(item => item.id === command).click()
+      assert.deepEqual(state.sent, [['design-desktop:command', command]])
+      assert.equal(allowPreload(command), command)
+    }
     const align = arrange.find(item => item.label === 'Align')
     assert.ok(align?.submenu, 'Arrange > Align')
     const inFrame = align.submenu.find(item => item.label === 'Align in Frame')

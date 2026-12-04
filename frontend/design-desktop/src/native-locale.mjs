@@ -63,6 +63,7 @@ const menuLabels = {
   'Smart Layout (Legacy)': '智能布局（旧版）', 'No Layout': '无布局', 'Top to Bottom': '从上往下', 'Middle': '居中',
   'Bottom to Top': '从下往上', 'Left to Right': '从左往右', 'Right to Left': '从右往左', 'Choose Smart Layout…': '选择智能布局…', 'Pause Smart Layout': '暂停智能布局',
   'Container': '容器', 'Frame': '画框', 'Set as Template': '设置为模板',
+  'Send To': '发送至', 'Page or Section…': '页面或分区…', 'New Page…': '新建页面…', 'Send to “Components” Page': '发送至“组件”页面',
   'Move Up': '上移', 'Move to Frame': '移到画框', 'Move to Top': '移至顶部',
   'Section': '分区', 'Group as Section': '编组为分区', 'Size to Fit': '调整尺寸以适应',
   'Select Containing Component': '选择包含的组件', 'Interaction': '交互',
