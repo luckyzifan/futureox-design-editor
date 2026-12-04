@@ -233,7 +233,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
       const [row]=result.layers
       assert.deepEqual(row.fontVariations,defaults)
       assert.equal(row.textData.characters,characters)
-      assert.deepEqual(row.textData.characterStyleIDs,characterStyleIDs)
+      assert.deepEqual(row.textData.characterStyleIDs,[0,1,1,2,2,3,4,5])
       const table=row.textData.styleOverrideTable
       assert.deepEqual(table.map(r=>r.fontVariations),[custom,[],undefined,undefined,explicit])
       assert.equal(table[3].fontName.style,'Bold')
@@ -303,7 +303,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     const [text] = out.layers
     assert.deepEqual(text.fontVariations,defaults)
     assert.equal(text.textData.characters,characters)
-    assert.deepEqual(text.textData.characterStyleIDs,characterStyleIDs)
+    assert.deepEqual(text.textData.characterStyleIDs,[0,1,2,2,3])
     const table = text.textData.styleOverrideTable
     assert.deepEqual(table.map(r=>r.fontVariations),[override,[],undefined])
     await open(caption.out,'Caption')

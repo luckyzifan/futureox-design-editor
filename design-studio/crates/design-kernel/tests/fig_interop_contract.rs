@@ -602,7 +602,9 @@ fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
         let (raw, _, _) = fig::read_fig(&bytes).unwrap();
         let text = raw["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
         assert_eq!(text["fontVariations"],json!(base));
-        assert_eq!(text["textData"]["characterStyleIDs"], ids);
+        // The input above exercises old Futureox UTF-16 exports. Figma
+        // Desktop 126.12.8 writes five IDs for these six UTF-16 units.
+        assert_eq!(text["textData"]["characterStyleIDs"], json!([0,1,2,2,3]));
         let table = &text["textData"]["styleOverrideTable"];
         assert_eq!(table[0]["fontVariations"],axes);
         assert_eq!(table[1]["fontVariations"],json!([]));
@@ -705,6 +707,7 @@ fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
     assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontName"],bold);
     assert_eq!(exchanged["textData"]["styleOverrideTable"][3]["fontName"],bold);
     assert_eq!(exchanged["fontVariations"],base);
+    assert_eq!(row["textData"]["characterStyleIDs"],json!([0,1,2,2,3,4,5]));
     assert_eq!(exchanged["textData"]["characterStyleIDs"],row["textData"]["characterStyleIDs"]);
     assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],custom);
     assert!(exchanged["textData"]["styleOverrideTable"][3].get("fontVariations").is_none());

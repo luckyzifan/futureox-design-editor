@@ -1063,7 +1063,7 @@ test('FIG range axes round-trip in the native NodeChange dictionary without repl
     const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
     const row = decodeFig(bytes).data.nodeChanges.find((n: {type:string}) => n.type==='TEXT')
     expect(row.fontVariations).toEqual(base)
-    expect(row.textData.characterStyleIDs).toEqual(ids)
+    expect(row.textData.characterStyleIDs).toEqual([0,1,2,2,3])
     expect(row.textData.styleOverrideTable).toMatchObject(overrides)
     expect(row.textData.styleOverrideTable[2].fontVariations).toBeUndefined()
     // Independently encode the actual output with the original file's schema.
@@ -1099,7 +1099,7 @@ test('FIG separates an explicit numeric wght from named Bold and stores no dupli
   const exported = () => decodeFig(geometryKernel.export_fig_json(JSON.stringify(doc)))
     .data.nodeChanges.find((n:{type:string})=>n.type==='TEXT')
   const row = exported()
-  expect(row.textData.characterStyleIDs).toEqual(ids)
+  expect(row.textData.characterStyleIDs).toEqual([0,1,2,2,3,4,5])
   expect(row.fontName).toEqual({...bold,style:'Regular'})
   expect(row.textData.styleOverrideTable.map((r:{fontName?:unknown}) => r.fontName))
     .toEqual([bold,undefined,undefined,bold,undefined])

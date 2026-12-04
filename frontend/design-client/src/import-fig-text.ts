@@ -137,12 +137,27 @@ function nativeFace(raw: any): NativeFace | undefined {
   return {family,style,postscript}
 }
 
-/** Embedded-schema UTF-16 style IDs, indexed once rather than searching the
- * style table per character. Original text stays editable and unmodified. */
+/** Figma Desktop archives have one style ID per code point. Document
+ * offsets use UTF-16. Preserve old arrays with more IDs than code points
+ * and expand only the supplied prefix of a sparse native array. */
+function utf16StyleIds(text: string, ids: readonly number[]) {
+  if (!ids.length || ids.length >= text.length) return ids
+  const expanded: number[] = []
+  let count = 0
+  for (const ch of text) {
+    if (count === ids.length) break
+    const id = ids[count++]
+    expanded.push(id)
+    if (ch.length === 2) expanded.push(id)
+  }
+  return count === ids.length ? expanded : ids
+}
+
+/** Index the style table once. The text and grapheme boundaries stay intact. */
 export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb',
   slots?: WeightSlots) {
   const styles = new Map<number, any>((record.textData?.styleOverrideTable || []).map((s: any)=>[s.styleID,s]))
-  const ids = record.textData?.characterStyleIDs || []
+  const ids = utf16StyleIds(node.text ?? '', record.textData?.characterStyleIDs || [])
   const runs: TextRun[] = [], fonts: Record<string,string> = {}, runDigests: Record<string, string> = {}
   const digests = figFontDigests(record)
   const named = weight(record.fontName?.style)

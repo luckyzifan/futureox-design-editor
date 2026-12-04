@@ -79,13 +79,13 @@ const named = (all, name) => {
 const ranges = named(rows, 'Ranges')
 assert.equal(named(rows, 'Switch').isStateGroup, true)
 assert.deepEqual(named(rows, 'Linked').symbolData.symbolID, named(rows, 'Mode=On').guid)
-assert.deepEqual(ranges.textData.characterStyleIDs, [0,1,1,2,2,3])
+assert.deepEqual(ranges.textData.characterStyleIDs, [0,1,2,2,3])
 const nonWeight = row => row.fontVariations?.filter(a => a.axisName !== 'wght').map(a => [a.axisName, a.value])
 assert.deepEqual(nonWeight(ranges), [['wdth',97.25]])
 assert.deepEqual(ranges.textData.styleOverrideTable.map(nonWeight), [[['GRAD',0.25]], [], undefined])
 for (const [name, parts] of controls) {
   const row = named(rows, name)
-  assert.deepEqual(row.textData.characterStyleIDs, parts.flatMap((s,i) => Array(s.length).fill(i)))
+  assert.deepEqual(row.textData.characterStyleIDs, parts.flatMap((s,i) => Array.from(s, () => i)))
   assert.deepEqual([row.fontSize, ...row.textData.styleOverrideTable.map(r => r.fontSize)], sizes)
 }
 const image = Buffer.from(named(rows, 'Raster').fillPaints[0].image.hash).toString('hex')
@@ -132,7 +132,7 @@ try {
   for (const [name, parts] of controls) {
     const observed = spans(name, 1).flatMap(([,length,,size]) => Array(length).fill(size))
     const expected = parts.flatMap((s,i) => Array(s.length).fill(sizes[i]))
-    if (name !== 'UTF16') assert.deepEqual(observed, expected, name)
+    assert.deepEqual(observed, expected, name)
     console.log('Font sizes by UTF-16 index', name, { observed, expected })
   }
 } finally { await scratch.remove() }

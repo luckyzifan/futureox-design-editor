@@ -20,6 +20,7 @@
 mod components;
 mod document;
 mod export;
+mod text_indices;
 mod properties;
 mod singular;
 pub(crate) mod weight;
@@ -3574,11 +3575,10 @@ pub(crate) fn styled_text_runs(
     untranslated: &mut Vec<String>,
     weights: &mut weight::WeightSlots,
 ) -> Vec<crate::font::TextRun> {
-    let empty = Vec::new();
-    let style_ids = td
-        .get("characterStyleIDs")
-        .and_then(Value::as_array)
-        .unwrap_or(&empty);
+    let style_ids = text_indices::utf16_ids(
+        characters,
+        td.get("characterStyleIDs").and_then(Value::as_array).map_or(&[], Vec::as_slice),
+    );
     let empty_table = Vec::new();
     let table = td
         .get("styleOverrideTable")

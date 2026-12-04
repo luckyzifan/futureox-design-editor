@@ -1696,7 +1696,7 @@ impl<'a> FigExporter<'a> {
             if !table.is_empty() {
                 td.insert(
                     "characterStyleIDs".into(),
-                    Value::Array(char_ids.into_iter().map(Value::from).collect()),
+                    super::text_indices::native_ids(&n.text, &char_ids),
                 );
                 td.insert("styleOverrideTable".into(), Value::Array(table));
             }
