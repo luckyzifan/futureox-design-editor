@@ -1492,7 +1492,26 @@ impl<'a> FigExporter<'a> {
         }
         if let Some(max_lines) = style.max_lines {
             m.insert("maxLines".into(), json!(max_lines as i64));
+        }
+        // Ending truncation also applies to a fixed height without a cap.
+        if style.truncation == "ending" || style.max_lines.is_some() {
             m.insert("textTruncation".into(), json!("ENDING"));
+        }
+        if style.wrap_style == "balance" {
+            m.insert("textWrapStyle".into(), json!("BALANCE"));
+        }
+        if let Some(spacing) = style.list_spacing {
+            m.insert("listSpacing".into(), json!(spacing));
+        }
+        if !style.variations.is_empty() {
+            let mut axes = Vec::with_capacity(style.variations.len());
+            for axis in &style.variations {
+                let bytes = axis.tag.as_bytes().try_into()
+                    .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
+                axes.push(json!({"axisTag": u32::from_be_bytes(bytes),
+                                 "axisName": axis.tag, "value": axis.value}));
+            }
+            m.insert("fontVariations".into(), Value::Array(axes));
         }
 
         let mut td = Map::new();
@@ -2257,8 +2276,8 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-fn build_export_schema() -> Vec<TypeDef> {
-    let raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
+fn build_export_schema(extended_text: bool) -> Vec<TypeDef> {
+    let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
         ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
         (
@@ -2865,6 +2884,22 @@ fn build_export_schema() -> Vec<TypeDef> {
         ),
     ];
 
+    // Keep all existing type and field numbers. The optional definitions
+    // below match the schema in figma-materials-native-2026-10-08.fig.
+    if extended_text {
+        raw.push(("TextWrapStyle", 0, vec![
+            ("AUTO", "", false), ("BALANCE", "", false), ("PRETTY", "", false),
+        ]));
+        raw.push(("FontVariation", 2, vec![
+            ("axisTag", "uint", false), ("axisName", "string", false), ("value", "float", false),
+        ]));
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.extend([
+            ("fontVariations", "FontVariation", true),
+            ("listSpacing", "float", false),
+            ("textWrapStyle", "TextWrapStyle", false),
+        ]);
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -2898,7 +2933,13 @@ fn build_export_schema() -> Vec<TypeDef> {
                     name: fname.to_string(),
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
-                    ordinal: if kind == 0 { fi as u64 } else { (fi + 1) as u64 },
+                    ordinal: match (name, fname) {
+                        ("NodeChange", "fontVariations") => 260,
+                        ("NodeChange", "listSpacing") => 264,
+                        ("NodeChange", "textWrapStyle") => 594,
+                        _ if kind == 0 => fi as u64,
+                        _ => (fi + 1) as u64,
+                    },
                 })
                 .collect(),
         })
@@ -3069,7 +3110,9 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
 
     exporter.build_variable_changes(&mut node_changes, &mut root_pos)?;
 
-    let types = build_export_schema();
+    let extended_text = node_changes.iter().any(|n|
+        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some());
+    let types = build_export_schema(extended_text);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;

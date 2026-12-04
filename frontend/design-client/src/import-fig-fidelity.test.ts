@@ -997,3 +997,48 @@ test('FIG image CROP transform, showShadowBehindNode knockout, NOISE, mixed-run 
     engine.free()
   }
 })
+
+test('FIG re-export keeps the native layer typography fields and message types', () => {
+  const source = encoded({
+    type: 'TEXT', textData: { characters: 'Balance across lines' }, fontSize: 21,
+    textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5,
+    fontVariations: [{ axisTag: 0x77647468, value: 90 }, { axisTag: 0x736c6e74, value: -8 }],
+  })
+  const bytes = geometryKernel.export_fig_json(JSON.stringify(importFig(source).document))
+  const archive = figArchive(bytes)['canvas.fig']
+  const length = new DataView(archive.buffer, archive.byteOffset, archive.byteLength).getUint32(12, true)
+  const output = decodeBinarySchema(inflateSync(archive.subarray(16, 16 + length)))
+  const signature = (s: typeof schema, name: string) => {
+    const type = s.definitions.find(t => t.name === name)!
+    return { kind: type.kind, fields: type.fields.map(f => [f.name, f.value, f.type, f.isArray]) }
+  }
+  for (const name of ['FontVariation', 'TextWrapStyle', 'TextTruncation'])
+    expect(signature(output, name)).toEqual(signature(schema, name))
+  const fields = signature(output, 'NodeChange').fields
+  expect(new Set(fields.map(f => f[1])).size).toBe(fields.length)
+  for (const name of ['fontVariations', 'textWrapStyle', 'listSpacing'])
+    expect(fields.find(f => f[0] === name)).toEqual(signature(schema, 'NodeChange').fields.find(f => f[0] === name))
+  const raw = decodeFig(bytes).data.nodeChanges.find((n: { type: string }) => n.type === 'TEXT')
+  expect(raw).toMatchObject({ textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5 })
+  expect(raw.maxLines).toBeUndefined()
+  // Independently round-trip the exported field values through the native
+  // fixture's schema. This is not an external Figma application check.
+  const encodedAgain = encoded({
+    type: 'TEXT', textData: { characters: 'Balance across lines' }, textWrapStyle: raw.textWrapStyle,
+    textTruncation: raw.textTruncation, listSpacing: raw.listSpacing, fontVariations: raw.fontVariations,
+  })
+  const style = Object.values(importFig(encodedAgain).document.nodes).find(n => n.kind === 'text')!.textStyle
+  expect(style).toMatchObject({ wrapStyle: 'balance', truncation: 'ending', listSpacing: 6.5,
+    variations: [{ tag: 'wdth', value: 90 }, { tag: 'slnt', value: -8 }] })
+})
+
+test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
+  const original = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
+  const document = JSON.parse(import_sketch_json(original)).document
+  const source = (Object.values(document.nodes) as {kind: string; text: string}[])
+    .filter(n => n.kind === 'text').map(n => n.text).sort()
+  expect(source).toHaveLength(106)
+  const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
+  const output = decodeFig(bytes).data.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
+  expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
+}, 30000)
