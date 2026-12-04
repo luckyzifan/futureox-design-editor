@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import { blank, defaultTextStyle, node, paint, type DesignDocument, type DesignNode, type Effect, type Paint, type TextStyle } from './model'
 import { editableAsset } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
-import { inheritLibraryTextSize } from './sketch-library-resources'
+import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 
 export type Typography = Partial<TextStyle> & { fontSize?: number; color?: string }
@@ -32,33 +32,6 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
     setSketchNodeBinding(doc, n, 'sketchSourceFonts', JSON.stringify({ style: name }))
 }
 
-function updateTypography(n: DesignNode, before: Typography, after: Typography) {
-  if (before.fontSize !== after.fontSize)
-    inheritLibraryTextSize(n, { fontSize: before.fontSize ?? 16 }, after)
-  if (before.color !== after.color && after.color && !n.styleRefs?.fills && !n.bindings?.['fills.0.color']) {
-    const base = n.fills[0], previous = before.color ?? base?.color
-    if (base?.kind === 'solid' && base.color === previous) base.color = after.color
-    if (!base) n.fills.push(paint(after.color))
-    for (const run of n.textRuns ?? []) if (run.color && run.color === previous) run.color = after.color
-  }
-  const previousHeight = before.lineHeightAuto ? 0 :
-    before.lineHeightPixels ?? (before.lineHeight ?? 1.35) * (before.fontSize ?? 16)
-  const lineHeightChanged = before.lineHeightPixels !== after.lineHeightPixels || before.lineHeightAuto !== after.lineHeightAuto
-  if (n.textStyle && lineHeightChanged) n.textStyle.lineHeightAuto = after.lineHeightAuto
-  for (const run of n.textRuns ?? []) {
-    if (before.weight !== after.weight && run.weight === before.weight) run.weight = after.weight
-    if (before.letterSpacing !== after.letterSpacing && run.letterSpacing === before.letterSpacing)
-      run.letterSpacing = after.letterSpacing
-    const p = run.paragraph
-    if (!p) continue
-    if (p.align === before.align && after.align) p.align = after.align
-    if (p.indent === before.paragraphIndent && after.paragraphIndent !== undefined) p.indent = after.paragraphIndent
-    if (p.spacing === before.paragraphSpacing && after.paragraphSpacing !== undefined) p.spacing = after.paragraphSpacing
-    if (lineHeightChanged && p.minimumLineHeight === p.maximumLineHeight && Math.abs(p.minimumLineHeight - previousHeight) < 1e-8)
-      p.minimumLineHeight = p.maximumLineHeight = after.lineHeightPixels ?? 0
-  }
-}
-
 /** Only local definitions are writable. Reject stale fields and a mixed
  * selection containing a foreign or incompatible style as a unit. */
 export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: string[], change: (style: LayerStyle) => void) {
@@ -75,7 +48,7 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
       if (!n.styleRefs || n.instanceOrigin) continue
       const ref = n.styleRefs
       if (kind === 'text' && selected.has(ref.textStyle))
-        updateTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
+        inheritSketchTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
       if (kind === 'paint' && selected.has(ref.fills) && !n.sketchLayerStyleOverridden) {
         const style = styles[ref.fills]
         n.fills = cloneValue(style.value as Paint[])

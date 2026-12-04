@@ -125,13 +125,21 @@ await withGhentWindow(async ({ page, app, expect, client, inspector, press, row,
     await expect(property).toBeEnabled({ timeout: 30000 })
     await property.fill(text ? '29' : '#BB7700')
     await property.press('Enter')
+    if (text) {
+      const ink = assets.getByLabel('文字颜色', { exact: true })
+      await ink.fill('#BB7700')
+      await ink.press('Enter')
+    }
     await capture('UpdatedStyle')
     await button('存储并更新组件库…').click()
     const saved = await downloaded('UpdatedStyle')
     const updated = saved.document[table].objects.find(s => s.do_objectID === styleID)
     assert.ok(updated)
-    if (text) assert.equal(updated.value.textStyle.encodedAttributes[attribute].attributes.size, 29)
-    else assert.equal(Math.round(updated.value.fills[0].color.red * 255), 187)
+    if (text) {
+      const attrs = updated.value.textStyle.encodedAttributes
+      assert.equal(attrs[attribute].attributes.size, 29)
+      assert.equal(Math.round(attrs.MSAttributedStringColorAttribute.red * 255), 187)
+    } else assert.equal(Math.round(updated.value.fills[0].color.red * 255), 187)
     await expect(property).toBeDisabled({ timeout: 30000 })
     await button('与组件库取消关联').click()
     await expect(property).toBeEnabled()
@@ -150,8 +158,11 @@ await withGhentWindow(async ({ page, app, expect, client, inspector, press, row,
     const target = flatten(local.pages[0].layers).find(l => l.name === (text ? 'Specimen' : 'Wash'))
     assert.notEqual(style.do_objectID, styleID)
     assert.equal(target.sharedStyleID, style.do_objectID)
-    if (text) assert.equal(target.attributedString.attributes[0].attributes[attribute].attributes.size, 35)
-    else assert.equal(Math.round(target.style.fills[0].color.red * 255), 17)
+    if (text) {
+      const attrs = target.attributedString.attributes[0].attributes
+      assert.equal(attrs[attribute].attributes.size, 35)
+      assert.equal(Math.round(attrs.MSAttributedStringColorAttribute.red * 255), 187)
+    } else assert.equal(Math.round(target.style.fills[0].color.red * 255), 17)
     assert.deepEqual(await readFile(file('Sand')), bytes)
     console.log('PASS edit in library, refresh, unlink, independent local edit and original IDs', table)
     return
