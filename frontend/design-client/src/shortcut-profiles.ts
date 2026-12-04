@@ -149,6 +149,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'remove-auto-layout', combo: 'Alt+Shift+S' },
       { command: 'detach-instance', combo: 'Mod+Shift+Y' },
       { command: 'detach-instance', combo: 'Mod+Alt+Y' },
+      { command: 'sketch-detach-all-contents', combo: 'Mod+Alt+Shift+Y' },
       { command: 'select-containing-symbol', combo: 'Shift+Escape' },
       { command: 'edit-selection', combo: 'Mod+Enter' },
       { command: 'outline-stroke', combo: 'Mod+Alt+O' },

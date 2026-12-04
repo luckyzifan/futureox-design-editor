@@ -1,3 +1,4 @@
+import { canDetachSketchSymbols } from './sketch-detach'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { figmaDrawMode } from './figma-toolbelt'
 import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
@@ -235,7 +236,7 @@ const sketchContextOrder: EditorCommand[] = [
   'paste-properties-no-corners',
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
-  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'ungroup', 'rename', 'create-component', 'detach-instance', 'auto-layout', 'remove-auto-layout',
+  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'ungroup', 'rename', 'create-component', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
   'edit-selection', 'select-containing-symbol',
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
@@ -318,6 +319,11 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const add = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) =>
       available.set(command, { command, group, label: locale === 'en' ? en : zh,
         shortcut: shortcutLabel(command, { ...context, uiMode }), disabled: disabled || !allowed })
+    if (canDetachSketchSymbols(editor)) {
+      const source = selection.some(id => editor.state.doc.nodes[id].component)
+      add('detach-instance', source ? '分离组件' : '分离实例', source ? 'Detach Component' : 'Detach Instance', mutable, 'component')
+      add('sketch-detach-all-contents', '分离全部内容', 'Detach All Contents', mutable, 'component')
+    } else available.delete('detach-instance')
     add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
     add('sketch-replace-with-component', '替换为组件…', 'Replace with Component…', canReplaceSketchSelection(editor, 'component'), 'component')
     add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Attributes', !!selection.length, 'copy-as')

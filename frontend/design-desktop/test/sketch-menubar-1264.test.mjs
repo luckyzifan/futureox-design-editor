@@ -291,6 +291,16 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
       'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template'])
 
+    const component = top('Layer').submenu.find(item => item.label === 'Component').submenu
+    state.sent = []
+    for (const [label, chord] of [['Detach','CmdOrCtrl+Shift+Y'], ['Detach All Contents','CmdOrCtrl+Alt+Shift+Y']]) {
+      const action = component.find(item => item.label === label)
+      assert.equal(action.accelerator, chord)
+      assert.equal(action.registerAccelerator, false)
+      action.click()
+    }
+    assert.deepEqual(state.sent.map(([,id]) => id), ['detach-instance','sketch-detach-all-contents'])
+
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
     assert.ok(mask?.submenu, 'Layer > Mask')
     const maskMode = mask.submenu.find(item => item.label === 'Mask Mode').submenu

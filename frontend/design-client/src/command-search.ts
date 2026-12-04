@@ -1,3 +1,4 @@
+import { canDetachSketchSymbols } from './sketch-detach'
 import { requestFindColor } from './sketch-find-color'
 import { alignSelection } from './alignment-availability'
 import { canvasCommandEnglish, canvasCommandLabel, canvasText } from './canvas-interface-messages'
@@ -142,6 +143,7 @@ const catalog: readonly Spec[] = [
   { command: 'auto-layout', zh: '添加自动布局', en: 'Add auto layout', group: 'layout' },
   { command: 'remove-auto-layout', zh: '移除自动布局', en: 'Remove auto layout', group: 'layout' },
   { command: 'create-component', zh: '创建组件', en: 'Create component', group: 'component' },
+  { command: 'sketch-detach-all-contents', layout:'sketch', zh: '分离全部内容', en: 'Detach All Contents', group: 'component' },
   { command: 'detach-instance', zh: '分离实例', en: 'Detach instance', group: 'component' },
   { command: 'lock-selection', zh: '锁定图层', en: 'Lock layers', group: 'visibility' },
   { command: 'unlock-selection', zh: '解锁图层', en: 'Unlock layers', group: 'visibility' },
@@ -423,7 +425,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, '请选择未设为组件的画板', 'Select frames that are not components')
     return undefined
   }
-  if (command === 'detach-instance') {
+  if (command === 'detach-instance' || command === 'sketch-detach-all-contents') {
+    if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
+      return canDetachSketchSymbols(editor) ? undefined : phrase(locale, '请选择本地组件或实例', 'Select a local component or instance')
     const owned = mutable()
     if (owned) return owned
     if (nodes.length !== 1 || !nodes[0].instance) return phrase(locale, '请选择一个组件实例', 'Select one component instance')

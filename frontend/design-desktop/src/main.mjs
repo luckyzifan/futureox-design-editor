@@ -1851,7 +1851,10 @@ async function buildWindow() {
             enabled: sketchLibraryEdit!=='unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
-          { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendCommand('detach-instance') },
+          { label: 'Component', submenu: [
+            { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
+            { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+          ] },
           { type: 'separator' },
           { label: 'Transform', submenu: [
             { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },

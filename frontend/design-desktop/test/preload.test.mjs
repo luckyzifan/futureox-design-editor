@@ -231,7 +231,7 @@ test('Sketch native menu commands reach the renderer as admitted IDs only', () =
   const commands = [
     'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-line',
     'set-tool-pen', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
-    'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance',
+    'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance', 'sketch-detach-all-contents',
     'mask-selection', 'flatten', 'select-containing-symbol', 'edit-selection', 'rename',
     'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
     'close-path', 'join-paths', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
