@@ -17,7 +17,7 @@ import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverla
 import { isSketchFrameFillIncludedInExport } from './export-metadata'
 import { TransparentOverlay } from './TransparentOverlay'
 import { sketchViewport } from './sketch-prototype-viewport'
-import { sketchFrameTargets } from './sketch-prototype-actions'
+import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
 import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
@@ -250,7 +250,9 @@ export function PrototypePlayer({
     entry = entries.find((e) => e.id === current)!
   // An active overlay may live on another page, or become invisible through
   // an interaction on the overlay or an ancestor.
-  const isStart = doc.prototype?.startNode === current || !!doc.prototype?.flows?.some(flow => flow.startNode === current)
+  const editorPage = nativePreview?.page ?? startPage ?? page.id
+  const picker = useMemo(() => sketch ? sketchPreviewFrames(source, editorPage) : undefined, [sketch, source, editorPage])
+  const isStart = picker?.starts.some(frame => frame.id === current)
   const overlayScenes = new Map([[page.id, entries]])
   const visibleOverlays = state.overlays.flatMap((id, index) => {
     let pageId = id
@@ -588,6 +590,14 @@ export function PrototypePlayer({
       setExporting(false)
     }
   }
+  const restartFrom = (id = startNode) => {
+    setNestedOffsets({})
+    setVideoAsset(null)
+    setState(initialPrototype(snapshot.current, id, startPage, sketch))
+    setError('')
+    scroll.current?.scrollTo(0, 0)
+    setScrollPosition({ left: 0, top: 0 })
+  }
   return (
     <div ref={inline ? null : backdrop} className={native ? 'prototype-native' : inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
       if (sketch && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey &&
@@ -626,11 +636,13 @@ export function PrototypePlayer({
             aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
             title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
             onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
-          {sketch ? <>
-            <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current} onChange={event =>
-              dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'navigate', target: event.currentTarget.value, transitionStyle: 'none' }] })
-            }>
-              {sketchFrameTargets(source).map(({ page, frames }) => <optgroup key={page.id} label={page.name}>
+          {picker ? <>
+            <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
+              onChange={event => restartFrom(event.currentTarget.value)}>
+              {!!picker.starts.length && <optgroup label={locale === 'en' ? 'Start Points' : '起点'}>
+                {picker.starts.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+              </optgroup>}
+              {picker.pages.map(({ page, frames }) => <optgroup key={page.id} label={page.name}>
                 {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
               </optgroup>)}
             </select>
@@ -665,7 +677,7 @@ export function PrototypePlayer({
                 onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
             </div>
           </details>}
-          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setNestedOffsets({}); setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage, sketch)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
+          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => restartFrom()}>
             {native ? <RotateCcw size={15} /> : tr('重新开始')}
           </button>
           {!native && <button

@@ -93,6 +93,34 @@ async function closePlayer() {
   expect(player()).toBeNull()
   expect(document.activeElement).toBe(canvas())
 }
+test('Sketch page inspector plays any local start without editing or selecting it, then reveals a frame', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const doc = blank('Two starts')
+  doc.schemaVersion = 35
+  const left = node('frame', 0, 0, 160, 180), right = node('frame', 210, 0, 160, 180)
+  left.name = 'Cart'; right.name = 'Welcome'
+  doc.pages[0].children.push(left.id, right.id)
+  doc.nodes[left.id] = left; doc.nodes[right.id] = right
+  doc.prototype = { interactions: {}, startNode: left.id,
+    flows: [{ id: 'onboarding', name: 'Onboarding', startNode: right.id }] }
+  await act(async () => { editor!.load(doc); canvas().focus() })
+  const before = editor!.authoredDocument, version = editor!.state.version
+  const starts = () => [...document.querySelectorAll<HTMLButtonElement>('.sketch-start-point button:first-child')]
+  expect(starts().map(btn => btn.textContent)).toEqual(['Welcome','Cart'])
+  await act(async () => starts()[1].click())
+  const picker = player()!.querySelector<HTMLSelectElement>('[aria-label="预览画框"]')!
+  expect(picker.value).toBe(left.id)
+  expect(picker.querySelector('optgroup')?.label).toBe('起点')
+  await closePlayer()
+  unchanged(before, version, [])
+  await act(async () => (starts()[0].nextElementSibling as HTMLButtonElement).click())
+  unchanged(before, version, [right.id])
+  expect(starts()).toHaveLength(0)
+  await act(async () => { editor!.select([]); applyInterfaceLayout('figma') })
+  expect(starts()).toHaveLength(0)
+})
+
 function unchanged(before: unknown, version: number, selection: readonly string[]) {
   expect(editor!.authoredDocument).toBe(before)
   expect(editor!.state.version).toBe(version)

@@ -9,7 +9,9 @@ const validOwner = value => typeof value === 'string' && /^[\da-f-]{36}$/.test(v
 const snapshotLimit = Math.min(MAX_DOCUMENT_BYTES, 64 * 1024 * 1024)
 
 function checkSnapshot(input, opening) {
-  record(input, ['owner', 'locale', 'frameOrder', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating'])
+  record(input, ['owner', 'locale', 'frameOrder', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating',
+    ...(opening ? ['restart'] : [])])
+  if (input.restart !== undefined && typeof input.restart !== 'boolean') throw new Error('Invalid prototype playback request')
   if (input.frameOrder !== undefined && !['ltr','rtl'].includes(input.frameOrder))
     throw new Error('Unsupported Sketch frame order')
   if (!validOwner(input.owner) || !revision(input.revision) || !['zh-CN', 'en'].includes(input.locale) ||
@@ -92,7 +94,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
     state.ready = true
     const { locale, start, page, selection, follow, floating, revision: current } = state
     return { locale, frameOrder:state.frameOrder ?? 'ltr', revision: current, start, page, selection, follow, floating,
-      ...(last !== current ? { snapshot: state.snapshot } : {}) }
+      playbackRequest: state.playbackRequest, ...(last !== current ? { snapshot: state.snapshot } : {}) }
   })
   ipcMain.handle('design-prototype:action', (event, value) => {
     const state = source(event)
@@ -115,27 +117,31 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
     else throw new Error('Unknown prototype action')
   })
 
-  function update(input) {
+  function update(input, opening = false) {
     const state = active
     if (!state || !isSketch() || input?.owner !== state.owner) return { status: 'cancelled' }
-    checkSnapshot(input, false)
+    checkSnapshot(input, opening)
     if (input.revision < state.revision) return { status: 'cancelled' }
     if (input.revision > state.revision && !input.snapshot) throw new Error('Missing new prototype document')
     if (input.revision > state.revision) state.snapshot = input.snapshot
     Object.assign(state, { locale: input.locale, frameOrder:input.frameOrder ?? state.frameOrder,
       start: input.start, page: input.page, selection: input.selection, revision: input.revision })
+    // Inspector Play deliberately restarts a pinned preview. Ordinary
+    // activation and selection updates never reset playback history.
+    if (opening && input.restart) state.playbackRequest++
     invalidate(state)
     return { status: 'ok' }
   }
   async function open(input) {
     if (!isSketch() || !getWindow()) return { status: 'cancelled' }
-    checkSnapshot(input, true)
-    if (active?.owner === input.owner) {
-      const reply = update(input)
+    if (active && active.owner === input?.owner) {
+      const reply = update(input, true)
+      if (reply.status !== 'ok') return reply
       if (active.child.isMinimized()) active.child.restore()
       active.child.show()
       return reply
     }
+    checkSnapshot(input, true)
     close()
     const child = new BrowserWindow({
       width: 800, height: 680, minWidth: 340, minHeight: 260, show: false, autoHideMenuBar: true,
@@ -145,7 +151,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
         nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false,
       },
     })
-    const state = { ...input, parent: getWindow(), child, ready: false }
+    const state = { ...input, parent: getWindow(), child, ready: false, playbackRequest: 0 }
     active = state
     const contents = child.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -172,5 +178,5 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
       throw error
     }
   }
-  return { open, update, close }
+  return { open, update: input => update(input), close }
 }

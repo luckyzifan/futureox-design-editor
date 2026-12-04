@@ -141,15 +141,27 @@ export function sketchFrameTargets(doc: DesignDocument) {
   }).filter(group => group.frames.length)
 }
 
-export function sketchPreviewStart(doc: DesignDocument, page: string, selected?: string) {
+/** 238420 lists start points and screens in Layer List order. The active
+ * page in this menu belongs to the editor, even after a cross-page link. */
+export function sketchPreviewFrames(doc: DesignDocument, page: string) {
   const groups = sketchFrameTargets(doc)
-  const starts = [doc.prototype?.startNode, ...(doc.prototype?.flows?.map(flow => flow.startNode) ?? [])]
-  const current = groups.find(group => group.page.id === page)?.frames ?? []
-  const frame = selected && outerPrototypeFrame(doc, selected)
-  if (frame && starts.includes(frame) && current.some(n => n.id === frame)) return frame
-  return starts.find(id => current.some(n => n.id === id)) ??
-    current.find(n => n.id === frame)?.id ?? current[0]?.id ??
-    starts.find(id => groups.some(group => group.frames.some(n => n.id === id))) ?? groups[0]?.frames[0]?.id
+  const marked = new Set(doc.prototype?.flows?.map(flow => flow.startNode))
+  if (doc.prototype?.startNode) marked.add(doc.prototype.startNode)
+  const isStart = (frame: DesignNode) => marked.has(frame.id) && !sketchOverlay(doc, frame)
+  for (const group of groups) group.frames.reverse()
+  const local = groups.find(group => group.page.id === page)
+  const starts = [...groups].reverse().flatMap(group => group.frames.filter(isStart))
+  const current = local?.frames ?? []
+  return { starts, current, currentStarts: current.filter(isStart),
+    pages: local ? [local, ...groups.filter(group => group !== local)] : groups }
+}
+
+export function sketchPreviewStart(doc: DesignDocument, page: string, selected?: string, follow = true) {
+  const { starts, current, currentStarts, pages } = sketchPreviewFrames(doc, page)
+  const id = selected && outerPrototypeFrame(doc, selected)
+  const frame = current.find(n => n.id === id)
+  if (frame && (follow || currentStarts.includes(frame))) return frame.id
+  return currentStarts[0]?.id ?? frame?.id ?? current[0]?.id ?? starts[0]?.id ?? pages[0]?.frames[0]?.id
 }
 
 /** Empty target disables navigation. Null links back to the previous frame. */
