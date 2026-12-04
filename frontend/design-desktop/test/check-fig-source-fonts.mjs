@@ -17,6 +17,8 @@ const reference = new URL('../../../testing/fixtures/design/figma-materials-nati
 const real = fileURLToPath(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
 const tool = process.env.SKETCHTOOL
 const evidence = process.env.FIG_SOURCE_EVIDENCE_DIR
+// Optional synthetic sample created and saved in the official Desktop app.
+const external = process.env.FIG_NATIVE_UNICODE
 const baseline = process.argv.includes('--baseline')
 const hash = data => createHash('sha256').update(data).digest('hex')
 assert.ok(tool, 'Provide SKETCHTOOL for Sketch 238420')
@@ -173,4 +175,43 @@ await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, pr
   checkFonts(await download('AfterSketch.fig'),expected)
   assert.deepEqual(await readFile(input),Buffer.from(source))
   console.log(baseline?'REPRODUCED FIG source fallback':'PASS FIG source names, font replacement, undo and Sketch 238420 reopen')
+
+  if (external) {
+    const digest=hash(await readFile(external))
+    await open(external,'UTF16')
+    const saved=await download('DesktopControl.fig',false)
+    const p=parts(saved)
+    const rows=p.codec.decodeMessage(inflateSync(p.data)).nodeChanges
+    const named=name=>rows.find(r=>r.type==='TEXT'&&r.name===name)
+    const labels={ ASCII:'ABCDE', BMP:'ABe\u0301Z', UTF16:'A🙂e\u0301Z' }
+    for (const [name,text] of Object.entries(labels)) {
+      const row=named(name)
+      assert.equal(row.textData.characters,text)
+      const size=id=>row.textData.styleOverrideTable.find(s=>s.styleID===id)?.fontSize??row.fontSize
+      const sizes=row.textData.characterStyleIDs.map(size)
+      assert.deepEqual(sizes,baseline&&name==='UTF16'?[32,34,34,36,36,32]:[32,34,36,36,40])
+      console.log(name,'FIG sizes',sizes)
+    }
+    const identity=named('Identity')
+    assert.equal(identity.textData.characters,'Bold mix Italic')
+    const faces=[identity,...identity.textData.styleOverrideTable].map(row=>triple(row.fontName))
+    console.log('Desktop identity faces',faces)
+    if (!baseline) assert.deepEqual(faces.map(([family,style])=>[family,style]),[
+      ['Poppins','Regular'],['Poppins','Bold'],['Roboto','Italic'],
+    ])
+    const file=path.join(scratch.root,'DesktopControl.sketch')
+    await download('DesktopControl.sketch',false)
+    execFileSync(tool,['migrate',file],{timeout:90000})
+    const members=unzipSync(await readFile(file)), json=key=>JSON.parse(Buffer.from(members[key]))
+    const layers=json('document.json').pages.flatMap(p=>json(p._ref+'.json').layers)
+    for (const [name,text] of Object.entries(labels)) {
+      const attributed=layers.find(l=>l._class==='text'&&l.name===name).attributedString
+      assert.equal(attributed.string,text)
+      const sizes=attributed.attributes.flatMap(a=>
+        Array(a.length).fill(a.attributes.MSAttributedStringFontAttribute.attributes.size))
+      assert.deepEqual(sizes,name==='UTF16'?[32,34,34,36,36,baseline?32:40]:[32,34,36,36,40])
+    }
+    assert.equal(hash(await readFile(external)),digest)
+    console.log(baseline?'REPRODUCED missing size after emoji':'PASS Figma Desktop control exported to FIG and reopened in Sketch 238420',digest)
+  }
 })
