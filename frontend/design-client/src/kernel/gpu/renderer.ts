@@ -2797,17 +2797,20 @@ export class GpuRenderer {
     }else this.imageAssetCounters.hits++
     this.used.add(image.texture);this.touch(image.texture);return image
   }
-  private sourceBitmapGrid(n:GpuNode,p:GpuPaint){
+  private sourceBitmapGrid(n:GpuNode,p:GpuPaint,windowAxes?:{values:Float32Array;key:unknown[]}){
     const ref=sourceBitmap(p.image)
     if(!ref?.samples||!p.image||!this.driver.managed||!this.driver.uploadLinear||!this.driver.uploadParameters||
-      this.scene.colorManagement?.documentSpace!=='srgb'||this.imageMips)return
+      (windowAxes ? !!this.scene.colorManagement&&this.scene.colorManagement.documentSpace!=='srgb' :
+        this.scene.colorManagement?.documentSpace!=='srgb')||this.imageMips)return
     const source=n.previewSource||n,b=source.rect,phase=this.sampleIndex??4,uri=p.image
     if(b.w!==n.rect.w||b.h!==n.rect.h||!b.w||!b.h)return
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile})
-    const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
+    const axes=windowAxes?.values??image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
       new Uint32Array([ref.width,ref.height]),paint,phase,0,new Int32Array([0,0]))
     const grid=compactSourceAxes(axes,b,ref.width,ref.height)
     const w=grid?grid.xs.length:2*b.w,h=grid?grid.ys.length:2*b.h
+    if(windowAxes&&(!grid||w*h>524_288||w+h>16_384||Math.max(w,h)>(this.driver.sourceImageLimit||16_384)||
+        this.overBudget(w*h*16,w,h)))return
     // Hosted interaction samples the straight grid as rgba8uint. pass() sets
     // u[207]=1 and leaves u[187] at 0, so byte loads use the shared sRGB table
     // before bsBilinear4. Exact frames keep the predecoded float upload.
@@ -2820,7 +2823,7 @@ export class GpuRenderer {
       this.driver.name==='webgpu'&&!this.driver.hdr&&!this.driver.displayMath&&!imageAdjustActive(p.adjust)&&
       !!this.driver.uploadStraightSrgb8&&w>=256&&!this.overBudget(w*(h+2)*4,w,h+2)
     if(!byteSource&&this.overBudget(w*h*16,w,h))throw this.budgetError('GPU 原图采样区域超出可用内存',4)
-    const tag=['file-source-texels',uri,b,source.matrix,n.size,paint,phase,p.adjust]
+    const tag=['file-source-texels',uri,b,source.matrix,n.size,paint,phase,p.adjust,windowAxes?.key]
     const coords=grid?axes:image_sampling_grid_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
       new Uint32Array([ref.width,ref.height]),paint,phase,0,new Int32Array([0,0]))
     const image=byteSource?this.materialField(['file-source-bytes',...tag],rect(0,0,w,h),
@@ -2861,7 +2864,7 @@ export class GpuRenderer {
     const sample=this.sampleIndex??4
     const sketchBitmap=p.sketchBitmapSampling===true&&!this.imageMips&&!p.adjust
     const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
-    const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile})
+    const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile,paintProjection:p.paintProjection})
     const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
       new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
     const useBoundedPng=oversize&&displayWindow&&(!!sourceRef||uri.startsWith('data:image/png;base64,'))
@@ -2869,6 +2872,14 @@ export class GpuRenderer {
       ? boundedPngSourceWindow(axes,b,dims[0],dims[1],Math.floor(this.frameBudget/32),limit)
       : sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
     if(!window){
+      // At overview scales the required taps can be scattered across too
+      // many rows for a contiguous window. The owner-checked native grid
+      // reads only those same integer taps, with the original fractions.
+      if(useBoundedPng&&sourceRef?.samples&&axes.length){
+        this.requireImageResidencyCurrent()
+        const sparse=this.sourceBitmapGrid(n,p,{values:axes,key:[paint,sketchBitmap,motionAxis]})
+        if(sparse)return sparse
+      }
       // An exact separable footprint can fit after spatial subdivision.
       // Unsupported mappings retain their original image-admission path.
       if(useBoundedPng&&axes.length)throw Error('GPU 表面内存预算超限 (PNG source window)')
@@ -2917,7 +2928,7 @@ export class GpuRenderer {
     const span=Math.max(b.w,b.h)
     for(let i=0;i<b.w;i++)axes[4*i]-=x
     for(let i=0;i<b.h;i++)axes[4*(span+i)]-=y
-    const field=this.materialField(['source-window-axes',b,source.matrix,n.size,dims,paint,sample,x,y],
+    const field=this.materialField(['source-window-axes',b,source.matrix,n.size,dims,paint,sample,sketchBitmap,motionAxis,x,y],
       rect(n.rect.x,n.rect.y,span,2),()=>axes,this.driver.uploadParameters)
     return {image,field}
   }

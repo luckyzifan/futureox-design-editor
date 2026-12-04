@@ -1,6 +1,7 @@
 import {describe,it,expect,vi,afterEach} from 'vitest'
 import {compactSourceAxes,denseSourceReadAccounting,hostedDenseByteFrame,hostedStraightFloatInputs,noteHostedStraightImage,readDenseSourceGrid,readDenseSourceGridBytes,readSourceGrid,readSourceWindow,sampleHostedByteImage,straightImageUploadRows} from './source-bitmap-grid'
 import {straight_srgb8_table} from '../../generated/design-kernel/design_kernel'
+import {boundedPngSourceWindow} from './source-image-window'
 afterEach(()=>vi.unstubAllGlobals())
 
 it('reads an exact source rectangle with the same premultiplication as the grid reader',()=>{
@@ -29,6 +30,17 @@ describe('file-backed image grid',()=>{
  const axes=new Float32Array([4,.125,1,-1,4,.75,1,-1,9,.5,1,-1,2,.25,1,-1,0,0,0,-1,0,0,0,0])
  const result=compactSourceAxes(axes,{x:70,y:-23,w:3,h:2},10,8)!
  expect(result).toEqual({xs:[4,5,9,9],ys:[2,3]});expect([axes[0],axes[4],axes[8]]).toEqual([0,0,2]);expect([axes[1],axes[5],axes[9],axes[13],axes[18]]).toEqual([.125,.75,.5,.25,0])
+ })
+ it('packs distant overview taps when the enclosing PNG window cannot fit',()=>{
+  const rect={x:0,y:0,w:128,h:192},axes=new Float32Array(rect.h*8)
+  for(let x=0;x<rect.w;x++)axes.set([16*x,.25,1,-1],4*x)
+  for(let y=0;y<rect.h;y++)axes.set([8192+16*y,.75,1,-1],4*(rect.h+y))
+  expect(boundedPngSourceWindow(axes,rect,3840,19686,524288,8192)).toBeUndefined()
+  const grid=compactSourceAxes(axes,rect,3840,19686)!
+  expect(grid.xs.length*grid.ys.length).toBe(98_304)
+  expect(grid.xs.slice(-2)).toEqual([2032,2033])
+  expect(grid.ys.slice(-2)).toEqual([11248,11249])
+  expect(Array.from(axes.subarray(4*(rect.h+rect.h-1),4*(rect.h+rect.h)))).toEqual([382,.75,1,-1])
  })
 })
 
