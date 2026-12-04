@@ -1,5 +1,6 @@
 import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, Scaling, Unlink } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
@@ -169,16 +170,27 @@ export function SketchLibraryActions({
           returnFocus={trigger.current}
           onClose={() => setMenu(undefined)}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setMenu(undefined)
-              editor.detachInstance(instance)
-            }}
-          >
-            {en ? 'Detach Instance' : '分离实例'}
-          </button>
+          {(['instance', 'contents'] as const).map(mode => (
+            <button
+              type="button"
+              role="menuitem"
+              key={mode}
+              disabled={!canDetachSketchSymbols(editor, [instance])}
+              onClick={() => {
+                setMenu(undefined)
+                detachSketchSymbols(editor, mode, [instance])
+              }}
+            >
+              {mode === 'instance'
+                ? en
+                  ? 'Detach Instance'
+                  : '分离实例'
+                : en
+                  ? 'Detach All Contents'
+                  : '分离全部内容'}
+              <kbd>{mode === 'instance' ? '⇧⌘Y' : '⌥⇧⌘Y'}</kbd>
+            </button>
+          ))}
           <button
             type="button"
             role="menuitem"
