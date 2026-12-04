@@ -1,6 +1,6 @@
 use crate::cpu_frame_plan::{CpuFramePlan, PageHalo};
 use crate::export::ExportPadding;
-use crate::geometry_snapshot::{Prepared, prepare_node_geometry};
+use crate::geometry_snapshot::Prepared;
 use crate::{
     blend::{Pixel, Surface, over},
     effects,
@@ -814,6 +814,12 @@ pub struct Engine {
     // skipped poses cannot borrow it: both revisions must match the consumer.
     pub(crate) interaction_transform_revision: Option<(u64, u64, Vec<String>)>,
     pub(crate) camera_prepare: Option<crate::gpu::CameraPrepare>,
+    /// CPU prepare maps keyed by camera and guard. A pose drops only the moved
+    /// subtree, so the next frame does not flatten unmoved siblings.
+    cpu_geometry: crate::pose_geometry::PoseGeometryCache,
+    pending_cpu_geometry: Option<crate::pose_geometry::PoseGeometryCache>,
+    /// Translation-free straight polylines shared by every camera at one zoom.
+    pub(crate) line_basis: crate::pose_geometry::LineBasisCache,
     pub(crate) world_support: Option<crate::world_support::Cache>,
     // Private render-only projection context, never deserialized from a file
     // or request and never installed into an authored/editable engine.
@@ -894,6 +900,9 @@ impl Engine {
             geo_revision: 0,
             interaction_transform_revision: None,
             camera_prepare: None,
+            cpu_geometry: crate::pose_geometry::PoseGeometryCache::default(),
+            pending_cpu_geometry: None,
+            line_basis: crate::pose_geometry::LineBasisCache::default(),
             world_support: None,
             source_compile_context: None,
             pending_camera: None,
@@ -923,6 +932,9 @@ impl Engine {
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.pending_cpu_geometry = None;
+        self.line_basis.clear();
         self.camera_residency.clear();
         self.world_support = None;
         self.page_support = None;
@@ -945,6 +957,9 @@ impl Engine {
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.pending_cpu_geometry = None;
+        self.line_basis.clear();
         self.camera_residency.clear();
         self.world_support = None;
         self.page_support = None;
@@ -1033,7 +1048,7 @@ impl Engine {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn release_source_compile_caches(&mut self){
-        self.camera_prepare=None;self.world_support=None;self.camera_residency.clear();self.paths.clear();
+        self.camera_prepare=None;self.cpu_geometry.clear();self.pending_cpu_geometry=None;self.line_basis.clear();self.world_support=None;self.camera_residency.clear();self.paths.clear();
         self.local_strokes=Default::default();self.page_support=None;self.pose_prefix=None;self.clear_settled_cuts();
     }
     pub(crate) fn authored_document(&self)->Option<&Document>{self.source_doc.as_deref()}
@@ -1276,6 +1291,8 @@ impl Engine {
             if let Some(cache) = &mut self.camera_prepare {
                 cache.translated(self.doc.as_ref().unwrap(), patch.nodes.keys().cloned(), self.geo_revision, parents, None);
             }
+            let pose_ids: Vec<String> = patch.nodes.keys().cloned().collect();
+            self.note_pose_ids(&pose_ids);
             damage.translation_only = Some(true);
         } else if let Some((bounds_dirty, focus_only)) = retained_paint {
             self.pose_prefix = None;
@@ -1311,9 +1328,14 @@ impl Engine {
             }
             if let Some(cache) = &mut self.camera_prepare {
                 if !bounds_dirty.is_empty() {
-                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.into_iter(), self.geo_revision, parents, None);
+                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.iter().cloned(), self.geo_revision, parents, None);
                 }
                 cache.paint_changed(self.geo_revision,self.doc.as_ref().unwrap(),patch.nodes.keys().cloned(),parents,focus_only);
+            }
+            if bounds_dirty.is_empty() {
+                self.cpu_geometry.retag(self.geo_revision);
+            } else {
+                self.note_pose_ids(&bounds_dirty);
             }
         } else if !damage.full && let Some(proof) = pose {
             // Leaf certificates decline when any backdrop shares the page, even
@@ -1605,6 +1627,8 @@ impl Engine {
                 cache.translated(self.doc.as_ref().unwrap(), transforms.keys().cloned(), self.geo_revision, parents, device_shift);
             }
         }
+        let pose_ids: Vec<String> = transforms.keys().cloned().collect();
+        self.note_pose_ids(&pose_ids);
         self.note_pose_prefix(patch);
         Ok(true)
     }
@@ -1746,6 +1770,8 @@ impl Engine {
         if let Some(cache) = &mut self.camera_prepare {
             cache.translated(self.doc.as_ref().unwrap(), moves.keys().cloned(), self.geo_revision, parents, None);
         }
+        let pose_ids: Vec<String> = moves.keys().cloned().collect();
+        self.note_pose_ids(&pose_ids);
         Ok(true)
     }
     #[cfg(test)]
@@ -2053,6 +2079,9 @@ impl Engine {
                 false,
             );
         }
+        let pose_ids: Vec<String> = patch.nodes.keys().cloned().collect();
+        let cpu_own = own_only_ids.clone();
+        let cpu_sub = subtree_ids.clone();
         if let Some(cache) = &mut self.camera_prepare {
             if pure_translation {
                 cache.translated(
@@ -2072,6 +2101,11 @@ impl Engine {
                     any_affine,
                 );
             }
+        }
+        if pure_translation {
+            self.note_pose_ids(&pose_ids);
+        } else {
+            self.note_pose_patch(&cpu_own, &cpu_sub);
         }
         Ok(Some(crate::dirty_region::clipped_root_patch_damage(
             self.doc.as_ref().unwrap(),
@@ -2127,6 +2161,7 @@ impl Engine {
                 });
         self.pending_layout = resolved_source.then(|| pre_rich_base.cloned()).flatten();
         let stashed_camera = self.camera_prepare.take();
+        let stashed_cpu = std::mem::take(&mut self.cpu_geometry);
         // A material edit or shared interaction can invalidate these page
         // facts lazily. Never retag an older snapshot as the current one
         // during a second install before the next compilation.
@@ -2135,15 +2170,18 @@ impl Engine {
         self.pending_camera = if stashed_camera.is_some()
             || stashed_world.is_some()
             || stashed_page.is_some()
+            || stashed_cpu.has_entries()
         {
             previous.map(|doc| (doc, stashed_camera, stashed_world, stashed_page, resolved_source))
         } else {
             None
         };
+        self.pending_cpu_geometry = if self.pending_camera.is_some() { Some(stashed_cpu) } else { None };
         self.images.set_color_settings(doc.color_management);
         if !stable_images { self.images.retain_document(&doc); }
         if self.doc.as_ref().is_some_and(|old| old.fonts != doc.fonts) {
             self.paths.clear();
+            self.line_basis.clear();
         }
         let same_path = |id: &String| {
             self.doc
@@ -2170,6 +2208,7 @@ impl Engine {
         self.fonts = fonts;
         if self.doc.as_ref().is_some_and(|document| self.fonts.adopt_sketch_source_fonts(document)) {
             self.paths.clear();
+            self.line_basis.clear();
         }
         self.animation_base = None;
         self.animation_sample = None;
@@ -2366,7 +2405,34 @@ impl Engine {
         }
         Ok(())
     }
+    fn note_pose_ids(&mut self, ids: &[String]) {
+        let next = self.geo_revision;
+        if !self.doc.is_some() || !self.render_index.is_some() {
+            self.cpu_geometry.clear();
+            return;
+        }
+        let dirty = {
+            let doc = self.doc.as_ref().unwrap();
+            let parents = &self.render_index.as_ref().unwrap().parents;
+            crate::pose_geometry::dirty_pose(doc, ids, parents)
+        };
+        self.cpu_geometry.apply_removal(dirty, next);
+    }
+    fn note_pose_patch(&mut self, own_only: &[String], subtree: &[String]) {
+        let next = self.geo_revision;
+        if !self.doc.is_some() || !self.render_index.is_some() {
+            self.cpu_geometry.clear();
+            return;
+        }
+        let dirty = {
+            let doc = self.doc.as_ref().unwrap();
+            let parents = &self.render_index.as_ref().unwrap().parents;
+            crate::pose_geometry::dirty_patch(doc, own_only, subtree, parents)
+        };
+        self.cpu_geometry.apply_removal(dirty, next);
+    }
     fn restore_resolved_camera(&mut self) {
+        let pending_cpu = self.pending_cpu_geometry.take();
         let Some((before, camera_cache, world_cache, page_cache, _)) = self.pending_camera.take() else { return };
         let Some(after) = self.doc.as_ref() else { return };
         // Reparenting, generated-node insertion/removal and order changes need
@@ -2450,6 +2516,7 @@ impl Engine {
             );
             self.page_support = Some(pcache);
         }
+        let dirty = crate::pose_geometry::dirty_patch(after, &own_only, &subtree, &parents);
         if let Some(mut cache) = camera_cache {
             cache.geometry_patched(
                 after,
@@ -2460,6 +2527,10 @@ impl Engine {
                 clear_metadata,
             );
             self.camera_prepare = Some(cache);
+        }
+        if let Some(mut cache) = pending_cpu {
+            cache.apply_removal(dirty, self.geo_revision);
+            self.cpu_geometry = cache;
         }
     }
     fn has_sketch_masks(&self) -> bool {
@@ -3319,6 +3390,12 @@ impl Engine {
         };
         let guard=zoom_guard.map_or(guard,|z|guard.union(z));
         let prepare_guard = self.degrade_prepare_guard(options).unwrap_or(guard);
+        let pose_view = (options.view.x.to_bits(), options.view.y.to_bits(), options.view.zoom.to_bits());
+        let pose_guard = (prepare_guard.x, prepare_guard.y, prepare_guard.w, prepare_guard.h);
+        let pose_reuse = !self.display_degrade
+            && self.animation_sample.is_none()
+            && options.animation.is_none()
+            && crate::pose_geometry::reuse_enabled();
         let mut prepared = HashMap::new();
         if self.display_degrade {
             if let Some(cache) = self.degrade_prepared.take() {
@@ -3328,6 +3405,8 @@ impl Engine {
                     prepared = cache.map;
                 }
             }
+        } else if pose_reuse {
+            prepared = self.cpu_geometry.take_prepared(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible);
         }
         let epoch = self.degrade_frame.as_ref().map(|frame| frame.epoch);
         // Plain offscreen leaves match the early geometry reject. Skipping
@@ -3338,6 +3417,7 @@ impl Engine {
         } else {
             Vec::new()
         };
+        self.line_basis.sweep(&self.paths);
         let mut draw_root = vec![true; page.children.len()];
         for (index, root) in page.children.iter().enumerate() {
             if plain_roots.get(index).and_then(|plain| plain.as_ref()).is_some_and(|plain| {
@@ -3350,11 +3430,14 @@ impl Engine {
             let context = (doc as &Document, &self.fonts, prepare_guard, coverage_compatible);
             if let Some(cache) = geometry.as_deref_mut() {
                 crate::geometry_snapshot::prepare_cpu_frame_geometry(root, camera, context, &mut self.paths,
-                    &mut self.local_strokes, &mut prepared, &mut self.stats.path_segments, cache)?;
+                    &mut self.local_strokes, &mut prepared, &mut self.stats.path_segments, cache, Some(&mut self.line_basis))?;
             } else {
-                prepare_node_geometry(root, camera, context, &mut self.paths, &mut self.local_strokes,
-                    &mut prepared, &mut self.stats.path_segments)?;
+                crate::geometry_snapshot::prepare_node_geometry_with_lines(root, camera, context, &mut self.paths, &mut self.local_strokes,
+                    &mut prepared, &mut self.stats.path_segments, Some(&mut self.line_basis))?;
             }
+        }
+        if pose_reuse {
+            self.cpu_geometry.store(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible, prepared.clone());
         }
         if let Some(cache) = geometry.as_deref_mut() { cache.retire_if_finished(); }
         if self.display_degrade {
@@ -4502,6 +4585,9 @@ impl Engine {
             geo_revision: self.geo_revision,
             interaction_transform_revision: None,
             camera_prepare: None,
+            cpu_geometry: crate::pose_geometry::PoseGeometryCache::default(),
+            pending_cpu_geometry: None,
+            line_basis: crate::pose_geometry::LineBasisCache::default(),
             world_support: None,
             source_compile_context: None,
             pending_camera: None,
