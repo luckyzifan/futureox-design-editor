@@ -10128,11 +10128,13 @@ fn export_prepared_layer(
                 let style = n.text_style.as_ref();
                 let absent_default = crate::abeezee_font::exported_absent_face(doc, n);
                 let default_font = style.map(|s| s.font_id.as_str()).unwrap_or("default");
+                let weight_slots = crate::fig::weight::WeightSlots::read(doc, n);
+                let fig_faces = (!weight_slots.names.empty()).then(|| weight_slots.names.source(&n.text_runs));
                 let retained_faces = n.bindings.get("sketchSourceFonts")
                     .and_then(|raw| serde_json::from_str::<crate::design_system::FontSource>(raw).ok());
                 let source_faces = doc.design_system.as_ref()
                     .and_then(|system| system.font_sources.get(&n.id))
-                    .or(retained_faces.as_ref());
+                    .or(retained_faces.as_ref()).or(fig_faces.as_ref());
                 let requested_default = if default_font == "default" {
                     if let Some(source) = source_faces {
                         exportable_sketch_source_face(source, source.style.as_deref())
@@ -10143,7 +10145,6 @@ fn export_prepared_layer(
                     None
                 };
                 let default_weight = style.map(|s| s.weight).unwrap_or(400.);
-                let weight_slots = crate::fig::weight::WeightSlots::read(doc, n);
                 let default_color = n
                     .fills
                     .iter()

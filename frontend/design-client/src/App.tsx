@@ -259,6 +259,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [findColor,setFindColor] = useState<LibrarySession['base']>()
   const [libraryPreview, setLibraryPreview] = useState<LibrarySession>()
   const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
+  const openLibraries = useCallback(() => setShowTools('libraries'), [])
   const [showToolPanel, setShowToolPanel] = useState(false)
   const toolsRailTrigger = useRef<HTMLButtonElement>(null)
   const [showPresentationMenu, setShowPresentationMenu] = useState(false)
@@ -864,7 +865,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       event.preventDefault()
       event.stopPropagation()
       if (hideAll) { setUiHidden(value => !value); return }
-      if (altPage![1] === '3') { setShowTools('variables'); return }
+      if (altPage![1] === '3') { openLibraries(); return }
       setShowToolPanel(false)
       setVariableWorkspace(null)
       setWorkspaceSection(altPage![1] === '2' ? 'assets' : 'layers')
@@ -874,7 +875,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard])
+  }, [uiMode, editor, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, shortcutContext, germanFigmaKeyboard, openLibraries])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -1872,7 +1873,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, activate: insertResource }]) },
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, activate: () => setShowTools('styles') },
-      { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: () => setShowTools('libraries') },
+      { label: english ? 'Libraries' : '资源库', icon: LibraryBig, activate: openLibraries },
       { label: english ? 'Motion' : '动效', icon: Clapperboard, activate: () => setShowAnimation(true) },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, disabled: !!source || !!largeDocument, activate: () => setShowPlugins(true) },
     ] },
@@ -2579,7 +2580,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !source}
-            onOpenLibraries={uiMode === 'figma' && !source ? () => setShowTools('libraries') : undefined}
+            onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>

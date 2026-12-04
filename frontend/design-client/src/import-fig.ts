@@ -909,7 +909,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   const keepFonts = (layer: DesignNode, record: any) => {
     const slots: import('./import-fig-text').WeightSlots = {ranges:[]}
     const importedFonts = importFigTextRuns(layer, record, warnings, colorSpace, slots)
-    if (slots.layer !== undefined || slots.ranges.length) {
+    if (slots.layer !== undefined || slots.ranges.length || slots.names) {
       const base = importedFonts.style ?? 'default'
       const runs = (layer.textRuns ?? []).map((r,i) =>
         [r.start, r.end, importedFonts.runs[String(i)] ?? base, r.variations !== undefined])

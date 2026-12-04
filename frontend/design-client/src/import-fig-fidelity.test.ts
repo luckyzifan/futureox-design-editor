@@ -1063,7 +1063,7 @@ test('FIG range axes round-trip in the native NodeChange dictionary without repl
     const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
     const row = decodeFig(bytes).data.nodeChanges.find((n: {type:string}) => n.type==='TEXT')
     expect(row.fontVariations).toEqual(base)
-    expect(row.textData.characterStyleIDs).toEqual(ids)
+    expect(row.textData.characterStyleIDs).toEqual([0,1,2,2,3])
     expect(row.textData.styleOverrideTable).toMatchObject(overrides)
     expect(row.textData.styleOverrideTable[2].fontVariations).toBeUndefined()
     // Independently encode the actual output with the original file's schema.
@@ -1099,7 +1099,10 @@ test('FIG separates an explicit numeric wght from named Bold and stores no dupli
   const exported = () => decodeFig(geometryKernel.export_fig_json(JSON.stringify(doc)))
     .data.nodeChanges.find((n:{type:string})=>n.type==='TEXT')
   const row = exported()
-  expect(row.textData.characterStyleIDs).toEqual(ids)
+  expect(row.textData.characterStyleIDs).toEqual([0,1,2,2,3,4,5])
+  expect(row.fontName).toEqual({...bold,style:'Regular'})
+  expect(row.textData.styleOverrideTable.map((r:{fontName?:unknown}) => r.fontName))
+    .toEqual([bold,undefined,undefined,bold,undefined])
   expect(row.fontVariations).toEqual(base)
   expect(row.textData.styleOverrideTable.map((r:{fontVariations?:unknown}) => r.fontVariations))
     .toEqual([custom,[],undefined,undefined,explicit])
@@ -1107,6 +1110,9 @@ test('FIG separates an explicit numeric wght from named Bold and stores no dupli
   expect(exported().textData.styleOverrideTable[0].fontVariations[1]).toEqual(axis('wght',521.25))
   n.text = 'X🙂e\u0301BCD'
   expect(exported().textData.styleOverrideTable[4].fontVariations).toEqual([])
+  expect(exported().textData.styleOverrideTable[0].fontName?.postscript).not.toBe(bold.postscript)
+  doc.designSystem!.fontSources![n.id].resolved = [bold.postscript]
+  expect(exported().fontName).not.toEqual({...bold,style:'Regular'})
 })
 
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
@@ -1116,9 +1122,9 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
-  // Changing the outer ZIP must not change the 6cc72fd22 canvas payload.
+  // Keep a known canvas payload with the standalone NODE_CHANGES envelope.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('c4f11fed56e0939b3e1a93c849b2a3c98e10d6931414449255bbf5adbec97903')
+    .toBe('fbcb451e7aa7b68701fec5f269d462207b461f42f42e75b6f9ed020337bbbe4e')
   const output = decodeFig(bytes).data.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
 }, 30000)

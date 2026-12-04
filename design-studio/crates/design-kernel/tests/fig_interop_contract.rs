@@ -16,6 +16,64 @@ fn import(layer: Value) -> Document {
 }
 
 #[test]
+fn internal_fig_canvas_keeps_its_master_without_hiding_a_namesake() {
+    let id = |n| json!({"sessionID":1,"localID":n});
+    let mut source = tree(json!({"type":"INSTANCE","symbolData":{"symbolID":id(5)}}));
+    source["nodeChanges"][1]["name"] = json!("Internal Only Canvas");
+    source["nodeChanges"].as_array_mut().unwrap().extend([
+        json!({"type":"CANVAS","name":"Internal Only Canvas","guid":id(4),
+            "parentIndex":{"guid":id(1),"position":"b"},"internalOnly":true,"visible":false}),
+        json!({"type":"SYMBOL","name":"Master","guid":id(5),"size":{"x":40,"y":24},
+            "parentIndex":{"guid":id(4),"position":"a"}}),
+    ]);
+    let doc=fig::document_from_canvas(&source,BTreeMap::new(),vec![]).unwrap();
+    let bytes=fig::export_fig(&doc).unwrap();
+    let (tree,_,_)=fig::read_fig(&bytes).unwrap();
+    let rows=tree["nodeChanges"].as_array().unwrap();
+    let row=|n| rows.iter().find(|row|row["guid"]==id(n)).unwrap();
+    assert_eq!(row(4)["internalOnly"],true);
+    assert_eq!(row(4)["visible"],false);
+    assert!(row(2).get("internalOnly").is_none());
+    assert_eq!(row(5)["parentIndex"]["guid"],id(4));
+    assert_eq!(row(3)["symbolData"]["symbolID"],id(5));
+    let reopened=fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(reopened.pages.len(),2);
+    assert_eq!(reopened.design_system.as_ref().unwrap().sketch_containers["figDocument"]["internalPages"],
+        json!(["fig-1-4"]));
+}
+
+#[test]
+fn exported_fig_uses_a_node_changes_snapshot_and_retains_layer_guids() {
+    let doc = import(json!({}));
+    let archive = fig::export_fig(&doc).unwrap();
+    let files = futureox_design_kernel::interop::read_zip_public(&archive).unwrap();
+    let canvas = &files["canvas.fig"];
+    let schema_len = u32::from_le_bytes(canvas[12..16].try_into().unwrap()) as usize;
+    let mut body = miniz_oxide::inflate::decompress_to_vec(&canvas[20 + schema_len..]).unwrap();
+    // The file uses message type #1 = NODE_CHANGES, session #2 = 0,
+    // ack #3 = 0. Check the wire independently of the embedded schema.
+    assert_eq!(&body[..6], &[1, 1, 2, 0, 3, 0]);
+    let tree = fig::decode_canvas(canvas).unwrap();
+    assert_eq!(tree["type"], "NODE_CHANGES");
+    assert_eq!(tree["sessionID"], 0);
+    let layer = tree["nodeChanges"].as_array().unwrap().iter()
+        .find(|n| n["type"] == "RECTANGLE").unwrap();
+    assert_eq!(layer["guid"], json!({"sessionID":1,"localID":3}));
+    assert_eq!(fig::import_fig_native(&archive).unwrap().nodes["fig-1-3"].name, "Subject");
+
+    // A previous local export with the same schema and JOIN_START header
+    // must still decode without changing a single layer.
+    body[..4].copy_from_slice(&[1, 0, 2, 1]);
+    let packed = miniz_oxide::deflate::compress_to_vec(&body, 6);
+    let mut old = canvas[..16 + schema_len].to_vec();
+    old.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+    old.extend_from_slice(&packed);
+    let legacy = fig::decode_canvas(&old).unwrap();
+    assert_eq!(legacy["type"], "JOIN_START");
+    assert_eq!(legacy["nodeChanges"], tree["nodeChanges"]);
+}
+
+#[test]
 fn fig_export_keeps_only_representable_whole_layer_opentype_toggles() {
     let mut doc = import(json!({"type":"TEXT","fontSize":16,"textData":{"characters":"office"}}));
     let style = doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap();
@@ -602,7 +660,9 @@ fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
         let (raw, _, _) = fig::read_fig(&bytes).unwrap();
         let text = raw["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
         assert_eq!(text["fontVariations"],json!(base));
-        assert_eq!(text["textData"]["characterStyleIDs"], ids);
+        // The input above exercises old Futureox UTF-16 exports. Figma
+        // Desktop 126.12.8 writes five IDs for these six UTF-16 units.
+        assert_eq!(text["textData"]["characterStyleIDs"], json!([0,1,2,2,3]));
         let table = &text["textData"]["styleOverrideTable"];
         assert_eq!(table[0]["fontVariations"],axes);
         assert_eq!(table[1]["fontVariations"],json!([]));
@@ -610,6 +670,48 @@ fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
         let reopened = fig::import_fig_native(&bytes).unwrap();
         assert_eq!(reopened.nodes["fig-1-3"].text_runs,original.text_runs);
     }
+}
+
+#[test]
+fn fig_source_faces_survive_default_font_fallback_and_sketch_exchange() {
+    let kefa = json!({"family":"Kefa III","style":"Regular","postscript":"KefaIII-Regular"});
+    let times = json!({"family":"Times New Roman","style":"Bold","postscript":"TimesNewRomanPS-BoldMT"});
+    let doc = import(json!({"type":"TEXT","fontSize":17,"fontName":kefa,"textData":{
+        "characters":"A🙂BC", "characterStyleIDs":[0,1,1,2,0],
+        "styleOverrideTable":[{"styleID":1,"fontName":times},{"styleID":2,"fontSize":23}]
+    }}));
+    let exported = |doc:&Document| {
+        let (tree, _, _) = fig::read_fig(&fig::export_fig(doc).unwrap()).unwrap();
+        tree["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap().clone()
+    };
+    let row=exported(&doc);
+    assert_eq!(row["fontName"],kefa);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],times);
+    assert!(row["textData"]["styleOverrideTable"][1].get("fontName").is_none());
+    let original_ids = row["textData"]["characterStyleIDs"].clone();
+    let sketch=futureox_design_kernel::interop::export_sketch(&doc).unwrap();
+    let opened=futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
+    let row=exported(&opened);
+    assert_eq!(row["fontName"],kefa);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],times);
+    assert_eq!(row["textData"]["characterStyleIDs"],original_ids);
+
+    // An explicit replacement has a resource key, not a family name.
+    // This face's metadata deliberately has no host-supplied PS name.
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let mut replaced=doc.clone();
+    let data=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf")).unwrap();
+    let key="opaque-resource-key";
+    replaced.fonts.insert(key.into(),futureox_design_kernel::font::FontResource {
+        family:"Poppins".into(),postscript:None,index:0,data:STANDARD.encode(data).into(),
+    });
+    let text=replaced.nodes.get_mut("fig-1-3").unwrap();
+    text.text_style.as_mut().unwrap().font_id=key.into();
+    let row=exported(&replaced);
+    let current=json!({"family":"Poppins","style":"Bold","postscript":"Poppins-Bold"});
+    assert_eq!(row["fontName"],current);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],current);
 }
 
 #[test]
@@ -652,8 +754,18 @@ fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
     assert_eq!(list[4]["fontVariations"],json!([axis("wght",700.)]));
     let sketch = futureox_design_kernel::interop::export_sketch(&doc).unwrap();
     let opened = futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
-    let exchanged = download(&opened);
+    // Sketch may represent an inherited fallback as an explicit "default".
+    // The second FIG read must match the *original* model and wire names.
+    let transferred = fig::export_fig(&opened).unwrap();
+    let reread = fig::import_fig_native(&transferred).unwrap();
+    assert_eq!(reread.nodes["fig-1-3"].text_runs,doc.nodes["fig-1-3"].text_runs);
+    let (values,_,_) = fig::read_fig(&transferred).unwrap();
+    let exchanged = values["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
+    assert_eq!(exchanged["fontName"],row["fontName"]);
+    assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontName"],bold);
+    assert_eq!(exchanged["textData"]["styleOverrideTable"][3]["fontName"],bold);
     assert_eq!(exchanged["fontVariations"],base);
+    assert_eq!(row["textData"]["characterStyleIDs"],json!([0,1,2,2,3,4,5]));
     assert_eq!(exchanged["textData"]["characterStyleIDs"],row["textData"]["characterStyleIDs"]);
     assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],custom);
     assert!(exchanged["textData"]["styleOverrideTable"][3].get("fontVariations").is_none());

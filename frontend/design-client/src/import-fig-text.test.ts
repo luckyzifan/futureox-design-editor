@@ -18,6 +18,26 @@ test('mixed native FIG styles preserve UTF-16 ranges, casing, alpha and font ide
   expect(warnings.size).toBe(0)
 })
 
+test('Figma Desktop sizes use code points and legacy files use UTF-16 units', () => {
+  const runs = (ids: number[]) => {
+    const n = node('text')
+    n.text = 'A🙂e\u0301Z'
+    const styleOverrideTable = [34,36,40].map((fontSize,i) => ({ styleID:i+1, fontSize, fontVariations:[] }))
+    const warnings = new Set<string>()
+    importFigTextRuns(n, {textData:{characterStyleIDs:ids,styleOverrideTable}}, warnings)
+    return { warnings, spans:n.textRuns?.map(r => [r.start,r.end,r.fontSize,r.variations]) ?? [] }
+  }
+  const expected = [[1,3,34,[]], [3,5,36,[]], [5,6,40,[]]]
+  for (const ids of [[0,1,2,2,3],[0,1,1,2,2,3]]) {
+    expect(runs(ids)).toEqual({spans:expected,warnings:new Set()})
+  }
+  expect(runs([]).spans).toEqual([])
+  expect(runs([0,1]).spans).toEqual(expected.slice(0,1))
+  const partial = runs([0,1,2,0,3])
+  expect(partial.warnings.size).toBe(1)
+  expect(partial.spans).toEqual([expected[0],[3,5,36,undefined],expected[2]])
+})
+
 test('FIG fontDigest is kept with the source face and is not a family name', () => {
   const n = node('text'); n.text = 'Ag'; n.textStyle = defaultTextStyle()
   const digest = Uint8Array.from({ length: 20 }, (_, i) => i + 1)
