@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 Sketch 2026.4.1 广色域描边、区段字重与文件回读](SKETCH_GAMUT_WEIGHT_FIG_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 选择、原型起点、渐变描边和 FIG 区段轴](SKETCH_SELECTION_PREVIEW_INTEROP_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 紧凑窗口、发送至、蒙版和文字兼容](SKETCH_COMPACT_SEND_INTEROP_20261204.zh-CN.md)
 - [2026-12-04 Sketch 的 SVG 路径、渐变原生重开与 FIG 文字导出](SKETCH_SVG_GRADIENTS_20261204.zh-CN.md)
