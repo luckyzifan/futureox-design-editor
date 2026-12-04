@@ -1323,6 +1323,53 @@ fn halo(n: &Node, m: Transform) -> i32 {
     crate::geometry_snapshot::effect_halo(n,m)
 }
 
+/// Default host working-set, in pixels of `rgba32float`. This is not a new
+/// budget and does not replace the 16,777,216 single-surface cap.
+///
+/// Analytic frames keep one sample. Other frames keep four correlated samples.
+/// Either way the root target, one isolated ancestor, one child target and the
+/// two separable filter destinations can all be live together. Six or eight
+/// copies of a 16,777,216-pixel surface do not fit in the default 1 GiB.
+fn display_working_set_pixel_limit(profile: crate::fidelity::RasterProfile) -> u64 {
+    let surfaces: u64 = if profile == crate::fidelity::RasterProfile::Analytic { 5 } else { 8 };
+    (1024 * 1024 * 1024) / (surfaces * 16)
+}
+
+/// Uniform `viewport.expand(max_halo)` pads every side by the largest blur,
+/// even when that blur belongs to a small shape inside the view. The allocated
+/// frame only needs the viewport plus each intersecting leaf's own support.
+fn tight_leaf_extent(
+    doc: &Document,
+    roots: &[String],
+    viewport: Rect,
+    prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
+) -> Rect {
+    fn visit(
+        doc: &Document,
+        id: &str,
+        viewport: Rect,
+        prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
+        extent: &mut Rect,
+    ) {
+        let Some(node) = doc.nodes.get(id) else { return };
+        let Some(entry) = prepared.get(id) else { return };
+        if node.render_children().is_empty() {
+            if entry.bounds.empty() || entry.bounds.intersect(viewport).empty() { return; }
+            let Some(support) = entry.bounds.checked_intersect(viewport.expand(entry.halo.saturating_add(2))) else { return };
+            if !support.empty() { *extent = extent.union(support); }
+        } else {
+            for child in node.render_children() {
+                visit(doc, child, viewport, prepared, extent);
+            }
+        }
+    }
+    let mut extent = viewport;
+    for id in roots {
+        visit(doc, id, viewport, prepared, &mut extent);
+    }
+    extent
+}
+
 /// Source support for a managed analytic glass leaf, in device pixels.
 ///
 /// The ordinary halo also covers distance-field construction and is deliberately
@@ -3682,7 +3729,24 @@ impl Engine {
         };
         // Radial source planning already includes painter/backdrop dependencies.
         // Drawing padding is not an allocation or sampling requirement.
-        let extent=zoom_extent.unwrap_or(extent);
+        let mut extent=zoom_extent.unwrap_or(extent);
+        // A small inner shadow's device halo is not a reason to allocate
+        // `viewport.expand(halo)` on every side. At 200% with Retina density
+        // that padding pushes one frame past the default 1 GiB working set,
+        // while 50% still fits. High zoom keeps its own repair. Exports,
+        // animation and zoom-blur keep the uniform extent.
+        if !properties.has_zoom
+            && options.view.zoom < 32.
+            && options.pixel_preview.is_none()
+            && options.animation.is_none()
+            && !options.raster_profile.is_export()
+            && (extent.pixels() as u64) > display_working_set_pixel_limit(options.raster_profile)
+        {
+            let tight = tight_leaf_extent(doc, &page.children, viewport, &prepared);
+            if tight.pixels() < extent.pixels() {
+                extent = tight;
+            }
+        }
         // The emitted map above follows this tile. A retained prepare window
         // can be wider; its geometry is what can prove a sibling chain whose
         // summed support exceeds the legacy tree maximum.

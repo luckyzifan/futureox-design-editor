@@ -1029,4 +1029,51 @@ mod tests {
         }
         assert!(used_patch_groups);
     }
+
+    /// `111.sketch` was not in the repository. This is the reported shape:
+    /// nested groups, a 54.66×33 ellipse with an inner shadow, a text run and
+    /// a small outline. 200% on a Retina display is device zoom 4.
+    #[test]
+    fn retina_200_inner_shadow_extent_fits_the_default_working_set() {
+        let doc = json!({"schemaVersion":20,"id":"d","name":"111-2",
+            "pages":[{"id":"p","name":"111-2","background":"#ffffff","children":["outer"]}],
+            "nodes":{
+                "outer":{"id":"outer","kind":"group","name":"编组 14备份 6","width":400,"height":240,"children":["inner"]},
+                "inner":{"id":"inner","kind":"group","name":"编组 13","width":220,"height":120,"children":["ellipse","label","outline"]},
+                "ellipse":{"id":"ellipse","kind":"ellipse","name":"椭圆形","width":54.66,"height":33,
+                    "fills":[{"kind":"solid","color":"#2358ab"}],
+                    "effects":[{"kind":"inner-shadow","radius":120,"x":0,"y":4,"color":"#1a1a1a","opacity":0.55}]},
+                "label":{"id":"label","kind":"text","text":"111-2","fontSize":14,"width":72,"height":18,
+                    "transform":[1,0,0,1,70,0],"fills":[{"kind":"solid","color":"#111111"}]},
+                "outline":{"id":"outline","kind":"rectangle","width":18,"height":10,
+                    "transform":[1,0,0,1,80,36],
+                    "strokes":[{"width":1,"paint":{"kind":"solid","color":"#111111"}}]}
+            }});
+        let mut engine = crate::Engine::new();
+        let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+        engine.load_font(&font).unwrap();
+        engine.load_document(&doc.to_string()).unwrap();
+        let frame = |zoom: f64, width: u32, height: u32| {
+            json!({"pageId":"p","width":width,"height":height,"rasterProfile":"analytic",
+                "view":{"x": width as f64 / 2. - 27.33 * zoom, "y": height as f64 / 2. - 16.5 * zoom, "zoom": zoom}})
+        };
+        let mild = engine.compile_gpu_request(&frame(4., 800, 600).to_string()).unwrap();
+        let harsh = engine.compile_gpu_request(&frame(4., 2400, 1500).to_string()).unwrap();
+        let low = engine.compile_gpu_request(&frame(1., 2400, 1500).to_string()).unwrap();
+        let limit = (1024u64 * 1024 * 1024) / (5 * 16);
+        assert!(mild.extent.w > 800, "a mild halo still uses the uniform extent, got {}x{}", mild.extent.w, mild.extent.h);
+        assert!((harsh.extent.pixels() as u64) <= limit, "200% extent {} px", harsh.extent.pixels());
+        assert!(harsh.extent.w < 3200 && harsh.extent.h < 2400,
+            "200% kept a uniform halo {}x{}", harsh.extent.w, harsh.extent.h);
+        assert!(harsh.extent.w >= 2400 && harsh.extent.h >= 1500);
+        let ellipse = &harsh.nodes["ellipse"];
+        assert!(ellipse.rect.w > 1000 && ellipse.rect.h > 800, "inner-shadow support {:?} was clipped", ellipse.rect);
+        assert!(low.extent.w > 2400, "50% stays on the uniform extent");
+        assert!((low.extent.pixels() as u64) <= limit);
+        let tile = json!({"pageId":"p","width":514,"height":514,"rasterProfile":"analytic",
+            "view":{"x":257. - 27.33 * 4.,"y":257. - 16.5 * 4.,"zoom":4.},
+            "gpuViewport":{"x":0,"y":0,"w":514,"h":514}});
+        let tiled = engine.compile_gpu_request(&tile.to_string()).unwrap();
+        assert!((tiled.extent.pixels() as u64) <= limit);
+    }
 }
