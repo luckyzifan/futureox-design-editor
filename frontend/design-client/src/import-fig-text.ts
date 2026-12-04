@@ -125,7 +125,17 @@ function figFontDigests(record: any) {
 
 // Only the positions of explicit wght entries are needed on export. The
 // numbers always come from the current editable weight, never this record.
-export type WeightSlots = {layer?: number; ranges: [number, number, number][]}
+type NativeFace = {family:string; style:string; postscript:string}
+type NativeFaces = {layer?:NativeFace; ranges:[number,number,NativeFace][]}
+export type WeightSlots = {layer?: number; ranges: [number, number, number][]; names?:NativeFaces}
+
+function nativeFace(raw: any): NativeFace | undefined {
+  const plain = (v:unknown) => typeof v==='string' && v.trim().length > 0 && v.length<=200
+    && !/\p{Cc}/u.test(v) && new TextEncoder().encode(v).byteLength<=200
+  if(!plain(raw?.family) || !plain(raw.style) || raw.postscript!=='' && !plain(raw.postscript)) return
+  const {family,style,postscript} = raw
+  return {family,style,postscript}
+}
 
 /** Embedded-schema UTF-16 style IDs, indexed once rather than searching the
  * style table per character. Original text stays editable and unmodified. */
@@ -137,6 +147,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   const digests = figFontDigests(record)
   const named = weight(record.fontName?.style)
   const layer = rangeAxes(record.fontVariations)
+  const names:NativeFaces = {layer:nativeFace(record.fontName),ranges:[]}
   if (node.textStyle) node.textStyle.weight = layer?.weight ?? named
   if (slots && layer?.slot !== undefined) slots.layer = layer.slot
   let previous: unknown
@@ -180,14 +191,18 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   // Do not promote a partial surrogate pair or combining sequence to a
   // whole-grapheme variation. Other typography retains its existing path.
   for (const run of runs) {
-    const values = styles.get(ids[run.start])?.fontVariations
-    if (values === undefined) continue
+    const entry = styles.get(ids[run.start])
+    const face = nativeFace(entry?.fontName)
+    const values = entry?.fontVariations
+    if (!face && values === undefined) continue
     let i = run.start + 1
     while (i < run.end && ids[i] === ids[run.start]) i++
     if (i < run.end) {
-      warnings.add('FIG 文字区段的字体轴在字符内部发生变化。请保留原始 .fig 文件。')
+      warnings.add('FIG 文字区段的字体或字体轴在字符内部发生变化。请保留原始 .fig 文件。')
       continue
     }
+    if (face) names.ranges.push([run.start,run.end,face])
+    if (values === undefined) continue
     const settings = rangeAxes(values)
     if (!settings) {
       warnings.add('无法应用此 FIG 文字区段的字体轴。请保留原始 .fig 文件。')
@@ -198,6 +213,13 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       run.weight = settings.weight
       slots?.ranges.push([run.start, run.end, settings.slot])
     } else if (layer?.weight !== undefined) run.weight ??= named
+  }
+  if (slots && (names.layer || names.ranges.length)) {
+    if (new TextEncoder().encode(JSON.stringify(names)).byteLength > 64*1024) {
+      names.ranges = []
+      warnings.add('FIG 文字区段的字体名称超出存储上限。请保留原始 .fig 文件。')
+    }
+    if (names.layer || names.ranges.length) slots.names = names
   }
   if (runs.length && (record.textDecoration === 'UNDERLINE' || record.textDecoration === 'STRIKETHROUGH')) {
     const baseFlags = record.textDecoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }

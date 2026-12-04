@@ -613,6 +613,48 @@ fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
 }
 
 #[test]
+fn fig_source_faces_survive_default_font_fallback_and_sketch_exchange() {
+    let kefa = json!({"family":"Kefa III","style":"Regular","postscript":"KefaIII-Regular"});
+    let times = json!({"family":"Times New Roman","style":"Bold","postscript":"TimesNewRomanPS-BoldMT"});
+    let doc = import(json!({"type":"TEXT","fontSize":17,"fontName":kefa,"textData":{
+        "characters":"A🙂BC", "characterStyleIDs":[0,1,1,2,0],
+        "styleOverrideTable":[{"styleID":1,"fontName":times},{"styleID":2,"fontSize":23}]
+    }}));
+    let exported = |doc:&Document| {
+        let (tree, _, _) = fig::read_fig(&fig::export_fig(doc).unwrap()).unwrap();
+        tree["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap().clone()
+    };
+    let row=exported(&doc);
+    assert_eq!(row["fontName"],kefa);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],times);
+    assert!(row["textData"]["styleOverrideTable"][1].get("fontName").is_none());
+    let original_ids = row["textData"]["characterStyleIDs"].clone();
+    let sketch=futureox_design_kernel::interop::export_sketch(&doc).unwrap();
+    let opened=futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
+    let row=exported(&opened);
+    assert_eq!(row["fontName"],kefa);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],times);
+    assert_eq!(row["textData"]["characterStyleIDs"],original_ids);
+
+    // An explicit replacement has a resource key, not a family name.
+    // This face's metadata deliberately has no host-supplied PS name.
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let mut replaced=doc.clone();
+    let data=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/poppins/Poppins-Bold.ttf")).unwrap();
+    let key="opaque-resource-key";
+    replaced.fonts.insert(key.into(),futureox_design_kernel::font::FontResource {
+        family:"Poppins".into(),postscript:None,index:0,data:STANDARD.encode(data).into(),
+    });
+    let text=replaced.nodes.get_mut("fig-1-3").unwrap();
+    text.text_style.as_mut().unwrap().font_id=key.into();
+    let row=exported(&replaced);
+    let current=json!({"family":"Poppins","style":"Bold","postscript":"Poppins-Bold"});
+    assert_eq!(row["fontName"],current);
+    assert_eq!(row["textData"]["styleOverrideTable"][0]["fontName"],current);
+}
+
+#[test]
 fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
     let axis = |tag: &str, value:f64| json!({ "axisTag":u32::from_be_bytes(tag.as_bytes().try_into().unwrap()),
         "axisName":tag, "value":value });
@@ -652,7 +694,16 @@ fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
     assert_eq!(list[4]["fontVariations"],json!([axis("wght",700.)]));
     let sketch = futureox_design_kernel::interop::export_sketch(&doc).unwrap();
     let opened = futureox_design_kernel::interop::import_sketch_report(&sketch).unwrap().document;
-    let exchanged = download(&opened);
+    // Sketch may represent an inherited fallback as an explicit "default".
+    // The second FIG read must match the *original* model and wire names.
+    let transferred = fig::export_fig(&opened).unwrap();
+    let reread = fig::import_fig_native(&transferred).unwrap();
+    assert_eq!(reread.nodes["fig-1-3"].text_runs,doc.nodes["fig-1-3"].text_runs);
+    let (values,_,_) = fig::read_fig(&transferred).unwrap();
+    let exchanged = values["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
+    assert_eq!(exchanged["fontName"],row["fontName"]);
+    assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontName"],bold);
+    assert_eq!(exchanged["textData"]["styleOverrideTable"][3]["fontName"],bold);
     assert_eq!(exchanged["fontVariations"],base);
     assert_eq!(exchanged["textData"]["characterStyleIDs"],row["textData"]["characterStyleIDs"]);
     assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],custom);

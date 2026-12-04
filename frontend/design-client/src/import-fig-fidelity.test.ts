@@ -1100,6 +1100,9 @@ test('FIG separates an explicit numeric wght from named Bold and stores no dupli
     .data.nodeChanges.find((n:{type:string})=>n.type==='TEXT')
   const row = exported()
   expect(row.textData.characterStyleIDs).toEqual(ids)
+  expect(row.fontName).toEqual({...bold,style:'Regular'})
+  expect(row.textData.styleOverrideTable.map((r:{fontName?:unknown}) => r.fontName))
+    .toEqual([bold,undefined,undefined,bold,undefined])
   expect(row.fontVariations).toEqual(base)
   expect(row.textData.styleOverrideTable.map((r:{fontVariations?:unknown}) => r.fontVariations))
     .toEqual([custom,[],undefined,undefined,explicit])
@@ -1107,6 +1110,9 @@ test('FIG separates an explicit numeric wght from named Bold and stores no dupli
   expect(exported().textData.styleOverrideTable[0].fontVariations[1]).toEqual(axis('wght',521.25))
   n.text = 'X🙂e\u0301BCD'
   expect(exported().textData.styleOverrideTable[4].fontVariations).toEqual([])
+  expect(exported().textData.styleOverrideTable[0].fontName?.postscript).not.toBe(bold.postscript)
+  doc.designSystem!.fontSources![n.id].resolved = [bold.postscript]
+  expect(exported().fontName).not.toEqual({...bold,style:'Regular'})
 })
 
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {

@@ -16,6 +16,10 @@ pub(crate) struct WeightSlots {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<usize>,
     pub ranges: Vec<[usize; 3]>,
+    // Font names share the existing text/face binding. Old receipts
+    // without names are unchanged, including Sketch-only documents.
+    #[serde(default, skip_serializing_if = "super::face::Names::empty")]
+    pub names: super::face::Names,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,7 +71,7 @@ impl WeightSlots {
     }
 
     pub fn store(self, node: &mut Node) {
-        if self.layer.is_none() && self.ranges.is_empty() {
+        if self.layer.is_none() && self.ranges.is_empty() && self.names.empty() {
             return;
         }
         let base = node
@@ -88,6 +92,7 @@ impl WeightSlots {
 
     fn valid(&self) -> bool {
         self.layer.is_none_or(|index| index <= 16)
+            && self.names.valid()
             && self.ranges.len() <= 4096
             && self
                 .ranges
@@ -99,7 +104,7 @@ impl WeightSlots {
     pub fn from_receipt(receipt: &serde_json::Value) -> Option<Self> {
         let raw = receipt.get("weightSlots")?;
         let ranges = raw.get("ranges")?.as_array()?;
-        if ranges.len() > 4096 {
+        if ranges.len() > 4096 || raw["names"]["ranges"].as_array().is_some_and(|r| r.len() > 4096) {
             return None;
         }
         Self::deserialize(raw).ok().filter(Self::valid)
@@ -111,7 +116,7 @@ impl WeightSlots {
             face,
             spans,
         }) = crate::interop::sketch_binding(doc, node, KEY)
-            .filter(|raw| raw.len() <= 96 * 1024)
+            .filter(|raw| raw.len() <= 160 * 1024)
             .and_then(|raw| serde_json::from_str::<Bound>(raw).ok())
             .filter(|bound| bound.slots.valid())
         else {
@@ -163,9 +168,11 @@ impl WeightSlots {
         let (now, ranges) = fingerprints(&node.text, &base, runs);
         if now != face {
             slots.layer = None;
+            slots.names.layer = None;
         }
         if ranges != spans {
             slots.ranges.clear();
+            slots.names.ranges.clear();
         }
         slots
     }

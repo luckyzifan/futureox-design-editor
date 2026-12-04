@@ -23,6 +23,7 @@ mod export;
 mod properties;
 mod singular;
 pub(crate) mod weight;
+pub(crate) mod face;
 pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use export::export_fig_owned;
@@ -3496,6 +3497,7 @@ impl FigImporter {
         }
         let named_weight = style.weight;
         let mut weights = weight::WeightSlots::default();
+        weights.names.layer = face::Name::parse(&change["fontName"]);
         if let Some(items) = change.get("fontVariations") {
             if let Some((_, Some((slot, value)))) = range_font_variations(items) {
                 style.weight = value;
@@ -3548,6 +3550,11 @@ impl FigImporter {
         apply_fig_text_lists(&mut style, &mut runs, &characters, &td, change, untranslated);
         node.text_runs = runs.into();
         node.text_style = Some(style.into());
+        if !weights.names.empty() && serde_json::to_vec(&weights.names)
+            .is_ok_and(|raw| raw.len() > 64 * 1024) {
+            weights.names.ranges.clear();
+            push_note(untranslated, "font name range storage limit; keep source FIG");
+        }
         weights.store(node);
     }
 }
@@ -3614,6 +3621,10 @@ pub(crate) fn styled_text_runs(
         }
         utf16 = end;
         let entry = entry.expect("checked");
+        if let Some(name) = face::Name::parse(&entry["fontName"])
+            && style_ids.get(start..end).is_some_and(|ids| ids.iter().all(|v| v == &ids[0])) {
+            weights.names.ranges.push((start,end,name));
+        }
         let variations = entry.get("fontVariations").and_then(|items| {
             // A UTF-16 style change inside a grapheme cannot become a
             // whole-grapheme axis override.

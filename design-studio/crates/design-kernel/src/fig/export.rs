@@ -548,6 +548,7 @@ struct FigExporter<'a> {
     grid_track_guids: HashMap<(String, bool, usize), (u32, u32)>,
     used_guids: HashSet<(u32, u32)>,
     next_local_by_session: HashMap<u32, u32>,
+    font_names: HashMap<String, Option<super::face::Name>>,
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
 }
@@ -564,6 +565,7 @@ impl<'a> FigExporter<'a> {
             grid_track_guids: HashMap::new(),
             used_guids: HashSet::from([(0, 0)]),
             next_local_by_session: HashMap::new(),
+            font_names: HashMap::new(),
             images: BTreeMap::new(),
             blobs: Vec::new(),
         };
@@ -1495,24 +1497,34 @@ impl<'a> FigExporter<'a> {
         Ok(())
     }
 
+    fn selected_face(&mut self, id: &str, source: Option<&super::face::Name>, fallback: &str) -> super::face::Name {
+        use super::face::Name;
+        if let Some(resource) = self.doc.fonts.get(id) {
+            let face = self.font_names.entry(id.to_owned()).or_insert_with(|| Name::resource(resource));
+            if let Some(face) = face {
+                // A named instance and the variable font's default instance
+                // can share a PostScript name. Keep the attested source
+                // style only for the same family and physical face.
+                if let Some(original) = source.filter(|n| n.family == face.family &&
+                    ((!n.postscript.is_empty() && n.postscript == face.postscript) ||
+                        (n.postscript.is_empty() && n.style == face.style))) {
+                    return original.clone();
+                }
+                return face.clone();
+            }
+        }
+        if id == "default" && let Some(name) = source {
+            return name.clone();
+        }
+        Name::fallback(fallback)
+    }
+
     fn encode_text_fields(&mut self, n: &Node, m: &mut Map<String, Value>) -> Result<(), Error> {
         let style = n.text_style.as_deref().cloned().unwrap_or_default();
         let font_style = if style.weight >= 600. { "Bold" } else { "Regular" };
-        fn family_name(fid: &str) -> &str {
-            if fid.is_empty() || fid == "default" {
-                "Inter"
-            } else {
-                fid
-            }
-        }
-        m.insert(
-            "fontName".into(),
-            json!({
-                "family": family_name(&style.font_id),
-                "style": font_style,
-                "postscript": "",
-            }),
-        );
+        let weights = super::weight::WeightSlots::read(self.doc,n);
+        let base = self.selected_face(&style.font_id, weights.names.layer.as_ref(), font_style);
+        m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         let h_align = match style.align.as_str() {
             "center" => "CENTER",
@@ -1581,7 +1593,6 @@ impl<'a> FigExporter<'a> {
             m.insert("listSpacing".into(), json!(spacing));
         }
         encode_open_type(&style.features, m);
-        let weights = super::weight::WeightSlots::read(self.doc,n);
         let weight = weights.layer.filter(|_|n.text_style.is_some()).map(|i|(i,style.weight));
         if weight.is_some() || !style.variations.is_empty() {
             m.insert("fontVariations".into(), font_variations(&style.variations, weight)?);
@@ -1613,12 +1624,15 @@ impl<'a> FigExporter<'a> {
                 if let Some(sz) = run.font_size {
                     entry.insert("fontSize".into(), json!(sz));
                 }
-                if run.font_id.is_some() || run.weight.is_some() || run.italic {
-                    let fam = run
-                        .font_id
-                        .as_deref()
-                        .map(family_name)
-                        .unwrap_or_else(|| family_name(&style.font_id));
+                let original = weights.names.range(run);
+                let id = run.font_id.as_deref().unwrap_or(&style.font_id);
+                // With an attested base, a clear or an explicit numeric axis
+                // needs no new FontName. Keep an absent override inherited.
+                let inherits = original.is_none() && weights.names.layer.is_some()
+                    && id == style.font_id && !run.italic &&
+                    (weight.is_some() || run.weight.is_none() ||
+                        run.weight == super::style_weight(&base.style));
+                if !inherits && (original.is_some() || run.font_id.is_some() || run.weight.is_some() || run.italic) {
                     let bold = run.weight.unwrap_or(style.weight) >= 600.;
                     let fstyle = match (bold, run.italic) {
                         (true, true) => "Bold Italic",
@@ -1626,10 +1640,12 @@ impl<'a> FigExporter<'a> {
                         (false, true) => "Italic",
                         (false, false) => "Regular",
                     };
-                    entry.insert(
-                        "fontName".into(),
-                        json!({ "family": fam, "style": fstyle, "postscript": "" }),
-                    );
+                    let name = if original.is_none() && id == style.font_id && weights.names.layer.is_some() {
+                        super::face::Name { family: base.family.clone(), style: fstyle.into(), postscript:String::new() }
+                    } else {
+                        self.selected_face(id, original, fstyle)
+                    };
+                    entry.insert("fontName".into(), json!(name));
                 }
                 if let Some(col) = &run.color {
                     let mut rgba = parse_color_rgba(self.doc, col)?;
