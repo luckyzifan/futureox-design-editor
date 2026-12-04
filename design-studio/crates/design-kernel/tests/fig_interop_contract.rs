@@ -16,6 +16,33 @@ fn import(layer: Value) -> Document {
 }
 
 #[test]
+fn internal_fig_canvas_keeps_its_master_without_hiding_a_namesake() {
+    let id = |n| json!({"sessionID":1,"localID":n});
+    let mut source = tree(json!({"type":"INSTANCE","symbolData":{"symbolID":id(5)}}));
+    source["nodeChanges"][1]["name"] = json!("Internal Only Canvas");
+    source["nodeChanges"].as_array_mut().unwrap().extend([
+        json!({"type":"CANVAS","name":"Internal Only Canvas","guid":id(4),
+            "parentIndex":{"guid":id(1),"position":"b"},"internalOnly":true,"visible":false}),
+        json!({"type":"SYMBOL","name":"Master","guid":id(5),"size":{"x":40,"y":24},
+            "parentIndex":{"guid":id(4),"position":"a"}}),
+    ]);
+    let doc=fig::document_from_canvas(&source,BTreeMap::new(),vec![]).unwrap();
+    let bytes=fig::export_fig(&doc).unwrap();
+    let (tree,_,_)=fig::read_fig(&bytes).unwrap();
+    let rows=tree["nodeChanges"].as_array().unwrap();
+    let row=|n| rows.iter().find(|row|row["guid"]==id(n)).unwrap();
+    assert_eq!(row(4)["internalOnly"],true);
+    assert_eq!(row(4)["visible"],false);
+    assert!(row(2).get("internalOnly").is_none());
+    assert_eq!(row(5)["parentIndex"]["guid"],id(4));
+    assert_eq!(row(3)["symbolData"]["symbolID"],id(5));
+    let reopened=fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(reopened.pages.len(),2);
+    assert_eq!(reopened.design_system.as_ref().unwrap().sketch_containers["figDocument"]["internalPages"],
+        json!(["fig-1-4"]));
+}
+
+#[test]
 fn exported_fig_uses_a_node_changes_snapshot_and_retains_layer_guids() {
     let doc = import(json!({}));
     let archive = fig::export_fig(&doc).unwrap();

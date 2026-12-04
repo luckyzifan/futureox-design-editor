@@ -2370,7 +2370,7 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
+fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: bool) -> Vec<TypeDef> {
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
         ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
@@ -3002,6 +3002,10 @@ fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
             ("toggledOffOTFeatures", "OpenTypeFeature", true),
         ]);
     }
+    if internal_pages {
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.push(("internalOnly", "bool", false));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -3036,6 +3040,7 @@ fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
                     ordinal: match (name, fname) {
+                        ("NodeChange", "internalOnly") => 142,
                         ("NodeChange", "toggledOnOTFeatures") => 205,
                         ("NodeChange", "toggledOffOTFeatures") => 206,
                         ("NodeChange", "fontVariations") => 260,
@@ -3181,6 +3186,14 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         "name": if doc.name.trim().is_empty() { "Untitled" } else { &doc.name },
     }));
 
+    // Both FIG readers keep the mapped page IDs. These canvases can own
+    // component masters or other dependencies, so never omit their nodes.
+    let internal: HashSet<&str> = doc.design_system.as_ref()
+        .and_then(|s| s.sketch_containers.get("figDocument"))
+        .filter(|r| r["source"] == "figma")
+        .and_then(|r| r["internalPages"].as_array())
+        .into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut has_internal_page = false;
     let mut root_pos = 0usize;
     for page in &doc.pages {
         let canvas_gid = exporter.node_guids[&page.id];
@@ -3194,6 +3207,11 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         root_pos += 1;
         canvas.insert("type".into(), json!("CANVAS"));
         canvas.insert("name".into(), json!(page.name));
+        if internal.contains(page.id.as_str()) {
+            canvas.insert("internalOnly".into(), json!(true));
+            canvas.insert("visible".into(), json!(false));
+            has_internal_page = true;
+        }
         canvas.insert(
             "backgroundColor".into(),
             color_json(parse_color_rgba(doc, &page.background)?),
@@ -3249,7 +3267,7 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
                 .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some())));
     let open_type = node_changes.iter().any(|n|
         n.get("toggledOnOTFeatures").is_some() || n.get("toggledOffOTFeatures").is_some());
-    let types = build_export_schema(extended_text, open_type);
+    let types = build_export_schema(extended_text, open_type, has_internal_page);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;
