@@ -125,6 +125,42 @@ async function check117(data) {
   return p.digest
 }
 
+// Never retain an arbitrary native file. These are the exact two synthetic
+// originals made in Desktop. Check exported strings as well, since the
+// workstation or a renamed document could supply additional names.
+async function saveDesktopControl(digest, data, message) {
+  if (!evidence || baseline || ![
+    'c588b8ac5a28f9420fbb10094db53eb6923fb698a0d34a2639592dc002b88bef',
+    '1af0e78da6b4533bb7c820b04242259331b3d7deed5a3d4e47c60c55bcb1825f',
+  ].includes(digest)) return
+  const zip=unzipSync(data)
+  assert.deepEqual(Object.keys(zip).sort(),['canvas.fig','meta.json','thumbnail.png'])
+  assert.deepEqual(Object.keys(message).sort(),['ackID','blobs','nodeChanges','sessionID','type'])
+  assert.equal(message.blobs.length,0)
+  const meta=JSON.parse(Buffer.from(zip['meta.json']))
+  assert.deepEqual(Object.keys(meta).sort(),['exported_at','file_name','thumbnail_source'])
+  assert.match(meta.exported_at,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/)
+  assert.ok(['first-page','application-icon'].includes(meta.thumbnail_source))
+  const titles=['Futureox 1763 Unicode control','Native1763Import','Native1763Resaved']
+  assert.ok(titles.includes(meta.file_name), 'Unrecognized document title; refusing to save')
+  const allowed=new Set([
+    ...titles,'Page 1','Internal Only Canvas','ASCII','BMP','UTF16','Identity',
+    'ABCDE','ABe\u0301Z','A🙂e\u0301Z','Bold mix Italic',
+    'Inter','Poppins','Roboto','Regular','Bold','Italic','','Inter-Regular','Poppins-Regular','Poppins-Bold','Roboto-Italic',
+    'NODE_CHANGES','JOIN_START','CREATED','DOCUMENT','CANVAS','TEXT','SRGB',
+    'NORMAL','SOLID','LEFT','TOP','WIDTH_AND_HEIGHT','PERCENT','PIXELS',
+  ])
+  function inspect(v) {
+    if (typeof v==='string') assert.ok(allowed.has(v) || /^p\d{6}$/.test(v),'Unknown string; refusing to save')
+    else if (v && typeof v==='object') {
+      assert.ok(!ArrayBuffer.isView(v) && !('originFileKey' in v) && !('editInfo' in v))
+      for (const value of Object.values(v)) inspect(value)
+    }
+  }
+  inspect(message)
+  await save('DesktopControl.fig',data)
+}
+
 await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, press }) => {
   async function open(filename,name) {
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(filename)
@@ -226,7 +262,7 @@ await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, pr
     console.log('PASS Desktop control shows only Page 1 in the page list')
     const saved=await download('DesktopControl.fig',false)
     const p=parts(saved)
-    const rows=p.codec.decodeMessage(inflateSync(p.data)).nodeChanges
+    const message=p.codec.decodeMessage(inflateSync(p.data)), rows=message.nodeChanges
     const named=name=>rows.find(r=>r.type==='TEXT'&&r.name===name)
     const labels={ ASCII:'ABCDE', BMP:'ABe\u0301Z', UTF16:'A🙂e\u0301Z' }
     for (const [name,text] of Object.entries(labels)) {
@@ -257,6 +293,7 @@ await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, pr
       assert.deepEqual(sizes,name==='UTF16'?[32,34,34,36,36,baseline?32:40]:[32,34,36,36,40])
     }
     assert.equal(hash(await readFile(external)),digest)
+    await saveDesktopControl(digest,saved,message)
     console.log(baseline?'REPRODUCED missing size after emoji':'PASS Figma Desktop control exported to FIG and reopened in Sketch 238420',digest)
   }
 })
