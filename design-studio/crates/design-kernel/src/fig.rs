@@ -24,6 +24,8 @@ mod properties;
 mod singular;
 pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
+pub(crate) use export::export_fig_owned;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use singular::{singular_container_decision, SingularRequest};
 
 use crate::math::Transform;

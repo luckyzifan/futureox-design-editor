@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { expect, test, vi } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
-import { deflateSync, inflateSync } from 'fflate'
+import { deflateSync, inflateSync, unzipSync, strFromU8 } from 'fflate'
 import { decodeFig, figArchive, importFig } from './import-fig'
 import { uid, validateDocument } from './model'
 import { kernelSvgPaths, prepareDocumentForEditing } from './kernel/picking'
@@ -1046,6 +1047,36 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
+  // Changing the outer ZIP must not change the 6cc72fd22 canvas payload.
+  expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
+    .toBe('c4f11fed56e0939b3e1a93c849b2a3c98e10d6931414449255bbf5adbec97903')
   const output = decodeFig(bytes).data.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
 }, 30000)
+
+test('FIG thumbnail uses only the exported page and is optional for authoring data', () => {
+  const rectangle = (id: string, color: string, width: number) => ({
+    id, name: id, kind: 'rectangle', width, height: 24, fills: [{ kind: 'solid', color }],
+  })
+  const source = JSON.stringify({ id: 'test', name: 'Test', schemaVersion: 38, pages: [
+    { id: 'a', name: 'First', children: ['red'], background: '#ffffff' },
+    { id: 'b', name: 'Second', children: ['blue'], background: '#ffffff' },
+  ], nodes: {red: rectangle('red','#ff0000',32), blue: rectangle('blue','#0000ff',80)} })
+  const pack = (font: Uint8Array) => {
+    const bytes = geometryKernel.export_fig_json(source, 'b', font)
+    const archive = unzipSync(bytes, {filter(entry) {
+      if (entry.name === 'canvas.fig' || entry.name === 'thumbnail.png') expect(entry.compression).toBe(0)
+      return true
+    }})
+    const view = archive['thumbnail.png']
+    const png = new DataView(view.buffer, view.byteOffset, view.byteLength)
+    expect(png.getUint32(0)).toBe(0x89504e47)
+    const meta = JSON.parse(strFromU8(archive['meta.json']))
+    return {kind: meta.thumbnail_source, width: png.getUint32(16), canvas: figArchive(bytes)['canvas.fig']}
+  }
+  const preview = pack(new Uint8Array())
+  expect(preview).toMatchObject({kind: 'first-page', width: 80})
+  const failed = pack(new Uint8Array([42]))
+  expect(failed).toMatchObject({kind: 'application-icon', width: 32})
+  expect(preview.canvas).toEqual(failed.canvas)
+})

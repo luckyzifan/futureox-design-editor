@@ -2862,14 +2862,16 @@ mod wasm {
 
     /// Native `.fig` archive export from an authored Futureox document.
     #[wasm_bindgen]
-    pub fn export_fig_json(json: &str, page_id: Option<String>) -> Result<Vec<u8>, JsValue> {
+    pub fn export_fig_json(json: &str, page_id: Option<String>, preview_font: Option<Vec<u8>>) -> Result<Vec<u8>, JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
         let document: scene::Document = serde_json::from_str(json)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        match page_id {
-            Some(id) => fig::export_fig_page(document, &id),
-            None => fig::export_fig(&document),
-        }.map_err(|e| JsValue::from_str(&e.to_string()))
+        // The archive can contain a small navigation preview. Its budget
+        // is separate from the existing limits on the actual document.
+        let limit = 32 * 1024 * 1024;
+        let font = preview_font.as_deref().filter(|font| json.len() <= limit && font.len() <= limit);
+        fig::export_fig_owned(document, page_id.as_deref(), font)
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen]

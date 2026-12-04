@@ -3047,7 +3047,11 @@ fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]
 
 /// Export one page from an owned worker snapshot. Keep authored references:
 /// if a dependency lives on another page, validate the scope and report it.
-pub fn export_fig_page(mut doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
+pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
+    export_fig_owned(doc, Some(page_id), None)
+}
+
+fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
     doc.validate().map_err(Error::Unsupported)?;
     let page = doc.pages.iter().find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
@@ -3073,11 +3077,34 @@ pub fn export_fig_page(mut doc: Document, page_id: &str) -> Result<Vec<u8>, Erro
         }
     }
     doc.validate().map_err(|e| Error::Unsupported(format!("FIG page references content outside its scope: {e}")))?;
-    export_fig(&doc)
+    Ok(doc)
 }
 
 /// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
 pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
+    archive_fig(encode_canvas(doc)?, None)
+}
+
+pub(crate) fn export_fig_owned(
+    doc: Document,
+    page_id: Option<&str>,
+    preview_font: Option<&[u8]>,
+) -> Result<Vec<u8>, Error> {
+    let scoped = if let Some(id) = page_id { scope_page(doc, id)? } else { doc };
+    // Finish all authoritative fields and image bytes before handing the
+    // disposable, scoped document to the navigation renderer.
+    let data = encode_canvas(&scoped)?;
+    let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
+    archive_fig(data, thumbnail.as_deref())
+}
+
+struct FigFiles {
+    canvas: Vec<u8>,
+    images: BTreeMap<String, Vec<u8>>,
+    name: String,
+}
+
+fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     doc.validate().map_err(Error::Unsupported)?;
     if doc.nodes.values().any(|n|n.sketch_fade.is_some()) {
         return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Fade".into()));
@@ -3203,9 +3230,54 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
     } else {
         doc.name.trim()
     };
+    Ok(FigFiles { canvas: canvas_fig, images: exporter.images, name: file_name.to_string() })
+}
+
+fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
+    if doc.nodes.len() > 1024 {
+        return None;
+    }
+    let page = doc.pages.first()?;
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for id in &page.children {
+        let n = doc.nodes.get(id)?;
+        if !n.visible {
+            continue;
+        }
+        for x in [0., n.width] {
+            for y in [0., n.height] {
+                let p = n.transform.point(Point::new(x, y));
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let id = page.id.clone();
+    let mut engine = crate::Engine::new();
+    if !font.is_empty() {
+        engine.load_font(font).ok()?;
+    }
+    crate::navigation_image::render_fit(&mut engine, doc, id, [x0, y0, x1 - x0, y1 - y0], 128)
+        .ok().map(|preview| preview.png)
+}
+
+// Sketch's FIG reader expects an uncompressed canvas and an actual PNG.
+// An unavailable preview must not block export or impersonate page content.
+const APP_ICON: &[u8] = include_bytes!("../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png");
+
+fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Error> {
     let meta_bytes = serde_json::to_vec(&json!({
-        "file_name": file_name,
+        "file_name": files.name,
         "exported_at": "2026-12-01T00:00:00Z",
+        "thumbnail_source": if thumbnail.is_some() { "first-page" } else { "application-icon" },
     }))
     .map_err(|e| Error::Io(e.to_string()))?;
 
@@ -3214,10 +3286,14 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
     zip.start_file("meta.json", opts)
         .map_err(|e| Error::Io(e.to_string()))?;
     std::io::Write::write_all(&mut zip, &meta_bytes).map_err(|e| Error::Io(e.to_string()))?;
-    zip.start_file("canvas.fig", opts)
+    let stored = opts.compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("canvas.fig", stored)
         .map_err(|e| Error::Io(e.to_string()))?;
-    std::io::Write::write_all(&mut zip, &canvas_fig).map_err(|e| Error::Io(e.to_string()))?;
-    for (hash, img_bytes) in &exporter.images {
+    std::io::Write::write_all(&mut zip, &files.canvas).map_err(|e| Error::Io(e.to_string()))?;
+    zip.start_file("thumbnail.png", stored)
+        .map_err(|e| Error::Io(e.to_string()))?;
+    std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON)).map_err(|e| Error::Io(e.to_string()))?;
+    for (hash, img_bytes) in &files.images {
         zip.start_file(format!("images/{hash}"), opts)
             .map_err(|e| Error::Io(e.to_string()))?;
         std::io::Write::write_all(&mut zip, img_bytes).map_err(|e| Error::Io(e.to_string()))?;
