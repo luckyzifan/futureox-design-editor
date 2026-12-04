@@ -86,6 +86,7 @@ mod read_cache;
 pub mod freehand;
 mod geometry_snapshot;
 mod cpu_frame_plan;
+mod scanline_parallel;
 mod geometry_support;
 mod display_cull;
 mod world_support;
