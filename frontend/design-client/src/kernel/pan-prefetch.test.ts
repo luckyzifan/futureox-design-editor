@@ -17,6 +17,13 @@ test('diagonal pans include the exposed corner; a zoom or idle frame has no dire
   expect(panPrefetch(tiles, view, view, box)).toEqual([])
 })
 
+test('a planner-keyed leading edge also warms the next column on that lattice', () => {
+  const edge: RasterTile = { key: '1:0:0:-1:0', x: -513, y: -1, width: 514, height: 514, zoom: 1, phaseX: 0, phaseY: 0, prefetch: true }
+  const selected = panPrefetch([edge], { ...view, x: -8 }, view, box)
+  expect(selected.map(tile => tile.key)).toEqual(['1:0:0:-1:0', '1:0:0:-2:0'])
+  expect(selected[1]).toMatchObject({ x: -1025, y: -1, prefetch: true, zoom: 1 })
+})
+
 test('prediction changes only offscreen work priority and obeys count and byte caps',()=>{
   const previous={...view,x:-300,y:-40},snapshot=JSON.stringify({tiles,previous,view,box})
   const selected=panPrefetch(tiles,previous,view,box,{tiles:8,bytes:514*514*4})

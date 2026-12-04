@@ -126,7 +126,7 @@ fn fill_rgba8(buffer: &mut [u8], pixel: [u8; 4]) {
 /// Copy the overlap of an integer device-pixel camera move.
 /// `dx`/`dy` are new_view − old_view. A pixel in the new frame comes from
 /// `x - dx` in the old frame when that source is inside the old viewport.
-fn shift_viewport_bytes(previous: &[u8], width: u32, height: u32, dx: i32, dy: i32) -> Vec<u8> {
+pub fn shift_viewport_bytes(previous: &[u8], width: u32, height: u32, dx: i32, dy: i32) -> Vec<u8> {
     let w = width as i32;
     let h = height as i32;
     let stride = width as usize * 4;
@@ -168,7 +168,7 @@ fn copy_packed_rect(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u
 /// Device rectangles that an integer pan must raster again: the newly
 /// exposed strip, plus `halo` pixels into the overlap so viewport-edge
 /// coverage and effect support are not reused from the clipped previous frame.
-fn pan_repaint_rects(width: u32, height: u32, dx: i32, dy: i32, halo: i32) -> Vec<(u32, u32, u32, u32)> {
+pub fn pan_repaint_rects(width: u32, height: u32, dx: i32, dy: i32, halo: i32) -> Vec<(u32, u32, u32, u32)> {
     let w = width as i32;
     let h = height as i32;
     let mut rects = Vec::new();
@@ -192,6 +192,53 @@ fn pan_repaint_rects(width: u32, height: u32, dx: i32, dy: i32, halo: i32) -> Ve
         push(0, h + dy - halo, w, h);
     }
     rects
+}
+
+/// Integer device translation from a retained camera of the same frame.
+/// `None` when the pictures cannot be the same samples shifted by whole pixels.
+fn integer_pan_delta(
+    key: &ExactViewportKey,
+    byte_len: usize,
+    options: &RenderOptions,
+    revision: u64,
+    expected: usize,
+) -> Option<(i32, i32, i32)> {
+    if key.revision != revision
+        || key.page != options.page_id
+        || key.width != options.width
+        || key.height != options.height
+        || key.zoom != options.view.zoom.to_bits()
+        || key.profile != options.raster_profile
+        || key.transparent != options.transparent
+        || key.grid != options.grid
+        || byte_len != expected
+    {
+        return None;
+    }
+    let old_x = f64::from_bits(key.x);
+    let old_y = f64::from_bits(key.y);
+    let dx = options.view.x - old_x;
+    let dy = options.view.y - old_y;
+    if !dx.is_finite()
+        || !dy.is_finite()
+        || dx.fract() != 0.
+        || dy.fract() != 0.
+        || old_x.fract() != options.view.x.fract()
+        || old_y.fract() != options.view.y.fract()
+    {
+        return None;
+    }
+    let dx_i = dx as i32;
+    let dy_i = dy as i32;
+    if dx as f64 != f64::from(dx_i) || dy as f64 != f64::from(dy_i) || (dx_i == 0 && dy_i == 0) {
+        return None;
+    }
+    let width = options.width as i32;
+    let height = options.height as i32;
+    if dx_i.abs() >= width || dy_i.abs() >= height {
+        return None;
+    }
+    Some((dx_i, dy_i, dx_i.abs().saturating_add(dy_i.abs())))
 }
 
 fn color_is_opaque(color: &str) -> bool {
@@ -716,6 +763,12 @@ struct DegradePrepared {
 /// case while still holding the common 1024×768 pair.
 const EXACT_VIEWPORT_BYTES: usize = 32 * 1024 * 1024;
 const EXACT_VIEWPORT_LIMIT: usize = 2;
+/// Tile-sized exact frames kept for a pan. Full viewports stay on the two-slot
+/// cache above. This holds a leading edge of world tiles without evicting the
+/// frame a small camera step still needs to shift.
+const PAN_TILE_BYTES: usize = 16 * 1024 * 1024;
+const PAN_TILE_LIMIT: usize = 12;
+const PAN_TILE_MAX_FRAME: usize = 1024 * 1024 * 4;
 
 #[derive(Clone, PartialEq, Eq)]
 struct ExactViewportKey {
@@ -740,6 +793,11 @@ enum TiledAssembly {
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
+}
+struct PanTile {
+    key: ExactViewportKey,
+    bytes: Vec<u8>,
+    mode: &'static str,
 }
 impl ExactViewportKey {
     fn from_options(revision: u64, options: &RenderOptions) -> Option<Self> {
@@ -840,6 +898,7 @@ pub struct Engine {
     /// Recent exact analytic viewports. A repeat or a reversal copies them
     /// while the shared byte budget admits the frame.
     exact_viewports: Vec<ExactViewport>,
+    pan_tiles: Vec<PanTile>,
     analytic_backdrop_page: Option<(u64, String, bool)>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
@@ -904,6 +963,7 @@ impl Engine {
             render_index: None,
             tiled: None,
             exact_viewports: Vec::new(),
+            pan_tiles: Vec::new(),
             analytic_backdrop_page: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
@@ -971,6 +1031,7 @@ impl Engine {
             // Quantisation changes glyph pixels without bumping the content
             // revision, so an older exact viewport cannot be recalled.
             self.exact_viewports.clear();
+            self.pan_tiles.clear();
         }
         self.fonts.set_glyph_origin_quantization(on);
     }
@@ -979,6 +1040,7 @@ impl Engine {
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.exact_viewports.clear();
+        self.pan_tiles.clear();
         self.images.source = access;
     }
     pub fn image_data(&mut self, uri: &str) -> Result<Arc<Surface>, String> {
@@ -2916,6 +2978,46 @@ impl Engine {
     fn exact_viewport_bytes(&self) -> usize {
         self.exact_viewports.iter().map(|frame| frame.bytes.len()).sum()
     }
+    fn pan_tile_admitted(options: &RenderOptions, bytes: &[u8]) -> bool {
+        let pixels = (options.width as usize).saturating_mul(options.height as usize);
+        !options.checkerboard
+            && options.pixel_preview.is_none()
+            && options.animation.is_none()
+            && !options.interactive_effects
+            && pixels > 0
+            && bytes.len() == pixels.saturating_mul(4)
+            && bytes.len() <= PAN_TILE_MAX_FRAME
+    }
+    pub(crate) fn recall_pan_tile(&self, options: &RenderOptions) -> Option<(Vec<u8>, &'static str)> {
+        let key = ExactViewportKey::from_options(self.content_revision(), options)?;
+        self.pan_tiles.iter().rev().find(|tile| tile.key == key).map(|tile| (tile.bytes.clone(), tile.mode))
+    }
+    pub(crate) fn remember_pan_tile(&mut self, options: &RenderOptions, bytes: &[u8], mode: &'static str) {
+        if !Self::pan_tile_admitted(options, bytes) {
+            return;
+        }
+        let Some(key) = ExactViewportKey::from_options(self.content_revision(), options) else {
+            return;
+        };
+        if let Some(index) = self.pan_tiles.iter().position(|tile| tile.key == key) {
+            let mut tile = self.pan_tiles.remove(index);
+            tile.bytes.clear();
+            tile.bytes.extend_from_slice(bytes);
+            tile.mode = mode;
+            self.pan_tiles.push(tile);
+            return;
+        }
+        let mut used: usize = self.pan_tiles.iter().map(|tile| tile.bytes.len()).sum();
+        while !self.pan_tiles.is_empty()
+            && (self.pan_tiles.len() >= PAN_TILE_LIMIT || used.saturating_add(bytes.len()) > PAN_TILE_BYTES)
+        {
+            used = used.saturating_sub(self.pan_tiles.remove(0).bytes.len());
+        }
+        if self.pan_tiles.len() >= PAN_TILE_LIMIT || used.saturating_add(bytes.len()) > PAN_TILE_BYTES {
+            return;
+        }
+        self.pan_tiles.push(PanTile { key, bytes: bytes.to_vec(), mode });
+    }
     /// Analytic cameras that can keep an exact viewport, including a fractional
     /// phase. Checkerboards stay on their own sampling. A screen-anchored grid
     /// is cached but never translated. The phase itself may be fractional;
@@ -2933,6 +3035,12 @@ impl Engine {
         self.integer_bucket_residency(&phase)
     }
     fn pan_repaint_halo(&self, zoom: f64) -> Option<i32> {
+        self.pan_edge_halo(zoom, true)
+    }
+    /// `include_backdrop` keeps every backdrop outset, including readers far
+    /// from the moved edge. The translation halo starts without those and
+    /// adds only the readers that actually touch the exposed band.
+    fn pan_edge_halo(&self, zoom: f64, include_backdrop: bool) -> Option<i32> {
         let doc = self.doc.as_ref()?;
         if doc.color_management.is_some() || !zoom.is_finite() || zoom <= 0. {
             return None;
@@ -2942,14 +3050,122 @@ impl Engine {
             if !node.visible {
                 continue;
             }
-            let outset = node.effect_outset(zoom);
+            let mut outset = node.effect_outset(zoom);
+            if !include_backdrop {
+                for effect in &node.effects {
+                    if effect.visible && effect.sketch_backdrop {
+                        outset -= effect.backdrop_outset(zoom);
+                    }
+                }
+            }
             if !outset.is_finite() || outset > 256. {
                 return None;
             }
-            halo = halo.max(outset);
+            halo = halo.max(outset.max(0.));
         }
         let halo = halo.ceil() as i32;
         (1..=256).contains(&halo).then_some(halo)
+    }
+    /// Device pixels that must be repainted for an integer pan to match a full
+    /// frame. Backdrop readers that touch the moved edge widen the band by
+    /// their own support. An unbounded or viewport-sized reach returns `None`
+    /// and the caller paints the whole frame.
+    pub fn pan_translation_halo(
+        &mut self,
+        options: &RenderOptions,
+        dx: i32,
+        dy: i32,
+    ) -> Result<Option<i32>, String> {
+        if dx == 0 && dy == 0 {
+            return Ok(None);
+        }
+        if !self.analytic_backdrop_requires_viewport(options)? {
+            return Ok(self.pan_repaint_halo(options.view.zoom));
+        }
+        // Distant backdrop readers do not change the overlap. Start from
+        // ordinary effect support and widen only for readers that touch it.
+        let Some(base) = self.pan_edge_halo(options.view.zoom, false) else {
+            return Ok(None);
+        };
+        let Some(doc) = self.doc.as_ref() else {
+            return Ok(None);
+        };
+        let Some(page) = doc.pages.iter().find(|page| page.id == options.page_id) else {
+            return Ok(None);
+        };
+        let camera = Transform([
+            options.view.zoom,
+            0.,
+            0.,
+            options.view.zoom,
+            options.view.x,
+            options.view.y,
+        ]);
+        let mut backdrops = Vec::new();
+        crate::export::visit_backdrops(doc, &page.children, camera, false, |bounds, support| {
+            if !bounds.empty() && support.is_finite() && support >= 0. {
+                backdrops.push((bounds, support));
+            }
+        })?;
+        let mut halo = base;
+        let mut accounted = vec![false; backdrops.len()];
+        for _ in 0..8 {
+            let mut next = halo;
+            let mut grew = false;
+            let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
+            for (index, (bounds, support)) in backdrops.iter().enumerate() {
+                if accounted[index] {
+                    continue;
+                }
+                let reached = support.ceil();
+                if reached > 256. {
+                    return Ok(None);
+                }
+                let support_px = reached as i32;
+                let influence = bounds.expand(support_px);
+                let touches = rects.iter().any(|(x, y, w, h)| {
+                    influence
+                        .checked_intersect(Rect::new(*x as i32, *y as i32, *w, *h))
+                        .is_some_and(|hit| !hit.empty())
+                });
+                if !touches {
+                    continue;
+                }
+                accounted[index] = true;
+                grew = true;
+                let reach = halo.saturating_add(support_px);
+                if dx != 0 {
+                    let Some(right) = influence.checked_right() else {
+                        return Ok(None);
+                    };
+                    let edge = if dx > 0 {
+                        right.max(0)
+                    } else {
+                        options.width as i32 - influence.x
+                    };
+                    next = next.max(reach.min(edge.max(0)));
+                }
+                if dy != 0 {
+                    let Some(bottom) = influence.checked_bottom() else {
+                        return Ok(None);
+                    };
+                    let edge = if dy > 0 {
+                        bottom.max(0)
+                    } else {
+                        options.height as i32 - influence.y
+                    };
+                    next = next.max(reach.min(edge.max(0)));
+                }
+            }
+            if next > 256 {
+                return Ok(None);
+            }
+            if !grew || next == halo {
+                break;
+            }
+            halo = next;
+        }
+        Ok((1..=256).contains(&halo).then_some(halo))
     }
     /// Rebuild an analytic frame from the closest retained exact camera when
     /// the move is an integer number of device pixels on both axes.
@@ -2964,61 +3180,33 @@ impl Engine {
         if expected == 0 || expected > EXACT_VIEWPORT_BYTES {
             return Ok(None);
         }
-        let zoom_bits = options.view.zoom.to_bits();
-        let mut best: Option<(usize, i32, i32, i32)> = None;
+        // 0 = exact viewport slot, 1 = pan-tile slot.
+        let mut best: Option<(u8, usize, i32, i32, i32)> = None;
+        let consider = |best: &mut Option<(u8, usize, i32, i32, i32)>,
+                        kind: u8,
+                        index: usize,
+                        key: &ExactViewportKey,
+                        byte_len: usize| {
+            let Some((dx_i, dy_i, score)) = integer_pan_delta(key, byte_len, options, revision, expected) else {
+                return;
+            };
+            if best.as_ref().is_none_or(|(_, _, _, _, previous)| score < *previous) {
+                *best = Some((kind, index, dx_i, dy_i, score));
+            }
+        };
         for (index, frame) in self.exact_viewports.iter().enumerate() {
-            if frame.key.revision != revision
-                || frame.key.page != options.page_id
-                || frame.key.width != options.width
-                || frame.key.height != options.height
-                || frame.key.zoom != zoom_bits
-                || frame.key.profile != options.raster_profile
-                || frame.key.transparent != options.transparent
-                || frame.key.grid != options.grid
-                || frame.bytes.len() != expected
-            {
-                continue;
-            }
-            let old_x = f64::from_bits(frame.key.x);
-            let old_y = f64::from_bits(frame.key.y);
-            let dx = options.view.x - old_x;
-            let dy = options.view.y - old_y;
-            if !dx.is_finite()
-                || !dy.is_finite()
-                || dx.fract() != 0.
-                || dy.fract() != 0.
-                || old_x.fract() != options.view.x.fract()
-                || old_y.fract() != options.view.y.fract()
-            {
-                continue;
-            }
-            let dx_i = dx as i32;
-            let dy_i = dy as i32;
-            if dx as f64 != f64::from(dx_i) || dy as f64 != f64::from(dy_i) {
-                continue;
-            }
-            if dx_i == 0 && dy_i == 0 {
-                continue;
-            }
-            let width = options.width as i32;
-            let height = options.height as i32;
-            if dx_i.abs() >= width || dy_i.abs() >= height {
-                continue;
-            }
-            let score = dx_i.abs().saturating_add(dy_i.abs());
-            if best.as_ref().is_none_or(|(_, _, _, previous)| score < *previous) {
-                best = Some((index, dx_i, dy_i, score));
-            }
+            consider(&mut best, 0, index, &frame.key, frame.bytes.len());
         }
-        let Some((index, dx, dy, _)) = best else {
+        for (index, tile) in self.pan_tiles.iter().enumerate() {
+            consider(&mut best, 1, index, &tile.key, tile.bytes.len());
+        }
+        let Some((kind, index, dx, dy, _)) = best else {
             return Ok(None);
         };
-        // A backdrop can read from a different domain at the new view's
-        // edge, including within the overlapping part of the old image.
-        if self.analytic_backdrop_requires_viewport(options)? {
-            return Ok(None);
-        }
-        let Some(halo) = self.pan_repaint_halo(options.view.zoom) else {
+        // Backdrop samples can see the viewport edge. Grow the repaint until
+        // every reader that touches the moved edge is inside it, and keep the
+        // full frame when that reach is not bounded.
+        let Some(halo) = self.pan_translation_halo(options, dx, dy)? else {
             return Ok(None);
         };
         let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
@@ -3030,7 +3218,11 @@ impl Engine {
         if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
             return Ok(None);
         }
-        let previous = self.exact_viewports[index].bytes.clone();
+        let previous = if kind == 0 {
+            self.exact_viewports[index].bytes.clone()
+        } else {
+            self.pan_tiles[index].bytes.clone()
+        };
         let mut shifted = shift_viewport_bytes(&previous, options.width, options.height, dx, dy);
         // The exposed strip is not the document. Keep the full-frame layer
         // count the status chip already showed for this revision.
@@ -4353,23 +4545,33 @@ impl Engine {
             // the samples this camera certifies. An off-bucket zoom used to
             // stop after the exact frame, so the new mip never received tiles
             // and the previous level was not recorded.
-            let rgba = if backdrop_viewport {
-                // These readers depend on the viewport boundary. Revisit
-                // exactly this camera without reassembling world-tile pixels.
+            let rgba = if damage.is_some() {
+                // An edit can change bytes inside the overlap. Do not shift a
+                // frame whose retained pixels predate that damage.
                 crate::render_cancellation::checkpoint()?;
-                if damage.is_none()
-                    && let Some(bytes) = self.recall_exact_viewport(options)
-                {
+                let bytes = self.render_unretained(options)?;
+                crate::render_cancellation::checkpoint()?;
+                self.exact_viewports.retain(|frame| frame.key.page != options.page_id);
+                self.pan_tiles.retain(|tile| tile.key.page != options.page_id);
+                bytes
+            } else if self.analytic_exact_display(options) {
+                // Backdrop and fractional cameras stay on the certified
+                // viewport. An integer device pan reuses the overlap and
+                // repaints the exposed band, including backdrop support.
+                crate::render_cancellation::checkpoint()?;
+                if let Some(bytes) = self.recall_exact_viewport(options).or_else(|| {
+                    self.recall_pan_tile(options).map(|(bytes, _)| bytes)
+                }) {
                     crate::render_cancellation::checkpoint()?;
+                    bytes
+                } else if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
+                    crate::render_cancellation::checkpoint()?;
+                    self.remember_exact_viewport(options, &bytes)?;
                     bytes
                 } else {
                     let bytes = self.render_unretained(options)?;
                     crate::render_cancellation::checkpoint()?;
-                    if damage.is_some() {
-                        self.exact_viewports.retain(|frame| frame.key.page != options.page_id);
-                    } else {
-                        self.remember_exact_viewport(options, &bytes)?;
-                    }
+                    self.remember_exact_viewport(options, &bytes)?;
                     bytes
                 }
             } else {
@@ -4512,6 +4714,7 @@ impl Engine {
             render_index: self.render_index.clone(),
             tiled: None,
             exact_viewports: Vec::new(),
+            pan_tiles: Vec::new(),
             analytic_backdrop_page: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
