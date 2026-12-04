@@ -55,3 +55,23 @@ do
 done
 node scripts/run-test.mjs -- node frontend/design-desktop/test/check-parity-formats.mjs
 ```
+
+## 同一构建的 FIG 文字导出
+
+在已合入桌面构建门禁的 `73577ce1b` 上复测，应用源码 `6de45e434`。Electron 44.7.0 的开发构建使用 `--fast`。WASM 使用 opt-level 1、16 个 codegen units 和关闭 LTO。
+
+| SHA-256 | 值 |
+| --- | --- |
+| 构建 manifest | `4dff5f272db242fcada17398b67ca22d4d1c00ea0e37c87ade5dfb9bcd9258db` |
+| 渲染器 WASM | `bf3b8813b9776c4e3e85a91501390bff467ebeab65be37d3cb5d45b164634509` |
+| 原生后端 | `c8c049dae01d14880cd461f163f50d3bbc100866f4f6390eb9c1e3dab591866c` |
+
+在实际 Sketch 布局的文件菜单导出 FIG，下载并通过编译归档附带的 Kiwi schema 解码。基线和候选的 117.sketch 都保留 106 个文字层，两个实际下载文件均为 2,983,792 字节，SHA-256 同为 `5552c3ddbe8a0fb77c32e44d5172bd907638fad802854aaa1ff92c32c807e38d`。基线导出合成的原生 FIG 样本时丢失平衡换行。候选实际下载的 `Caption-result.fig` 保留平衡换行、末尾截断、列表间距 6.5 及变量字体宽度值 90。产物 SHA-256 为 `b0c678949a8ac6799a7345bb33dcdebb726197dfe1e1bac04a9a66df29eabfda`。
+
+同一份开发构建通过 10 组实际窗口回放，包含上文七组图像与文件检查、FIG 下载、布局切换和跨容器选择。合成 SVG 的四份原生重开结果独立复核，Raw RGBA 和 sRGB 解码逐字节相同。176 项前端互操作检查与 131 项宿主检查通过。
+
+此项覆盖图层级字段和现有 Sketch 文件转换。区段字体轴、OpenType 开关、WebP/TIFF 预设以及外部 Figma 客户端重开继续跟踪于 #1741。
+
+```sh
+node scripts/run-test.mjs -- node frontend/design-desktop/test/check-fig-typography.mjs
+```

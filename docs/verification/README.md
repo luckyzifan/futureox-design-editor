@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 Sketch 的 SVG 路径、渐变原生重开与 FIG 文字导出](SKETCH_SVG_GRADIENTS_20261204.zh-CN.md)
 - [2026-12-04 Sketch 与 Figma 布局切换、剪贴板和跨容器选择](SKETCH_FIGMA_LAYOUT_ISOLATION_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 跨容器选择、共享样式圆角和自动链接方向](SKETCH_SELECTION_CORNERS_LINKS_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 组件库、实例分离、文字、蒙版与文件兼容](SKETCH_LIBRARY_RENDER_20261204.zh-CN.md)
