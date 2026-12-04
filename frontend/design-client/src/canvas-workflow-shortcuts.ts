@@ -70,19 +70,28 @@ export function rulersToggleEvent(
 }
 
 /** Sketch expands each explicitly entered container across a multi-selection.
- * A top-level, empty or stale selection uses the active page. */
-export function selectAllCanvasIds(document: DesignDocument, page: string, selection: readonly string[], profile: ShortcutProfile): string[] {
-  if (profile !== 'figma-like' && profile !== 'sketch-like') return []
+ * A top-level, empty or inactive selection uses the active page. The force
+ * command can include hidden and locked children of an eligible scope. */
+function selectAllSketchIds(document: DesignDocument, page: string, selection: readonly string[], includeInactive: boolean): string[] {
   const parents = allParents(document)
   const eligible = (id: string) => interactivePath(document, page, id, false, parents).length > 0
-  if (profile === 'sketch-like' && selection.length && selection.every(id => eligible(id) && parents.get(id) !== page)) {
+  const includeChild = (id: string) => includeInactive || eligible(id)
+  if (selection.length && selection.every(id => eligible(id) && parents.get(id) !== page)) {
     const scopes = new Set(selection.map(id => marqueeScope(document, page, [id], parents)))
     if (!scopes.has(page)) {
-      const candidates = [...scopes].flatMap(scope => document.nodes[scope].children).filter(eligible)
+      const candidates = [...scopes].flatMap(scope => document.nodes[scope].children).filter(includeChild)
       return excludeSelectionAncestors(document, page, candidates, parents)
     }
   }
-  return containerChildren(document, page, selection, parents).filter(eligible)
+  return containerChildren(document, page, selection, parents).filter(includeChild)
+}
+
+export function selectAllCanvasIds(document: DesignDocument, page: string, selection: readonly string[], profile: ShortcutProfile): string[] {
+  if (profile === 'sketch-like') return selectAllSketchIds(document, page, selection, false)
+  if (profile !== 'figma-like') return []
+  const parents = allParents(document)
+  return containerChildren(document, page, selection, parents)
+    .filter(id => interactivePath(document, page, id, false, parents).length > 0)
 }
 
 function containerChildren(document: DesignDocument, page: string, selection: readonly string[], parents: ReturnType<typeof allParents>): readonly string[] {
@@ -92,7 +101,7 @@ function containerChildren(document: DesignDocument, page: string, selection: re
 }
 
 export function selectAllForceCanvasIds(document: DesignDocument, page: string, selection: readonly string[]): string[] {
-  return [...containerChildren(document, page, selection, allParents(document))]
+  return selectAllSketchIds(document, page, selection, true)
 }
 
 export function selectTopLevelCanvasIds(document: DesignDocument, page: string): string[] {
