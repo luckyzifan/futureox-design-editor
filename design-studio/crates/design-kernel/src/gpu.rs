@@ -1326,10 +1326,10 @@ fn halo(n: &Node, m: Transform) -> i32 {
 /// Default host working-set, in pixels of `rgba32float`. This is not a new
 /// budget and does not replace the 16,777,216 single-surface cap.
 ///
-/// Analytic frames keep one sample. Other frames keep four correlated samples.
-/// Either way the root target, one isolated ancestor, one child target and the
-/// two separable filter destinations can all be live together. Six or eight
-/// copies of a 16,777,216-pixel surface do not fit in the default 1 GiB.
+/// Analytic frames keep one sample: the root, one isolated ancestor, one child
+/// target and two separable filter destinations (five surfaces). Other frames
+/// keep four correlated samples and use eight surfaces. That many copies of a
+/// 16,777,216-pixel surface do not fit in the default 1 GiB.
 fn display_working_set_pixel_limit(profile: crate::fidelity::RasterProfile) -> u64 {
     let surfaces: u64 = if profile == crate::fidelity::RasterProfile::Analytic { 5 } else { 8 };
     (1024 * 1024 * 1024) / (surfaces * 16)
