@@ -199,12 +199,19 @@ fn full_key_set_round_trips_back_to_sketch_json() {
     assert_eq!(attrs.len(), 2);
     for run in attrs {
         assert_eq!(run["attributes"]["textStyleVerticalAlignmentKey"], 1);
-        assert_eq!(run["attributes"]["MSAttributedStringTextTransformAttribute"], 1);
         let para = &run["attributes"]["paragraphStyle"];
         assert_eq!(para["alignment"], 2);
         assert_eq!(para["allowsDefaultTighteningForTruncation"], true);
         assert_eq!(para["paragraphSpacing"], 6.);
     }
+    // The second range has no transform. Sketch renders it as Original
+    // even when the first range is uppercase. Alignment belongs to the
+    // paragraph, but case must not propagate across this UTF-16 boundary.
+    assert_eq!(layer["attributedString"]["string"], "A😀b");
+    assert_eq!(attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"], 1);
+    assert_eq!(attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"], 0);
+    assert_eq!(attrs[1]["location"], 3);
+    assert_eq!(attrs[1]["length"], 1);
     assert_eq!(attrs[0]["location"], 0);
     assert_eq!(attrs[0]["length"], 3, "UTF-16 length spans the emoji");
     assert_eq!(attrs[0]["attributes"]["kerning"], 0.909);
@@ -222,6 +229,12 @@ fn full_key_set_round_trips_back_to_sketch_json() {
     // A second import sees the same bindings: the round trip is stable.
     let again = import_sketch(&re).unwrap();
     let node = again.nodes.get("TEXT-1").expect("text node");
+    use futureox_design_kernel::font::TextCase;
+    assert_eq!(node.text_runs[0].text_case, Some(TextCase::Upper));
+    assert_eq!(
+        node.text_runs[1].text_case.unwrap_or(node.text_style.as_ref().unwrap().text_case),
+        TextCase::Original
+    );
     assert_eq!(
         node.bindings.get("sketchTextBehaviour").map(String::as_str),
         Some("2")
