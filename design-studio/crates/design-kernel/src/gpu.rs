@@ -1319,6 +1319,7 @@ mod frame_wire;
 mod analytic_regions;
 mod packet;
 pub(crate) use packet::FrameSceneContext;
+pub use packet::compact_large_scene_packet;
 fn halo(n: &Node, m: Transform) -> i32 {
     crate::geometry_snapshot::effect_halo(n,m)
 }

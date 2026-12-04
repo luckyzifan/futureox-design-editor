@@ -1236,6 +1236,18 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
     }
 }
 
+/// Lossless LZ4 envelope for a multi-megabyte FGSC that would otherwise be
+/// copied through the preparation host. The inflated bytes are the original
+/// packet. Anything under 1 MiB, already wrapped, or not smaller after LZ4
+/// is returned unchanged.
+pub fn compact_large_scene_packet(packet: Vec<u8>) -> Result<Vec<u8>, String> {
+    const MIN_BYTES: usize = 1024 * 1024;
+    if packet.len() < MIN_BYTES || !packet.starts_with(b"FGSC") {
+        return Ok(packet);
+    }
+    compress_scene_packet(packet)
+}
+
 #[cfg(test)] mod tests {
     use super::*;
     use serde_json::json;
@@ -2320,4 +2332,39 @@ mod single_pass_packet_tests {
             warm_len,
         );
     }
+}
+
+#[cfg(test)]
+fn integer_curve_packet(words: usize, integer: bool) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(24 + words * 4);
+    packet.extend_from_slice(b"FGSC");
+    for value in [1u32, 0, 0, words as u32, 0] {
+        packet.extend_from_slice(&value.to_le_bytes());
+    }
+    for index in 0..words {
+        let value = if integer { (index % 1000) as f32 } else { 0.5 };
+        packet.extend_from_slice(&value.to_le_bytes());
+    }
+    packet
+}
+
+#[test]
+fn compact_large_scene_packet_keeps_curve_bits_and_leaves_small_packets_alone() {
+    let inflate = |packet: &[u8]| -> Vec<u8> {
+        assert_eq!(&packet[..4], b"FGSZ");
+        lz4_flex::decompress_size_prepended(&packet[8..]).unwrap()
+    };
+    let small = integer_curve_packet(64, true);
+    assert_eq!(compact_large_scene_packet(small.clone()).unwrap(), small);
+    let raw = integer_curve_packet(262_144, true);
+    assert!(raw.len() > 1024 * 1024);
+    let compact = compact_large_scene_packet(raw.clone()).unwrap();
+    assert!(compact.starts_with(b"FGSZ"), "repetitive curves must shrink");
+    assert!(compact.len() * 3 < raw.len(), "raw {} compact {}", raw.len(), compact.len());
+    assert_eq!(inflate(&compact), raw, "inflation restores the original FGSC bytes");
+    assert_eq!(compact_large_scene_packet(compact.clone()).unwrap(), compact, "a wrapped packet is not wrapped again");
+    let fractional = integer_curve_packet(262_144, false);
+    let wrapped = compact_large_scene_packet(fractional.clone()).unwrap();
+    assert!(wrapped.starts_with(b"FGSZ"));
+    assert_eq!(inflate(&wrapped), fractional);
 }
