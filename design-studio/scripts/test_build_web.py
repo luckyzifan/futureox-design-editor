@@ -56,12 +56,25 @@ class BuildWebTests(unittest.TestCase):
         encoded = {'CARGO_ENCODED_RUSTFLAGS': '-C\x1fdebuginfo=0', 'RUSTFLAGS': 'ignored'}
         self.assertTrue(build_web.build_environment(True, encoded)['CARGO_ENCODED_RUSTFLAGS'].startswith('-C\x1fdebuginfo=0\x1f'))
 
-    def test_experimental_flags_cannot_overwrite_live_assets(self):
-        for simd, optimizer in [(True, False), (False, True)]:
+    def test_wasm_opt_cannot_overwrite_live_assets(self):
+        for simd in (True, False):
             with patch.object(build_web.subprocess, 'run') as run:
                 with self.assertRaises(ValueError):
-                    build_web.build(SimpleNamespace(simd=simd, wasm_opt=optimizer, output_dir=None))
+                    build_web.build(SimpleNamespace(simd=simd, wasm_opt=True, output_dir=None))
                 run.assert_not_called()
+
+    def test_simd128_may_publish_the_production_kernel(self):
+        for simd in (True, False):
+            build_web.reject_unisolated_experiment(SimpleNamespace(simd=simd, wasm_opt=False, output_dir=None))
+
+    def test_production_parser_enables_simd128_without_relaxed_math(self):
+        args = build_web.argument_parser().parse_args([])
+        self.assertTrue(args.simd)
+        self.assertFalse(args.wasm_opt)
+        scalar = build_web.argument_parser().parse_args(['--no-simd'])
+        self.assertFalse(scalar.simd)
+        explicit = build_web.argument_parser().parse_args(['--simd'])
+        self.assertTrue(explicit.simd)
 
     def test_optimizer_failure_leaves_existing_output_untouched(self):
         with tempfile.TemporaryDirectory() as directory:
