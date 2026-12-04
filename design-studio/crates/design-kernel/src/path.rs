@@ -364,9 +364,24 @@ fn flatten_cubic_guarded(
     clip: Option<FillGuard>,
     mut parameters: Option<&mut Vec<f64>>,
 ) -> Result<(), String> {
-    let mut stack = vec![(a, b, c, d, 0u8, 0., 1.)];
+    // Depth 24 admits at most 25 pending halves. A fixed stack keeps the same
+    // pop order as the previous Vec without allocating it per cubic.
+    #[derive(Clone, Copy)]
+    struct Frame {
+        a: Point,
+        b: Point,
+        c: Point,
+        d: Point,
+        depth: u8,
+        t0: f64,
+        t1: f64,
+    }
+    let mut stack = [Frame { a, b, c, d, depth: 0, t0: 0., t1: 1. }; 32];
+    let mut len = 1usize;
     let band = cubic_flatness_band(tolerance);
-    while let Some((a, b, c, d, depth, t0, t1)) = stack.pop() {
+    while len > 0 {
+        len -= 1;
+        let Frame { a, b, c, d, depth, t0, t1 } = stack[len];
         if out.len() > 131072 {
             return Err("Curve subdivision budget exceeded".into());
         }
@@ -399,6 +414,9 @@ fn flatten_cubic_guarded(
         if depth == 24 {
             return Err("Curve cannot satisfy error tolerance".into());
         }
+        if len + 2 > stack.len() {
+            return Err("Curve cannot satisfy error tolerance".into());
+        }
         let ab = a.lerp(b, 0.5);
         let bc = b.lerp(c, 0.5);
         let cd = c.lerp(d, 0.5);
@@ -406,8 +424,9 @@ fn flatten_cubic_guarded(
         let bcd = bc.lerp(cd, 0.5);
         let mid = abc.lerp(bcd, 0.5);
         let tm = (t0 + t1) * 0.5;
-        stack.push((mid, bcd, cd, d, depth + 1, tm, t1));
-        stack.push((a, ab, abc, mid, depth + 1, t0, tm));
+        stack[len] = Frame { a: mid, b: bcd, c: cd, d, depth: depth + 1, t0: tm, t1 };
+        stack[len + 1] = Frame { a, b: ab, c: abc, d: mid, depth: depth + 1, t0, t1: tm };
+        len += 2;
     }
     Ok(())
 }
