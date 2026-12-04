@@ -20,6 +20,10 @@ const evidence = process.env.FIG_SOURCE_EVIDENCE_DIR
 // Optional synthetic sample created and saved in the official Desktop app.
 const external = process.env.FIG_NATIVE_UNICODE
 const baseline = process.argv.includes('--baseline')
+// Optional local digest receipt. --baseline creates it at a new path.
+// The candidate compares every decompressed byte except type and session.
+const envelopeReference = process.env.FIG_117_ENVELOPE_REFERENCE
+const oldCanvas = 'c6aaf72cc2b6bbb12ceca3625b2ae68aafe1045b30a385d23f51cad0c260e4c6'
 const hash = data => createHash('sha256').update(data).digest('hex')
 assert.ok(tool, 'Provide SKETCHTOOL for Sketch 238420')
 assert.match(execFileSync(tool, ['--version'], { encoding:'utf8' }), /2026\.4\.1 \(238420\)/)
@@ -36,6 +40,7 @@ const save = async (name, data) => {
 function parts(data) {
   const canvas = Buffer.from(unzipSync(data, {filter:f=>f.name === 'canvas.fig'})['canvas.fig'])
   const end = 16 + canvas.readUInt32LE(12)
+  assert.equal(canvas.readUInt32LE(end),canvas.length-end-4)
   const schema = decodeBinarySchema(inflateSync(canvas.subarray(16,end)))
   return { codec:compileSchema(schema), header:canvas.subarray(0,end), data:canvas.subarray(end+4), digest:hash(canvas) }
 }
@@ -82,6 +87,44 @@ function checkFonts(data, expected) {
   const names = [row,...table].map(r=>triple(r.fontName))
   console.log('FIG source faces', names)
   assert.deepEqual(names, expected)
+}
+
+async function check117(data) {
+  const p = parts(data)
+  if (baseline) assert.equal(p.digest,oldCanvas)
+  if (process.env.FIG_117_CANVAS_SHA256) assert.equal(p.digest,process.env.FIG_117_CANVAS_SHA256)
+  if (!envelopeReference) {
+    if (!process.env.FIG_117_CANVAS_SHA256) assert.equal(p.digest,oldCanvas)
+    return p.digest
+  }
+  assert.ok(path.isAbsolute(envelopeReference))
+  const zip=unzipSync(data), raw=Buffer.from(inflateSync(p.data))
+  const msg=p.codec.decodeMessage(raw)
+  assert.deepEqual([...raw.subarray(0,6)],baseline?[1,0,2,1,3,0]:[1,1,2,0,3,0])
+  assert.equal(msg.type,baseline?'JOIN_START':'NODE_CHANGES')
+  assert.equal(msg.sessionID,baseline?1:0)
+  assert.equal(msg.nodeChanges.filter(n=>n.type==='TEXT').length,106)
+  // Compare actual on-wire records without a schema re-encode or model import.
+  // Normalize exactly the two changed values, retaining every other byte.
+  raw[1]=0
+  raw[3]=1
+  const {exported_at,...metadata}=JSON.parse(Buffer.from(zip['meta.json']))
+  assert.ok(typeof exported_at==='string' && Number.isFinite(Date.parse(exported_at)))
+  const entries=Object.keys(zip).sort().filter(k=>!['canvas.fig','meta.json'].includes(k))
+  assert.equal(entries.filter(k=>k.startsWith('images/')&&!k.endsWith('/')).length,2)
+  const common={header:hash(p.header),message:hash(raw),messageBytes:raw.length,
+    nodes:msg.nodeChanges.length,thumbnail:hash(zip['thumbnail.png']),
+    resources:hash(JSON.stringify(entries.map(k=>[k,hash(zip[k])]))),
+    metadata:hash(JSON.stringify(metadata))}
+  if (baseline) {
+    await writeFile(envelopeReference,JSON.stringify({canvas:p.digest,exported_at,common})+'\n',{flag:'wx',mode:0o600})
+  } else {
+    const old=JSON.parse(await readFile(envelopeReference,'utf8'))
+    assert.equal(old.canvas,oldCanvas)
+    assert.deepEqual(common,old.common)
+    console.log('PASS 117 byte comparison except type/session', {from:old.exported_at,to:exported_at,...common})
+  }
+  return p.digest
 }
 
 await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, press }) => {
@@ -167,10 +210,9 @@ await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, pr
   const original=hash(await readFile(real))
   assert.equal(original,'d494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70')
   await open(real,'117')
-  const actual=parts(await download('117.fig',false))
-  assert.equal(actual.digest,process.env.FIG_117_CANVAS_SHA256 ?? 'c6aaf72cc2b6bbb12ceca3625b2ae68aafe1045b30a385d23f51cad0c260e4c6')
+  const actual=await check117(await download('117.fig',false))
   assert.equal(hash(await readFile(real)),original)
-  console.log('PASS 117 input and canvas SHA-256',original,actual.digest)
+  console.log('PASS 117 input and canvas SHA-256',original,actual)
   await open(native,'Families')
   checkFonts(await download('AfterSketch.fig'),expected)
   assert.deepEqual(await readFile(input),Buffer.from(source))
@@ -179,6 +221,11 @@ await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, pr
   if (external) {
     const digest=hash(await readFile(external))
     await open(external,'UTF16')
+    const names=page.locator('[data-layer-drop-page] .page-name:visible')
+    await expect(names.filter({hasText:'Page 1'})).toBeVisible()
+    await expect(names).toHaveCount(1)
+    await expect(names.filter({hasText:'Internal Only Canvas'})).toHaveCount(0)
+    console.log('PASS Desktop control shows only Page 1 in the page list')
     const saved=await download('DesktopControl.fig',false)
     const p=parts(saved)
     const rows=p.codec.decodeMessage(inflateSync(p.data)).nodeChanges
