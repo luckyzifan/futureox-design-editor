@@ -244,10 +244,15 @@ test('Classic transparent stops remain vector paint; unsupported interpolation s
   expect(bytes).toContain('/C0 [1 0 0] /C1 [0 1 0]')
   expect(bytes).not.toContain('/Subtype /Image')
   for (const mode of ['oklab','oklch'] as const) {
-    const unsupported = structuredClone(doc)
-    unsupported.nodes[ink.id].fills[0].colorInterpolation = mode
-    expect(pdfVectorIssues(unsupported,page.id,target)).toContain('Sketch gradient interpolation')
-    expect(svgExportIssues(unsupported,page.id)).toContain('扩展渐变或图片裁切')
+    const perceptual = structuredClone(doc)
+    perceptual.nodes[ink.id].fills[0].colorInterpolation = mode
+    expect(pdfVectorIssues(perceptual,page.id,target)).toEqual([])
+    const pdf = await exportPdfVector(perceptual,page.id,target)
+    expect(pdf.fallback).toBeFalsy()
+    const functions = await pdf.blob.text()
+    expect(functions).toContain('/FunctionType 4')
+    expect(functions).not.toContain('/Subtype /Image')
+    expect(svgExportIssues(perceptual,page.id)).toContain('扩展渐变或图片裁切')
   }
 })
 
@@ -268,4 +273,77 @@ test('ordered SVG masks use their local viewport for distant page coordinates', 
   const {source, issues} = svgSource(doc,doc.pages[0].id,{kind:'slice',bounds:region})
   expect(issues).toEqual([])
   expect(source).toMatch(/<mask id="mask-[^"]+" maskUnits="userSpaceOnUse" x="234567" y="-123456" width="64" height="64"/)
+})
+
+test('encoded Sketch P3 exports straight SVG colors and opacity without quantizing the stops',async()=>{
+  const {doc,page,ink,target}=fixture()
+  doc.schemaVersion=38
+  doc.rasterProfile='figma'
+  doc.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+  ink.fills=[{...paint('#ff0000'),kind:'linear',colorInterpolation:'rgb',stops:[
+    {offset:0,color:'#ff0000'},
+    {offset:.5,color:'color(display-p3 0.214123456789 0.75 0.3 / 0.7)'},
+    {offset:1,color:'color(display-p3 0 0 1 / 0)'},
+  ]}]
+  const original=structuredClone(doc)
+  expect(svgExportIssues(doc,page.id)).toEqual([])
+  const asset=await exportImage(doc,page.id,'svg',1,{space:'display-p3',toneMap:'clip'},undefined,target)
+  const svg=await asset.blob.text()
+  expect(svg).toContain('stop-color="color(display-p3 1 0 0)"')
+  expect(svg).toContain('stop-color="color(display-p3 0.214123456789 0.75 0.3)" stop-opacity="0.7"')
+  expect(svg).toContain('stop-color="color(display-p3 0 0 1)" stop-opacity="0"')
+  expect(svg).not.toContain('<image')
+  expect(doc).toEqual(original)
+  await expect(exportImage(doc,page.id,'svg',1,{space:'srgb',toneMap:'clip'},undefined,target)).rejects.toThrow('Display P3')
+  for(const unsupported of ['color(display-p3 -0.01 0 1)','color(display-p3 0 1.00001 0)']) {
+    const hdr=structuredClone(doc)
+    hdr.nodes[ink.id].fills[0].stops[0].color=unsupported
+    expect(svgExportIssues(hdr,page.id)).toContain('线性光广色域/HDR 合成')
+  }
+  const blend=structuredClone(doc)
+  blend.nodes[ink.id].blend='multiply'
+  expect(svgExportIssues(blend,page.id)).toContain('Display P3 混合效果')
+})
+
+test('rotated uniform Sketch rounded masks preserve the native SVG rect and its clip', () => {
+  const {doc,page,ink,frame,target} = fixture()
+  doc.schemaVersion = 38
+  const mask = node('rectangle',8,8,48,48)
+  mask.maskType = 'shape'
+  mask.mask = true
+  mask.maskChain = 'start'
+  mask.radii = [6,6,6,6]
+  mask.sketchFade = {enabled:true,radial:false,from:[0,.5],to:[1,.5],ellipse:0,
+    stops:[{position:0,alpha:1},{position:1,alpha:0}]}
+  const angle = -21*Math.PI/180, c = Math.cos(angle), s = Math.sin(angle)
+  mask.transform = [c,s,-s,c,32-24*c+24*s,32-24*s-24*c]
+  doc.nodes[mask.id] = mask
+  frame.children = [mask.id,ink.id]
+  const output = () => svgSource(structuredClone(doc),page.id,target).source
+  const svg = output()
+  expect(svg.match(/rx="6" ry="6"/g)).toHaveLength(1)
+  mask.fills.push(paint('#aa2244'))
+  expect(output().match(/rx="6" ry="6"/g)).toHaveLength(3)
+  mask.fills.pop()
+  expect(svg).not.toContain('<image')
+  mask.radii[2] = 5
+  expect(output()).not.toContain('rx="6"')
+  mask.radii[2] = 6
+  delete mask.sketchFade
+  mask.maskType = 'outline'
+  delete mask.maskChain
+  expect(output()).not.toContain('rx="6"')
+})
+test('an extended sRGB source is never silently flattened by vector output',async()=>{
+  const {sketchColors,colorId}=await import('../scripts/sketch-color-fixture')
+  const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
+  const doc=JSON.parse(import_sketch_json(sketchColors(1))).document
+  const page=colorId(2), id=colorId(6), target={kind:'selection' as const,nodeIds:[id]}
+  expect(svgExportIssues(doc,page)).toContain('扩展 sRGB 预览')
+  await expect(exportPdfVector(doc,page,target)).rejects.toThrow('扩展 sRGB')
+  await expect(exportImage(doc,page,'svg',1,undefined,undefined,target)).rejects.toThrow('扩展 sRGB')
+  const changed=structuredClone(doc)
+  changed.nodes[id].fills[0].color='color(srgb 0.9 0 0.625 / 1)'
+  expect(pdfVectorIssues(changed,page,target)).toEqual([])
+  await exportImage(changed,page,'svg',1,undefined,undefined,target)
 })

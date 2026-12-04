@@ -325,6 +325,9 @@ contextBridge.exposeInMainWorld(
         callback,
         (value) => value && typeof value.requestId === 'string' && (value.intent === undefined || value.intent === 'tab'),
       ),
+    onSketchDownload: callback => subscribe('design-desktop:sketch-download', callback, value =>
+      !!value && Object.keys(value).length === 2 && typeof value.url === 'string' &&
+      /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
         ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
@@ -332,7 +335,7 @@ contextBridge.exposeInMainWorld(
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
-          'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance',
+          'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance', 'sketch-detach-all-contents',
           'mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'select-containing-symbol', 'edit-selection', 'rename',
           'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top', 'select-children', 'select-parent',
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',

@@ -2,6 +2,7 @@ import { identity, paint, type Matrix, type Paint } from './model'
 import { multiply } from './geometry'
 import { svgAbsoluteLength, svgFraction } from './svg-values'
 import { svgPresentation } from './svg-presentation'
+import { svgStopOpacity } from './svg-color'
 
 type Template = { attributes: Map<string, string>; stops: Element[]; parsedStops?: Paint['stops']; matrix?: Matrix }
 const attributes = ['gradientUnits', 'gradientTransform', 'spreadMethod', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'fx', 'fy', 'fr']
@@ -74,13 +75,12 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
       let previousOffset = 0
       template.parsedStops = template.stops.map(stop => {
         const inline = svgPresentation(stop).inline
-        if (svgFraction(inline['stop-opacity'] || stop.getAttribute('stop-opacity') || '1', 'stop-opacity') !== 1)
-          throw new Error('当前 SVG 导入不支持独立色标透明度')
+        const opacity=svgFraction(inline['stop-opacity'] || stop.getAttribute('stop-opacity') || '1', 'stop-opacity')
         const offset = Math.max(previousOffset, Math.min(1, Math.max(0, svgFraction(stop.getAttribute('offset') || '0', '渐变 offset'))))
         previousOffset = offset
         const value = inline['stop-color'] || stop.getAttribute('stop-color') || '#000000'
         if (value === 'currentColor') throw new Error('SVG 渐变色标 currentColor 暂不能无损导入；请提供明确颜色')
-        return { offset, color: color(value) }
+        return { offset, color: svgStopOpacity(color(value),opacity) }
       })
       if (!template.parsedStops.length) throw new Error('SVG 渐变没有色标')
       if (template.parsedStops.length === 1) template.parsedStops.push({ ...template.parsedStops[0], offset: 1 })

@@ -33,6 +33,9 @@ const fade = radial => ({
 })
 const ramps = process.argv.includes('--ramps')
 const blends = process.argv.includes('--blends')
+const opaque = process.argv.includes('--opaque')
+const rotated = opaque || process.argv.includes('--rotated')
+assert.ok(!rotated || (!ramps && !blends), '--rotated uses the original Nested fixture')
 assert.ok(!ramps || !blends, 'Choose one fixture')
 const extraSets = ['--contrast', '--channels'].filter(option => process.argv.includes(option))
 assert.ok(!extraSets.length || (blends && extraSets.length === 1), 'Use --blends with just one extra set')
@@ -68,6 +71,10 @@ function fixture() {
         style:{_class:'style'}, layers:[mask,overlay] }
       for (const corner of outline.points) corner.cornerRadius = 6
       outline.rotation = 21
+      if (opaque) {
+        contents[1] = overlay
+        overlay.style.fills[0].color.alpha = 1
+      }
     }
     if (blends) {
       const background = rectangle(n+4,box(0,0,64,64),color(0.24,0.73,0.37,0.8))
@@ -125,6 +132,7 @@ async function reference(file, dir) {
   assert.match(version,/2026\.4\.1 \(238420\)/)
   await mkdir(dir)
   run('export','layers',file,'--items=' + names.map((_,i)=>id(i*10+10)).join(','),'--formats=png,pdf,svg','--output='+dir)
+  if (rotated) run('export','layers',file,'--items='+id(30),'--formats=png','--scales=2,4','--output='+dir)
   const layers = []
   for (const name of names) {
     const png = await readFile(path.join(dir,name+'.png'))
@@ -200,20 +208,20 @@ async function checkHost(file, scratch) {
 
   // Image.decode applies the embedded profile. Quartz may deliver Display P3
   // PNG bytes on a P3 display. Compare in the actual document space.
-  async function pixels(file) {
-    return page.evaluate(async ({bytes,type,colorSpace}) => {
+  async function pixels(file,size=64) {
+    return page.evaluate(async ({bytes,type,colorSpace,size}) => {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type}))
       try {
         const im = new Image()
         im.src = url
         await im.decode()
-        if (im.width !== 64 || im.height !== 64) throw Error('Unexpected viewport')
-        const ctx = new OffscreenCanvas(64,64).getContext('2d',{colorSpace})
+        if (im.width !== size || im.height !== size) throw Error('Unexpected viewport')
+        const ctx = new OffscreenCanvas(size,size).getContext('2d',{colorSpace})
         if (ctx.getContextAttributes().colorSpace !== colorSpace) throw Error('Color space unavailable')
         ctx.drawImage(im,0,0)
-        return Array.from(ctx.getImageData(0,0,64,64,{colorSpace}).data)
+        return Array.from(ctx.getImageData(0,0,size,size,{colorSpace}).data)
       } finally { URL.revokeObjectURL(url) }
-    },{bytes:Array.from(await readFile(file)),colorSpace,type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
+    },{bytes:Array.from(await readFile(file)),colorSpace,size,type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
   }
 
   const reader=path.join(scratch.root,'pdf-compare')
@@ -221,6 +229,7 @@ async function checkHost(file, scratch) {
     '-o',reader],{timeout:90000})
   const outputs = []
   for (const [i,name] of names.entries()) {
+    if (rotated && name !== 'Nested') continue
     await row(i*10+10).click()
     const control = await pixels(path.join(scratch.root,'native',name+'.png'))
     await expect(format).toHaveValue('svg')
@@ -231,7 +240,7 @@ async function checkHost(file, scratch) {
       const encoding = panel.getByLabel('图层导出输出编码',{ exact:true })
       await encoding.selectOption('srgb')
       await expect(format.locator('option[value=pdf-vector]')).toBeDisabled()
-      await expect(panel.getByText('矢量 PDF 保留文档色彩配置，请选择 Display P3。')).toBeVisible()
+      await expect(panel.getByText('导出 SVG 请选择 Display P3。')).toBeVisible()
       await encoding.selectOption('display-p3')
       await format.selectOption('png')
       comparisons.push(['png', await download(name+'.png')])
@@ -243,6 +252,10 @@ async function checkHost(file, scratch) {
       if (!ramps || i >= 2) assert.ok(source.includes('<mask'))
       assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
       comparisons.push(['svg',svg])
+      if (rotated) {
+        await format.selectOption('png')
+        comparisons.push(['png', await download(name+'.png')])
+      }
     }
     await expect(format.locator('option[value=pdf-vector]')).toBeEnabled()
     await format.selectOption('pdf-vector')
@@ -259,21 +272,44 @@ async function checkHost(file, scratch) {
       // instead of introducing the machine's current display ICC transform.
       const observed = kind === 'pdf' ? Array.from(execFileSync(reader,[actual,colorSpace],{timeout:30000})) : await pixels(actual)
       assert.equal(observed.length,64*64*4)
-      let max = 0, interior = 0, sum = 0
+      let max = 0, interior = 0, sum = 0, flat = 0, overTen = 0
+      const angle = 21*Math.PI/180, c21 = Math.cos(angle), s21 = Math.sin(angle)
       for (let y=0; y<64; y++) for (let x=0; x<64; x++) {
         const start = 4*(64*y+x)
         const premul = (p,i) => i === 3 ? p[start+3] : Math.round(p[start+i]*p[start+3]/255)
+        let worst = 0
         for (let c=0; c<4; c++) {
           const diff = Math.abs((kind==='pdf'?observed[start+c]:premul(observed,c))-premul(control,c))
           sum += diff
           max = Math.max(max,diff)
+          worst = Math.max(worst,diff)
           // Rotated rounded edges have renderer-specific coverage. Measure
           // them over the full image and check interior/chain-break pixels.
           if (name !== 'Nested' || (x>=18 && x<=45 && y>=18 && y<=45) || y===40 || y===41)
             interior = Math.max(interior,diff)
         }
+        if (name === 'Nested') {
+          if (worst > 10) overTen++
+          const u = (x-31.5)*c21 - (y-31.5)*s21
+          const v = (x-31.5)*s21 + (y-31.5)*c21
+          if (Math.abs(u) <= 17.5 || Math.abs(v) <= 17.5) flat = Math.max(flat,worst)
+        }
       }
       const result = {name,kind,interior,max,mean:sum/control.length, green:observed.slice(40*64*4,40*64*4+4)}
+      if (name === 'Nested') {
+        if (opaque) {
+          // At a partially covered edge an opaque blue sibling must
+          // completely hide the red mask paint, even at subpixel coverage.
+          const edge = 4*(27*64+4)
+          assert.ok(observed[edge] <= 2 && observed[edge+2] > 75 && observed[edge+3] < 160)
+        }
+        Object.assign(result, {flat,overTen})
+        // In addition to the interior and full-image mean, bound the
+        // worst edge pixel and the number of significant deviations.
+        const [edgeLimit,flatLimit,countLimit] = kind === 'svg' ? [42,8,12]
+          : kind === 'pdf' ? [28,5,11] : [5,5,0]
+        assert.ok(max <= edgeLimit && flat <= flatLimit && overTen <= countLimit, JSON.stringify(result))
+      }
       if (kind === 'svg' && ramps && i < 2) {
         // Both SVGs use the same stop and endpoint geometry. Compare
         // them in one rasterizer separately from the native Quartz PNG.
@@ -287,6 +323,34 @@ async function checkHost(file, scratch) {
         : ramps && kind === 'pdf' ? 9 : 6
       assert.ok(interior <= limit && result.mean <= 2, JSON.stringify(result))
       outputs.push(result)
+    }
+    if (rotated) {
+      await format.selectOption('png')
+      const field = panel.getByRole('spinbutton',{name:'导出倍率 1',exact:true})
+      for (const scale of [2,4]) {
+        await field.fill(scale+'x')
+        await field.press('Enter')
+        const filename = name+'@'+scale+'x.png'
+        const image = await download(filename)
+        if (p3) {
+          const bytes = await readFile(image)
+          assert.equal(bytes[24],16)
+          assert.ok(bytes.includes('iCCP') && bytes.includes(Buffer.from('634943500c0d0001','hex')))
+        }
+        const actual = await pixels(image,scale*64)
+        const expected = await pixels(path.join(scratch.root,'native',filename),scale*64)
+        let max = 0, sum = 0
+        for (let i=0;i<expected.length;i++) {
+          const a = i | 3
+          const channel = p => i === a ? p[i] : Math.round(p[i]*p[a]/255)
+          const delta = Math.abs(channel(actual)-channel(expected))
+          max = Math.max(max,delta)
+          sum += delta
+        }
+        const result = {name,kind:'png',scale,max,mean:sum/expected.length}
+        assert.ok(max <= 5 && result.mean <= 0.25, JSON.stringify(result))
+        outputs.push(result)
+      }
     }
   }
   assert.deepEqual(errors,[])

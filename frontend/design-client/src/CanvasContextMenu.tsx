@@ -46,7 +46,7 @@ type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'sel
 const sketchPrimary: EditorCommand[][] = [
   ['sketch-replace-layer-style','cut'], ['duplicate', 'duplicate-behind'], ['auto-layout','remove-auto-layout'],
   ['rename','lock-selection','unlock-selection','hide-selection','show-selection','sketch-ignore-stack'],
-  ['create-component','sketch-replace-with-component','detach-instance'], ['mask-selection','ignore-underlying-mask'],
+  ['create-component','sketch-replace-with-component','detach-instance','sketch-detach-all-contents'], ['mask-selection','ignore-underlying-mask'],
 ]
 const grouped = new Set<string>(['move-to-page', ...Object.values(sketchBranches).flat(), ...sketchPrimary.flat()])
 

@@ -71,16 +71,24 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     ()=>hasSettings ? pdfVectorIssues(editor.state.doc,editor.state.page,{kind:'selection',nodeIds:[node.id]},figmaMode) : [],
     [editor.state.doc,editor.state.page,node.id,hasSettings,figmaMode])
   const hasVectorPreset = !!node.exportSettings?.some(s => s.format === 'pdf-vector')
+  const p3Svg = !figmaMode && editor.state.doc.colorManagement?.compositingSpace === 'display-p3' &&
+    node.exportSettings?.some(s=>s.format==='svg')
+  const extendedPreview = vectorIssues.includes('扩展 sRGB 预览')
   const colorNotice = !figmaMode && hasSettings && (
-    vectorIssues.includes('线性光广色域/HDR 合成')
+    extendedPreview
+      ? (en ? 'Sketch keeps the original extended sRGB values. Raster exports clip to the SDR preview.'
+        : 'Sketch 文件保留原始扩展 sRGB 分量。位图导出会裁切为 SDR 预览值。')
+      : vectorIssues.includes('线性光广色域/HDR 合成')
       ? (en ? 'For HDR or linear-light compositing, choose an output encoding and export PNG or bitmap PDF.'
         : 'HDR 或线性光合成需要选择输出编码，再导出 PNG 或位图 PDF。')
       : editor.state.doc.colorManagement?.compositingSpace === 'display-p3' && selected === 'srgb'
-        ? (en ? 'Select Display P3 to export a vector PDF in the document profile.'
+        ? (p3Svg ? (en ? 'Select Display P3 for SVG.' : '导出 SVG 请选择 Display P3。')
+          : en ? 'Select Display P3 to export a vector PDF in the document profile.'
           : '矢量 PDF 保留文档色彩配置，请选择 Display P3。')
         : undefined
   )
-  const blocked = busy || (explicit && !selected) || (hasVectorPreset && !!colorNotice)
+  const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
+  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
@@ -365,6 +373,9 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
     {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
+    {p3Svg && !colorNotice && <p role="note" className="muted">{en
+      ? 'SVG preserves Display P3 values. Use a viewer that supports CSS Color 4.'
+      : 'SVG 保留 Display P3 分量。请使用支持 CSS Color 4 的查看器。'}</p>}
     {hasVectorPreset && !colorNotice && <p className="muted">{locale === 'en'
       ? `Vector PDF writes paths, gradients and text outlines as native PDF objects, independent of scale${vectorIssues.length ? `; this layer includes ${vectorIssues.map(issue => tr(issue)).join(', ')}, and falls back to a bitmap PDF` : ''}.`
       : `矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，与倍率无关${vectorIssues.length?`；当前图层包含${vectorIssues.join('、')}，将回退为位图 PDF`:''}。`}</p>}

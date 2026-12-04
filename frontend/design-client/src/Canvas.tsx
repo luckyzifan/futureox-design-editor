@@ -28,6 +28,7 @@ import { SketchVariantPills } from './SketchVariantPills'
 import { sketchComponentAction, variantOwner } from './sketch-variants'
 import { frameTitleShown } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode } from './figma-toolbelt'
 import { recordCanvasGrid } from './kernel/grid-measurements'
@@ -2332,7 +2333,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           // overlay. Enter and Escape do not write the document; the first
           // anchor edit is the one undo back to the original shape.
           if (enterKeyEditsText(selected, !top.includes(selected.id))) setTextEdit(selected.id)
-          else if (enterKeyEditsOutline(editor.state.selection, top, selected))
+          else if (enterKeyEditsOutline(editor.state.selection, top, selected) ||
+              mode==='sketch' && top.includes(selected.id) && editableInstancePath(editor.state.doc,selected))
             editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
         }
         return

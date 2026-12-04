@@ -901,3 +901,194 @@ fn page_island_without_design_system_solves_injected_sketch_pin_receipts() {
         }
     }
 }
+
+#[test]
+fn ghent_native_placements_keep_their_name_and_fixed_child_centers() {
+    let archive = |app, modern| {
+        let mut first = json!({"_class":"rectangle","do_objectID":"panel","name":"Panel",
+            "frame":{"x":16,"y":22,"width":208,"height":190},"resizingConstraint":63});
+        if modern {
+            for field in [
+                "horizontalSizing",
+                "verticalSizing",
+                "horizontalPins",
+                "verticalPins",
+            ] {
+                first[field] = json!(0);
+            }
+        }
+        let mut second = first.clone();
+        second["do_objectID"] = json!("chip");
+        second["name"] = json!("Chip");
+        second["frame"] = json!({"x":40,"y":54,"width":110,"height":65});
+        sketch_archive(
+            json!({"app":app,"version":197}),
+            json!({
+            "_class":"group","do_objectID":"space","name":"Space",
+            "frame":{"x":0,"y":0,"width":520,"height":490},
+            "layers":[
+                {"_class":"symbolMaster","name":"Icons/Art","symbolID":"symbol","do_objectID":"main",
+                 "frame":{"x":0,"y":0,"width":280,"height":260},"layers":[first,second]},
+                {"_class":"symbolInstance","name":"Placed","symbolID":"symbol","do_objectID":"inst",
+                 "frame":{"x":330,"y":270,"width":180,"height":220},"overrideValues":[]}
+            ]}),
+        )
+    };
+    let fonts = Fonts::new();
+    let check = |mut doc: Document| {
+        components::resolve(&mut doc).unwrap();
+        layout::resolve(&mut doc, &fonts).unwrap();
+        let inst = &doc.nodes["inst"];
+        assert_eq!(inst.name, "Placed");
+        assert_box(&doc, "inst", [330., 270., 180., 220.]);
+        assert_eq!(
+            doc.nodes[&inst.children[0]].transform.0[..4],
+            [1., 0., 0., 1.]
+        );
+        // Native 238420's detached group, down to the subpixel offset.
+        assert_box(&doc, &inst.children[0], [-26.8571428571428, 4., 208., 190.]);
+        assert_box(
+            &doc,
+            &inst.children[1],
+            [6.07142857142858, 40.6923076923077, 110., 65.],
+        );
+        assert_box(&doc, "panel", [16., 22., 208., 190.]);
+        doc
+    };
+    for app in ["com.bohemiancoding.sketch3", "com.futureox.design-kernel"] {
+        let source = import_sketch_report(&archive(app, true)).unwrap().document;
+        assert!(
+            source.nodes["panel"].constraints.is_none(),
+            "master remains editable"
+        );
+        let resolved = check(source);
+        let exported = export_sketch(&resolved).unwrap();
+        let reopened = import_sketch_report(&exported).unwrap().document;
+        check(reopened);
+    }
+    let mut unpinned = import_sketch_report(&archive("com.bohemiancoding.sketch3", false))
+        .unwrap()
+        .document;
+    components::resolve(&mut unpinned).unwrap();
+    layout::resolve(&mut unpinned, &fonts).unwrap();
+    let child = &unpinned.nodes["inst"].children[0];
+    assert_box(
+        &unpinned,
+        child,
+        [
+            16. * 180. / 280.,
+            22. * 220. / 260.,
+            208. * 180. / 280.,
+            190. * 220. / 260.,
+        ],
+    );
+}
+
+fn nested_relative_symbols() -> Value {
+    let corners = |radius| {
+        json!({"_class":"style","corners":{"_class":"MSImmutableStyleCorners",
+        "radii":[radius],"style":0,"prefersConcentric":true}})
+    };
+    json!({
+        "_class":"group","do_objectID":"root","name":"Root",
+        "frame":{"x":0,"y":0,"width":184,"height":200},
+        "layers":[
+            {"_class":"symbolMaster","do_objectID":"badge","name":"Badge","symbolID":"badge-key",
+                "frame":{"x":0,"y":0,"width":32,"height":32},"style":corners(8), "layers":[
+                {"_class":"rectangle","do_objectID":"face","name":"Face",
+                 "horizontalPins":0,"verticalPins":0,"horizontalSizing":3,"verticalSizing":3,
+                 "frame":{"x":2,"y":2,"width":28,"height":28},"style":corners(6)}]},
+            {"_class":"symbolMaster","do_objectID":"outer","name":"Outer","symbolID":"outer-key",
+                "frame":{"x":0,"y":96,"width":64,"height":64},"style":corners(20),"layers":[
+                {"_class":"symbolInstance","do_objectID":"inside","name":"Inside","symbolID":"badge-key",
+                 "horizontalPins":0,"verticalPins":0,"horizontalSizing":3,"verticalSizing":3,
+                 "frame":{"x":4,"y":4,"width":44,"height":48},"style":corners(16)}]},
+            {"_class":"group","do_objectID":"panel","name":"Panel","groupBehavior":1,
+                "frame":{"x":80,"y":96,"width":104,"height":104},"style":corners(30),"layers":[
+                {"_class":"symbolInstance","do_objectID":"instance","name":"Tile","symbolID":"outer-key",
+                 "frame":{"x":5,"y":10,"width":88,"height":76},"style":corners(25)}]}
+        ]
+    })
+}
+
+#[test]
+fn two_relative_symbol_placements_reflow_auto_corners_without_affine_scaling() {
+    let layers = nested_relative_symbols();
+    let source = sketch_archive(
+        json!({"version":197,"app":"com.bohemiancoding.sketch3"}),
+        layers,
+    );
+    let mut doc = import_sketch_report(&source).unwrap().document;
+    let fonts = Fonts::new();
+    for _ in 0..2 {
+        components::resolve(&mut doc).unwrap();
+        layout::resolve(&mut doc, &fonts).unwrap();
+        // Values from the 238420 SVG of this frame. Each placement keeps
+        // a rigid transform, and the innermost radius depends on both.
+        let inside = &doc.nodes["instance"].children[0];
+        let leaf = &doc.nodes[inside].children[0];
+        assert_box(&doc, "instance", [5., 10., 88., 76.]);
+        assert_box(&doc, inside, [5.5, 4.75, 60.5, 57.]);
+        assert_box(&doc, leaf, [3.78125, 3.5625, 52.9375, 49.875]);
+        assert_eq!(doc.nodes[leaf].transform.0[..4], [1., 0., 0., 1.]);
+        assert_eq!(doc.nodes[inside].radii, [20.25; 4]);
+        assert_eq!(doc.nodes[leaf].radii, [16.6875; 4]);
+        doc = import_sketch_report(&export_sketch(&doc).unwrap())
+            .unwrap()
+            .document;
+    }
+    doc.nodes.get_mut("inside").unwrap().transform.0[2] = 0.2;
+    assert!(
+        export_sketch(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("sheared")
+    );
+}
+
+#[test]
+fn only_an_explicit_modern_style_scale_changes_the_manual_symbol_radius() {
+    let mut layers = nested_relative_symbols();
+    layers["layers"][0]["style"]["corners"]["prefersConcentric"] = json!(false);
+    layers["layers"][1]["layers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("style");
+    let archive = |version, layers| {
+        sketch_archive(
+            json!({"version":version,"app":"com.bohemiancoding.sketch3"}),
+            layers,
+        )
+    };
+    let fonts = Fonts::new();
+    for (factor, radius) in [(None, 8.), (Some(1.5), 12.)] {
+        if let Some(scale) = factor {
+            layers["layers"][1]["layers"][0]["scale"] = json!(scale);
+        }
+        let mut doc = import_sketch_report(&archive(197, layers.clone()))
+            .unwrap()
+            .document;
+        for _ in 0..2 {
+            components::resolve(&mut doc).unwrap();
+            layout::resolve(&mut doc, &fonts).unwrap();
+            let inside = &doc.nodes["instance"].children[0];
+            let leaf = &doc.nodes[inside].children[0];
+            assert_box(&doc, inside, [5.5, 4.75, 60.5, 57.]);
+            assert_box(&doc, leaf, [3.78125, 3.5625, 52.9375, 49.875]);
+            assert_eq!(doc.nodes["badge"].radii, [8.; 4]);
+            assert_eq!(doc.nodes[inside].radii, [radius; 4]);
+            assert_eq!(doc.nodes[leaf].radii, [radius - 3.5625; 4]);
+            let stored = export_sketch(&doc).unwrap();
+            doc = import_sketch_report(&stored).unwrap().document;
+        }
+    }
+    let old = import_sketch_report(&archive(168, layers.clone()))
+        .unwrap()
+        .document;
+    assert_eq!(old.nodes["inside"].kind, "group");
+    layers["layers"][0]["layers"][0]["style"]["corners"]["prefersConcentric"] = json!(false);
+    let manual = import_sketch_report(&archive(197, layers))
+        .unwrap()
+        .document;
+    assert_eq!(manual.nodes["inside"].kind, "group");
+}

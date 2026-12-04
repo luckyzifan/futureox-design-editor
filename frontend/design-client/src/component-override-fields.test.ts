@@ -6,6 +6,7 @@ import { insertInstance, overrideFields, stampKeys } from './components'
 import { admitDocumentSync } from './document-admission'
 import { Editor } from './engine'
 import { editableNetwork } from './editable-network'
+import { editableInstancePath } from './sketch-instance-path'
 import { kernelLayout } from './kernel/picking'
 import { blank, node, paint, type DesignDocument } from './model'
 
@@ -185,6 +186,8 @@ test('precise vector descendant overrides and network conversion survive regener
       const id = layer(e, a).id, original = structuredClone(shape.vectorGeometry), changed = structuredClone(original)
       ;(changed.fill[1] as { cubic: number[] }).cubic[1] = 12.125
       e.update([id], { vectorGeometry: changed })
+      expect(editableInstancePath(e.state.doc,layer(e,a))).toBe(true)
+      expect(editableInstancePath(e.state.doc,layer(e,b))).toBe(false)
       expect(layer(e, a).vectorGeometry, e.state.message).toEqual(changed)
       expect(e.state.doc.nodes[a].instance!.overrides[key]?.vectorGeometry).toEqual(changed)
       expect(layer(e, b).vectorGeometry).toEqual(original); expect(e.state.doc.nodes[shape.id].vectorGeometry).toEqual(original)
@@ -193,12 +196,18 @@ test('precise vector descendant overrides and network conversion survive regener
       e.update([shape.id], { name: 'Regenerated precise default' })
       expect(layer(e, a).vectorGeometry).toEqual(changed); expect(layer(e, b).vectorGeometry).toEqual(original)
       e.begin('Edit precise instance point')
-      const network = editableNetwork(layer(e, a)); network.vertices[0].x += 5
+      const first=editableNetwork(layer(e,a))
+      first.vertices[0].x+=2
+      expect(e.preview({[id]:{network:first,vectorGeometry:undefined}})).toBe(true)
+      expect(layer(e,a).network).toEqual(first)
+      const network = editableNetwork(layer(e, a)); network.vertices[0].x += 3
       expect(e.preview({ [id]: { network, vectorGeometry: undefined } })).toBe(true)
+      expect(layer(e,a).network).toEqual(network)
       e.commit()
       expect(layer(e, a).network, e.state.message).toEqual(network); expect(layer(e, a).vectorGeometry).toBeUndefined()
       expect(e.state.doc.nodes[a].instance!.overrides[key]?.vectorGeometry).toBeNull()
       expect(e.state.doc.nodes[a].instance!.overrides[key]?.network).toEqual(network)
+      expect(editableInstancePath(e.state.doc,layer(e,a))).toBe(true)
       e.undo(); expect(layer(e, a).vectorGeometry).toEqual(changed); expect(layer(e, a).network).toBeUndefined()
       e.redo(); expect(layer(e, a).network).toEqual(network); expect(layer(e, a).vectorGeometry).toBeUndefined()
       e.update([shape.id], { name: 'Regenerated after point edit' })

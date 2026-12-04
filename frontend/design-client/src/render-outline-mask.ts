@@ -1,4 +1,4 @@
-import { inverse } from './geometry'
+import { inverse, multiply } from './geometry'
 import {identity, node, type DesignDocument, type DesignNode, type Paint} from './model'
 import {sketch_mask_draw_plan} from './generated/design-kernel/design_kernel'
 const derived=new WeakMap<DesignNode,DesignNode>()
@@ -64,6 +64,21 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       nodes[op.paint] = {...paint, transform:identity(), sketchFade:undefined, opacity:1}
       const siblings = op.children[1]
       if (siblings) nodes[siblings] = {...nodes[siblings], transform:inverse(paint.transform)}
+      if (siblings && paint.kind === 'rectangle' && !paint.children.length && !paint.clip
+          && !paint.network && !paint.vectorGeometry && !paint.pathOffset && !paint.vectorBrush
+          && (paint.transform[1] !== 0 || paint.transform[2] !== 0)
+          && !paint.cornerStyle && !paint.cornerStyles && !paint.smoothing && paint.radii.every(r => r === paint.radii[0])
+          && !paint.strokes.length && !paint.effects.length && paint.blend === 'normal'
+          && paint.fills.length === 1 && paint.fills[0].kind === 'solid' && paint.fills[0].blend === 'normal'
+          && nodes[siblings].children.slice(1).every(id => nodes[id].blend === 'normal' && !nodes[id].effects.length)) {
+        // Match the kernel's single edge coverage. The silhouette stays
+        // unchanged. Only solid underpaint can safely extend past it.
+        nodes[op.paint] = {...nodes[op.paint], radii:[0,0,0,0], width:paint.width+8, height:paint.height+8,
+          transform:multiply(paint.transform,[1,0,0,1,-4,-4])}
+        const [mask,...contents] = nodes[siblings].children
+        nodes[siblings] = {...nodes[siblings],children:[mask,op.paint,...contents]}
+        nodes[op.id].children = [siblings]
+      }
     } else if (op.op === 'blend') {
       nodes[op.target] = {...nodes[op.target], blend:nodes[op.source].blend}
       nodes[op.source] = {...nodes[op.source], blend:'normal'}

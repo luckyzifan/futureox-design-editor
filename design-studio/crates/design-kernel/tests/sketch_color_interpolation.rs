@@ -933,9 +933,11 @@ fn classic_rgb_transparent_gradients_are_vector_color_and_alpha_shadings() {
     use futureox_design_kernel::pdf_export::encode_pdf_vector;
     for profile in [1, 2] {
         let mut doc = interop::import_sketch_report(&multi_stop(profile)).unwrap().document;
-        // Other interpolation modes cannot be represented by a two-endpoint
-        // PDF function. They must fail explicitly, never approximate RGB.
-        assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("interpolation"));
+        let all=encode_pdf_vector(&doc,&id(2),192.,64.,None).unwrap();
+        let source=String::from_utf8_lossy(&all);
+        assert_eq!(source.matches("/FunctionType 4").count(),4);
+        assert!(source.contains(" cos ") && source.contains(" sin "));
+        assert!(!source.contains("/Subtype /Image"));
         for n in [11, 12] { doc.nodes.get_mut(&id(n)).unwrap().visible = false; }
         let bytes = encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
         let pdf = String::from_utf8_lossy(&bytes);
@@ -1005,4 +1007,252 @@ fn sketch_fade_blends_the_complete_mask_interval_in_document_space() {
     assert_eq!(pdf.matches("/BM /Multiply /SMask").count(),4);
     assert_eq!(pdf.matches("/BM /Difference /SMask").count(),4);
     assert!(!pdf.contains("/Subtype /Image"));
+}
+
+#[test]
+#[ignore="Requires macOS Quartz, SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn quartz_perceptual_and_vibrant_pdf_matches_native_multi_stop_gradient_pixels() {
+    let dir=PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    let reader=dir.join("pdf-read");
+    let helper=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../frontend/design-desktop/test/ghent-pdf-compare.swift");
+    assert!(Command::new("swiftc").arg(helper).arg("-o").arg(&reader).status().unwrap().success());
+    for (cs,profile) in [(1,"srgb"),(2,"display-p3")] {
+        let input=multi_stop(cs);
+        let reference=native_region(&format!("pdf-{profile}"),&input,1,192,64);
+        let doc=interop::import_sketch_report(&input).unwrap().document;
+        let path=dir.join(format!("gradients-{cs}.pdf"));
+        fs::write(&path,futureox_design_kernel::pdf_export::encode_pdf_vector(&doc,&id(2),192.,64.,None).unwrap()).unwrap();
+        let result=Command::new(&reader).arg(&path).args([profile,"192","64"]).output().unwrap();
+        assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.stdout.len(),192*64*4);
+        let mut worst=[0;3];
+        for (x,y,p) in reference.enumerate_pixels() {
+            let at=(192*y+x) as usize*4;
+            let index=x as usize / 64;
+            for c in 0..4 {
+                let native=if c==3 {p[c]}else{((u32::from(p[c])*u32::from(p[3])+127)/255) as u8};
+                worst[index]=worst[index].max(native.abs_diff(result.stdout[at+c]));
+            }
+        }
+        eprintln!("{profile} Classic, Perceptual, Vibrant PDF vs native premultiplied max {worst:?}");
+        assert!(worst.iter().all(|d|*d<=8));
+    }
+}
+
+fn rotated_mask_archive(opaque: bool) -> Vec<u8> {
+    let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut frame = page["layers"][0].clone();
+    let mask = &mut frame["layers"][0];
+    mask["rotation"] = json!(21);
+    for corner in mask["points"].as_array_mut().unwrap() {
+        corner["cornerRadius"] = json!(6);
+    }
+    if opaque {
+        return archive(vec![frame]);
+    }
+    // Match the Nested Electron panel: the single sibling contains a
+    // radial alpha mask, with an independent horizontal break above it.
+    let mut alpha = frame["layers"][0].clone();
+    alpha["do_objectID"] = json!(id(30));
+    alpha["rotation"] = json!(0);
+    alpha["clippingMaskMode"] = json!(1);
+    alpha["frame"] = json!({"_class":"rect","x":0,"y":0,"width":64,"height":48});
+    alpha["style"]["fills"][0]["color"]["alpha"] = json!(0.75);
+    for point in alpha["points"].as_array_mut().unwrap() {
+        point["cornerRadius"] = json!(0);
+    }
+    let fade = &mut alpha["style"]["contextSettings"]["gradient"];
+    fade["gradientType"] = json!(1);
+    fade["elipseLength"] = json!(0.7);
+    fade["from"] = json!("{0.5, 0.5}");
+    let mut ink = frame["layers"][1].clone();
+    ink["style"]["contextSettings"]["opacity"] = json!(0.5);
+    let mut inner = frame.clone();
+    inner["do_objectID"] = json!(id(31));
+    inner["layers"] = json!([alpha, ink]);
+    frame["layers"][1] = inner;
+    archive(vec![frame])
+}
+
+#[test]
+fn rotated_fade_masks_do_not_square_edge_coverage() {
+    let doc = interop::import_sketch_report(&rotated_mask_archive(false))
+        .unwrap()
+        .document;
+    let pixels = render(&doc, 1);
+    // At x=11.5, y=45.5 this pixel is 0.02 pt inside the left edge.
+    // The opacity gradient starts at 100%, so coverage is about one
+    // half, even though both the shape and ramp have a 48-point box.
+    assert!(pixels.get_pixel(11, 45)[3].abs_diff(134) <= 6);
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn rotated_mask_edge_coverage_matches_sketch_at_multiple_scales() {
+    for opaque in [false, true] {
+        let raw = rotated_mask_archive(opaque);
+        let doc = interop::import_sketch_report(&raw).unwrap().document;
+        let inverse = doc.nodes[&id(10)].transform.inverse().unwrap();
+        for scale in [1, 2, 4] {
+            let sketch = native(&format!("rotated-mask-{opaque}"), &raw, scale);
+            let cpu = render(&doc, scale);
+            assert_eq!(cpu.dimensions(), sketch.dimensions());
+            let mut maximum = [0u8; 2];
+            for (x, y, p) in sketch.enumerate_pixels() {
+                let local = inverse.point(futureox_design_kernel::math::Point::new(
+                    (f64::from(x) + 0.5) / f64::from(scale),
+                    (f64::from(y) + 0.5) / f64::from(scale),
+                ));
+                let curve = (local.x - 24.).abs() > 17.5 && (local.y - 24.).abs() > 17.5;
+                let max = &mut maximum[usize::from(curve)];
+                let q = cpu.get_pixel(x, y);
+                *max = (*max).max(p[3].abs_diff(q[3]));
+                for k in 0..3 {
+                    let premul = |s: &image::Rgba<u8>| {
+                        ((u32::from(s[k]) * u32::from(s[3]) + 127) / 255) as u8
+                    };
+                    *max = (*max).max(premul(p).abs_diff(premul(q)));
+                }
+            }
+            eprintln!("Rotated mask opaque={opaque} {scale}x maximum flat/curve {maximum:?}");
+            assert!(maximum[0] <= 5 && maximum[1] <= 4);
+        }
+    }
+}
+
+#[test]
+fn an_opaque_clipped_layer_does_not_leak_underpaint_at_an_edge() {
+    let doc = interop::import_sketch_report(&rotated_mask_archive(true))
+        .unwrap()
+        .document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let merged = isolated_fade_layer(&mut engine, &[id(13)]);
+    assert_eq!(&merged.get_pixel(4, 27).0[..3], &[0, 0, 255]);
+    let paint = isolated_fade_layer(&mut engine, &[id(10)]);
+    assert_eq!(&paint.get_pixel(4, 27).0[..3], &[255, 0, 0]);
+    assert_eq!(paint.get_pixel(0, 0)[3], 0);
+    let ink = isolated_fade_layer(&mut engine, &[id(11)]);
+    assert_eq!(ink.get_pixel(32, 20).0, [0, 0, 255, 255]);
+    assert_eq!(ink.get_pixel(0, 20)[3], 0);
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn rotated_stencil_matches_other_radii_and_orientations() {
+    let files = interop::read_zip_public(&rotated_mask_archive(true)).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let angles = [7, 21, -30, 45, 70, 172];
+    let radii = [2, 6, 8, 12, 18, 24];
+    let mut layers = Vec::new();
+    for (row, radius) in radii.iter().enumerate() {
+        for (column, angle) in angles.iter().enumerate() {
+            let mut tile = page["layers"][0].clone();
+            let base = 10 + 4 * layers.len() as u8;
+            tile["do_objectID"] = json!(id(base));
+            tile["frame"]["x"] = json!(column * 64);
+            tile["frame"]["y"] = json!(row * 64);
+            for (i, child) in tile["layers"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                child["do_objectID"] = json!(id(base + 1 + i as u8));
+            }
+            let mask = &mut tile["layers"][0];
+            mask["rotation"] = json!(angle);
+            for point in mask["points"].as_array_mut().unwrap() {
+                point["cornerRadius"] = json!(radius);
+            }
+            layers.push(tile);
+        }
+    }
+    let bytes = archive(layers);
+    let doc = interop::import_sketch_report(&bytes).unwrap().document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    for scale in [1, 2] {
+        let reference = native_region("rotated-matrix", &bytes, scale, 384, 384);
+        let options = serde_json::from_value(json!({"pageId":id(2),"scale":scale,
+            "bounds":{"x":0,"y":0,"width":384,"height":384}}))
+        .unwrap();
+        let actual = image::load_from_memory(&engine.render_region_png(&options).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(reference.dimensions(), actual.dimensions());
+        let mut worst = (0u8, 0, 0);
+        for (x, y, p) in reference.enumerate_pixels() {
+            let q = actual.get_pixel(x, y);
+            let mut delta = p[3].abs_diff(q[3]);
+            for c in 0..3 {
+                let premul =
+                    |v: &image::Rgba<u8>| ((u32::from(v[c]) * u32::from(v[3]) + 127) / 255) as u8;
+                delta = delta.max(premul(p).abs_diff(premul(q)));
+            }
+            if delta > worst.0 {
+                worst = (delta, x, y);
+            }
+        }
+        eprintln!("36 Sketch masks {scale}x max RGBA and location {worst:?}");
+        assert!(worst.0 <= 7);
+    }
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn display_p3_rotated_fade_preserves_precision_across_export_tiles() {
+    let files = interop::read_zip_public(&rotated_mask_archive(false)).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut layer = page["layers"][0].clone();
+    // All three scales cross an output tile boundary through the curve.
+    layer["frame"]["x"] = json!(242);
+    let source = archive_space(vec![layer], 2);
+    let doc = interop::import_sketch_report(&source).unwrap().document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let view = serde_json::from_value(json!({
+        "pageId":id(2),"width":64,"height":64,"transparent":true,
+        "view":{"x":-242,"y":0,"zoom":1},"rasterProfile":"figma"
+    }))
+    .unwrap();
+    let display = engine.render_linear(&view).unwrap();
+    for scale in [1, 2, 4] {
+        let sketch = native_region("rotated-p3", &source, scale, 320, 64);
+        let request = serde_json::from_value(json!({
+            "pageId":id(2),"scale":scale,
+            "colorOutput":{"space":"display-p3","toneMap":"none"},
+            "bounds":{"x":0,"y":0,"width":320,"height":64}
+        }))
+        .unwrap();
+        let bytes = engine.render_region_png(&request).unwrap();
+        assert_eq!(bytes[24], 16);
+        assert!(bytes.windows(4).any(|w| w == b"iCCP"));
+        assert!(bytes.windows(8).any(|w| w == b"cICP\x0c\x0d\0\x01"));
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        let rgba16 = decoded.as_rgba16().expect("16-bit Display P3 export");
+        assert!(rgba16.pixels().any(|p| p[3] % 257 != 0));
+        let actual = decoded.into_rgba8();
+        assert_eq!(sketch.dimensions(), actual.dimensions());
+        let mut max = 0;
+        for (p, q) in sketch.pixels().zip(actual.pixels()) {
+            max = max.max(p[3].abs_diff(q[3]));
+            for k in 0..3 {
+                let premul =
+                    |v: &image::Rgba<u8>| ((u32::from(v[k]) * u32::from(v[3]) + 127) / 255) as u8;
+                max = max.max(premul(p).abs_diff(premul(q)));
+            }
+        }
+        eprintln!("rotated encoded P3 PNG {scale}x max RGBA {max}");
+        assert!(max <= 5);
+    }
+    let after = engine.render_linear(&view).unwrap();
+    assert!(display.iter().zip(&after).all(|(a, b)| a.0 == b.0));
 }

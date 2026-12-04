@@ -2210,8 +2210,14 @@ impl Document {
         self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() ||
             n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("cornerStyles") || ov.contains_key("autoCorners"))))
     }
+    fn has_range_font_axes(&self) -> bool {
+        self.nodes.values().any(|n| n.text_runs.iter().any(|run| run.variations.is_some())
+            || n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|fields|
+                fields.get("textRuns").and_then(serde_json::Value::as_array)
+                    .is_some_and(|runs| runs.iter().any(|r| r.get("variations").is_some())))))
+    }
     pub fn requires_schema38(&self) -> bool {
-        self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
+        self.has_range_font_axes() || self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
             || self.nodes.values().any(|n| n.sketch_fade.is_some() ||
                 n.layout.as_ref().is_some_and(|l| l.sketch_wrap_alignment.is_some()) ||
                 n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|o|
@@ -2367,6 +2373,7 @@ impl Document {
     }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
         if self.schema_version<38 && self.requires_schema38() {
+            if self.has_range_font_axes() { return Err("Font variations in text ranges require document schema 38".into()); }
             if self.has_cut_corners() { return Err("Cut corner styles require document schema 38".into()); }
             if crate::individual_stroke::requires_schema38(self) {
                 return Err("Individual stroke weights require document schema 38".into());

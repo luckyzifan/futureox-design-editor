@@ -1,3 +1,5 @@
+import { SketchLibraryActions } from './SketchLibraryActions'
+import { ChevronDown, Orbit } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { useId, useState } from 'react'
 import type { Editor } from './engine'
@@ -70,7 +72,8 @@ export function ComponentPanel({
     source = d.nodes[target?.instance?.componentId || ''],
     set = source ? family(d, source.id) : undefined
   const { locale, tr } = usePropertyText()
-  const sketch = useInterfacePreferences().uiMode === 'sketch'
+  const {uiMode,sketchPreserveInstanceSize} = useInterfacePreferences()
+  const sketch = uiMode === 'sketch'
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState('')
   const listScope = useId()
@@ -121,10 +124,10 @@ export function ComponentPanel({
   const masters = Object.values(d.nodes).filter(n => n.component)
   return (
     <section className="component-panel">
-      <h3>
+      {!(sketch && target?.instance && source) && <h3>
         {sourceSet ? (locale === 'en' ? 'Component Variant' : '组件变体')
           : tr(sketch && (n.component || n.componentSet) ? '组件' : n.componentSet ? '组件集' : n.component ? '主组件' : owner ? '组件实例' : '组件图层')}
-      </h3>
+      </h3>}
       {sketch && (n.component || n.componentSet) && <DraftInput editor={editor} value={(sourceSet || n).name}
         aria-label={locale === 'en' ? 'Component name' : '组件名称'} disabled={n.locked || sourceSet?.locked}
         validate={name => !!name.trim()} onCommit={name => editor.updateProperties([(sourceSet || n).id], { name }, '重命名组件')} />}
@@ -242,13 +245,18 @@ export function ComponentPanel({
               <button onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
             </div>
           ))}
-          <p className="component-source">{(sketch && set?.name) || source?.name || tr('主组件缺失')}</p>
-          <label className="labeled-select">
-            {tr('替换组件')}
+          {sketch && source && <SketchLibraryActions editor={editor} id={source.id} category="symbols" instance={target.id} />}
+          {!sketch && <p className="component-source">{source?.name || tr('主组件缺失')}</p>}
+          <label className={sketch ? "sketch-instance-choice" : "labeled-select"}>
+            {sketch ? <>
+              <Orbit size={16}/><span className="component-source">{set?.name || source?.name || tr('主组件缺失')}</span>
+              <ChevronDown size={12}/>
+            </> : tr('替换组件')}
             <select
               aria-label={tr('替换组件')}
               value={target.instance.componentId}
-              onChange={(e) => editor.swapInstance(target.id, e.target.value)}
+              disabled={sketch && target.locked}
+              onChange={(e) => editor.swapInstance(target.id, e.target.value, sketch ? sketchPreserveInstanceSize : undefined)}
             >
               {(sketch ? sketchComponentEntries(d, target.instance.componentId) : masters).map((c) => (
                 <option key={c.id} value={c.id}>
@@ -286,7 +294,7 @@ export function ComponentPanel({
               />
             </div>
           ))}
-          <div className="component-actions">
+          {!sketch && <div className="component-actions">
             <button onClick={() => editor.goToMain(target.id)}>{tr('定位主组件')}</button>
             <button onClick={() => editor.resetInstance(n.id)}>
               {tr(n.id === owner ? '重置全部覆盖' : '重置当前覆盖')}
@@ -294,7 +302,7 @@ export function ComponentPanel({
             <button onClick={() => editor.detachInstance(n.id)}>
               {tr(n.instanceOrigin ? '分离最外层实例' : '分离实例')}
             </button>
-          </div>
+          </div>}
         </>
       )}
       {definition && definition !== n.id && !n.instanceOrigin && (

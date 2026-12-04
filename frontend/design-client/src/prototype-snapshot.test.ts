@@ -3,7 +3,15 @@ import { componentFixture } from './component-fixtures'
 import { emptySystem } from './design-system'
 import { prepareDocumentJsonForEditing } from './kernel/picking'
 import { blank, node } from './model'
-import { sketchPreviewSnapshot } from './prototype-snapshot'
+import { fitsPreviewWindow, sketchPreviewSnapshot } from './prototype-snapshot'
+
+test('the preview transport checks UTF-8 byte limits including boundary and surrogate pairs',()=>{
+  for (const text of ['abcd','画板','Café','𝄞😀',JSON.stringify('\ud800')]) {
+    const length=new TextEncoder().encode(text).length
+    expect(fitsPreviewWindow(text,length)).toBe(true)
+    expect(fitsPreviewWindow(text,length-1)).toBe(false)
+  }
+})
 
 test('the native window admits the component closure and excludes unrelated resources on internal pages', () => {
   const { doc, ids } = componentFixture(), page = doc.pages[0], main = doc.nodes[ids.a]

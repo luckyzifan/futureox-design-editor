@@ -103,9 +103,22 @@ function svgColor(value: string) {
 // Preserve the straight RGB of a fully transparent color stop. SVG
 // interpolates stop-color and stop-opacity separately.
 function svgStop(value: string) {
-  const parts = /^(color\(srgb\s+[^/]+)\/([^)]*)\)$/.exec(value)
+  const parts = /^(color\((?:srgb|display-p3)\s+[^/]+)\/([^)]*)\)$/.exec(value)
   return parts ? {stopColor:svgColor(parts[1].trimEnd()+')'), stopOpacity:Number(parts[2])}
     : {stopColor:svgColor(value)}
+}
+// Hex in a Sketch P3 document denotes P3 components, whereas SVG treats
+// bare hex as sRGB. Leave explicit profile coordinates untouched.
+function svgP3Node(node: DesignNode): DesignNode {
+  const color = (value:string) => /^#[0-9a-f]{6}$/i.test(value)
+    ? 'color(display-p3 '+[1,3,5].map(i=>parseInt(value.slice(i,i+2),16)/255).join(' ')+')' : value
+  const paint = (p:Paint) => ({...p,color:color(p.color),
+    stops:p.stops.map(stop=>({...stop,color:color(stop.color)}))})
+  return {
+    ...node, fills:node.fills.map(paint),
+    strokes:node.strokes.map(s=>({...s,paint:paint(s.paint)})),
+    textRuns:node.textRuns?.map(run=>run.color ? {...run,color:color(run.color)} : run),
+  }
 }
 const color = (p: Paint, id: string) => (p.kind === 'solid' ? svgColor(p.color) : `url(#${id})`)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
@@ -249,14 +262,20 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
     </filter>
   )
 }
-const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable' }) {
+const Surface = React.memo(function Surface({ n, fonts, textMode, nativeRect }: {
+  n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable'; nativeRect?: boolean
+}) {
   const fillD = shapeD(n, true),
     strokeD = shapeD(n)
   const hasIndividualStroke = (s: Stroke) => !!individualStrokeWeights(n, s)
   const outlineStroke = (s: Stroke) => hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none'))
   const expanded = n.strokes.some(outlineStroke) ? kernelStrokePaths(n) : null
+  const radius = nativeRect ? Math.min(n.radii[0], n.width/2, n.height/2) : 0
   const shape = (props: React.SVGProps<SVGPathElement>, key: string) =>
-    n.kind === 'text' && textMode === 'editable' ? <EditableSvgText key={key} n={n} fonts={fonts} paintProps={props} /> : n.kind === 'text' && props.fill !== 'none' && n.textRuns?.some(r=>r.color||r.underline||r.strikethrough||r.link) ? <g key={key}>{kernelTextLayout(n).spans.map((span,i)=>span.link?<a key={i} href={span.link} target="_blank" rel="noopener noreferrer"><path d={span.path} {...props} fill={span.color||props.fill}/></a>:<path key={i} d={span.path} {...props} fill={span.color||props.fill}/>)}</g> : n.kind === 'text' && !kernelSvgPaths(n) ? (
+    radius > 0 && props.fill !== 'none' ? (
+      <rect key={key} width={n.width} height={n.height} rx={radius} ry={radius}
+        fill={props.fill} fillOpacity={props.fillOpacity} fillRule={props.fillRule} style={props.style} />
+    ) : n.kind === 'text' && textMode === 'editable' ? <EditableSvgText key={key} n={n} fonts={fonts} paintProps={props} /> : n.kind === 'text' && props.fill !== 'none' && n.textRuns?.some(r=>r.color||r.underline||r.strikethrough||r.link) ? <g key={key}>{kernelTextLayout(n).spans.map((span,i)=>span.link?<a key={i} href={span.link} target="_blank" rel="noopener noreferrer"><path d={span.path} {...props} fill={span.color||props.fill}/></a>:<path key={i} d={span.path} {...props} fill={span.color||props.fill}/>)}</g> : n.kind === 'text' && !kernelSvgPaths(n) ? (
       <text
         key={key}
         {...(props as unknown as React.SVGProps<SVGTextElement>)}
@@ -426,7 +445,15 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
     <>
       <defs>
         {visible.map(({ id, ancestors, matrix }) => {
-          const n = outlineMaskForRendering(doc.nodes[id],ancestors.some(id=>doc.nodes[id].mask&&doc.nodes[id].maskType==='outline'))
+          const original = outlineMaskForRendering(doc.nodes[id],ancestors.some(id=>doc.nodes[id].mask&&doc.nodes[id].maskType==='outline'))
+          const n = exporting && doc.colorManagement?.compositingSpace==='display-p3' ? svgP3Node(original) : original
+          // Sketch exports these as rounded rectangles. In Chromium a
+          // rotated rect has more accurate coverage than the equivalent
+          // arc path. Keep the same primitive on the paint and silhouette.
+          const nativeRect = exporting && (expanded.nodes[id]?.maskType === 'shape' || n.mask && !expanded.nodes[id]) &&
+            n.kind === 'rectangle' && (matrix[1] !== 0 || matrix[2] !== 0) &&
+            !n.cornerStyle && !n.cornerStyles && !n.smoothing && !n.network && !n.vectorGeometry &&
+            !n.booleanOperation && !n.strokes.length && !n.vectorBrush && !n.pathOffset && n.radii.every(r => r === n.radii[0])
           const background = n.effects.find(
             (e) => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'),
           )
@@ -442,7 +469,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           // the entire clipped layer outside that rectangle.
           const maskBox = mask && !expanded.nodes[id] && exportViewport
             ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
-          if (!background && !fadeBox && !maskBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          if (!background && !fadeBox && !maskBox && !nativeRect && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
             <React.Fragment key={id}>
               {fadeBox && <FadeMask n={n} box={fadeBox} />}
@@ -525,7 +552,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 </>
               )}
               <g id={`surface-${id}`}>
-                <Surface n={n} fonts={doc.fonts} textMode={textMode} />
+                <Surface n={n} fonts={doc.fonts} textMode={textMode} nativeRect={nativeRect} />
               </g>
               <g
                 id={`visual-${id}`}

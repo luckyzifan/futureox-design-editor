@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { allParents } from './geometry'
-import type { DesignDocument, Paint, TextStyle } from './model'
+import type { DesignDocument } from './model'
+import { styleSpecimen } from './sketch-shared-style'
 import { colorFields, type Asset } from './sketch-assets'
 import type { SketchComponentCategory } from './SketchComponentsView'
 
@@ -15,11 +16,11 @@ export function assetPage(doc: DesignDocument, id: string) {
 let previews = Promise.resolve()
 function NodePreview({ doc, id, fallback }: { doc: DesignDocument; id: string; fallback: ReactNode }) {
   const host = useRef<HTMLSpanElement>(null)
-  const [preview, setPreview] = useState<{ snapshot: DesignDocument; src: string }>()
+  const [preview, setPreview] = useState<{ snapshot: DesignDocument; id: string; src: string }>()
   useEffect(() => {
     if (!host.current || typeof IntersectionObserver === 'undefined') return
     const abort = new AbortController()
-    let url: string | undefined
+    let reader: FileReader | undefined
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(e => e.isIntersecting)) return
       observer.disconnect()
@@ -32,10 +33,15 @@ function NodePreview({ doc, id, fallback }: { doc: DesignDocument; id: string; f
           const bounds = rasterExportBounds(doc, page, target)
           const scale = Math.min(2, 480 / Math.max(1, bounds.width, bounds.height))
           const result = await exportImage(doc, page, 'png', scale, undefined, abort.signal, target)
-          if (!abort.signal.aborted) {
-            url = URL.createObjectURL(result.blob)
-            setPreview({ snapshot: doc, src: url })
+          if (abort.signal.aborted) return
+          // Undo can restore the very same document object. A cached image
+          // for that snapshot must not point at an already revoked URL.
+          reader = new FileReader()
+          reader.onload = () => {
+            if (!abort.signal.aborted && typeof reader?.result === 'string')
+              setPreview({ snapshot: doc, id, src: reader.result })
           }
+          reader.readAsDataURL(result.blob)
         })
         .catch(() => {
           /* Unsupported selections retain the category glyph. */
@@ -45,14 +51,19 @@ function NodePreview({ doc, id, fallback }: { doc: DesignDocument; id: string; f
     return () => {
       observer.disconnect()
       abort.abort()
-      if (url) URL.revokeObjectURL(url)
+      reader?.abort()
     }
   }, [doc, id])
   return (
     <span className="asset-source" ref={host}>
-      {preview?.snapshot === doc ? <img src={preview.src} alt="" draggable={false} /> : fallback}
+      {preview?.snapshot === doc && preview.id === id ? <img src={preview.src} alt="" draggable={false} /> : fallback}
     </span>
   )
+}
+
+function StylePreview({ doc, id, fallback }: { doc: DesignDocument; id: string; fallback: ReactNode }) {
+  const sample = useMemo(() => styleSpecimen(doc, id), [doc, id])
+  return <NodePreview {...sample} fallback={fallback} />
 }
 
 export function SketchAssetPreview({
@@ -76,15 +87,5 @@ export function SketchAssetPreview({
   }
   if (category === 'symbols' || category === 'frames' || category === 'graphics')
     return <NodePreview id={item.id} doc={doc} fallback={icon} />
-  const style = doc.designSystem?.styles[item.id]
-  if (style?.kind === 'text') {
-    const text = style.value as TextStyle
-    return <b style={{ fontWeight: text.weight, fontFamily: text.fontId }}>Aa</b>
-  }
-  if (style?.kind === 'paint' && Array.isArray(style.value)) {
-    const fill = (style.value as Paint[]).find(v => v.visible && v.kind === 'solid')
-    if (fill)
-      return <span className="asset-paint" style={{ backgroundColor: fill.color, opacity: fill.opacity }} />
-  }
-  return icon
+  return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} /> : icon
 }

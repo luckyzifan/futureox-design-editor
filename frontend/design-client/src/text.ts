@@ -18,6 +18,7 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
   }
   const editsList = Object.hasOwn(patch, 'list')
   for (const run of node.textRuns || []) {
+    if (patch.fontId !== undefined || patch.variations !== undefined) delete run.variations
     if (patch.fontId !== undefined) delete run.fontId
     if (patch.weight !== undefined) delete run.weight
     if (patch.textCase !== undefined) delete run.textCase
@@ -106,7 +107,9 @@ export function styleTextRange(
     const old = node.textRuns?.[origin]
     const edited = a >= start && b <= end
     if (!old && !edited) continue
-    runs.push({ ...old, ...(edited ? patch : {}), start: a, end: b })
+    const next = { ...old, ...(edited ? patch : {}), start: a, end: b }
+    if (edited && setsFont && !Object.hasOwn(patch, 'variations')) delete next.variations
+    runs.push(next)
     if (source?.runs) origins.push(edited && setsFont ? -1 : origin)
   }
   node.textRuns = runs

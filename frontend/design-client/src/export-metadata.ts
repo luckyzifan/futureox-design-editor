@@ -4,6 +4,7 @@ import { scene, worldMatrix, apply, bounds, boxPoints } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
 export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
@@ -375,6 +376,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   let opacityGroup = false, dependentBlend = false, transparentRamp = false, gradientStroke = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
+    if (hasExtendedSketchPreview(doc,n)) issues.add('扩展 sRGB 预览')
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
     if (orderedSketchMask(n) || n.sketchFade?.enabled || n.children.some(id => orderedSketchMask(doc.nodes[id]))) opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
@@ -382,18 +384,19 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
-    if (encodedP3 && nodeColors(n).some(c => !boundedSdr(c, true)))
+    if (encodedP3 && !boundedVectorColors(n))
       issues.add('线性光广色域/HDR 合成')
     const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
     for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
       const stroke = !n.fills.includes(p)
       if (stroke) gradientStroke = true
       if (p.colorInterpolation) {
-        if (p.colorInterpolation !== 'rgb' || stroke) issues.add('Sketch gradient interpolation')
+        if (stroke) issues.add('Sketch gradient interpolation')
         else opacityGroup = true
       }
       if (n.width <= 0 || n.height <= 0) transparentRamp = true
-      if (p.colorInterpolation === 'rgb') continue
+      // Sketch's three explicit interpolation modes use independent alpha.
+      if (p.colorInterpolation) continue
       // Straight and premultiplied interpolation agree if either color
       // or alpha is constant. This includes single-color alpha masks.
       const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))
@@ -452,6 +455,27 @@ function nodeColors(node: DesignNode): string[] {
   for (const effect of node.effects) colors.push(effect.color)
   for (const run of node.textRuns || []) if (run.color) colors.push(run.color)
   return colors
+}
+
+export function boundedVectorColors(node: DesignNode) {
+  return nodeColors(node).every(color=>boundedSdr(color,true))
+}
+
+/** The native source keeps extended channels separately from a bounded
+ * sRGB preview. A replacement RGB or paint ID makes that record inactive. */
+export function hasExtendedSketchPreview(doc:DesignDocument,node:DesignNode) {
+  return node.fills.some(p=>{
+    if (!p.visible || !p.id || p.kind!=='solid' || !p.color.startsWith('color(srgb ')) return false
+    const raw=readSketchNodeBinding(doc,node,'sketchExtendedFill.'+p.id)
+    if (!raw) return false
+    try {
+      const {space,channels}=JSON.parse(raw)
+      if (space!=='srgb') return false
+      const model=/^color\(srgb (\S+) (\S+) (\S+) \/ 1\)$/.exec(p.color)
+      return !!model && Array.isArray(channels) && channels.length===3 &&
+        channels.every((value,i)=>Number.isFinite(value) && Number(model[i+1])===Math.max(0,Math.min(1,value)))
+    } catch { return true }
+  })
 }
 
 /** True when this subtree cannot reuse the top bar's ordinary sRGB encoding

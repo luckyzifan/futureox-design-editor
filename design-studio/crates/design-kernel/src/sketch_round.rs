@@ -10,6 +10,10 @@ use crate::{
     scene::{Document, Node},
 };
 
+#[path = "sketch_round_mask.rs"]
+mod rotated;
+pub(crate) use rotated::{STENCIL, paint_p3_stencil};
+
 pub(crate) const RECEIPT: &str = "sketchSourceRoundedFill";
 
 // For a unit quadrant the two cubic control coordinates are 1 - kappa.
@@ -122,6 +126,9 @@ fn coverage(samples: &[Point], bounds: [f64; 4], r: usize) -> Vec<Contour> {
 }
 
 pub(crate) fn fill(doc: &Document, n: &Node, matrix: Transform) -> Option<Vec<Contour>> {
+    if let Some(stencil) = rotated::fill(n, matrix) {
+        return Some(stencil);
+    }
     let radius = n.radii[0];
     let [a, b, c, d, left, top] = matrix.0;
     if n.kind != "rectangle"

@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod extended_fills;
 mod foreign_sets;
 mod swatches;
 mod sections;
@@ -516,11 +517,11 @@ fn has_standard_sketch_resize_geometry(node: &Node) -> bool {
     !node.constrain_proportions && node.transform.0[..4] == [1., 0., 0., 1.]
 }
 
-fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node) -> [bool; 2] {
+fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node, source: &Node) -> [bool; 2] {
     let Some(constraints) = node.constraints.as_ref().filter(|_| has_standard_sketch_resize_geometry(node)) else {
         return [false; 2];
     };
-    let Some([x, y]) = sketch_binding(doc, node, SKETCH_FIXED_UNPINNED_AXES)
+    let Some([x, y]) = sketch_binding(doc, source, SKETCH_FIXED_UNPINNED_AXES)
         .and_then(|raw| serde_json::from_str::<[bool; 2]>(raw).ok()) else {
         return [false; 2];
     };
@@ -544,12 +545,12 @@ pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source:
     let Some(constraints) = node.constraints.as_ref().filter(|_| standard || rigid) else {
         return [None; 2];
     };
-    let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node);
     let source = if use_master_source {
         node.instance_origin.as_ref().and_then(|origin| doc.nodes.get(&origin.source))
     } else {
         None
     }.unwrap_or(node);
+    let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node, source);
     let [horizontal, vertical] = LegacyConstraintReceipt::from_node(doc, source)
         .map_or([None; 2], |receipt| receipt.retained_axes(constraints, [None; 2]));
     if !fixed_x && !fixed_y && horizontal.is_none() && vertical.is_none() {
@@ -964,9 +965,9 @@ fn sketch_css_color(color: &Value, space: ColorSpace, alpha: f64) -> String {
         } else {
             "srgb"
         },
-        f64_at(resolved, "red").clamp(0., 1.),
-        f64_at(resolved, "green").clamp(0., 1.),
-        f64_at(resolved, "blue").clamp(0., 1.),
+        f64_at(resolved, "red"),
+        f64_at(resolved, "green"),
+        f64_at(resolved, "blue"),
         alpha
     )
 }
@@ -1774,6 +1775,7 @@ pub type SourceBitmapRefs = BTreeMap<String,(std::sync::Arc<str>,[u32;2])>;
 struct SketchParentFrame {
     size: [f64; 2],
     native: bool,
+    symbol: bool,
 }
 
 struct Importer<'a> {
@@ -1785,6 +1787,7 @@ struct Importer<'a> {
     shared_paint_sources: BTreeMap<&'a str, &'a Value>,
     futureox_archive: bool,
     native_archive: bool,
+    ghent_symbols: bool,
     legacy_transparent_artboards: bool,
     nodes: BTreeMap<String, Node>,
     ruler_data: Map<String, Value>,
@@ -2372,7 +2375,10 @@ impl<'a> Importer<'a> {
                 import_lossy.push("plus-blend-native-roundtrip-preserved-portable-compositing-differs".into());
             }
             let size = [node.width, node.height];
-            let fills=self.paint_sources(style,"fills",size);
+            let mut fills=self.paint_sources(style,"fills",size);
+            if class!="symbolInstance" {
+                extended_fills::capture(&mut node,&mut fills,self.color_space);
+            }
             let source_gradients: BTreeMap<String, Value> = fills.iter()
                 .enumerate()
                 .filter_map(|(index, (part, paint))| {
@@ -2902,10 +2908,17 @@ impl<'a> Importer<'a> {
                 // Official Sketch text sizing maps to the shared layout
                 // model: Flexible measures both axes, Fixed keeps its width,
                 // FixedWidthAndHeight preserves both source extents.
-                let behaviour = layer
-                    .get("textBehaviour")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
+                // Ghent removes textBehaviour after migration. A present
+                // zero on a modern sizing axis is Fixed, whereas a legacy
+                // layer without either key still defaults to Flexible.
+                let legacy = layer.get("textBehaviour").and_then(Value::as_i64);
+                let horizontal = sketch_layout_value(layer, "horizontalSizing").and_then(Value::as_u64);
+                let vertical = sketch_layout_value(layer, "verticalSizing").and_then(Value::as_u64);
+                let behaviour = legacy.unwrap_or_else(|| match (horizontal, vertical) {
+                    (Some(0 | 2 | 3), Some(0)) => 2,
+                    (Some(0 | 2 | 3), _) => 1,
+                    _ => 0,
+                });
                 style.wrap = behaviour != 0;
                 // Native sizing remains authoritative. The namespaced payload
                 // preserves the independent kernel wrap switch, which Sketch
@@ -2927,7 +2940,7 @@ impl<'a> Importer<'a> {
                         } else {
                             crate::layout::SizeMode::Fixed
                         },
-                        height: if behaviour == 2 {
+                        height: if behaviour == 2 || legacy.is_none() && vertical == Some(0) {
                             crate::layout::SizeMode::Fixed
                         } else {
                             crate::layout::SizeMode::Hug
@@ -3017,6 +3030,10 @@ impl<'a> Importer<'a> {
                         });
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
+                            variations: sketch_font_axes(
+                                a.pointer("/MSAttributedStringFontAttribute/attributes/variation"),
+                                &mut import_lossy,
+                            ),
                             text_case,
                             start,
                             end: start + len,
@@ -3334,9 +3351,13 @@ impl<'a> Importer<'a> {
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
-                    if layer.get("scale").is_none_or(|v| v.as_f64() == Some(1.))
-                        && (self.native_archive || self.futureox_archive
-                            && user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true))
+                    if layer.get("scale").is_none_or(|v| v.as_f64().is_some_and(|scale|
+                            scale == 1. || self.ghent_symbols && scale.is_finite() && scale > 0.))
+                        && (self.native_archive || self.futureox_archive && (
+                            user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true)
+                            // An added native placement may coexist with
+                            // kernel-authored layers in a Ghent archive.
+                            || self.ghent_symbols && user_ns.get("instance").is_none()))
                     {
                         node.bindings.insert(SKETCH_RESPONSIVE_INSTANCE.into(), "true".into());
                     }
@@ -3851,7 +3872,7 @@ impl<'a> Importer<'a> {
                 if modeled.len()!=modern.len() {import_lossy.push("modern-layout-untranslated-fields-retained".into());}
                 if !modeled.is_empty() {node.bindings.insert("sketchModernLayoutModeled".into(),json!(modeled).to_string());}
             }
-            if parent_frame.is_some_and(|frame| frame.native)
+            if parent_frame.is_some_and(|frame| frame.native || frame.symbol)
                 && has_standard_sketch_resize_geometry(&node)
                 && layer.get("resizingConstraint").is_none_or(|value| value.as_u64() == Some(63))
             {
@@ -3864,7 +3885,15 @@ impl<'a> Importer<'a> {
                 };
                 let x = declares_zero("horizontalPins") && declares_zero("horizontalSizing");
                 let y = declares_zero("verticalPins") && declares_zero("verticalSizing");
-                if node.kind == "group" {
+                if parent_frame.is_some_and(|frame| frame.symbol) {
+                    // A symbol's authored child still has no model pins.
+                    // Only responsive placements read this receipt, after
+                    // adding the master reference dimensions. Absent modern
+                    // axes and old RC=63 layers keep proportional sizing.
+                    if (x || y) && node.constraints.is_none() {
+                        node.bindings.insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
+                    }
+                } else if node.kind == "group" {
                     if x && y && node.constraints.is_none() && class == "group"
                         && layer.get("groupBehavior").and_then(Value::as_u64) == Some(0)
                         && layer.pointer("/groupLayout/_class").and_then(Value::as_str) == Some("MSImmutableFreeformGroupLayout")
@@ -3944,6 +3973,7 @@ impl<'a> Importer<'a> {
                 size: [node.width, node.height],
                 native: self.native_archive && class == "group"
                     && layer.get("groupBehavior").and_then(Value::as_u64) == Some(1),
+                symbol: self.ghent_symbols && class == "symbolMaster",
             });
         let mut children = Vec::new();
         if let Some(layers) = layer.get("layers").and_then(Value::as_array) {
@@ -4803,6 +4833,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         futureox_archive: meta.get("app").and_then(Value::as_str) == Some("com.futureox.design-kernel"),
         native_archive: matches!(meta.get("app").and_then(Value::as_str),
             Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool")),
+        ghent_symbols: meta.get("version").and_then(Value::as_u64).is_some_and(|version| version >= 197),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -5011,16 +5042,27 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                             "paragraphIndent": para.get("firstLineHeadIndent").and_then(Value::as_f64).unwrap_or(0.),
                             "align": alignment_from_code(
                                 para.get("alignment").and_then(Value::as_i64).unwrap_or(0)),
-                            "lineHeight": para
-                                .get("minimumLineHeight")
-                                .or_else(|| para.get("maximumLineHeight"))
-                                .and_then(Value::as_f64)
-                                .map(|px| px / attrs.pointer("/MSAttributedStringFontAttribute/attributes/size").and_then(Value::as_f64).filter(|v| *v > 0.).unwrap_or(16.))
-                                .unwrap_or(1.35),
                             "wrap": false
                         });
                         if let Some(size) = font_size {
                             style["fontSize"] = json!(size);
+                        }
+                        let line_px = para.get("minimumLineHeight").or_else(|| para.get("maximumLineHeight"))
+                            .and_then(Value::as_f64).filter(|n| (0.1 ..=40960.).contains(n));
+                        if let Some(px) = line_px {
+                            style["lineHeightPixels"] = json!(px);
+                            style["lineHeight"] = json!((px / font_size.unwrap_or(16.)).clamp(0.1, 10.));
+                        } else {
+                            style["lineHeight"] = json!(1.35);
+                            style["lineHeightAuto"] = json!(true);
+                        }
+                        if let Some(axes) = sketch_font_axes(
+                            attrs.pointer("/MSAttributedStringFontAttribute/attributes/variation"), &mut style_lossy)
+                        {
+                            style["variations"] = json!(axes);
+                        }
+                        if let Some(ink) = attrs.get("MSAttributedStringColorAttribute") {
+                            style["color"] = json!(gradient_stop_color(ink, importer.color_space));
                         }
                         style
                     })
@@ -5621,6 +5663,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         shared_paint_sources: BTreeMap::new(),
         futureox_archive: false,
         native_archive: false,
+        ghent_symbols: false,
         legacy_transparent_artboards: false,
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -6044,6 +6087,45 @@ fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: 
     }
 }
 
+/// A migrated unpinned Ghent child can declare both axes as Relative.
+/// Admit only the fully modeled pair. Pins, flex items and unknown modern
+/// fields still take the conservative non-responsive path.
+fn unpinned_relative_symbol_child(child: &Node, fields: &str) -> bool {
+    use crate::layout::{Anchor, SizeMode};
+    let Ok(fields) = serde_json::from_str::<Map<String, Value>>(fields) else { return false };
+    let size = child.sizing_value();
+    fields.len() == 2
+        && fields.iter().all(|(k,v)| matches!(k.trim_start_matches('_'),
+            "horizontalSizing" | "verticalSizing") && v.as_u64() == Some(3))
+        && size.width == SizeMode::Relative && size.height == SizeMode::Relative
+        && size.width_ratio.is_some() && size.height_ratio.is_some()
+        && child.constraints.as_ref().is_none_or(|c|
+            c.horizontal == Anchor::Scale && c.vertical == Anchor::Scale)
+}
+
+/// Sketch stores a uniform style scale separately from the two frame
+/// dimensions. It must never be inferred from either width or height.
+pub(crate) fn sketch_symbol_scale(doc: &Document, placement: &Node) -> Option<f64> {
+    let flags: Value = serde_json::from_str(sketch_binding(doc, placement, "sketchLayerFlags")?).ok()?;
+    flags.get("scale")?.as_f64().filter(|s| *s != 1. && *s > 0. && s.is_finite())
+}
+
+fn supports_scaled_corners(doc: &Document, master: &Node, scale: f64) -> bool {
+    // Only the root's manual radius needs scaling when all children use
+    // Auto corners and two Relative axes. Type, effects, borders, other
+    // paints and unmodeled resize rules need their own scale semantics.
+    let plain = |n: &Node| n.strokes.is_empty() && n.effects.is_empty()
+        && n.fills.iter().all(|p| p.kind == "solid")
+        && !n.mask && n.corner_style.is_none() && n.corner_styles.is_none()
+        && n.smoothing == 0. && n.radii == [n.radii[0];4];
+    plain(master) && !master.auto_corners && master.radii[0] > 0.
+        && master.radii[0] < MAX_SKETCH_RADIUS && master.radii[0] * scale < MAX_SKETCH_RADIUS
+        && master.children.iter().all(|id| doc.nodes.get(id).is_some_and(|n|
+            matches!(n.kind.as_str(),"rect"|"rectangle") && n.auto_corners && plain(n)
+            && sketch_binding(doc, n, "sketchModernLayout")
+                .is_some_and(|fields| unpinned_relative_symbol_child(n, fields))))
+}
+
 /// Resolve the separate Sketch symbol identity before shared-model admission.
 /// The low-level archival importer intentionally retains native spellings.
 fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
@@ -6079,6 +6161,22 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
         .filter(|node| node.instance.is_some())
         .map(|node| (node.id.clone(), node_location_in(document, &parents, &node.id)))
         .collect::<BTreeMap<_, _>>();
+    // A non-unit placement may use the responsive layout solver only
+    // when all scaled style metrics are modeled. Prune before checking
+    // nested masters so an unsupported child cannot qualify its parent.
+    let unmodeled: Vec<_> = document.nodes.values().filter(|n|
+        n.instance.is_some() && n.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE)
+    ).filter_map(|n| {
+        let scale = sketch_symbol_scale(document, n)?;
+        let spec = n.instance.as_ref()?;
+        let key = spec.component_id.to_ascii_uppercase();
+        let master = document.nodes.get(symbols.get(&key)?)?;
+        (!spec.overrides.is_empty() || !supports_scaled_corners(document, master, scale))
+            .then(|| n.id.clone())
+    }).collect();
+    for id in unmodeled {
+        document.nodes.get_mut(&id).unwrap().bindings.remove(SKETCH_RESPONSIVE_INSTANCE);
+    }
     let responsive_candidates: Vec<String> = document.nodes.values()
         .filter(|master| sketch_binding(document, master, SKETCH_RESPONSIVE_MASTER) == Some("true")
             && !master.graphic && has_standard_sketch_resize_geometry(master)
@@ -6096,13 +6194,15 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
             let master = &document.nodes[master_id];
             let eligible = master.children.iter().all(|id| {
                 let Some(child) = document.nodes.get(id) else { return false };
-                if !child.children.is_empty()
-                    || !has_standard_sketch_resize_geometry(child)
-                    || sketch_binding(document, child, "sketchModernLayout").is_some()
+                let modern = sketch_binding(document, child, "sketchModernLayout");
+                if !child.children.is_empty() || !has_standard_sketch_resize_geometry(child)
+                    || modern.is_some_and(|fields| !unpinned_relative_symbol_child(child, fields))
                 {
                     return false;
                 }
-                let (x, y) = if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
+                let (x, y) = if modern.is_some() {
+                    (7,7)
+                } else if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
                     ((receipt.mask & 7) as u8, ((receipt.mask >> 3) & 7) as u8)
                 } else if child.constraints.is_none() {
                     // Default Sketch resizingConstraint=63 (0b111_111): both axes scale proportionally.
@@ -6870,6 +6970,9 @@ fn import_sketch_source_parts_inner(files:&BTreeMap<String,Vec<u8>>,meta:&Value,
 fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     let stale_override_warnings = admit_sketch_symbols(&mut document)?;
     let mut warnings = std::collections::BTreeSet::new();
+    if document.nodes.values().any(|n|n.bindings.keys().any(|key|key.starts_with("sketchExtendedFill."))) {
+        warnings.insert(extended_fills::NOTICE.to_owned());
+    }
     warnings.insert("Sketch compatibility import: unsupported source fields may not be editable or survive export; keep the original .sketch file.".to_owned());
     for warning in stale_override_warnings {
         warnings.insert(warning);
@@ -7425,10 +7528,17 @@ fn export_paint(
     images: &mut ExportedImages,
     size: [f64; 2],
 ) -> Result<Option<Value>> {
+    export_source_paint(paint,images,size,None)
+}
+
+fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],original:Option<Value>) -> Result<Option<Value>> {
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
             "_class": "fill", "isEnabled": paint.visible, "fillType": 0,
-            "color": hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
+            "color": match original {
+                Some(color)=>color,
+                None=>hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
+            },
             "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
             "patternFillType": 1, "patternTileScale": 1.,
             "contextSettings": {"_class": "graphicsContextSettings",
@@ -8507,6 +8617,27 @@ fn sketch_font_name(doc: &Document, font_id: &str, source_name: Option<&str>) ->
         .unwrap_or_else(|| font_id.to_owned())
 }
 
+// Sketch serializes CoreText axis identifiers as decimal OpenType tags.
+fn sketch_font_axes(value: Option<&Value>, notes: &mut Vec<String>) -> Option<Vec<crate::font::TextVariation>> {
+    let native = value?.as_object()?;
+    let mut axes = Vec::new();
+    for (key, raw) in native {
+        if key == "2003265652" { continue; } // wght uses the existing weight field.
+        let tag = key.parse::<u32>().ok().filter(|v| v.to_string() == *key).map(u32::to_be_bytes);
+        if let Some(bytes) = tag.filter(|tag| tag.iter().all(u8::is_ascii_alphanumeric))
+            && let Some(value) = raw.as_f64().filter(|n| n.abs() <= 10_000.)
+            && axes.len() < 16
+        {
+            axes.push(crate::font::TextVariation {
+                tag: String::from_utf8(bytes.to_vec()).expect("ASCII axis"), value,
+            });
+        } else if !notes.iter().any(|n| n == "unsupported-font-variation") {
+            notes.push("unsupported-font-variation".into());
+        }
+    }
+    (!axes.is_empty()).then_some(axes)
+}
+
 fn sketch_font_descriptor(
     doc: &Document,
     axes: &mut BTreeMap<String, bool>,
@@ -9007,7 +9138,7 @@ fn export_prepared_layer(
             && !(n.bindings.get("sketchGraphicReferenceOnly").is_some_and(|flag| flag == "true")
                 && c.horizontal == crate::layout::Anchor::Start && c.vertical == crate::layout::Anchor::Start)
         {
-            let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, n);
+            let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, n, n);
             let receipt = LegacyConstraintReceipt::from_node(doc, n);
             let [legacy_x, legacy_y] = receipt.as_ref().map_or([None; 2], |source| {
                 // A modeled modern pin can override the imported legacy
@@ -9113,10 +9244,8 @@ fn export_prepared_layer(
             .enumerate()
             .map(|(index, p)| -> Result<Option<Value>> {
                 if Some(index) == bitmap_paint
-                    || matches!(
-                        p.id.as_str(),
-                        SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL
-                    )
+                    || (matches!(class, "symbolMaster" | "symbolInstance")
+                        && matches!(p.id.as_str(), SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL))
                 {
                     return Ok(None);
                 }
@@ -9141,7 +9270,8 @@ fn export_prepared_layer(
                         note_lossy(&mut lossy, "fill-radial-skew-approximated");
                     }
                 }
-                let Some(mut part) = export_paint(p, images, [n.width, n.height])? else {
+                let original=extended_fills::restore(n,p,images.color_settings.unwrap_or_default())?;
+                let Some(mut part) = export_source_paint(p, images, [n.width, n.height],original)? else {
                     return Ok(None);
                 };
                 if let Some(source) = source_gradients
@@ -9967,20 +10097,28 @@ fn export_prepared_layer(
                                      underline: bool,
                                      strikethrough: bool,
                                      case: Option<&crate::font::TextCase>,
-                                     paragraph: Option<&crate::font::TextParagraph>|
+                                     paragraph: Option<&crate::font::TextParagraph>,
+                                     run: Option<&crate::font::TextRun>|
                  -> Result<Value> {
                     let mut attrs = Map::new();
-                    attrs.insert(
-                        "MSAttributedStringFontAttribute".into(),
-                        sketch_font_descriptor(
-                            doc,
-                            &mut images.font_weight_axes,
-                            font,
-                            size,
-                            weight,
-                            requested_font,
-                        ),
-                    );
+                    let mut descriptor = sketch_font_descriptor(
+                        doc, &mut images.font_weight_axes, font, size, weight, requested_font);
+                    let attrs_font = &mut descriptor["attributes"];
+                    // Installed, unembedded faces have no document fvar
+                    // table. A named source with an authored weight still
+                    // needs its coordinate in the native descriptor.
+                    if requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
+                        let number = weight.to_string().parse::<f64>().unwrap_or(f64::from(weight));
+                        attrs_font["variation"]["2003265652"] = json!(number);
+                    }
+                    let axes = run.and_then(|r| r.variations.as_deref())
+                        .or_else(|| style.map(|s| s.variations.as_slice())).unwrap_or(&[]);
+                    for axis in axes {
+                        if let Ok(bytes) = axis.tag.as_bytes().try_into() {
+                            attrs_font["variation"][u32::from_be_bytes(bytes).to_string()] = json!(axis.value);
+                        }
+                    }
+                    attrs.insert("MSAttributedStringFontAttribute".into(), descriptor);
                     if let Some(c) = color {
                         attrs.insert(
                             "MSAttributedStringColorAttribute".into(),
@@ -10004,9 +10142,15 @@ fn export_prepared_layer(
                     // directly; variants Sketch cannot express fall back to
                     // the imported binding payload (their degradation was
                     // already noted at the call site).
-                    let case_code = match case {
-                        Some(crate::font::TextCase::Upper) => Some(1),
-                        Some(crate::font::TextCase::Lower) => Some(2),
+                    // A recognized transform belongs to this range. The
+                    // imported first run's binding cannot supply a default
+                    // for a later Original range or undo a case edit.
+                    let effective_case = case.copied().unwrap_or_else(||
+                        style.map(|s| s.text_case).unwrap_or_default());
+                    let case_code = match effective_case {
+                        crate::font::TextCase::Upper => Some(1),
+                        crate::font::TextCase::Lower => Some(2),
+                        _ if text_transform.as_ref().is_some_and(|t| matches!(t.as_i64(), Some(0..=2))) => Some(0),
                         _ => None,
                     };
                     if let Some(code) = case_code {
@@ -10105,6 +10249,7 @@ fn export_prepared_layer(
                             false,
                             None,
                             None,
+                            None,
                         )?);
                     }
                     let run_font = run.font_id.as_deref().unwrap_or(default_font);
@@ -10137,6 +10282,7 @@ fn export_prepared_layer(
                         run.strikethrough,
                         run.text_case.as_ref(),
                         run.paragraph.as_ref(),
+                        Some(run),
                     )?);
                     cursor = end;
                 }
@@ -10152,6 +10298,7 @@ fn export_prepared_layer(
                         kerning,
                         false,
                         false,
+                        None,
                         None,
                         None,
                     )?);
@@ -11608,12 +11755,27 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                         serde_json::from_value(shared.value.clone()).ok();
                     let font_size = shared.value.get("fontSize").and_then(Value::as_f64)
                         .filter(|size| (1. ..=4096.).contains(size)).unwrap_or(16.);
-                    let encoded = style.as_ref().map(|s| {
+                    let original_face = system.sketch_containers.get("sharedStyleFidelity")
+                        .and_then(|styles| styles.get(style_id))
+                        .and_then(|f| f.pointer("/model/value/fontId")).and_then(Value::as_str)
+                        .filter(|name| *name != "default" && !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control));
+                    let mut encoded = style.as_ref().map(|s| {
+                        let mut descriptor = sketch_font_descriptor(doc, &mut images.font_weight_axes,
+                            &s.font_id, font_size, s.weight, original_face);
+                        if s.weight != 400. {
+                            descriptor["attributes"]["variation"]["2003265652"] =
+                                json!(s.weight.to_string().parse::<f64>().unwrap_or(f64::from(s.weight)));
+                        }
+                        for axis in &s.variations {
+                            if let Ok(bytes) = axis.tag.as_bytes().try_into() {
+                                descriptor["attributes"]["variation"][u32::from_be_bytes(bytes).to_string()] = json!(axis.value);
+                            }
+                        }
                         json!({
                             "_class": "textStyle",
                             "verticalAlignment":match s.vertical_align.as_str() { "center"=>1,"bottom"=>2,_=>0 },
                             "encodedAttributes": {
-                                "MSAttributedStringFontAttribute": sketch_font_descriptor(doc, &mut images.font_weight_axes, &s.font_id, font_size, s.weight, None),
+                                "MSAttributedStringFontAttribute": descriptor,
                                 "kerning": s.letter_spacing,
                                 "paragraphStyle": {"_class": "paragraphStyle",
                                     "alignment": paragraph_alignment(&s.align),
@@ -11625,6 +11787,10 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                             }
                         })
                     });
+                    if let (Some(text), Some(color)) = (encoded.as_mut(), shared.value.get("color").and_then(Value::as_str)) {
+                        text["encodedAttributes"]["MSAttributedStringColorAttribute"] =
+                            hex_to_rgba(color, 1., images.color_settings.unwrap_or_default())?;
+                    }
                     json!({"_class":"sharedStyle", "do_objectID": sketch_shared_style_id(style_id), "name": shared.name,
                            "value": {"_class":"style", "do_objectID": sketch_id(&format!("{style_id}-value")),
                                "textStyle": encoded.unwrap_or(Value::Null)}})
@@ -13331,6 +13497,7 @@ mod tests {
         }).into());
         text.text_runs = vec![
             crate::font::TextRun {
+                variations: None,
                 paragraph: None,
                 text_case: None,
                 start: 5,
@@ -13347,6 +13514,7 @@ mod tests {
                 line_height: None,
             },
             crate::font::TextRun {
+                variations: None,
                 paragraph: None,
                 text_case: None,
                 start: 8,
@@ -13509,6 +13677,22 @@ mod tests {
     }
 
     #[test]
+    fn ghent_text_sizing_survives_without_the_legacy_behaviour_key() {
+        use crate::layout::SizeMode;
+        for (horizontal, vertical) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let layer = json!({"_class":"text","do_objectID":"t","horizontalSizing":horizontal,
+                "verticalSizing":vertical, "frame":{"_class":"rect","width":460,"height":82,"x":10,"y":10},
+                "attributedString":{"_class":"attributedString","string":"One\nTwo","attributes":[]}});
+            let doc = import_sketch(&gap_test_files(json!([layer]), json!({}))).unwrap();
+            let n = &doc.nodes[&doc.pages[0].children[0]];
+            let sizing = n.sizing_value();
+            assert_eq!(sizing.width == SizeMode::Fixed, horizontal == 0);
+            assert_eq!(sizing.height == SizeMode::Fixed, vertical == 0);
+            assert_eq!(n.text_style.as_ref().unwrap().wrap, horizontal == 0);
+        }
+    }
+
+    #[test]
     fn rich_text_full_key_set_round_trips() {
         // 22 号字典 §4: the full 8-key run attribute set plus the layer-level
         // textBehaviour / lineSpacingBehaviour. Keys without a kernel slot
@@ -13595,11 +13779,9 @@ mod tests {
         assert_eq!(attrs.len(), 2);
         for run in attrs {
             assert_eq!(run["attributes"]["textStyleVerticalAlignmentKey"], 1);
-            assert_eq!(
-                run["attributes"]["MSAttributedStringTextTransformAttribute"],
-                1
-            );
         }
+        assert_eq!(attrs[0]["attributes"]["MSAttributedStringTextTransformAttribute"], 1);
+        assert_eq!(attrs[1]["attributes"]["MSAttributedStringTextTransformAttribute"], 0);
         assert_eq!(attrs[0]["attributes"]["kerning"], 0.909);
         assert_eq!(attrs[0]["attributes"]["underlineStyle"], 1);
         assert_eq!(attrs[1]["attributes"]["strikethroughStyle"], 1);

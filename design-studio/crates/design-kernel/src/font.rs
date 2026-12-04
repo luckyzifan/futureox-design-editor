@@ -301,6 +301,10 @@ pub struct TextRun {
     pub font_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f32>,
+    /// Schema 38. None inherits the layer axes. An explicit empty list
+    /// disables inherited axes in this UTF-16 range. Weight stays separate.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_run_variations")]
+    pub variations: Option<Vec<TextVariation>>,
     /// Extra advance after this run's clusters, in design pixels. `None`
     /// keeps the node style's letter spacing. Figma PERCENT is resolved to
     /// pixels at import using the run's font size.
@@ -1254,6 +1258,22 @@ impl TextStyle {
         Ok(())
     }
 }
+fn read_run_variations<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Vec<TextVariation>>, D::Error> {
+    let axes = Vec::<TextVariation>::deserialize(input)?;
+    if !valid_run_variations(&axes) {
+        return Err(serde::de::Error::custom("Invalid font variations in text range"));
+    }
+    Ok(Some(axes))
+}
+
+fn valid_run_variations(axes: &[TextVariation]) -> bool {
+    axes.len() <= 16 && axes.iter().enumerate().all(|(i, v)| {
+        v.tag.len() == 4 && v.tag.bytes().all(|b| b.is_ascii_alphanumeric()) && v.tag != "wght"
+            && v.value.is_finite() && v.value.abs() <= 10_000.
+            && !axes[..i].iter().any(|other| other.tag == v.tag)
+    })
+}
+
 pub fn validate_node(node: &Node) -> Result<(), String> {
     if let Some(style) = &node.text_style {
         style.validate()?;
@@ -1276,6 +1296,7 @@ pub fn validate_node(node: &Node) -> Result<(), String> {
             p.validate()?;
         }
         if run.start < end
+            || run.variations.as_deref().is_some_and(|axes| !valid_run_variations(axes))
             || run
                 .color
                 .as_ref()
@@ -2578,10 +2599,8 @@ impl Fonts {
             .unwrap_or_else(|_| serde_json::json!({"error":"Shaping cache poisoned"}));
         serde_json::json!({"faces":faces,"runs":shapes})
     }
-    fn style_variations(style: &TextStyle) -> Result<Vec<rustybuzz::Variation>, String> {
-        style
-            .variations
-            .iter()
+    fn variations(axes: &[TextVariation]) -> Result<Vec<rustybuzz::Variation>, String> {
+        axes.iter()
             .map(|v| {
                 let bytes: &[u8; 4] = v.tag.as_bytes().try_into().expect("validated 4-byte tag");
                 Ok(rustybuzz::Variation {
@@ -2792,6 +2811,7 @@ impl Fonts {
                 let runs = resolved_runs.get_or_insert_with(|| runs.to_vec());
                 runs[index].font_id = Some(primary.clone());
                 runs[index].weight = Some(400.);
+                runs[index].variations = Some(Vec::new());
                 had_unresolved = true;
                 changed = true;
             }
@@ -3128,7 +3148,7 @@ impl Fonts {
             .map_err(|_| "Invalid text style".to_string())?;
         let mut small_caps_features = None;
         let mut forced_caps_features = None;
-        let variations = Self::style_variations(style)?;
+        let variations = Self::variations(&style.variations)?;
         let bidi = unicode_bidi::BidiInfo::new(
             text,
             match style.direction.as_str() {
@@ -3238,9 +3258,11 @@ impl Fonts {
                 pieces.reverse();
             }
             for (start, end, id, size, weight, _) in pieces {
-                let case = run_covering(runs, utf16[base + start])
-                    .and_then(|run| run.text_case)
-                    .unwrap_or(style.text_case);
+                let run = run_covering(runs, utf16[base + start]);
+                let case = run.and_then(|r| r.text_case).unwrap_or(style.text_case);
+                let range_axes = run.and_then(|r| r.variations.as_deref())
+                    .map(Self::variations).transpose()?;
+                let variations = range_axes.as_ref().unwrap_or(&variations);
                 let features: &[rustybuzz::Feature] = match case {
                     TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
                         let mut features = features.clone();
@@ -3275,7 +3297,7 @@ impl Fonts {
                     system_variations = Some(v);
                 }
                 let active_variations: &[rustybuzz::Variation] =
-                    system_variations.as_deref().unwrap_or(&variations);
+                    system_variations.as_deref().unwrap_or(variations);
                 let face = self.face_with(&id, weight, active_variations)?;
                 let em = f64::from(face.borrow_face().units_per_em());
                 let scale = size / em;
@@ -3932,8 +3954,16 @@ impl Fonts {
                         || metrics
                             .iter()
                             .any(|g| self.local.sketch_system_fallbacks.iter().any(|fb| fb == &g.font_id)));
+                // Sketch 2026.4.1 centers a local face's line metrics in
+                // uniform custom-height boxes. Keep the legacy leading path
+                // and the portable substitution metrics independent.
+                let installed = if metrics.is_empty() {
+                    style.font_id.starts_with(HOST_FONT_ID_PREFIX)
+                } else {
+                    metrics.iter().all(|g| g.font_id.starts_with(HOST_FONT_ID_PREFIX))
+                };
                 let use_sketch_ascender = (style.line_box_baseline == "sketch-font-leading"
-                    || (uniform_sketch_line_height && !line_uses_system_fallback))
+                    || (uniform_sketch_line_height && !line_uses_system_fallback && !installed))
                     && attributes.and_then(TextParagraph::fixed_line_height).is_some();
                 let use_sketch_leading = style.line_box_baseline == "sketch-font-leading"
                     && use_sketch_ascender;

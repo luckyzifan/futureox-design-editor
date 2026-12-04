@@ -148,7 +148,7 @@ test('ordinary sRGB layer presets use the top bar sRGB encoding and HDR still re
   expect(metadata.layerExportColorOutput(blank(), shape.id, '')).toBeUndefined()
 })
 
-test('Sketch offers vector PDF for Classic RGB ramps and blocks perceptual and HDR compositions', () => {
+test('Sketch offers vector PDF for Classic, Perceptual and Vibrant ramps and blocks HDR compositions', () => {
   const doc = blank()
   const shape = node('rectangle')
   doc.schemaVersion = 38
@@ -165,7 +165,9 @@ test('Sketch offers vector PDF for Classic RGB ramps and blocks perceptual and H
   const disabled = /<option[^>]*value="pdf-vector"[^>]*disabled/
   expect(draw()).not.toMatch(disabled)
   shape.fills[0].colorInterpolation = 'oklab'
-  expect(draw()).toMatch(disabled)
+  expect(draw()).not.toMatch(disabled)
+  shape.fills[0].colorInterpolation = 'oklch'
+  expect(draw()).not.toMatch(disabled)
   shape.fills[0].colorInterpolation = 'rgb'
   doc.rasterProfile = 'figma'
   doc.colorManagement = {...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}

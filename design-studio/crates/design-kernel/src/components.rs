@@ -932,6 +932,20 @@ impl Builder<'_> {
             n.height = placement.height;
             if responsive_sketch {
                 n.sizing = placement.sizing.clone();
+                if !n.auto_corners && !root_overrides.is_some_and(|f| f.contains_key("radii"))
+                    && let Some(scale) = crate::interop::sketch_symbol_scale(self.source, placement)
+                {
+                    // Start from the master on each rebuild. Child Auto
+                    // radii then follow the independently resized frame.
+                    for r in &mut n.radii {
+                        if *r == crate::interop::MAX_SKETCH_RADIUS { continue; }
+                        let scaled = *r * scale;
+                        if !scaled.is_finite() || scaled >= crate::interop::MAX_SKETCH_RADIUS {
+                            return Err("Scaled Sketch symbol radius exceeds the editable range".into());
+                        }
+                        *r = scaled;
+                    }
+                }
             }
             n.constrain_proportions = placement.constrain_proportions;
         }

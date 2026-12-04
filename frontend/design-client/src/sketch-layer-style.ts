@@ -41,7 +41,7 @@ export function keepSketchLayerStyleEdit(doc: DesignDocument, node: DesignNode, 
       (!node.styleRefs?.strokes && !equalValue(node.strokes, before.strokes)) ||
       (!node.styleRefs?.effects && !equalValue(node.effects, before.effects))) {
     node.sketchLayerStyleOverridden = true
-    doc.schemaVersion = 26
+    if (doc.schemaVersion < 26) doc.schemaVersion = 26
   }
 }
 

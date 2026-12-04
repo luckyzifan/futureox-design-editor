@@ -71,6 +71,7 @@ let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
+let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
@@ -480,8 +481,11 @@ register('set-sketch-view-options', value => {
     throw new TypeError('Unsupported Sketch view options')
   const librarySwap = value.librarySwap ?? 'none'
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
-  if (sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+  const libraryEdit = value.libraryEdit ?? 'none'
+  if (!['none','available','unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
+  if (sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
     sketchLibrarySwap = librarySwap
+    sketchLibraryEdit = libraryEdit
     const { commandBar, selection, highlight, guides, comments, resolved } = value
     sketchView = { commandBar, selection, highlight, guides, comments, resolved }
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
@@ -1404,7 +1408,13 @@ async function buildWindow() {
       properties: ['showOverwriteConfirmation'],
     })
     let sizeFailed = false
+    const sketchURL = extension === '.sketch' ? item.getURL() : null
     item.once('done', (_event, state) => {
+      if (sketchURL && !contents.isDestroyed() && contents.mainFrame.url === APP_URL) {
+        contents.send('design-desktop:sketch-download', {
+          url: sketchURL, completed: state === 'completed' && !sizeFailed,
+        })
+      }
       if (state === 'interrupted' && window && !window.isDestroyed())
         void dialog.showMessageBox(window, {
           type: 'error',
@@ -1837,10 +1847,14 @@ async function buildWindow() {
         // Mask and bitmap/outline conversion, then symbol selection.
         label: 'Layer',
         submenu: [
-          { label: 'Edit', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
+          { id: 'sketch-edit-source', label: sketchLibraryEdit==='none'?'Edit':'Edit in Library',
+            enabled: sketchLibraryEdit!=='unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
-          { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendCommand('detach-instance') },
+          { label: 'Component', submenu: [
+            { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
+            { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
+          ] },
           { type: 'separator' },
           { label: 'Transform', submenu: [
             { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },

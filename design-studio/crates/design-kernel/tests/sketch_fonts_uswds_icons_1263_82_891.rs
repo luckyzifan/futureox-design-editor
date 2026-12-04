@@ -638,7 +638,9 @@ fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_was
             Path::new("/Users/Apple/Downloads/117.sketch").to_path_buf()
         }
     };
-    let sketchtool = Path::new("/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool");
+    let tool = std::env::var_os("SKETCHTOOL")
+        .unwrap_or_else(|| "/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool".into());
+    let sketchtool = Path::new(&tool);
     if !fixture.is_file() || !sketchtool.is_file() {
         eprintln!("SKIPPED: 117.sketch or sketchtool unavailable");
         return;

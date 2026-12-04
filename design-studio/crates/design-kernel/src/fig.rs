@@ -3588,6 +3588,7 @@ pub(crate) fn styled_text_runs(
         utf16 = end;
         let entry = entry.expect("checked");
         let mut run = crate::font::TextRun {
+            variations: None,
             paragraph: None,
             text_case: text_case_of(str_of(entry, "textCase")),
             color: None,

@@ -5,7 +5,10 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { shortcutPlatform } from './shortcut-profiles'
-import { ConfirmSwatchRemoval, duplicateSwatches, localSwatches, removeSwatches } from './SketchSwatchActions'
+import { SketchLibraryActions } from './SketchLibraryActions'
+import { assetLink, editLibrary } from './sketch-library-links'
+import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
+import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
 import type { SketchComponentCategory } from './SketchComponentsView'
@@ -92,7 +95,7 @@ export function SketchAssetBrowser({
   const canEdit = (rows: Asset[]) =>
     !!editor && rows.length > 0 && rows.every(a => editableAsset(doc, category, a.id)?.name === a.name)
   const editable = canEdit(targets)
-  const local = category === 'color' && editable && localSwatches(doc, targets)
+  const local = editable && canManageAssets(doc, category, targets)
   const focusList = () => list.current?.focus({ preventScroll: true })
   const clear = () => {
     setSelected([])
@@ -100,6 +103,11 @@ export function SketchAssetBrowser({
     setMenu(undefined)
   }
   const reveal = (item: Asset) => {
+    const link = assetLink(doc, category, item.id)
+    if (link && editor) {
+      editLibrary(editor, link)
+      return
+    }
     if (!editor || editor.authoredDocument !== doc || !editor.switchPage(assetPage(doc, item.id))) return
     editor.select([item.id])
     returnToCanvas()
@@ -131,6 +139,24 @@ export function SketchAssetBrowser({
     focusList()
   }
   function command(action: string) {
+    if (action.startsWith('reveal:')) {
+      const id = action.slice(7)
+      const item = items.find(a => a.id === id)
+      if (!item) return false
+      setFolder('')
+      setSelected([id])
+      setAnchor(id)
+      requestAnimationFrame(() =>
+        list.current?.querySelector<HTMLElement>('.asset-select[aria-pressed=true]')?.focus(),
+      )
+      return true
+    }
+    if (action === 'edit-selection' && targets.length === 1 && editor) {
+      const link = assetLink(doc, category, targets[0].id)
+      if (link) editLibrary(editor, link)
+      else if (source) reveal(targets[0])
+      return true
+    }
     if (
       ![
         'select-all',
@@ -150,7 +176,7 @@ export function SketchAssetBrowser({
     if (action === 'select-all') setSelected(visible.map(a => a.id))
     else if (action === 'sketch-deselect') clear()
     else if (action === 'duplicate') {
-      if (local && duplicateSwatches(editor, doc, targets)) {
+      if (local && copyAssets(editor, doc, category, targets)) {
         clear()
         focusList()
       }
@@ -230,9 +256,11 @@ export function SketchAssetBrowser({
                     ? 'select-all'
                     : event.code === 'KeyR'
                       ? 'rename'
-                      : event.code === 'KeyD'
-                        ? 'duplicate'
-                        : ''
+                      : event.code === 'Enter'
+                        ? 'edit-selection'
+                        : event.code === 'KeyD'
+                          ? 'duplicate'
+                          : ''
           if (!action) return
           command(action)
         } else if (!event.metaKey && !event.ctrlKey && event.key === 'Escape') clear()
@@ -453,19 +481,33 @@ export function SketchAssetBrowser({
         editable={editable}
         nameRef={name}
         finish={focusList}
-        reveal={source ? () => reveal(targets[0]) : undefined}
+        reveal={source && !assetLink(doc, category, targets[0]?.id ?? '') ? () => reveal(targets[0]) : undefined}
         describe={value => !!editor && describeAssets(editor, doc, category, targets, value)}
         rename={value =>
           !!editor && renameAssets(editor, doc, category, targets, a => joined(directory(a.name), value))
         }
-      />
+      >
+        {editor && targets.length === 1 && (
+          <SketchLibraryActions
+            editor={editor}
+            category={category}
+            id={targets[0].id}
+            onUnlink={id => {
+              setSelected([id])
+              setAnchor(id)
+            }}
+          />
+        )}
+      </SketchAssetInspector>
       {removal && editor && (
-        <ConfirmSwatchRemoval
+        <ConfirmAssetRemoval
+          category={category}
+          count={removal.items.length}
           en={en}
           close={() => setRemoval(undefined)}
           focus={list.current}
           remove={() => {
-            if (!removeSwatches(editor, removal.doc, removal.items)) return false
+            if (!removeAssets(editor, removal.doc, category, removal.items)) return false
             clear()
             return true
           }}
@@ -499,18 +541,14 @@ export function SketchAssetBrowser({
               <kbd>{key}</kbd>
             </button>
           ))}
-          {category === 'color' && (
-            <>
-              <button type="button" role="menuitem" disabled={!local} onClick={() => command('duplicate')}>
-                {t('创建副本', 'Duplicate')}
-                <kbd>⌘D</kbd>
-              </button>
-              <button type="button" role="menuitem" disabled={!local} onClick={() => command('delete')}>
-                {t('删除', 'Delete')}
-                <kbd>⌫</kbd>
-              </button>
-            </>
-          )}
+          <button type="button" role="menuitem" disabled={!local} onClick={() => command('duplicate')}>
+            {t('创建副本', 'Duplicate')}
+            <kbd>⌘D</kbd>
+          </button>
+          <button type="button" role="menuitem" disabled={!local} onClick={() => command('delete')}>
+            {t('删除', 'Delete')}
+            <kbd>⌫</kbd>
+          </button>
         </ActionContextMenu>
       )}
     </div>

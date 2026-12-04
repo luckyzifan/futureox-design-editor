@@ -185,3 +185,38 @@ fn solid_node_and_shared_strokes_preserve_exact_legacy_fields() {
         }
     }
 }
+
+#[test]
+fn native_extended_fill_keeps_straight_channels_after_opacity_edit() {
+    use futureox_design_kernel::interop::import_sketch_report;
+    use std::io::{Cursor,Write};
+    for space in ["srgb","display-p3"] {
+        let colors = [1.25,-0.05,0.625,0.75];
+        let template = export_sketch(&document("#224499",Some(space))).unwrap();
+        let mut zip=zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name,mut contents) in read_zip_public(&template).unwrap() {
+            if name.starts_with("pages/") {
+                let mut page:Value=serde_json::from_slice(&contents).unwrap();
+                let raw=&mut page["layers"][0]["style"]["fills"][0]["color"];
+                for (channel,value) in ["red","green","blue","alpha"].into_iter().zip(colors) {
+                    raw[channel]=json!(value);
+                }
+                contents=serde_json::to_vec(&page).unwrap();
+            }
+            zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&contents).unwrap();
+        }
+        let report=import_sketch_report(&zip.finish().unwrap().into_inner()).unwrap();
+        let mut doc=report.document;
+        let archived=|d:&Document|channels(&parts(&export_sketch(d).unwrap()).1["layers"][0]["style"]["fills"][0]["color"]);
+        assert_eq!(archived(&doc),colors);
+        assert!(report.warnings.iter().any(|warning|warning.contains("extended RGB")));
+        if space=="display-p3" {assert!(doc.nodes["n"].fills[0].color.contains("1.25 -0.05 0.625"));}
+        doc.nodes.get_mut("n").unwrap().fills[0].opacity=0.5;
+        assert_eq!(archived(&doc),[1.25,-0.05,0.625,0.5]);
+        doc.nodes.get_mut("n").unwrap().fills[0].color="#00ff00".into();
+        assert_eq!(archived(&doc),[0.,1.,0.,0.5]);
+        doc.nodes.get_mut("n").unwrap().fills[0].color=format!("color({space} 1.26 -0.05 0.625)");
+        assert!(export_sketch(&doc).is_err(),"a new HDR value cannot reuse an old receipt");
+    }
+}

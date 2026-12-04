@@ -16,7 +16,23 @@ fn alpha_function(paint: &Paint) -> Result<String, String> {
     function(stops)
 }
 
-fn function<const N: usize>(mut stops: Vec<(f64, [f64; N])>) -> Result<String, String> {
+fn function<const N: usize>(stops: Vec<(f64, [f64; N])>) -> Result<String, String> {
+    segmented(stops, |lo, hi| {
+        if !lo.into_iter().chain(hi).all(|v| (0. ..=1.).contains(&v)) {
+            return Err("Invalid PDF gradient stops".into());
+        }
+        let lo = lo.map(|v| v.to_string()).join(" ");
+        let hi = hi.map(|v| v.to_string()).join(" ");
+        Ok(format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 [{lo}] /C1 [{hi}] /N 1 >>"
+        ))
+    })
+}
+
+pub(super) fn segmented<T: Copy>(
+    mut stops: Vec<(f64, T)>,
+    mut segment: impl FnMut(T, T) -> Result<String, String>,
+) -> Result<String, String> {
     let first = *stops.first().ok_or("Missing opacity stop")?;
     let last = *stops.last().unwrap();
     if first.0 > 0. {
@@ -34,23 +50,13 @@ fn function<const N: usize>(mut stops: Vec<(f64, [f64; N])>) -> Result<String, S
         if a == b {
             continue;
         }
-        if a > b
-            || ![a, b]
-                .into_iter()
-                .chain(lo)
-                .chain(hi)
-                .all(|v| (0. ..=1.).contains(&v))
-        {
+        if a > b || ![a, b].into_iter().all(|v| (0. ..=1.).contains(&v)) {
             return Err("Invalid PDF gradient stops".into());
         }
         if !functions.is_empty() {
             bounds.push(a.to_string());
         }
-        let lo = lo.map(|v| v.to_string()).join(" ");
-        let hi = hi.map(|v| v.to_string()).join(" ");
-        functions.push(format!(
-            "<< /FunctionType 2 /Domain [0 1] /C0 [{lo}] /C1 [{hi}] /N 1 >>"
-        ));
+        functions.push(segment(lo, hi)?);
     }
     if functions.len() == 1 {
         return Ok(functions.pop().unwrap());
@@ -186,7 +192,7 @@ pub(super) fn write_gradient(
         colors.push((stop.offset, rgb.map(f64::from)));
         alphas.push((stop.offset, [f64::from(alpha)]));
     }
-    if paint.color_interpolation != Some(GradientInterpolation::Rgb)
+    if paint.color_interpolation.is_none()
         && colors.windows(2).any(|pair| pair[0].1 != pair[1].1)
         && alphas.windows(2).any(|pair| pair[0].1 != pair[1].1)
     {
@@ -208,7 +214,15 @@ pub(super) fn write_gradient(
     super::write_path(&mut clip, path)?;
     clip.push_str(if evenodd { "W* n\n" } else { "W n\n" });
     let space = pdf.working_color_space()?;
-    let source = shaded_form(pdf, &bounds, &space, paint, matrix, function(colors)?, clip)?;
+    let ramp = if matches!(
+        paint.color_interpolation,
+        Some(GradientInterpolation::Oklab | GradientInterpolation::Oklch)
+    ) {
+        super::gradient::function(pdf, doc.color_management, paint)?
+    } else {
+        function(colors)?
+    };
+    let source = shaded_form(pdf, &bounds, &space, paint, matrix, ramp, clip)?;
     let alpha = shaded_form(
         pdf,
         &bounds,

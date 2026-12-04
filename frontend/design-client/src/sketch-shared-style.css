@@ -1,0 +1,28 @@
+.editor-shell[data-ui-mode=sketch] .sketch-asset-inspector .asset-style {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  margin: 20px 0 24px;
+  padding: 0;
+  border: 0;
+  h3 { margin: 0; }
+  section, .asset-style-part { display: grid; gap: 7px; }
+  header, .asset-style-align { display: flex; align-items: center; gap: 2px; }
+  header > :first-child { margin-inline-end: auto; }
+  input[type=checkbox] { width: 15px; height: 15px; }
+  select, button { border: 0; color: inherit; background: transparent; font: inherit; }
+  select { height: 25px; border-radius: 6px; background: var(--workspace-field); }
+  button { padding: 0 4px; height: 22px; border-radius: 5px; display: grid; place-items: center; }
+  button:disabled { opacity: .4; }
+  button:hover { background: var(--workspace-hover); }
+  .asset-style-align { padding: 2px; border-radius: 8px; background: var(--workspace-field); }
+  .asset-style-align button { flex: 1; }
+  .asset-style-align button[aria-checked=true] { color: white; background: var(--workspace-accent); }
+  .asset-style-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+  label { min-width: 0; display: flex; align-items: center; gap: 3px; background: var(--workspace-field); border-radius: 6px; }
+  label > span { padding-left: 7px; color: var(--workspace-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  label input { flex: 1; min-width: 41px; text-align: right; }
+  .color-input { display: flex; min-width: 0; gap: 6px; align-items: center; }
+  .color-input input[type=color] { width: 22px; height: 22px; padding: 0; overflow: hidden; border-radius: 6px; }
+  .color-input .color-readout { flex: 1; text-align: right; }
+}

@@ -1,3 +1,5 @@
+import { SketchLibraryActions } from './SketchLibraryActions'
+import { assetLink, unlinkAsset } from './sketch-library-links'
 import { useState } from 'react'
 import { Link2Off, Plus, Upload, Paintbrush } from 'lucide-react'
 import { emptySystem } from './design-system'
@@ -12,6 +14,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   const { doc } = editor.state, session = editor.sessionGeneration
   const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'paint')
   const current = styles.find(([id]) => id === node.styleRefs?.fills)
+  const linked=current && assetLink(doc,'layer',current[0])
   const [creating, setCreating] = useState(false), [name, setName] = useState('')
   const [choosingUpdateTarget, setChoosingUpdateTarget] = useState(false)
   const canEdit = () => editor.state.doc.id === doc.id && editor.sessionGeneration === session &&
@@ -29,8 +32,12 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
     change('解除图层样式', (draft, selected) => {
       const shared = draft.designSystem?.styles[current[0]]
       if (shared?.kind !== 'paint' || selected.styleRefs?.fills !== current[0]) return
-      copyLayerStyle(selected, shared)
+      // Keep the displayed values including local overrides. Otherwise
+      // detaching a modified layer restores the original library style.
+      delete selected.sketchLayerStyleOverridden
       delete selected.styleRefs.fills
+      const meta=draft.designSystem?.sketchContainers?.nodeMetadata as Record<string,{styleRefs?:Record<string,string>}>|undefined
+      if(meta?.[node.id]?.styleRefs)delete meta[node.id].styleRefs!.sketchSharedStyleID
       if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
     })
   }
@@ -56,7 +63,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         aria-expanded={creating} onClick={() => { setCreating(open => !open); setName('') }}>
         <Plus size={13} />{locale === 'en' ? 'Create' : '创建'}
       </button>
-      <button type="button" aria-label={tr('更新图层样式')} title={tr('更新图层样式')} disabled={!styles.length || !canEdit()}
+      <button type="button" aria-label={tr('更新图层样式')} title={tr('更新图层样式')} disabled={!!linked || !styles.length || !canEdit()}
         onClick={() => {
           if (current) update(current[0])
           else setChoosingUpdateTarget(value => !value)
@@ -67,6 +74,14 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         <Link2Off size={13} />{locale === 'en' ? 'Detach' : '解绑'}
       </button>
     </div>
+    {linked && <SketchLibraryActions editor={editor} category="layer" id={linked.id}/>}
+    {linked && node.sketchLayerStyleOverridden && <button type="button"
+      disabled={!canEdit() || !!node.styleRefs?.strokes || !!node.styleRefs?.effects}
+      onClick={()=>{if(canEdit() && commitPendingEdits(editor))unlinkAsset(editor,doc,linked,node.id)}}>
+      {locale==='en'?'Unlink and Update Style':'取消关联并更新样式'}
+    </button>}
+    {node.kind==='text' && node.styleRefs?.textStyle && <SketchLibraryActions editor={editor}
+      category="text" id={node.styleRefs.textStyle}/>}
     {choosingUpdateTarget && <label>{tr('用所选图层更新样式')}
       <select aria-label={tr('用所选图层更新样式')} value="" disabled={!canEdit()}
         onChange={event => { if (event.target.value) update(event.target.value) }}>
@@ -81,7 +96,8 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
       if (change('保存共享样式', (draft, selected) => {
         const system = (draft.designSystem ??= emptySystem()), id = uid()
         const previous = system.styles[selected.styleRefs?.fills || '']
-        if (previous?.kind === 'paint') copyLayerStyle(selected, previous)
+        if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden) copyLayerStyle(selected, previous)
+        delete selected.sketchLayerStyleOverridden
         system.styles[id] = captureLayerStyle(selected, title)
         selected.styleRefs = { ...selected.styleRefs, fills: id }
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']

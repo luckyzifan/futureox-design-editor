@@ -5,6 +5,7 @@ import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
+import { SketchDetachDialog } from './SketchDetachDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
@@ -15,6 +16,9 @@ import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen
 import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
+import { assetLink, librarySource } from './sketch-library-links'
+import { componentSourceId } from './component-navigation'
+import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -452,12 +456,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     try {
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const bytes = await exportSketchInWorker(request.document, request.signal)
+      const library = libraryWorkspace.library
+      const bytes = await exportSketchInWorker(library ? {...request.document,id:library.id} : request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
-      if (Object.values(request.document.nodes).some(node => node.layout?.mode === 'grid')) {
+      const nodes=Object.values(request.document.nodes)
+      const grid=nodes.some(node=>node.layout?.mode==='grid')
+      const paths=nodes.some(node=>node.instance && Object.values(node.instance.overrides)
+        .some(fields=>fields.network || fields.vectorGeometry))
+      if (paths) {
+        editor.notify(locale==='en'
+          ? 'Sketch displays the component source path. Reopen this file in Futureox to restore instance point edits. ' +
+            (grid ? 'Grid positions are static. ' : '') + 'Keep a .fd copy for full precision.'
+          : 'Sketch 显示主组件路径。用 Futureox 重新打开可恢复实例的矢量点编辑。' +
+            (grid ? '网格以当前位置导出。' : '') + '请保留 .fd 副本以保存完整精度。')
+      } else if (grid) {
         editor.notify('Sketch 兼容文件已生成。网格以当前位置导出，请保留 .fd 文件以继续编辑网格。', { key: 'sketchExportReadyStaticGrid' })
       } else {
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
@@ -731,6 +746,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&
+    !sketchComponentsVisible && s.selection.length===1
+      ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined
+  const selectionLibrary=selectedMaster && assetLink(s.doc,'symbols',selectedMaster)
+  const libraryEdit = !selectionLibrary ? 'none'
+    : librarySource(editor,selectionLibrary.library) && desktopSession?.supportsWorkspace ? 'available' : 'unavailable'
   const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 2
     ? 'none' : s.selection.length ? 'selection' : 'all'
   useEffect(() => {setLibraryPreview(undefined);setFindColor(undefined)},[uiMode,showHome,s.doc.id])
@@ -742,12 +763,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
-    void desktop.setSketchViewOptions({ librarySwap, selection: sketchOutlines, highlight: sketchHighlights,
+    void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
       guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, librarySwap])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, librarySwap, libraryEdit])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return
@@ -1429,7 +1450,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     window.addEventListener('keydown', shortcut, true)
     return () => window.removeEventListener('keydown', shortcut, true)
   }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed])
+  const libraryWorkspace = useSketchLibraryWorkspace({
+    editor, session:desktopSession, imports:fileImports, ready:canUseSketchSelectionCommand,
+    category:sketchComponentsVisible ? sketchCategory : undefined,
+    open:(doc,request)=>switchDocument(doc,undefined,true,request),
+    show:(category,asset)=>{
+      flushSync(()=>{
+        setSketchComponents(!!category)
+        if(category)setSketchCategory(category)
+        setUiMinimized(false)
+      })
+      if(category && asset)assetCommand.current?.('reveal:'+asset)
+      else document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true})
+    },
+  })
   const saveCurrentDesign = useCallback(() => {
+    if (libraryWorkspace.saveAction.current()) return
     if (source) {
       if (source.ready && !source.busy && !source.locked) void source.save()
     } else if (desktopSession) {
@@ -2500,6 +2536,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onClose={() => setShowHistory(false)}
         />
       )}
+      {!showHome && libraryWorkspace.bar}
       {sketchComponentsVisible ? <main className="editor-workspace">
         <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           searchField={sketchComponentSearch} onInsert={id => {
@@ -2602,6 +2639,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
+      {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       <CommandSearch editor={editor} />
       {uiMode === 'figma' && !showHome && <ShortcutReference />}

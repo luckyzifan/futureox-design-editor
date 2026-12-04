@@ -106,7 +106,8 @@ test('production imports capture ownership before read/hash/verify and wire canc
   assert.match(fontImport, /applySelectionFont\(\s*editor,\s*ids,\s*primary\.id,\s*\{\s*matchSourceFonts:\s*true,\s*detachSharedStyle:\s*options\.detachSharedStyle/)
   assert.match(library, /importStep\(request, \(\) => f\.text\(\)\)/)
   assert.match(library, /importStep\(request, \(\) => verifyLibrary\(JSON\.parse\(source\)\)\)/)
-  assert.match(library, /request\.assertCurrent\(\)\s+editor\.change\('安装组件库'/)
+  assert.match(library, /request\.assertCurrent\(\)\s+const result\s*=\s*editor\.change\('安装组件库'/)
+  assert.match(library, /request\.isCurrent\(\) && editor\.state\.doc\.designSystem\?\.libraries\[p\.id\]\?\.digest===p\.digest\)\{\s*registerLibrarySource/)
   for (const source of [font, library]) {
     assert.match(source, /return \(\) => imports\.dispose\(\)/)
     assert.match(source, /input\?\.addEventListener\('cancel', onCancel\)/)

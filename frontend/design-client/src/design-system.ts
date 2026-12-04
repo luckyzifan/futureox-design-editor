@@ -8,7 +8,7 @@ import {
 } from './model'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
-import { installSketchResources, inheritLibraryTextSize } from './sketch-library-resources'
+import { installSketchResources, inheritSketchTypography } from './sketch-library-resources'
 import { importFonts } from './text'
 import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
@@ -487,7 +487,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
       const ref=node.styleRefs?.textStyle
       if (!ref || localStyles[ref]!==p.id || node.instanceOrigin || node.instance) continue
       const style=incoming.styles[ref.slice(p.id.length+1)]
-      if (style?.kind==='text') inheritLibraryTextSize(node,s.styles[ref]?.value,style.value)
+      if (style?.kind==='text') inheritSketchTypography(node,s.styles[ref]?.value,style.value)
     }
     for (const [id, v] of Object.entries(incoming.styles)) s.styles[ns(id)] = v
   }
@@ -541,6 +541,16 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
     if (!source && !previous) continue
     const next = {...previous}
     const native = new Map<string,string>()
+    // Unlink can leave a master in the document with its original native ID.
+    // Reintroducing it with the next release needs a different *local* ID.
+    // Keep originalMaster, originalVariantSet and their remote IDs intact.
+    const wireIds = new Set<string>(), symbols = new Set<string>()
+    if (key === 'nodeMetadata') for (const n of Object.values(doc.nodes)) {
+      if (owners.has(n.id) || n.instanceOrigin) continue
+      const stored = (previous?.[n.id] as SketchNodeMetadata | undefined)?.bindings
+      wireIds.add((stored?.sketchInstalledWireID || n.id).toUpperCase())
+      if (n.component) symbols.add((stored?.symbolID || n.id).toUpperCase())
+    }
     for (const id of Object.values(old?.nodeMap || {})) delete next[id]
     for (const [id] of authored) if (source?.[id] !== undefined) {
       const value = structuredClone(source[id])
@@ -558,7 +568,11 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
           const metadata=value as SketchNodeMetadata;metadata.bindings ??= {}
           for (const k of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw']) if(prior[k]) metadata.bindings[k]=prior[k]
         }
-        if(fields?.symbolID && prior?.symbolID)fields.symbolID=prior.symbolID
+        if(fields?.symbolID && doc.nodes[map[id]].component) {
+          const preferred = prior?.symbolID || fields.symbolID
+          fields.symbolID = symbols.has(preferred.toUpperCase()) ? uid().toUpperCase() : preferred
+          symbols.add(fields.symbolID.toUpperCase())
+        }
         if(fields?.sketchLibrarySource) {
           for (const [remote,local] of Object.entries(installedSource(fields,p,map))) {
             if(native.has(local)) throw Error('组件库图层 ID 映射不唯一')
@@ -570,7 +584,11 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
     }
     for (const [local,wire] of native) {
       const entry = (next[local] ??= {}) as SketchNodeMetadata
-      ;(entry.bindings ??= {}).sketchInstalledWireID=wire
+      const prior = (previous?.[local] as SketchNodeMetadata | undefined)?.bindings?.sketchInstalledWireID
+      const preferred = prior || wire
+      const chosen = wireIds.has(preferred.toUpperCase()) ? local.toUpperCase() : preferred
+      ;(entry.bindings ??= {}).sketchInstalledWireID=chosen
+      wireIds.add(chosen.toUpperCase())
     }
     ;(s.sketchContainers ??= {})[key] = next
   }

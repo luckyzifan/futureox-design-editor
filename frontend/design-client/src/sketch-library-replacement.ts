@@ -1,4 +1,4 @@
-import { inheritLibraryTextSize } from './sketch-library-resources'
+import { inheritSketchTypography } from './sketch-library-resources'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
@@ -201,7 +201,7 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
       if (kind==='color') { n.bindings![field!]=to!; continue }
       if (kind==='text') {
         const styles=doc.designSystem!.styles
-        inheritLibraryTextSize(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
+        inheritSketchTypography(n,styles[n.styleRefs!.textStyle].value,styles[to!].value)
         n.styleRefs!.textStyle=to!
         continue
       }
@@ -210,13 +210,7 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
         applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
         continue
       }
-      const {width,height}=n
-      swapInstance(doc,id,to!,locale)
-      const target=doc.nodes[to!]
-      if (keepSize && (target.width!==width || target.height!==height)) {
-        const overrides=doc.nodes[id].instance!.overrides
-        overrides.$root={...overrides.$root,width,height}
-      }
+      swapInstance(doc,id,to!,locale,keepSize)
     }
   }).status==='committed'
 }

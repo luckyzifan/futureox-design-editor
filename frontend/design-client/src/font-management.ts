@@ -161,6 +161,7 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       }
       for (const run of n.textRuns || []) {
         delete run.fontId
+        delete run.variations
         if (nextWeight !== undefined) delete run.weight
       }
     }

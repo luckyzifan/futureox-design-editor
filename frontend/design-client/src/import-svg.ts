@@ -21,7 +21,7 @@ import { svgPaintValue, svgPresentation, svgRootPresentation } from './svg-prese
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
 import { pathNetwork } from './path-network'
 import { svgAbsoluteLength, svgNumberList, svgFraction, svgStrokeDasharray } from './svg-values'
-import { svgColorParser } from './svg-color'
+import { assignSvgProfile, svgColorParser } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
 export { pathNetwork } from './path-network'
 export type ImportedDesign = { document: DesignDocument; warnings: string[]; droppedOccurrences?: number }
@@ -404,5 +404,6 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     for (const id of frame.children) doc.nodes[id].transform = multiply(m, doc.nodes[id].transform)
   }
   doc.schemaVersion = hasSchema21Features(doc) ? 21 : hasSchema20Features(doc) ? 20 : editableText ? 15 : 4
+  assignSvgProfile(doc)
   return { document: doc, warnings: [...warnings] }
 }

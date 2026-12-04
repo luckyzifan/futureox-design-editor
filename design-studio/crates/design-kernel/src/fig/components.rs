@@ -1712,6 +1712,7 @@ fn apply_text(
                 if !characters.is_empty() {
                     let underline = decoration == "UNDERLINE";
                     let run = crate::font::TextRun {
+                        variations: None,
                         paragraph: None,
                         text_case: None,
                         color: None,
