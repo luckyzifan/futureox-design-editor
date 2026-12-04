@@ -210,13 +210,7 @@ export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:s
         applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
         continue
       }
-      const {width,height}=n
-      swapInstance(doc,id,to!,locale)
-      const target=doc.nodes[to!]
-      if (keepSize && (target.width!==width || target.height!==height)) {
-        const overrides=doc.nodes[id].instance!.overrides
-        overrides.$root={...overrides.$root,width,height}
-      }
+      swapInstance(doc,id,to!,locale,keepSize)
     }
   }).status==='committed'
 }

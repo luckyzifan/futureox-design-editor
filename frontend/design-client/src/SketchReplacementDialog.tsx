@@ -1,6 +1,6 @@
 import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelection } from './sketch-replace-selection'
 import type { Editor } from './engine'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { applySketchLayerStyle } from './sketch-layer-style'
@@ -61,7 +61,7 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
     if (!ownsTarget() || !commitPendingEdits(editor) || !ownsTarget())
       return en ? 'The selection changed. Reopen the replacement list.' : '所选图层已变化，请重新打开替换列表。'
     const result = target.kind === 'symbol'
-      ? editor.swapInstance(target.id, id)
+      ? editor.swapInstance(target.id, id,interfacePreference.getSnapshot().sketchPreserveInstanceSize)
       : editor.change('应用共享样式', draft => {
           const style = draft.designSystem?.styles[id], node = draft.nodes[target.id]
           if (!style || style.kind !== target.kind) throw new Error(en ? 'The style is unavailable.' : '此样式已不可用。')

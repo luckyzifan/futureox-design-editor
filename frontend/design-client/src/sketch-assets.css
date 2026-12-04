@@ -177,3 +177,19 @@
   }
   button:hover:enabled { background: var(--workspace-hover); }
 }
+
+.editor-shell[data-ui-mode="sketch"] .component-panel {
+  .sketch-source-actions { padding-top: 0; }
+  .sketch-source-actions button[aria-pressed="true"] { color: var(--workspace-accent); }
+  .labeled-select select { padding: 0 6px; min-width: 0; line-height: normal; }
+  .sketch-instance-choice {
+    display: flex; align-items: center; gap: 7px; min-width: 0; height: 35px;
+    position: relative; padding: 0 9px; border-radius: 9px;
+    background: var(--workspace-field); color: var(--workspace-text); font-size: 11.5px;
+    svg { flex-shrink: 0; }
+    .component-source { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+    &:focus-within { outline: 2px solid var(--workspace-accent); }
+    &:has(select:disabled) { opacity: 0.55; }
+  }
+}

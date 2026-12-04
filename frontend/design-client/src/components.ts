@@ -609,7 +609,7 @@ export function remapInstance(
   }
   return next
 }
-export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN') {
+export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN', keepSize?:boolean) {
   const n = d.nodes[id]
   if (!n?.instance) throw new Error('请选择实例')
   const effective = cloneValue(n.instance)
@@ -626,6 +626,24 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
     throw new Error(sketch==='en' ? 'Resolve the missing Sketch overrides before replacing this component.'
       : '请先解决缺失的 Sketch 覆写，再替换此组件。')
   const remapped = remapInstance(d, effective, target,sketch)
+  if (keepSize !== undefined && target !== effective.componentId) {
+    const master = d.nodes[target]
+    const root = { ...remapped.overrides.$root }
+    delete root.width
+    delete root.height
+    if (keepSize && (master.width !== n.width || master.height !== n.height)) {
+      root.width = n.width
+      root.height = n.height
+    }
+    if (Object.keys(root).length) remapped.overrides.$root = root
+    else delete remapped.overrides.$root
+    // Modern native sizing also reads the placement bounds. Reset both the
+    // override and those bounds when switching to the new source dimensions.
+    if (!keepSize && !n.instanceOrigin) {
+      n.width = master.width
+      n.height = master.height
+    }
+  }
   if (n.instanceOrigin) {
     const o = n.instanceOrigin
     editInstance(d, o.owner, (i) => {

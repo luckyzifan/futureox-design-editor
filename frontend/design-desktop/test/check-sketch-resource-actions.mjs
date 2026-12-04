@@ -9,6 +9,7 @@ import { withGhentWindow } from './ghent-window.mjs'
 const { zipSync, unzipSync, strToU8 } = createRequire(
   new URL('../../design-client/package.json', import.meta.url),
 )('fflate')
+const swap = process.argv.includes('--swap')
 const json = (entries, file) => JSON.parse(Buffer.from(entries[file]))
 async function fixture() {
   const entries = unzipSync(await ghentUIFixture()),
@@ -70,6 +71,17 @@ async function fixture() {
     layers: [],
     style,
   })
+  if (swap)
+    page.layers.push({
+      _class: 'symbolMaster',
+      name: 'Small',
+      do_objectID: id(24),
+      symbolID: id(25),
+      frame: frame(538, 360, 100, 88),
+      layers: [],
+      style,
+      allowsOverrides: true,
+    })
   entries[key] = strToU8(JSON.stringify(page))
   entries['document.json'] = strToU8(JSON.stringify(doc))
   return zipSync(entries)
@@ -80,6 +92,71 @@ await withGhentWindow(
     const assets = page.locator('.sketch-components-view')
     const card = name => assets.locator('.asset-select').and(assets.getByRole('button', { name, exact: true }))
     const key = k => page.keyboard.press(k)
+    async function download(name) {
+      const file = path.join(scratch.root, name + '.sketch')
+      await app.evaluate(({ BrowserWindow }, filename) => {
+        globalThis.saved = new Promise((resolve, reject) => {
+          BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
+            item.setSavePath(filename)
+            item.once('done', (_, status) => (status === 'completed' ? resolve() : reject(Error(status))))
+          })
+        })
+      }, file)
+      await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
+      await page.getByRole('button', { name: /导出 Sketch（兼容格式）/ }).click()
+      await expect
+        .poll(() =>
+          readFile(file).then(
+            b => b.length,
+            () => 0,
+          ),
+        )
+        .toBeGreaterThan(12)
+      await app.evaluate(() => globalThis.saved)
+      const output = path.join(scratch.root, name + 'Native.sketch')
+      execFileSync(process.env.SKETCHTOOL, ['migrate', file, '--output=' + output], { timeout: 60000 })
+      const entries = unzipSync(await readFile(output)),
+        doc = json(entries, 'document.json')
+      const layers = json(entries, doc.pages[0]._ref + '.json').layers
+      const find = name => layers.find(l => l.name === name)
+      return { doc, find, output }
+    }
+    if (swap) {
+      await row(21).click()
+      const toolbar = page.locator('.sketch-source-actions')
+      const toggle = toolbar.getByRole('button', { name: '替换时保留当前尺寸' })
+      const select = page.getByLabel('替换组件', { exact: true })
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('.component-panel > h3')).toHaveCount(0)
+      await expect(page.locator('.component-source')).toHaveText('Icons/Art')
+      await shot('instance-size')
+      for (const [name, w, h] of [
+        ['Keep', 180, 220],
+        ['Resize', 100, 88],
+      ]) {
+        if (name === 'Resize') await toggle.click()
+        await select.selectOption(id(24))
+        await expect(select).toHaveValue(id(24))
+        await camera()
+        const placed = (await download(name)).find('Placed')
+        assert.equal(placed.symbolID, id(25))
+        assert.deepEqual(
+          [placed.frame.x, placed.frame.y, placed.frame.width, placed.frame.height],
+          [330, 272, w, h],
+        )
+        await press('Meta+z')
+        await expect(select).toHaveValue(id(2))
+        await sel(21)
+      }
+      await press('Meta+Alt+Shift+f')
+      await expect(page.locator('[data-ui-mode=figma]').first()).toBeVisible()
+      await expect(toggle).toHaveCount(0)
+      await press('Meta+Alt+s')
+      await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+      await sel(21)
+      console.log('PASS two replacement sizes, retained selection, layout switch and native reopen')
+      return
+    }
     await row(10).click()
     await press('Control+2')
     for (const [digit, source] of [
@@ -120,32 +197,7 @@ await withGhentWindow(
     await key('Control+1')
     await sel(10)
     await camera()
-    const file = path.join(scratch.root, 'Resources.sketch')
-    await app.evaluate(({ BrowserWindow }, filename) => {
-      globalThis.saved = new Promise((resolve, reject) => {
-        BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
-          item.setSavePath(filename)
-          item.once('done', (_, status) => (status === 'completed' ? resolve() : reject(Error(status))))
-        })
-      })
-    }, file)
-    await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
-    await page.getByRole('button', { name: /导出 Sketch（兼容格式）/ }).click()
-    await expect
-      .poll(() =>
-        readFile(file).then(
-          b => b.length,
-          () => 0,
-        ),
-      )
-      .toBeGreaterThan(12)
-    await app.evaluate(() => globalThis.saved)
-    const output = path.join(scratch.root, 'Reopened.sketch')
-    execFileSync(process.env.SKETCHTOOL, ['migrate', file, '--output=' + output], { timeout: 60000 })
-    const entries = unzipSync(await readFile(output)),
-      doc = json(entries, 'document.json')
-    const layers = json(entries, doc.pages[0]._ref + '.json').layers
-    const find = name => layers.find(l => l.name === name)
+    const { doc, find, output } = await download('Resources')
     const symbol = find('Icons/Art 2')
     assert.notEqual(symbol.symbolID, id(20))
     assert.equal(symbol.userDescription, 'Winter tile')

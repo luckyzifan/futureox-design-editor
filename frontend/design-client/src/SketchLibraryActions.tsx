@@ -1,4 +1,4 @@
-import { BookOpen, FolderOpen, Ellipsis, SquarePen, Unlink } from 'lucide-react'
+import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, Scaling, Unlink } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
@@ -32,7 +32,7 @@ export function SketchLibraryActions({
   instance?: string
   onUnlink?: (id: string) => void
 }) {
-  const { locale, uiMode } = useInterfacePreferences()
+  const { locale, uiMode, sketchPreserveInstanceSize } = useInterfacePreferences()
   const [menu, setMenu] = useState<{ x: number; y: number }>()
   const picker = useRef<HTMLInputElement>(null)
   const [owner] = useState(() => new ImportOwner())
@@ -86,6 +86,7 @@ export function SketchLibraryActions({
     }
   }
   const title = link ? (en ? 'Edit in Library' : '在组件库中编辑') : en ? 'Edit Component' : '编辑组件'
+  const sizeLabel = en ? 'Preserve dimensions when replacing' : '替换时保留当前尺寸'
   const unlinkLabel = en ? 'Unlink from Library' : '与组件库取消关联'
   const unlink = () => {
     setMenu(undefined)
@@ -96,6 +97,17 @@ export function SketchLibraryActions({
   return (
     <div className="sketch-source-actions">
       {instance && <b>{en ? 'Instance' : '实例'}</b>}
+      {instance && (
+        <button
+          type="button"
+          aria-label={sizeLabel}
+          title={sizeLabel}
+          aria-pressed={sketchPreserveInstanceSize}
+          onClick={() => interfacePreference.set({ sketchPreserveInstanceSize: !sketchPreserveInstanceSize })}
+        >
+          <Scaling size={16} />
+        </button>
+      )}
       <button
         type="button"
         aria-label={title}
@@ -103,7 +115,7 @@ export function SketchLibraryActions({
         title={unavailable ? (en ? 'The source library cannot be edited' : '无法编辑来源组件库') : title + ' · ⌘⏎'}
         onClick={() => (link ? editLibrary(editor, link) : visitSketchSource(editor, id, instance!))}
       >
-        {link ? <BookOpen size={16} /> : <SquarePen size={16} />}
+        {link ? <BookOpen size={16} /> : <CircleArrowOutUpRight size={16} />}
         {!instance && title}
       </button>
       {link && unavailable && desktopBridge()?.workspace && (
