@@ -447,7 +447,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
 }) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
-  const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides } = useInterfacePreferences()
+  const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const selectionColor = selectionStroke(uiMode)
@@ -1272,7 +1272,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const links = useMemo(() => {
     if (!figmaPrototype && !sketchInteraction) return []
     return prototypeLinks(state.doc, state.page, entries)
-  }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries])
+  }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries, uiMode, sketchFrameOrder])
   const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
     state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
   const solvedGrid = useMemo(() => gridFrameId ? gridOverlayPlan(state.doc, gridFrameId) : undefined,

@@ -48,7 +48,7 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
           const doc = snapshot === undefined ? previous?.doc : prepareDocumentJsonForEditing(snapshot)
           if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
           document.title = value.locale === 'en' ? 'Preview' : '预览'
-          interfacePreference.set({ uiMode: 'sketch', locale: value.locale })
+          interfacePreference.set({ uiMode: 'sketch', locale: value.locale, sketchFrameOrder:value.frameOrder ?? 'ltr' })
           let target = current.current ?? value.start
           // Opening honors the explicit start point. Later selection changes
           // and re-enabling Follow jump to the active frame immediately.

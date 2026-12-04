@@ -1,4 +1,4 @@
-import { resolveSketchAutoLinks } from './sketch-auto-link'
+import { activeSketchFrameOrder, resolveSketchAutoLinks, SKETCH_AUTO_LINK } from './sketch-auto-link'
 import type { Editor } from './engine'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { userPages } from './fig-document'
@@ -78,11 +78,12 @@ export function prototypeLinks(doc: DesignDocument, pageId: string, entries: rea
       event.actions.forEach((action, actionIndex) => {
         if (!action.target || !['navigate', 'overlay', 'scroll-to'].includes(action.kind) || !doc.nodes[action.target]) return
         const target = onPage.get(action.target)
-        const from = { x: source.bounds.x + source.bounds.width, y: source.bounds.y + source.bounds.height / 2 }
+        const rtl = action.value===SKETCH_AUTO_LINK && activeSketchFrameOrder()==='rtl'
+        const from = { x: source.bounds.x + (rtl ? 0 : source.bounds.width), y: source.bounds.y + source.bounds.height / 2 }
         const to = target
-          ? { x: target.bounds.x, y: target.bounds.y + target.bounds.height / 2 }
+          ? { x: target.bounds.x + (rtl ? target.bounds.width : 0), y: target.bounds.y + target.bounds.height / 2 }
           : { x: from.x + 72, y: from.y }
-        const bend = Math.max(48, Math.abs(to.x - from.x) * 0.45)
+        const bend = (rtl ? -1 : 1) * Math.max(48, Math.abs(to.x - from.x) * 0.45)
         const page = pageOfNode(doc, action.target)
         links.push({
           id: `${sourceId}:${eventIndex}:${actionIndex}`,

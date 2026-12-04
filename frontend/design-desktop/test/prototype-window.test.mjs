@@ -43,8 +43,11 @@ test('Preview receives one current document and tears down without closing a new
   const sender = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
   const read = handlers.get('design-prototype:read'), action = handlers.get('design-prototype:action')
   assert.equal(read(sender, null).snapshot, '{}')
-  host.update({ ...input, selection: 'b', snapshot: undefined })
+  assert.equal(read(sender, null).frameOrder, 'ltr')
+  assert.throws(() => host.update({...input,frameOrder:'down'}),/frame order/)
+  host.update({ ...input, frameOrder:'rtl', selection: 'b', snapshot: undefined })
   const next = read(sender, 2)
+  assert.equal(next.frameOrder, 'rtl')
   assert.equal(next.selection, 'b')
   assert.equal(next.snapshot, undefined)
   action(sender, { kind: 'floating', enabled: true })

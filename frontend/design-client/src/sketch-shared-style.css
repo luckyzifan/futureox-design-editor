@@ -10,6 +10,8 @@
   header, .asset-style-align { display: flex; align-items: center; gap: 2px; }
   header > :first-child { margin-inline-end: auto; }
   input[type=checkbox] { width: 15px; height: 15px; }
+  label.shared-corner-switch { background: none; gap: 7px; }
+  label.shared-corner-switch input { min-width: 15px; flex: none; }
   select, button { border: 0; color: inherit; background: transparent; font: inherit; }
   select { height: 25px; border-radius: 6px; background: var(--workspace-field); }
   button { padding: 0 4px; height: 22px; border-radius: 5px; display: grid; place-items: center; }

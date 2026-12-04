@@ -9,6 +9,7 @@ import {
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { installSketchResources, inheritSketchTypography } from './sketch-library-resources'
+import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
 import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
@@ -45,6 +46,7 @@ export type DesignSystem = {
     value: unknown
     strokes?: import('./model').Stroke[]
     effects?: import('./model').Effect[]
+    sketchCorners?: import('./sketch-shared-corners').SharedCorners
   }>
   libraries: Record<
     string,
@@ -490,6 +492,11 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
       if (style?.kind==='text') inheritSketchTypography(node,s.styles[ref]?.value,style.value)
     }
     for (const [id, v] of Object.entries(incoming.styles)) s.styles[ns(id)] = v
+    if (localStyles) for (const node of Object.values(doc.nodes)) {
+      const ref = node.styleRefs?.fills
+      if (ref && localStyles[ref] === p.id && !node.instanceOrigin && !node.instance && !node.sketchLayerStyleOverridden)
+        applySharedCorners(node, s.styles[ref]?.sketchCorners)
+    }
   }
   installSketchResources(s, p)
   const incomingSystem = p.document.designSystem,

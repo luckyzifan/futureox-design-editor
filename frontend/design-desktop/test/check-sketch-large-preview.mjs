@@ -23,6 +23,7 @@ const tool=process.env.SKETCHTOOL
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
+const rtl=process.argv.includes('--rtl')
 const scratch=await createTestScratch('ghent-large-preview-')
 const errors=[]
 let app
@@ -72,6 +73,13 @@ try {
   await rename.press('Enter')
   await expect(row(3)).toHaveAttribute('aria-label','Edited')
   await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:120000})
+  if(rtl){
+    await shortcut('Meta+,')
+    await page.getByRole('tab',{name:'图层',exact:true}).click()
+    await page.getByTestId('sketch-frame-order').selectOption('rtl')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.settings-dialog')).toHaveCount(0)
+  }
   const originalWindows=app.windows().length
   let extraWindows=0
   app.on('window',()=>extraWindows++)
@@ -147,7 +155,7 @@ try {
   assert.equal(hash(await readFile(file)),hash(input.bytes))
   assert.deepEqual(errors,[])
   console.log('PASS all 64 rendered images, automatic link, back, Esc, selection and history',{
-    rawImageBytes:input.raw,totalDataUriBytes:input.encoded,extraWindows,ipcCalls:calls.length,
+    rawImageBytes:input.raw,totalDataUriBytes:input.encoded,extraWindows,ipcCalls:calls.length,rtl,
     manifest:hash(manifest),source:hash(input.bytes),
   })
 }catch(error){console.error(error);throw error}
@@ -159,7 +167,7 @@ function sample(i){return [32+(i%4)*60,32+(Math.floor(i/4)%4)*60,32+Math.floor(i
 function makeSketch(){
   const rect=(x,y,width,height)=>({_class:'rect',x,y,width,height})
   const frame=(n,name,x)=>({_class:'group',groupBehavior:1,clippingBehavior:1,do_objectID:id(n),name,frame:rect(x,0,320,360),layers:[]})
-  const home=frame(3,'Home',0), last=frame(4,'End',420)
+  const home=frame(3,'Home',0), last=frame(4,'End',rtl?-420:420)
   home.isFlowHome=true
   const word=n=>{const data=Buffer.alloc(4);data.writeUInt32BE(n);return data}
   const chunk=(kind,data)=>{

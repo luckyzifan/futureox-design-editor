@@ -90,6 +90,11 @@ pub struct Variable {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedStyle {
+    /// Native Sketch paint styles may include the receiving layer's corners.
+    /// Disabled styles retain their values but leave the layer geometry alone.
+    #[serde(default, rename = "sketchCorners", skip_serializing_if = "Option::is_none",
+        deserialize_with = "SharedCorners::read")]
+    pub sketch_corners: Option<SharedCorners>,
     pub name: String,
     pub kind: String,
     pub value: Value,
@@ -101,6 +106,42 @@ pub struct SharedStyle {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<crate::scene::Effect>,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SharedCorners {
+    pub enabled: bool,
+    pub radii: [f64; 4],
+    pub style: u8,
+    pub smoothing: f64,
+    pub prefers_concentric: bool,
+}
+
+impl SharedCorners {
+    fn read<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Self>, D::Error> {
+        let value = Self::deserialize(input)?;
+        if !value.valid() {
+            return Err(serde::de::Error::custom("Invalid shared corner settings"));
+        }
+        Ok(Some(value))
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.style <= 4 && (0. ..=1.).contains(&self.smoothing)
+            && self.radii.iter().all(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
+    }
+
+    pub(crate) fn apply(&self, node: &mut Node) {
+        if !self.enabled || !matches!(node.kind.as_str(), "frame" | "rectangle") {
+            return;
+        }
+        node.radii = self.radii;
+        node.corner_style = crate::interop::cut_corner_style(i64::from(self.style), false);
+        node.corner_styles = None;
+        node.smoothing = if self.style == 1 { self.smoothing } else { 0. };
+        node.auto_corners = self.prefers_concentric;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LibraryVersion {
@@ -681,6 +722,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         }
     }
     for style in s.styles.values() {
+        if style.sketch_corners.as_ref().is_some_and(|corners|
+            doc.schema_version < 38 || style.kind != "paint" || !corners.valid())
+        {
+            return Err("Invalid Sketch corners on shared style".into());
+        }
         match style.kind.as_str() {
             "paint" => {
                 let paints: Vec<crate::scene::Paint> =
@@ -816,6 +862,13 @@ pub(crate) fn resolve_node(
     // Overrides may introduce references that were absent during document
     // validation. Check them even when an explicit value masks their result.
     validate_node(s, n)?;
+    if !n.sketch_layer_style_overridden
+        && !["fills", "radii", "smoothing", "autoCorners", "cornerStyle", "cornerStyles"].iter().any(|field| overridden(field))
+        && let Some(corners) = n.style_refs.get("fills")
+            .and_then(|id| s.styles.get(id)).and_then(|style| style.sketch_corners.as_ref())
+    {
+        corners.apply(n);
+    }
     let mut json = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
     for (field, id) in &n.style_refs {
         if field == "fills" && n.sketch_layer_style_overridden {

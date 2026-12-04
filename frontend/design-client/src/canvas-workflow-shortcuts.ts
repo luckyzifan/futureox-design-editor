@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { allParents } from './geometry'
 import { propertyUnits } from './property-units'
-import { interactivePath, marqueeScope } from './selection-hierarchy'
+import { excludeSelectionAncestors, interactivePath, marqueeScope } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
 import type { ShortcutContext, ShortcutProfile } from './shortcut-profiles'
 
@@ -69,14 +69,20 @@ export function rulersToggleEvent(
   return platform === 'mac' && profile === 'sketch-like' && event.ctrlKey && !event.shiftKey
 }
 
-/** Mac Figma and Sketch both select siblings inside the entered container.
- * An empty selection, a top-level selection, or a selection that does not
- * share one container falls back to the current page. Hidden and locked
- * paths stay out. */
+/** Sketch expands each explicitly entered container across a multi-selection.
+ * A top-level, empty or stale selection uses the active page. */
 export function selectAllCanvasIds(document: DesignDocument, page: string, selection: readonly string[], profile: ShortcutProfile): string[] {
   if (profile !== 'figma-like' && profile !== 'sketch-like') return []
   const parents = allParents(document)
-  return containerChildren(document, page, selection, parents).filter(id => interactivePath(document, page, id, false, parents).length > 0)
+  const eligible = (id: string) => interactivePath(document, page, id, false, parents).length > 0
+  if (profile === 'sketch-like' && selection.length && selection.every(id => eligible(id) && parents.get(id) !== page)) {
+    const scopes = new Set(selection.map(id => marqueeScope(document, page, [id], parents)))
+    if (!scopes.has(page)) {
+      const candidates = [...scopes].flatMap(scope => document.nodes[scope].children).filter(eligible)
+      return excludeSelectionAncestors(document, page, candidates, parents)
+    }
+  }
+  return containerChildren(document, page, selection, parents).filter(eligible)
 }
 
 function containerChildren(document: DesignDocument, page: string, selection: readonly string[], parents: ReturnType<typeof allParents>): readonly string[] {

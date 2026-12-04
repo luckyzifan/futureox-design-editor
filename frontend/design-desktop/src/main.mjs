@@ -73,6 +73,7 @@ let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
+let sketchFrameOrder='ltr'
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -483,7 +484,10 @@ register('set-sketch-view-options', value => {
   if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
   const libraryEdit = value.libraryEdit ?? 'none'
   if (!['none','available','unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
-  if (sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+  const frameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
+  if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
+  if (sketchFrameOrder !== frameOrder || sketchLibraryEdit !== libraryEdit || sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+    sketchFrameOrder = frameOrder
     sketchLibrarySwap = librarySwap
     sketchLibraryEdit = libraryEdit
     const { commandBar, selection, highlight, guides, comments, resolved } = value
@@ -1906,7 +1910,7 @@ async function buildWindow() {
           { label: 'Interaction', submenu: [
             { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
             { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
-            { id: 'sketch-auto-link-right', label: 'Auto Link to Right Frame', click: () => sendCommand('sketch-auto-link-right') },
+            { id: 'sketch-auto-link-right', label: sketchFrameOrder==='rtl' ? 'Auto Link to Left Frame' : 'Auto Link to Right Frame', click: () => sendCommand('sketch-auto-link-right') },
             { type: 'separator' },
             ...prototypeItems('trigger'),
             { label: interfaceLocale === 'en' ? 'Animation' : '动画', submenu: [

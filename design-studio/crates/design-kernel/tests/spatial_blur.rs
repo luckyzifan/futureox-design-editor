@@ -118,6 +118,7 @@ fn shared_style_filters_preserve_old_radius_and_color_controls() {
         system.styles.insert(
             "shared".into(),
             SharedStyle {
+                sketch_corners: None,
                 name: "Shared".into(),
                 kind: "paint".into(),
                 value: json!([{"kind":"solid","color":"#3366b3"}]),

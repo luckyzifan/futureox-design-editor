@@ -759,16 +759,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(!ready || showHome || source || uiMode!=='sketch') return
     return bindFindColor(editor,()=>setFindColor(editor.state.doc))
   },[ready,showHome,source,uiMode,editor])
-  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar } = adaptivePanels.preferences
+  const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
   useEffect(() => {
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
-      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar }).then(result => {
+      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, commandBar: sketchCommandBar,
+      frameOrder: sketchFrameOrder }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, librarySwap, libraryEdit])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
   useEffect(() => {
     if (!desktop?.setSketchSmartLayoutPause) return

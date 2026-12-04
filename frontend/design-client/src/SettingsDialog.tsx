@@ -3,7 +3,7 @@ import type { InterfaceMessageKey } from './interface-messages'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -18,8 +18,8 @@ import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
 import './settings-dialog.css'
 
-type SettingsSection = 'input' | 'canvas' | 'saving' | 'companion' | 'agent' | 'diagnostics'
-const sections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
+type SettingsSection = 'input' | 'canvas' | 'layers' | 'saving' | 'companion' | 'agent' | 'diagnostics'
+const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
   { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'saving', label: 'savingTab' }, { id: 'companion', label: 'companionTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
 ]
 const canvasControls: { key: CanvasSetting; label: InterfaceMessageKey; detail: InterfaceMessageKey }[] = [
@@ -42,6 +42,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   busy?: boolean
 }) {
   const text = useInterfaceText()
+  const { uiMode, locale, sketchFrameOrder } = useInterfacePreferences()
+  const sections: typeof commonSections = uiMode==='sketch'
+    ? [...commonSections.slice(0,2), {id:'layers',label:'layersTab'}, ...commonSections.slice(2)] : commonSections
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const persistence = useSettingsPersistence()
   const memoryTier = useRenderMemoryTier()
@@ -50,7 +53,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
-  const restoreTarget = useRef(returnFocus), [section, setSection] = useState<SettingsSection>('input')
+  const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>('input')
+  const section = tab==='layers' && uiMode!=='sketch' ? 'canvas' : tab
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
   close.current = onClose
@@ -175,6 +179,23 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help" id={`${id}-wheel-help`}>{text.wheelHelp}</p>
             </div>
           </section>
+          {uiMode==='sketch' && <section role="tabpanel" id={`${id}-panel-layers`} aria-labelledby={`${id}-tab-layers`} hidden={section !== 'layers'}>
+            <div className="settings-card">
+              <h3>{locale==='en' ? 'Auto Link' : '自动链接'}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-frame-order`}>{locale==='en' ? 'Frame Order' : '画框顺序'}</label>
+                <select id={`${id}-frame-order`} value={sketchFrameOrder} data-testid="sketch-frame-order"
+                  onChange={e=>interfacePreference.set({sketchFrameOrder:e.currentTarget.value==='rtl'?'rtl':'ltr'})}>
+                  <option value="ltr">{locale==='en'?'Left to Right':'从左往右'}</option>
+                  <option value="rtl">{locale==='en'?'Right to Left':'从右往左'}</option>
+                </select>
+              </div>
+              <p className="settings-help">{locale==='en'
+                ? 'Auto Link follows this order on each row, then continues on the row below.'
+                : '自动链接按此顺序连接每一行的画框，再继续连接下一行。'}</p>
+              {!interfacePreference.getPersistenceSnapshot() && <p role="status">{text.temporary}</p>}
+            </div>
+          </section>}
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>
             <InterfaceSettings />
             <div className="settings-card">

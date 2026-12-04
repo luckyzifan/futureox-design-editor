@@ -49,7 +49,7 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
   }
   // Only a native library's own shared definitions acquire its identity.
   // Already-foreign entries continue to belong to their original library.
-  const fidelity=source.sharedStyleFidelity as Record<string,unknown>|undefined
+  const fidelity=source.sharedStyleFidelity as Record<string,{ nativeCornerSettings?:unknown }>|undefined
   if (!fidelity) return
   const foreign=new Set<string>()
   for (const table of ['foreignTextStyles','foreignLayerStyles']) {
@@ -57,10 +57,20 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
     if(Array.isArray(records)) for(const row of records) foreign.add(row?.localSharedStyle?.do_objectID)
   }
   const styles={...target.sketchInstalledStyles as Record<string,string>}
+  const localFidelity={...target.sharedStyleFidelity as Record<string,Record<string,unknown>>}
   for (const id of Object.keys(incoming.styles)) {
-    if(uuid.test(id) && !foreign.has(id) && Object.hasOwn(fidelity,id)) styles[namespace(id)]=pkg.id
+    if(!uuid.test(id) || foreign.has(id) || !Object.hasOwn(fidelity,id)) continue
+    const key=namespace(id)
+    styles[key]=pkg.id
+    const corners=fidelity[id]?.nativeCornerSettings
+    if (corners !== undefined) localFidelity[key]={...localFidelity[key], nativeCornerSettings:structuredClone(corners)}
+    else if (localFidelity[key]) {
+      const { nativeCornerSettings:_, ...rest }=localFidelity[key]
+      localFidelity[key]=rest
+    }
   }
   if(Object.keys(styles).length) target.sketchInstalledStyles=styles
+  if(Object.keys(localFidelity).length) target.sharedStyleFidelity=localFidelity
 }
 
 // Sketch stores the source size with the style, FD stores it on the layer.

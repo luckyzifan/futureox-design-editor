@@ -87,6 +87,14 @@ function ancestorIds(document: DesignDocument, page: string, id: string, parents
   return chain
 }
 
+/** When independent scopes reach a parent and its descendant, keep the
+ * deeper selection. A parent would capture edits intended for its child. */
+export function excludeSelectionAncestors(document: DesignDocument, page: string, ids: readonly string[],
+  parents: ParentMap = allParents(document)): string[] {
+  const ancestors = new Set(ids.flatMap(id => ancestorIds(document, page, id, parents)))
+  return [...new Set(ids)].filter(id => !ancestors.has(id))
+}
+
 function sketchSiblingSelection(document: DesignDocument, page: string, roots: readonly string[],
   parents: ParentMap, forward: boolean): string[] {
   const selected = new Set(roots)
@@ -106,7 +114,7 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
       if (!allSelected && document.nodes[id]?.visible && !document.nodes[id].locked) next = id
     }
   }
-  return [...new Set(roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []))]
+  return excludeSelectionAncestors(document, page, roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []), parents)
 }
 
 export function navigateSelection(document: DesignDocument, page: string, selection: readonly string[],

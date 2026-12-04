@@ -1,9 +1,11 @@
 import { ChevronDown, ChevronUp, Minus, Plus, AlignCenter, AlignLeft, AlignRight, AlignJustify } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { SketchCornerControls } from './SketchCornerControls'
+import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
 import { ColorInput } from './ColorInput'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
-import { effect, paint, stroke, type DesignDocument, type Effect, type Paint, type Stroke } from './model'
+import { effect, node, paint, stroke, type DesignDocument, type Effect, type Paint, type Stroke } from './model'
 import { changedColor, colorFields } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
 import { editAssetStyles, sourceFace, type Typography } from './sketch-shared-style'
@@ -78,6 +80,15 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
     </fieldset>
   }
 
+  const cornerLayer = () => {
+    // Shared profiles have four numeric radii, but just one corner type.
+    const layer = node('frame', 0, 0, 80, 80)
+    applySharedCorners(layer, style.sketchCorners)
+    return layer
+  }
+  const rawCorners = (doc.designSystem?.sketchContainers?.sharedStyleFidelity as
+    Record<string, { nativeCornerSettings?: { corners?: unknown } }> | undefined)?.[id]?.nativeCornerSettings
+  const retained = !style.sketchCorners && rawCorners?.corners !== undefined
   const action = (icon: ReactNode, title: string, use: () => void, inactive = false) =>
     <button aria-label={title} title={title} type="button" disabled={inactive} onClick={use}>{icon}</button>
   const stack = <T extends Part,>(name: string, get: (s: LayerStyle) => T[], add: () => T,
@@ -118,6 +129,19 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
   return <fieldset disabled={disabled} className="asset-style">
     <h3>{t('样式', 'Style')}</h3>
     {style.kind === 'paint' && <>
+      <label className="shared-corner-switch">
+        <input type="checkbox" disabled={retained} checked={style.sketchCorners?.enabled ?? false} onChange={e => {
+          const enabled = e.target.checked
+          update(s => { (s.sketchCorners ??= defaultSharedCorners()).enabled = enabled })
+        }} />
+        {t('在样式中包含角', 'Include corners in style')}
+      </label>
+      {retained && <small>{t('保留了无法编辑的角设置', 'Unrecognized corner settings are preserved')}</small>}
+      {style.sketchCorners?.enabled && <SketchCornerControls node={cornerLayer()} unitScale={1} update={edit => {
+        const layer = cornerLayer()
+        edit(layer)
+        update(s => { s.sketchCorners = captureSharedCorners(layer, s.sketchCorners) })
+      }} />}
       {stack(t('填充', 'Fill'), s => s.value as Paint[], () => paint('#d8d8d8'),
         (p, set) => paintControls(p, set, t('填充颜色', 'Fill color')))}
       {stack(t('边框', 'Border'), s => s.strokes ?? [], () => stroke(), (s, set) => <>

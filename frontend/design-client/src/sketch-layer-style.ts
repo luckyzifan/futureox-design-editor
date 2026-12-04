@@ -1,4 +1,5 @@
 import type { DesignSystem } from './design-system'
+import { applySharedCorners, captureSharedCorners } from './sketch-shared-corners'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
@@ -8,13 +9,16 @@ import { commitPendingEdits } from './pending-edits'
 export type LayerStyle = DesignSystem['styles'][string]
 
 export function captureLayerStyle(node: DesignNode, name: string): LayerStyle {
+  const corners = captureSharedCorners(node)
   return {
+    ...(corners ? { sketchCorners: corners } : {}),
     kind: 'paint', name, value: cloneValue(node.fills),
     strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
   }
 }
 
 export function copyLayerStyle(node: DesignNode, style: LayerStyle) {
+  applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
   if (style.strokes?.length && !node.styleRefs?.strokes) node.strokes = cloneValue(style.strokes)
   if (style.effects?.length) {
@@ -37,7 +41,11 @@ export function linkedLayerStyle(doc: DesignDocument, node: DesignNode) {
 
 export function keepSketchLayerStyleEdit(doc: DesignDocument, node: DesignNode, before: DesignNode) {
   if (node.sketchLayerStyleOverridden || node.instance || node.instanceOrigin || !linkedLayerStyle(doc, node)) return
-  if (!equalValue(node.fills, before.fills) ||
+  const shared = linkedLayerStyle(doc, node)
+  if ((shared && shared.style.sketchCorners?.enabled &&
+        (!equalValue(node.cornerStyles, before.cornerStyles) ||
+          !equalValue(captureSharedCorners(node), captureSharedCorners(before)))) ||
+      !equalValue(node.fills, before.fills) ||
       (!node.styleRefs?.strokes && !equalValue(node.strokes, before.strokes)) ||
       (!node.styleRefs?.effects && !equalValue(node.effects, before.effects))) {
     node.sketchLayerStyleOverridden = true
@@ -71,6 +79,7 @@ function editLayerStyle(editor: Editor, styleId: string | undefined, label: stri
 }
 
 function restoreLayerStyle(node: DesignNode, style: LayerStyle) {
+  applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
   if (!node.styleRefs?.strokes) node.strokes = cloneValue(style.strokes ?? [])
   if (!node.styleRefs?.effects) node.effects = cloneValue(style.effects ?? [])
@@ -84,7 +93,12 @@ export function resetSketchLayerStyle(editor: Editor) {
 export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
   return editLayerStyle(editor, styleId, '更新共享样式', (doc, source, id, style) => {
     const updated = captureLayerStyle(source, style.name)
-    if (!source.sketchLayerStyleOverridden && equalValue(updated.value, style.value) &&
+    // Updating paint does not opt a legacy or disabled style into corners.
+    if (!style.sketchCorners) delete updated.sketchCorners
+    else updated.sketchCorners = cloneValue(style.sketchCorners.enabled
+      ? captureSharedCorners(source, style.sketchCorners) ?? style.sketchCorners : style.sketchCorners)
+    if (!source.sketchLayerStyleOverridden && equalValue(updated.sketchCorners, style.sketchCorners) &&
+        equalValue(updated.value, style.value) &&
         equalValue(updated.strokes, style.strokes ?? []) && equalValue(updated.effects, style.effects ?? [])) return
     Object.assign(style, updated)
     if (doc.schemaVersion < 12) doc.schemaVersion = 12

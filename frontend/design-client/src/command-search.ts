@@ -10,6 +10,7 @@ import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import type { Editor, Tool } from './engine'
 import { userPages } from './fig-document'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
+import { autoLinkLabel } from './sketch-auto-link'
 import { sketchToolbarSupportsTool } from './interface-layout'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { canMakeSketchGrid } from './sketch-make-grid'
@@ -495,6 +496,10 @@ export function commandSearchEntries(editor: Editor, context: ShortcutContext, l
   for (const spec of catalog) {
     if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile)) continue
     const presented = forms(spec, locale, mode, multiple, lockedParent)
+    if (spec.command==='sketch-auto-link-right' && mode==='sketch') {
+      presented.label=autoLinkLabel(locale)
+      presented.aliases=[autoLinkLabel(locale==='en'?'zh-CN':'en')]
+    }
     if (spec.command === 'create-component' && mode === 'sketch') {
       const action = sketchComponentAction(editor.state.doc, editor.topSelection(), editor.parentMap())
       presented.label = sketchComponentActionLabel(action, locale)
