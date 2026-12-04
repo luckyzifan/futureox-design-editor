@@ -48,6 +48,9 @@ try {
   await page.getByTestId('home-new-design').click({timeout:90000})
   const shell=page.locator('.editor-shell')
   await expect(shell.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready','true',{timeout:90000})
+  if(perceptual)console.log('Gradient reader',await page.evaluate(()=>({
+    width:innerWidth,height:innerHeight,dpr:devicePixelRatio,engine:navigator.userAgent,
+  })))
   const shortcut=async combo=>{await page.getByTestId('canvas').focus();await page.keyboard.press(combo)}
   const layout=async name=>{await page.locator('.ui-mode-switch').getByRole('button',{name,exact:true}).click()}
   const row=n=>page.getByTestId('layer-'+id(n))
@@ -244,6 +247,8 @@ try {
       const shape=visit(root).find(n=>n.style?.fills?.some(f=>f.fillType===1))
       assert.deepEqual([shape.frame.width,shape.frame.height],[128,32])
       const gradient=shape.style.fills[0].gradient
+      const original=(await inspect(path.join(scratch.root,'Input1.sketch'))).paint(n).gradient
+      assert.deepEqual(gradient.stops,original.stops)
       assert.equal(gradient.stops.length,3)
       assert.equal(gradient.stops[1].color.red,0.214123456789)
       assert.equal(gradient.stops[2].color.blue,1)
@@ -354,6 +359,16 @@ try {
     if(perceptual){
       if(space===1){
         for(const n of [4,5,8,9])await compatible(source,n)
+        execFileSync(tool,['export','layers',source,'--item='+id(3),'--formats=png,svg','--output='+scratch.root],{timeout:60000})
+        const nativeName=(n,ext)=>path.join(scratch.root,'Paint'+n+'.'+ext)
+        const nativeRamp=async n=>(await readFile(nativeName(n,'svg'),'utf8')).replaceAll('Paint'+n,'Paint')
+        const classic=await nativeRamp(3)
+        for(const n of [4,5]){
+          assert.equal(await nativeRamp(n),classic)
+          const delta=await svgDelta(nativeName(n,'png'),nativeName(3,'png'))
+          assert.ok(delta.max>=35)
+          console.log('Equivalent native SVG but different native PNG from Classic',n,hash(classic),delta)
+        }
         await layout('Figma')
         await expect(page.getByRole('checkbox',{name:'用 sRGB 色标近似渐变'})).toHaveCount(0)
         await layout('Sketch')
