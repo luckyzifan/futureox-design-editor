@@ -3477,6 +3477,7 @@ impl Engine {
                 None
             };
             let mut segments = frontier.as_ref().map_or(0, |(segments, _)| *segments);
+            self.line_basis.sweep(&self.paths);
             let mut root_prepares = 0;
             let mut prepare_root = |root: &str| -> Result<(),String> {
                 root_prepares += 1;
@@ -3490,6 +3491,7 @@ impl Engine {
                     &mut segments,
                     world_support.as_deref(),
                     None,
+                    Some(&mut self.line_basis),
                 )?;
                 Ok(())
             };
@@ -3564,6 +3566,7 @@ impl Engine {
                         &mut self.paths, &mut self.local_strokes, &mut local, &mut tile_segments,
                         world_support.as_deref(),
                         enclosing_geometry,
+                        Some(&mut self.line_basis),
                     )?;
                 }
                 let local = Arc::new(local);
@@ -3723,6 +3726,7 @@ impl Engine {
                                     &mut self.paths, &mut self.local_strokes, &mut local, &mut segments,
                                     world_support.as_deref(),
                                     None,
+                                    Some(&mut self.line_basis),
                                 )?;
                             }
                             let rebuilt = Arc::new(local);
