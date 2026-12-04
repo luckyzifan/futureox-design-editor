@@ -1,0 +1,258 @@
+//! Numeric Core Text selectors from Sketch 238420. Only independent,
+//! reversible on/off pairs belong in the whole-layer shaping model.
+use crate::{font::TextStyle, scene::Node};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+const RECEIPT: &str = "sketchSourceOpenTypeRanges";
+const SETTINGS: &str = "/attributes/MSAttributedStringFontAttribute/attributes/featureSettings";
+const STYLE: &str =
+    "/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/featureSettings";
+
+// The off selector of these non-exclusive pairs is the on selector + 1.
+// Several other AAT selectors have multiple OpenType aliases. Never infer
+// their OpenType tag from a type identifier or a font name.
+const PAIRS: &[(&str, u16, u16)] = &[
+    ("rlig", 1, 0),
+    ("liga", 1, 2),
+    ("dlig", 1, 4),
+    ("clig", 1, 18),
+    ("hlig", 1, 20),
+    ("case", 33, 0),
+    ("cpsp", 33, 2),
+    ("calt", 36, 0),
+    ("swsh", 36, 2),
+    ("cswh", 36, 4),
+    ("ss01", 35, 2),
+    ("ss02", 35, 4),
+    ("ss03", 35, 6),
+    ("ss04", 35, 8),
+    ("ss05", 35, 10),
+    ("ss06", 35, 12),
+    ("ss07", 35, 14),
+    ("ss08", 35, 16),
+    ("ss09", 35, 18),
+    ("ss10", 35, 20),
+    ("ss11", 35, 22),
+    ("ss12", 35, 24),
+    ("ss13", 35, 26),
+    ("ss14", 35, 28),
+    ("ss15", 35, 30),
+    ("ss16", 35, 32),
+    ("ss17", 35, 34),
+    ("ss18", 35, 36),
+    ("ss19", 35, 38),
+    ("ss20", 35, 40),
+];
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selector {
+    #[serde(rename = "CTFeatureTypeIdentifier")]
+    kind: u16,
+    #[serde(rename = "CTFeatureSelectorIdentifier")]
+    value: u16,
+}
+
+fn settings(value: Option<&Value>) -> Option<Vec<Selector>> {
+    let Some(value) = value else {
+        return Some(vec![]);
+    };
+    let items = value.as_array()?;
+    if items.len() > 256 {
+        return None;
+    }
+    items
+        .iter()
+        .map(|v| {
+            v.as_object()?;
+            Selector::deserialize(v).ok()
+        })
+        .collect()
+}
+
+pub(super) fn valid(value: &Value) -> bool {
+    settings(Some(value)).is_some()
+}
+
+fn decode(values: &[Selector]) -> Option<Vec<String>> {
+    if values.len() > 16 {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    values
+        .iter()
+        .map(|s| {
+            let &(tag, _, on) = PAIRS
+                .iter()
+                .find(|&&(_, k, on)| k == s.kind && on == (s.value & !1))?;
+            if !seen.insert(tag) {
+                return None;
+            }
+            Some(if s.value == on {
+                tag.into()
+            } else {
+                format!("-{tag}")
+            })
+        })
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Ranges {
+    digest: [u8; 32],
+    style: Vec<Selector>,
+    runs: Vec<(u64, u64, Vec<Selector>)>,
+}
+
+fn digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+pub(super) fn import(
+    layer: &Value,
+    runs: &[Value],
+    node: &mut Node,
+    style: &mut TextStyle,
+    losses: &mut Vec<String>,
+) {
+    let base = layer.pointer(STYLE);
+    if base.is_none() && !runs.iter().any(|r| r.pointer(SETTINGS).is_some()) {
+        return;
+    }
+    let native = settings(base);
+    let mut complete = native.is_some();
+    let mut end = 0_u64;
+    let mut ranges = Vec::new();
+    for r in runs {
+        let (Some(start), Some(len), Some(values)) = (
+            r["location"].as_u64(),
+            r["length"].as_u64(),
+            settings(r.pointer(SETTINGS)),
+        ) else {
+            complete = false;
+            continue;
+        };
+        complete &= start == end && len > 0;
+        end = start.saturating_add(len);
+        ranges.push((start, len, values));
+    }
+    let native = native.unwrap_or_default();
+    if complete
+        && end == node.text.encode_utf16().count() as u64
+        && let Some((_, _, first)) = ranges.first()
+        && (base.is_none() || native == *first)
+        && ranges.iter().all(|(_, _, s)| s == first)
+        && let Some(tags) = decode(first)
+    {
+        style.features = tags;
+        return;
+    }
+    // Do not execute an unrecognized selector or promote one run. Only
+    // typed numeric pairs are admitted to the opaque export receipt.
+    let retained = Ranges {
+        digest: digest(&node.text),
+        style: native,
+        runs: ranges,
+    };
+    node.bindings
+        .insert(RECEIPT.into(), json!(retained).to_string());
+    losses.push("Some OpenType settings could not be applied. Only valid numeric selectors on unchanged ranges can be preserved.".into());
+}
+
+fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
+    let features: Vec<rustybuzz::Feature> = style
+        .features
+        .iter()
+        .filter_map(|f| f.parse().ok())
+        .collect();
+    let mut selected = Vec::new();
+    for f in &features {
+        let pair = PAIRS.iter().find(|p| p.0.as_bytes() == f.tag.to_bytes());
+        if let Some(&(_, kind, on)) = pair
+            && f.value <= 1
+            && features
+                .iter()
+                .filter(|other| other.tag == f.tag)
+                .all(|other| other.start == 0 && other.end == u32::MAX && other.value == f.value)
+        {
+            let entry = Selector {
+                kind,
+                value: on + u16::from(f.value == 0),
+            };
+            if !selected.contains(&entry) {
+                selected.push(entry);
+            }
+        } else {
+            super::note_lossy(losses, "text-opentype-in-userInfo");
+        }
+    }
+    selected
+}
+
+fn apply(descriptor: &mut Value, retained: &[Selector], whole: &[Selector]) {
+    let Some(attributes) = descriptor["attributes"].as_object_mut() else {
+        return;
+    };
+    let mut selectors: Vec<_> = retained
+        .iter()
+        .filter(|old| {
+            !whole
+                .iter()
+                .any(|new| new.kind == old.kind && new.value / 2 == old.value / 2)
+        })
+        .collect();
+    selectors.extend(whole);
+    if selectors.is_empty() {
+        attributes.remove("featureSettings");
+    } else {
+        attributes.insert("featureSettings".into(), json!(selectors));
+    }
+}
+
+pub(super) fn export(node: &Node, runs: &mut [Value], style: &mut Value, losses: &mut Vec<String>) {
+    let whole = node
+        .text_style
+        .as_ref()
+        .map(|style| encode(style, losses))
+        .unwrap_or_default();
+    let retained = node
+        .bindings
+        .get(RECEIPT)
+        .and_then(|raw| serde_json::from_str::<Ranges>(raw).ok())
+        .filter(|r| {
+            r.digest == digest(&node.text)
+                && r.style.len() <= 256
+                && r.runs.len() == runs.len()
+                && runs.iter().zip(&r.runs).all(|(run, (start, len, s))| {
+                    s.len() <= 256
+                        && run["location"].as_u64() == Some(*start)
+                        && run["length"].as_u64() == Some(*len)
+                })
+        });
+    if retained.is_none() && node.bindings.contains_key(RECEIPT) {
+        super::note_lossy(losses, "text-opentype-ranges-changed");
+    }
+    for (i, run) in runs.iter_mut().enumerate() {
+        let previous = retained
+            .as_ref()
+            .map(|r| r.runs[i].2.as_slice())
+            .unwrap_or_default();
+        apply(
+            &mut run["attributes"]["MSAttributedStringFontAttribute"],
+            previous,
+            &whole,
+        );
+    }
+    if let Some(descriptor) =
+        style.pointer_mut("/encodedAttributes/MSAttributedStringFontAttribute")
+    {
+        let previous = retained
+            .as_ref()
+            .map(|r| r.style.as_slice())
+            .unwrap_or_default();
+        apply(descriptor, previous, &whole);
+    }
+}

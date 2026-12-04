@@ -14,6 +14,8 @@ const original = fileURLToPath(new URL('../../../testing/fixtures/user-regressio
 const native = fileURLToPath(new URL('../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig', import.meta.url))
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const tool = process.env.SKETCHTOOL
+const sketchToggles = process.argv.includes('--sketch-toggles')
+if (sketchToggles) assert.ok(tool, 'Supply SKETCHTOOL for the native Sketch selector round trip')
 if (tool) assert.match(execFileSync(tool, ['--version'], {encoding: 'utf8'}), /2026\.4\.1 \(238420\)/)
 await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspector, press }) => {
   const { unzipSync, inflateSync, deflateSync, zipSync } = client('fflate')
@@ -26,23 +28,24 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     return { codec: compileSchema(definition), definition, header: canvas.slice(0, end),
       message: canvas.slice(end + 4) }
   }
-  async function open(file, name) {
+  async function open(file, name, warning) {
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(file)
     await expect(page.getByRole('treeitem', { name, exact: true })).toBeVisible({ timeout: 120000 })
     await expect(page.locator('.document-transition')).toHaveCount(0, { timeout: 120000 })
+    if (warning) await expect(page.locator('.import-notice')).toContainText(warning)
     const notice = page.getByRole('button', { name: /关闭导入提示|Dismiss import/ })
     if (await notice.isVisible()) await notice.click()
     await expect(canvas.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 120000 })
     await expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本', { timeout: 120000 })
   }
-  async function download(name) {
-    const out = path.join(scratch.root, name + '-result.fig')
-    await app.evaluate(({ BrowserWindow }, file) => {
+  async function download(name, ext = '.fig') {
+    const out = path.join(scratch.root, name + '-result' + ext)
+    await app.evaluate(({ BrowserWindow }, { file, ext }) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents
       globalThis.figResult = new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(Error('No FIG download')), 60000)
         contents.session.once('will-download', (event, item, owner) => {
-          if (owner !== contents || !item.getFilename().endsWith('.fig')) {
+          if (owner !== contents || !item.getFilename().endsWith(ext)) {
             clearTimeout(timer); event.preventDefault(); reject(Error('Unexpected download'))
             return
           }
@@ -55,10 +58,12 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
         })
       })
       void globalThis.figResult.catch(() => {})
-    }, out)
+    }, { file: out, ext })
     await page.locator('.editor-header button.brand').click()
-    await page.getByRole('button', { name: /导出 Figma（原生 .fig）|Export Figma \(native .fig\)/ }).click()
+    const label = ext === '.sketch' ? /导出 Sketch（兼容格式）/ : /导出 Figma（原生 .fig）|Export Figma \(native .fig\)/
+    await page.getByRole('button', { name: label }).click()
     await app.evaluate(async () => { await globalThis.figResult; delete globalThis.figResult })
+    if (ext === '.sketch') return reopenSketch(out)
     const result = await readFile(out)
     const { codec, message, definition } = schema(result)
     const layers = codec.decodeMessage(inflateSync(message)).nodeChanges.filter(n => n.type === 'TEXT')
@@ -87,6 +92,9 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     // network access to it and its children, including for repository data.
     execFileSync('/usr/bin/sandbox-exec', ['-p','(version 1)(allow default)(deny network*)',
       converter, archive.out, file], {timeout: 180000})
+    return reopenSketch(file)
+  }
+  async function reopenSketch(file) {
     execFileSync(tool, ['migrate', file], {timeout: 90000})
     const files = unzipSync(await readFile(file))
     const doc = JSON.parse(Buffer.from(files['document.json']))
@@ -95,7 +103,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     const layers = pages.flatMap(p => p.layers.flatMap(visit))
     const images = Object.keys(files).filter(k => k.startsWith('images/') && !k.endsWith('/')).length
     console.log('Native Sketch reopened', path.basename(file), pages.length, layers.length, images)
-    return { layers, images }
+    return { layers, images, file }
   }
   const input = await readFile(original)
   const files = unzipSync(input)
@@ -183,5 +191,45 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     assert.deepEqual(settings.map(s => [s.CTFeatureTypeIdentifier, s.CTFeatureSelectorIdentifier]), [[35,2],[1,3],[35,5]])
     assert.equal(digest(await readFile(original)), digest(input))
     console.log('PASS unmodified downloads converted locally and reopened in Sketch 2026.4.1')
+    if (sketchToggles) {
+      // The official converter's text has no Futureox textModel receipt.
+      const before = digest(await readFile(result.file))
+      await open(caption.out, 'Caption')
+      await open(result.file, 'Phrase')
+      await expectFeatures('Phrase', 'ss01,-liga,-ss02')
+      await features.fill('-ss01,liga,ss02')
+      await features.press('Enter')
+      await press('Meta+z')
+      await expect(features).toHaveValue('ss01,-liga,-ss02')
+      await press('Meta+Shift+z')
+      await expect(features).toHaveValue('-ss01,liga,ss02')
+      const updated = (await download('Updated','.sketch')).layers[0]
+      const selectors = attrs => attrs.MSAttributedStringFontAttribute.attributes.featureSettings
+      for (const attrs of [updated.attributedString.attributes[0].attributes,updated.style.textStyle.encodedAttributes]) {
+        assert.deepEqual(selectors(attrs).map(s => [s.CTFeatureTypeIdentifier,s.CTFeatureSelectorIdentifier]),
+          [[35,3],[1,2],[35,4]])
+      }
+
+      const mixed = path.join(scratch.root,'Mixed.sketch')
+      const parts = unzipSync(await readFile(result.file))
+      const key = Object.keys(parts).find(k=>k.startsWith('pages/') && k.endsWith('.json'))
+      const sheet = JSON.parse(Buffer.from(parts[key]))
+      const label = sheet.layers[0]
+      label.name = 'Mixed'
+      const [first] = label.attributedString.attributes
+      first.length = 3
+      const last = {...structuredClone(first),location:3}
+      selectors(last.attributes)[1].CTFeatureSelectorIdentifier = 2
+      label.attributedString.attributes.push(last)
+      parts[key] = Buffer.from(JSON.stringify(sheet))
+      await writeFile(mixed,zipSync(parts))
+      await open(mixed, 'Mixed', '部分 OpenType 特性无法应用')
+      await expectFeatures('Mixed','')
+      const preserved = (await download('Mixed','.sketch')).layers[0].attributedString.attributes
+      const ranges = list => list.map(item => [item.location,item.length,selectors(item.attributes)])
+      assert.deepEqual(ranges(preserved),ranges([first,last]))
+      assert.equal(digest(await readFile(result.file)),before)
+      console.log('PASS Sketch native OpenType edit, history, updated selectors and unchanged mixed ranges')
+    }
   }
 })

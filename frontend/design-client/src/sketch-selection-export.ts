@@ -8,7 +8,7 @@ const layerBindings = [
   'sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchLayerFlags', 'sketchLayerFromLibraryObjectID',
   'sketchVariantProperties', 'sketchInactiveVariantSpecs', 'sketchSourceFade',
 ] as const
-const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
+const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor', 'sketchSourceOpenTypeRanges'] as const
 const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', 'sketchOverrideProperties'] as const
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 

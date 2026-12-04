@@ -10,6 +10,8 @@ export function isStaleOverrideWarning(message: string): boolean {
 }
 
 export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN'): string {
+  if (message.startsWith('Sketch: Some OpenType settings could not be applied.')) return locale==='en' ? message
+    : '部分 OpenType 特性无法应用。只有文字和区段保持不变时，导出 .sketch 才能保留有效的数字开关。'
   if (message.startsWith('Sketch extended RGB fills')) return locale==='en' ? message
     : '扩展 RGB 填充会按原色彩配置保存。sRGB 预览和图像导出会裁切高亮和负值分量。其他 SDR 屏幕也可能裁切高亮。'
   const replacement = MISSING_SWAP.exec(message)

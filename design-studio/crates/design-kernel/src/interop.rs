@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
 mod shared_corners;
+mod text_features;
 mod extended_fills;
 mod foreign_sets;
 mod swatches;
@@ -2971,6 +2972,7 @@ impl<'a> Importer<'a> {
                 let raw_spacing_behaviour =
                     layer.get("lineSpacingBehaviour").and_then(Value::as_i64);
                 if let Some(runs) = attr.get("attributes").and_then(Value::as_array) {
+                    text_features::import(layer, runs, &mut node, &mut style, &mut import_lossy);
                     for run in runs {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
@@ -8435,10 +8437,15 @@ struct SketchStyleFontReceipt {
 fn is_plain_style_font_descriptor(value: &Value) -> bool {
     let Some(descriptor) = value.as_object() else { return false };
     let Some(attributes) = value.get("attributes").and_then(Value::as_object) else { return false };
+    let feature_count = match attributes.get("featureSettings") {
+        None => 0,
+        Some(settings) if text_features::valid(settings) => 1,
+        Some(_) => return false,
+    };
     let valid_variation = match attributes.get("variation") {
-        None => attributes.len() == 2,
+        None => attributes.len() == 2 + feature_count,
         Some(Value::Object(axes)) => {
-            attributes.len() == 3
+            attributes.len() == 3 + feature_count
                 && axes.len() <= 16
                 && axes.iter().all(|(tag, axis)| {
                     !tag.is_empty()
@@ -10346,6 +10353,7 @@ fn export_prepared_layer(
                         }
                         text_style["encodedAttributes"] = json!({"MSAttributedStringFontAttribute":descriptor});
                     }
+                    text_features::export(n, &mut attributes, &mut text_style, &mut lossy);
                     native_style.insert("textStyle".into(), text_style);
                 }
                 if let Some(name) = requested_default {
