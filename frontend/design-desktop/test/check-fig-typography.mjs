@@ -69,7 +69,11 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     await app.evaluate(async () => { await globalThis.figResult; delete globalThis.figResult })
     if (name === 'Weights' && process.env.FIG_WEIGHT_EVIDENCE_DIR)
       await writeFile(path.join(process.env.FIG_WEIGHT_EVIDENCE_DIR, 'Weights' + ext), await readFile(out), {flag:'wx'})
-    if (ext === '.sketch') return reopenSketch(out)
+    if (ext === '.sketch') {
+      const nativeFile = path.join(scratch.root, name + '-native.sketch')
+      await writeFile(nativeFile, await readFile(out))
+      return reopenSketch(nativeFile)
+    }
     const result = await readFile(out)
     const { codec, message, definition } = schema(result)
     const layers = codec.decodeMessage(inflateSync(message)).nodeChanges.filter(n => n.type === 'TEXT')
@@ -257,8 +261,14 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     await open(caption.out,'Caption')
     await open(result.out,'Weights')
     check(await download('ReadWeights'))
+    await open(caption.out,'Caption')
+    await open(path.join(scratch.root,'Weights-result.sketch'),'Weights')
+    check(await download('SketchWeights'))
+    await open(caption.out,'Caption')
+    await open(opened.file,'Weights')
+    check(await download('NativeSketchWeights'))
     assert.deepEqual(await readFile(source),Buffer.from(fixture))
-    console.log('PASS FIG explicit wght, named Bold, mixed axes, clear, inheritance and native Sketch descriptors')
+    console.log('PASS FIG explicit wght, named Bold, mixed axes, clear, inheritance and both Sketch round trips')
   }
   if (rangeAxes) {
     const axis = (tag, value) => ({axisTag:Buffer.from(tag).readUInt32BE(),axisName:tag,value})
