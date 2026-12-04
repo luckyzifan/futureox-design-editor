@@ -5,7 +5,7 @@ This Rust sidecar serves the Electron application over local stdio. It reuses
 `--workspace-db`, SQLite stores local revisions and their embedded resources.
 A separate catalog database indexes portable design files. The native `.fd`
 format, legacy `.forma` files and recovery have separate routes. The desktop
-host manages optional collaboration. [Architecture](../../../docs/architecture/README.zh-CN.md)
+host manages optional collaboration. Architecture
 
 ## Build and run
 
@@ -500,4 +500,4 @@ be run on an actual Windows host; adding it is not Windows acceptance evidence.
 
 ## Resource-aware capacity update
 
-The [maintained capacity contract](../../../docs/DOCUMENT_CAPACITY_V1.md) supersedes historical 32 MiB document and 4 GiB workspace quotas. Its explicit staging/queue accounting is separate from per-frame limits and is not a total RSS guarantee. Workspace schema 6 atomically migrates asset/reference tables without discarding durable history or retry receipts.
+The maintained capacity contract supersedes historical 32 MiB document and 4 GiB workspace quotas. Its explicit staging/queue accounting is separate from per-frame limits and is not a total RSS guarantee. Workspace schema 6 atomically migrates asset/reference tables without discarding durable history or retry receipts.

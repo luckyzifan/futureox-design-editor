@@ -62,10 +62,10 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 | 方向 | 仓库里已经有的基础 | 继续阅读 |
 | --- | --- | --- |
-| **矢量与界面设计** | 形状、钢笔与路径、图层、文字、填充、描边和蒙版 | [能力核对表](docs/LOCAL_DESIGN_FEATURE_MATRIX.zh-CN.md) |
+| **矢量与界面设计** | 形状、钢笔与路径、图层、文字、填充、描边和蒙版 | 能力核对表 |
 | **布局与复用** | 自动布局、组件与实例、变体、本地变量和样式 | [功能文档](docs/README.md#5-编辑功能) |
 | **本地工作区** | 磁盘上的 Rust / SQLite、保存与恢复 | [桌面开发](frontend/design-desktop/README.md) |
-| **设计文件** | 原生 `.fd`。FIG、Sketch、SVG、PDF 的导入入口，以及相应说明里写明的导出路径 | [文件契约](docs/IMPORT_AND_LOCAL_OPERATION_CONTRACT_V1.md) |
+| **设计文件** | 原生 `.fd`。FIG、Sketch、SVG、PDF 的导入入口，以及相应说明里写明的导出路径 | 文件契约 |
 | **自动化** | 本地 MCP 适配器，经共享事务查询、修改和导出 | [MCP 说明](frontend/design-mcp/README.md) |
 
 能力核对表标出的是模块和入口。它不表示每个边界、每块像素和每个操作系统都已验收。
@@ -127,7 +127,7 @@ docs/                               架构、使用说明、功能契约与验�
 testing/                            测试命令与回归夹具
 ```
 
-界面操作和自动化共用同一套编辑事务。桌面能力通过宿主适配接入。[架构分层](docs/architecture/README.zh-CN.md) · [如何运行测试](testing/README.md) · [文档索引](docs/README.md)
+界面操作和自动化共用同一套编辑事务。桌面能力通过宿主适配接入。架构分层 · [如何运行测试](testing/README.md) · [文档索引](docs/README.md)
 
 ## 一起把它做得更好
 
@@ -137,7 +137,7 @@ testing/                            测试命令与回归夹具
 - **有一条工作流**：在[功能建议](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml)里描述它。
 - **准备改代码**：先读[贡献指南](CONTRIBUTING.md)，把差异保持在一件事上，再开 [Pull Request](https://github.com/luckyzifan/futureox-design-editor/pulls)。
 
-较大的功能或架构调整，先在 Issue 里说清楚方向。渲染相关贡献遵循[渲染优先工程规范](docs/RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md)，先处理真实的交互问题。
+较大的功能或架构调整，先在 Issue 里说清楚方向。渲染相关贡献遵循渲染优先工程规范，先处理真实的交互问题。
 
 ## 贡献者
 

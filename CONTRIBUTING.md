@@ -25,10 +25,10 @@
 
 | 改动范围 | 先读 |
 | --- | --- |
-| 界面、文档、项目结构 | [架构分层](docs/architecture/README.zh-CN.md) |
-| 内核、文件、存储与跨平台边界 | [开发契约](docs/DEVELOPMENT_CONTRACT_V1.md) |
-| 画布、渲染、交互或性能 | [渲染优先规范](docs/RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md) |
-| 自动化与 MCP | [MCP 操作指南](docs/MCP_OPERATION_GUIDE_V1.md) |
+| 界面、文档、项目结构 | 架构分层 |
+| 内核、文件、存储与跨平台边界 | 开发契约 |
+| 画布、渲染、交互或性能 | 渲染优先规范 |
+| 自动化与 MCP | MCP 操作指南 |
 
 ## 提交一个范围清晰的 PR
 
@@ -50,7 +50,7 @@ cd frontend/design-client
 bun run test --config camera-handoff.vitest.config.ts
 ```
 
-Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前端结果。需要长期引用的结果写成 Markdown，复核后清理原始日志、截图和临时副本。[测试规范](docs/TESTING_CONTRIBUTIONS.zh-CN.md) · [本地执行命令](testing/README.md) · [验证结论](docs/verification/README.md)
+Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前端结果。需要长期引用的结果写成 Markdown，复核后清理原始日志、截图和临时副本。测试规范 · [本地执行命令](testing/README.md) · 验证结论
 
 在 PR 中分别列出通过、失败、跳过和未运行的检查及原因。CPU／jsdom 的结果只证明对应路径；GPU、真实桌面窗口、文件保存重开与性能结论需要各自的证据。
 
@@ -71,8 +71,8 @@ Follow the [quick start](README.md#quick-start). Use the pinned Rust toolchain a
 
 Fork the repository, branch from current `main`, and keep each PR focused on one problem. Explain the resulting behavior, related issue, exact checks, and limits of verification. Use `Refs #number` for partial fixes. Preserve contributor attribution when merging.
 
-For documentation, check facts, links, and formatting. For behavior changes, demonstrate the regression on the baseline and the fix on the candidate with the same input. Rebuild WASM and native artifacts after Rust changes. Report passes, failures, skips, and checks you could not run. Preserve the executable check and its result in Markdown. Clear transient outputs after review. [Testing requirements](docs/TESTING_CONTRIBUTIONS.zh-CN.md) · [Test commands](testing/README.md)
+For documentation, check facts, links, and formatting. For behavior changes, demonstrate the regression on the baseline and the fix on the candidate with the same input. Rebuild WASM and native artifacts after Rust changes. Report passes, failures, skips, and checks you could not run. Preserve the executable check and its result in Markdown. Clear transient outputs after review. Testing requirements · [Test commands](testing/README.md)
 
-Read the [architecture guide](docs/architecture/README.zh-CN.md), [development contract](docs/DEVELOPMENT_CONTRACT_V1.md), and the relevant rendering or MCP contract before changing those boundaries. Keep temporary outputs and personal configuration out of commits. Use original, redistributable fixtures with documented provenance.
+Read the architecture guide, development contract, and the relevant rendering or MCP contract before changing those boundaries. Keep temporary outputs and personal configuration out of commits. Use original, redistributable fixtures with documented provenance.
 
 Keep [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md) aligned. Use the product name **Futureox Design** and the GitHub repository `luckyzifan/futureox-design-editor`. Keep search terms such as Rust, vector editor, UI design, and Figma alternative consistent with the actual features and development stage, and separate implemented behavior, verified scope, and plans. Screenshots should show the current application with original examples and reuse the existing brand assets.

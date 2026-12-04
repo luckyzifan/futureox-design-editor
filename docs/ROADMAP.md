@@ -16,13 +16,13 @@ Futureox Design 处于**开发者 Alpha**。当前重点是把日常设计与文
 
 ## 已有基础
 
-Rust 文档与编辑内核、共享网页／桌面客户端、本地工作区、设计文件适配和 MCP 接口已经在代码库中持续演进。功能层面的实现与缺口见[能力核对表](LOCAL_DESIGN_FEATURE_MATRIX.zh-CN.md)，各主题入口见[文档索引](README.md)。历史记录具有各自的版本与环境，不替代当前组合版本验收。
+Rust 文档与编辑内核、共享网页／桌面客户端、本地工作区、设计文件适配和 MCP 接口已经在代码库中持续演进。功能层面的实现与缺口见能力核对表，各主题入口见[文档索引](README.md)。历史记录具有各自的版本与环境，不替代当前组合版本验收。
 
 ## 怎样参与
 
 近期问题汇总在[索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)。你可以提交一个最小复现、验证一个已知问题，或提出能改善真实设计工作流的方案。准备开发时先读[贡献指南](../CONTRIBUTING.md)，较大调整先在 Issue 中讨论。
 
-渲染目标与验收方法见[渲染优先规范](RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md)。单个修复合入后，仅更新它已经证明的范围；完整连续交互、固定规模矩阵和性能目标仍分别验收。
+渲染目标与验收方法见渲染优先规范。单个修复合入后，仅更新它已经证明的范围；完整连续交互、固定规模矩阵和性能目标仍分别验收。
 
 ## English
 
@@ -34,6 +34,6 @@ Futureox Design is a **Developer Alpha**. The priority is dependable everyday ed
 4. **Cross-platform development:** clearer source setup, three-platform CPU/host CI, real desktop/GPU verification, packaging, and release workflows.
 5. **Open participation:** approachable documentation, original public fixtures, reproducible reports, focused PRs, and aligned Chinese/English introductions.
 
-The Rust kernel, shared web/desktop client, local workspaces, format adapters, and MCP interface provide existing foundations. The [capability review](LOCAL_DESIGN_FEATURE_MATRIX.zh-CN.md) and [documentation index](README.md) describe their scope. Historical results apply to their recorded versions and environments.
+The Rust kernel, shared web/desktop client, local workspaces, format adapters, and MCP interface provide existing foundations. The capability review and [documentation index](README.md) describe their scope. Historical results apply to their recorded versions and environments.
 
-See [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91) and [CONTRIBUTING.md](../CONTRIBUTING.md#english) to join in. Rendering acceptance follows the [engineering contract](RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md); individual fixes do not establish complete interaction, scale, or performance acceptance.
+See [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91) and [CONTRIBUTING.md](../CONTRIBUTING.md#english) to join in. Rendering acceptance follows the engineering contract; individual fixes do not establish complete interaction, scale, or performance acceptance.
