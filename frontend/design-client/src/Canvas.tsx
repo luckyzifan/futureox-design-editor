@@ -165,7 +165,7 @@ import {
 import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
-import { mountGestureFollow, isolatedGestureCrop, type GestureFollowLayer } from './gesture-follow'
+import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
 import { mountRotationSource, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection } from './selection-hierarchy'
@@ -295,6 +295,8 @@ type Drag = {
   lastModifiers?: { shift: boolean; alt: boolean; ctrl: boolean; meta: boolean }
   sampledMovement?: boolean
   followPlan?: ReturnType<typeof retainedBoardPlan>
+  /** Nested leaf bitmap. Null means this drag already proved it cannot use one. */
+  leafFollow?: Exclude<ReturnType<typeof cpuLeafTranslationPlan>, null> | null
   rotationDegrees?: number
   /** This gesture's own-paint image failed to load. Do not mount it again. */
   rotationSourceRejected?: boolean
@@ -499,7 +501,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const keepGpuGesture = (gesture: Drag | null) => {
     if (gesture?.kind === 'rotate') gesture.rotationSourceRejected = true
-    else if (gesture) gesture.followPlan = null
+    else if (gesture) { gesture.followPlan = null; gesture.leafFollow = null }
     dropGestureFollow()
   }
   const [gpuReadyRevision, gpuReadyChanged] = useState(0)
@@ -983,8 +985,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Show the latest pointer on the pixels already on screen before the
     // frame callback does snapping, guides and the exact renderer. That work
     // can miss the paint; the snapshot has to move in this event.
-    if (active && !active.duplicating && active.followPlan !== null && active.ids.length === 1 &&
-        editor.parentMap().get(active.ids[0]) === editor.state.page && ['move', 'rotate', 'scale', 'resize'].includes(active.kind)) {
+    const pageRootFollow = !!active && active.followPlan !== null && active.ids.length === 1 &&
+      editor.parentMap().get(active.ids[0]) === editor.state.page &&
+      ['move', 'rotate', 'scale', 'resize'].includes(active.kind)
+    const leafPixels = !!active && active.kind === 'move' && active.ids.length === 1 && !!active.leafFollow
+    if (active && !active.duplicating && (pageRootFollow || leafPixels)) {
       try {
         const screen = screenPoint(event)
         const at = screenToWorld(active.view, screen)
@@ -3352,6 +3357,38 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom
           ? retainedBoardPlan(state.doc,state.page,d.ids,{scene:interactionScene,epoch:d.session}) : null
     }
+    const cpuFrame = presentedSignal.getSnapshot().frame?.computeBackend === 'cpu'
+    const followHoldMs = cpuFrame ? 20_000 : 1_500
+    const pureTranslation = matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 &&
+      matrix.slice(0, 6).every(Number.isFinite)
+    if (!d.followPlan && d.kind === 'move' && d.ids.length === 1 && pureTranslation && d.leafFollow !== null && cpuFrame) {
+      const source = d.sourceDocument || state.doc
+      const listed = d.sourceEntries || entries
+      if (d.leafFollow === undefined) {
+        const plan = cpuLeafTranslationPlan(source, state.page, d.ids[0], listed)
+        if (!plan) d.leafFollow = null
+        else d.leafFollow = plan
+      }
+      const plan = d.leafFollow
+      const visible = plan && host.current && visibleFollowBox(plan.box, d.view, host.current.clientWidth, host.current.clientHeight)
+      if (plan && !visible) d.leafFollow = null
+      if (plan && visible && host.current) {
+        if (!layer) {
+          const mounted = mountGestureFollow(host.current, {
+            box: visible, view: d.view, corners: selectionCorners, hole: 'border',
+            fixedCovers: plan.covers, clip: plan.clip, leaf: true, holdMs: followHoldMs,
+            drawSelection: true, selectionColor, ids: d.ids,
+            onDestroy: () => {
+              if (gestureFollow.current === mounted) gestureFollow.current = null
+              restoreGpuOverlays()
+            },
+          })
+          if (!mounted && host.current.dataset.boardCapture !== 'not-ready') d.leafFollow = null
+          else if (mounted) gestureFollow.current = layer = mounted
+        }
+        if (layer && d.leafFollow) { layer.place(matrix, screen, degrees); return }
+      }
+    }
     if (!d.followPlan) return
     const fitted = isolatedGestureCrop(d.followPlan.box,d.followPlan.others,d.view,matrix,host.current.clientWidth,host.current.clientHeight)
     if (!fitted) { d.followPlan=null; dropGestureFollow(); return }
@@ -3359,6 +3396,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const mounted = mountGestureFollow(host.current, {
         box: fitted, view:d.view, corners:selectionCorners,
         hole:d.followPlan.source.pages.find(page=>page.id===state.page)!.background,
+        holdMs: followHoldMs,
         drawSelection: true, selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
@@ -3833,6 +3871,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // new topology while holding the last complete picture. Ending here would
     // briefly expose the old page, then start a second capture on the next move.
     if (d.kind === 'move' && gpuMove.current?.previewFailure?.()) gpuMove.current.end(editor.state.doc)
+    if (!d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.leafFollow) {
+      clearFallbackMove()
+      guidePoses.current.clear()
+      showMoveGuides(moveGuides)
+      pendingBoardMove.current = [patches, placement]
+      if (d.actionToken) actionTrace.sample(d.actionToken, { renderRouteCode: 5 })
+      return
+    }
+    if (d.leafFollow) { d.leafFollow = null; dropGestureFollow() }
     if (pendingBoardMove.current) { pendingBoardMove.current = null; retainedMove.current?.restore() }
     editor.preview(patches,placement)
     guidePoses.current.clear()

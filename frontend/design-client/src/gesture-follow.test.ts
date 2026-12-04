@@ -2,7 +2,8 @@
 import { expect, test, vi } from 'vitest'
 import { blank, node } from './model'
 import { apply, around, rotate, translate } from './geometry'
-import { elementMatrix, followCamera, mountGestureFollow, isolatedGestureCrop, gestureHoleColor, screenWarp, visibleFollowBox } from './gesture-follow'
+import { elementMatrix, followCamera, mountGestureFollow, isolatedGestureCrop, gestureHoleColor, screenWarp, visibleFollowBox, fillHoleFromBorder, cpuLeafTranslationPlan } from './gesture-follow'
+import { effect } from './model'
 
 test('a world translation becomes the same screen translation at the crop origin', () => {
   const view = { x: 10, y: 20, zoom: 2 }
@@ -61,6 +62,49 @@ test('an isolated screen crop excludes a stationary neighbor at both ends of a d
   expect(isolatedGestureCrop(box,[{...neighbor,x:131}],view,[1,0,0,1,180,0],460,275)).toBeUndefined()
 })
 
+
+test('a cleared rectangle takes the nearest pixel outside its border', () => {
+  const width = 5, height = 5, pixels = new Uint8ClampedArray(width * height * 4)
+  for (let i = 0; i < pixels.length; i += 4) { pixels[i] = 20; pixels[i + 3] = 255 }
+  const paint = (x: number, y: number, red: number) => { const i = (y * width + x) * 4; pixels[i] = red }
+  for (let x = 0; x < width; x++) { paint(x, 0, 90); paint(x, 4, 90) }
+  for (let y = 0; y < height; y++) { paint(0, y, 90); paint(4, y, 90) }
+  fillHoleFromBorder(pixels, width, height, { x: 1, y: 1, width: 3, height: 3 })
+  expect(pixels[(2 * width + 2) * 4]).toBe(90)
+  expect(pixels[(1 * width + 1) * 4]).toBe(90)
+})
+
+test('a leaf over an ancestor backdrop can follow, and an overlapping later sibling cannot', () => {
+  const document = blank()
+  const frame = node('frame', 0, 0, 400, 300)
+  frame.effects = [{ ...effect('background-blur'), radius: 16 }]
+  const text = node('text', 40, 50, 80, 24)
+  const badge = node('rectangle', 300, 20, 24, 24)
+  const overlap = node('rectangle', 70, 40, 30, 30)
+  frame.children = [text.id, badge.id]
+  document.nodes = { [frame.id]: frame, [text.id]: text, [badge.id]: badge, [overlap.id]: overlap }
+  document.pages[0].children = [frame.id]
+  const entries = [
+    { id: frame.id, bounds: { x: 0, y: 0, width: 400, height: 300 } },
+    { id: text.id, bounds: { x: 40, y: 50, width: 80, height: 24 } },
+    { id: badge.id, bounds: { x: 300, y: 20, width: 24, height: 24 } },
+  ]
+  const plan = cpuLeafTranslationPlan(document, document.pages[0].id, text.id, entries)
+  expect(plan?.box).toEqual({ x: 40, y: 50, width: 80, height: 24 })
+  expect(plan?.covers).toEqual([{ x: 300, y: 20, width: 24, height: 24 }])
+  frame.clip = true
+  expect(cpuLeafTranslationPlan(document, document.pages[0].id, text.id, entries)?.clip).toEqual(entries[0].bounds)
+  frame.children = [text.id, overlap.id]
+  expect(cpuLeafTranslationPlan(document, document.pages[0].id, text.id, [
+    entries[0], entries[1], { id: overlap.id, bounds: { x: 70, y: 40, width: 30, height: 30 } },
+  ])).toBeNull()
+  frame.children = [text.id]
+  frame.effects.push({ ...effect('shadow'), visible: true })
+  expect(cpuLeafTranslationPlan(document, document.pages[0].id, text.id, entries.slice(0, 2))).toBeNull()
+  frame.effects.pop()
+  frame.layout = { mode: 'horizontal' } as NonNullable<typeof frame.layout>
+  expect(cpuLeafTranslationPlan(document, document.pages[0].id, text.id, entries.slice(0, 2))).toBeNull()
+})
 
 test('the lifted canvas and commit hold retain the selected outline color', () => {
   const host = document.createElement('div')
