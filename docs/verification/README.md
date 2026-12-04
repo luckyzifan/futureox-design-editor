@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 组件文本属性实例文案的 FIG / Sketch 导出](COMPONENT_PROPERTY_TEXT_EXPORT_20261204.zh-CN.md)
 - [2026-12-04 Figma Desktop 字号区段、字体来源与 Drafts 往返](FIG_DESKTOP_ROUND_TRIP_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 广色域描边、区段字重与文件回读](SKETCH_GAMUT_WEIGHT_FIG_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 选择、原型起点、渐变描边和 FIG 区段轴](SKETCH_SELECTION_PREVIEW_INTEROP_20261204.zh-CN.md)

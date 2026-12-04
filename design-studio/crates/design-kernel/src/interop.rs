@@ -9997,6 +9997,24 @@ fn export_prepared_layer(
                             "value":{"_class":"style","fills":paints,"borders":borders,"shadows":shadows,"innerShadows":inner_shadows,"blur":blur,"borderOptions":border_options,"miterLimit":override_miter,"colorControls":override_controls}
                         }));
                     }
+                    // Sketch draws instance text from stringValue. A caption
+                    // that exists only as a component property has no such
+                    // record, so the master string comes back. Explicit text
+                    // overrides are already in `values` and are left alone.
+                    for (path, fields) in crate::components::property_text_export_overrides(
+                        doc, &inst.component_id, &inst.property_values, &inst.overrides,
+                    ) {
+                        let Some(text) = fields.get("text").and_then(Value::as_str) else { continue };
+                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path, Some(n)) else {
+                            note_lossy(&mut lossy, "component-override-path-in-userInfo");
+                            continue;
+                        };
+                        values.push(json!({
+                            "_class": "overrideValue",
+                            "overrideName": format!("{native_path}_stringValue"),
+                            "value": text,
+                        }));
+                    }
                     if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
                         && let Ok(stale_entries) = serde_json::from_str::<Vec<Value>>(raw_stale)
                     {

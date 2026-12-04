@@ -1424,7 +1424,20 @@ impl<'a> FigExporter<'a> {
         if let Some(inst) = &n.instance
             && let Some(&sym_gid) = self.node_guids.get(&inst.component_id)
         {
-            let overrides = self.encode_instance_overrides(&inst.component_id, &inst.overrides)?;
+            // Official Figma draws instance text from symbolOverrides. A
+            // component text property that was never copied onto the child
+            // stays on componentPropAssignments and comes back as the master
+            // string. Explicit child text still wins.
+            let mut export_overrides = inst.overrides.clone();
+            for (path, fields) in crate::components::property_text_export_overrides(
+                self.doc,
+                &inst.component_id,
+                &inst.property_values,
+                &inst.overrides,
+            ) {
+                export_overrides.entry(path).or_default().extend(fields);
+            }
+            let overrides = self.encode_instance_overrides(&inst.component_id, &export_overrides)?;
             m.insert(
                 "symbolData".into(),
                 json!({
