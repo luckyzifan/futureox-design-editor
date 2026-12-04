@@ -269,12 +269,18 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
             return Err("Use a raster PDF to preserve Sketch gradient interpolation".into());
         }
     }
+    let mut border = None;
     for stroke in node.strokes.iter().filter(|s| s.visible && s.paint.visible) {
         let p = &stroke.paint;
         if matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond")
             && (p.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
         {
-            return Err("Use a raster PDF for this gradient stroke".into());
+            if pdf.in_mask || layer_opacity != 1. {
+                return Err("Use a raster PDF for this gradient stroke".into());
+            }
+            let path = gradient::border_path(node, stroke)
+                .ok_or("Use a raster PDF for this gradient stroke")?;
+            border = Some((stroke, path));
         }
     }
     // Plain horizontal text paints through native text operators with an
@@ -304,7 +310,8 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
                 && (paint.color_interpolation.is_some() || pdf.in_mask || pdf.encoded_p3)
                 && !paint.stops.is_empty()
             {
-                fade::write_gradient(pdf, doc, fonts, node, paint, layer_opacity, &fill, evenodd)?;
+                fade::write_gradient(pdf, doc, fonts, node, paint, layer_opacity,
+                    fade::GradientClip::Fill(&fill, evenodd))?;
                 continue;
             }
             write_fill(pdf, settings, node, paint, layer_opacity, evenodd, |ops| {
@@ -323,7 +330,10 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
     if clipped {
         pdf.content.push_str("Q\n");
     }
-    if !stroke.commands.is_empty() {
+    if let Some((s, band)) = border {
+        fade::write_gradient(pdf, doc, fonts, node, &s.paint, layer_opacity,
+            fade::GradientClip::Border(&band, s.width))?;
+    } else if !stroke.commands.is_empty() {
         for s in node
             .strokes
             .iter()

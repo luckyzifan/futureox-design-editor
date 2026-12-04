@@ -159,6 +159,11 @@ fn shaded_form(
     ))
 }
 
+pub(super) enum GradientClip<'a> {
+    Fill(&'a super::Path, bool),
+    Border(&'a super::Path, f64),
+}
+
 /// Sketch Classic interpolates all four straight channels. Even a fully
 /// transparent stop contributes color. Keep RGB in a vector shading and
 /// evaluate alpha independently, rather than baking a bitmap or discarding
@@ -170,8 +175,7 @@ pub(super) fn write_gradient(
     node: &Node,
     paint: &Paint,
     opacity: f64,
-    path: &super::Path,
-    evenodd: bool,
+    geometry: GradientClip<'_>,
 ) -> Result<(), String> {
     use crate::scene::GradientInterpolation;
     if paint.blend != "normal"
@@ -209,8 +213,22 @@ pub(super) fn write_gradient(
     });
     let matrix = Transform([node.width, 0., 0., node.height, 0., 0.]).concat(unit);
     matrix.inverse()?;
-    let bounds = transformed_box(Transform::default(), local_box(doc, node, fonts)?)?;
-    let mut clip = String::new();
+    let mut placement = Transform::default();
+    let mut prefix = String::new();
+    let (path, evenodd, area) = match geometry {
+        GradientClip::Fill(path, evenodd) => (path, evenodd, local_box(doc, node, fonts)?),
+        GradientClip::Border(path, width) => {
+            // Quartz can drop samples at negative form coordinates in a
+            // luminosity mask. Shift *both* shadings and the clip by the
+            // same whole-point margin, then undo it when drawing the form.
+            let margin = width.ceil();
+            write_transform(&mut prefix, Transform([1.,0.,0.,1.,margin,margin]))?;
+            placement = Transform([1.,0.,0.,1.,-margin,-margin]);
+            (path, true, [0.,0.,node.width + 2.*margin, node.height + 2.*margin])
+        }
+    };
+    let bounds = transformed_box(Transform::default(), area)?;
+    let mut clip = prefix.clone();
     super::write_path(&mut clip, path)?;
     clip.push_str(if evenodd { "W* n\n" } else { "W n\n" });
     let space = pdf.working_color_space()?;
@@ -230,12 +248,12 @@ pub(super) fn write_gradient(
         paint,
         matrix,
         function(alphas)?,
-        String::new(),
+        prefix,
     )?;
     // visit_body already installed the node's transform.
     write_masked(
         pdf,
-        Transform::default(),
+        placement,
         "normal",
         opacity * paint.opacity,
         source,

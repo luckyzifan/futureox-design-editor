@@ -41,7 +41,9 @@ test('per-run Figma line height and letter spacing become schema 21 metrics', ()
 })
 test('uncertain range axes do not become an explicit reset or block other attributes', () => {
   const axis = { axisName: 'wdth', value: 80 }
-  for (const values of [[axis,axis], [{ ...axis, axisTag:0 }], [{axisName:'wght', value:600}],
+  const numeric = {axisName:'wght',value:600}
+  for (const values of [[axis,axis], [{ ...axis, axisTag:0 }], [{...numeric, value:0}],
+    [axis,{...numeric,value:1001}], [axis,numeric,numeric],
     [{ ...axis, value:10001 }], [{ axisName:'wdth' }]]) {
     const text = node('text')
     text.text = 'x'

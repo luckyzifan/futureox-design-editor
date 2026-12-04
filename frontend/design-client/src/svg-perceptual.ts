@@ -3,6 +3,7 @@
 import type { DesignDocument, DesignNode, Paint, Stroke } from './model'
 import { svg_perceptual_stops_json } from './generated/design-kernel/design_kernel'
 import {validColor} from './color'
+import {rectangularGradientBorder} from './stroke-profile'
 
 type Mode = 'oklab'|'oklch'
 type Stop = {offset:number; rgb:number[]; alpha:number}
@@ -17,15 +18,8 @@ const perceptual=(p:Paint)=>p.colorInterpolation==='oklab'||p.colorInterpolation
 // that is exactly the box Sketch uses to anchor the gradient. An expanded
 // outline or a clipped inside/outside stroke would use different geometry.
 export function plainGradientBorder(n: DesignNode, s: Stroke) {
-  return n.kind==='rectangle' && n.width>0 && n.height>0 && !n.children.length &&
-    !n.network && !n.vectorGeometry && !n.vectorBrush && !n.pathOffset && !n.booleanOperation &&
-    !n.cornerStyle && !n.cornerStyles && !n.smoothing && n.radii.every(r=>r===0) &&
-    !n.fills.some(p=>p.visible) && n.strokes.filter(s=>s.visible).length===1 &&
-    !n.mask && s.paint.visible && (s.paint.kind==='linear' || s.paint.kind==='radial') &&
-    s.align==='center' && s.width>0 && s.join==='miter' && (s.miterLimit??4)>=Math.SQRT2 &&
-    !n.strokeWeights && !s.sideWeights && !s.widthProfile?.length &&
-    !s.dash && !s.dashOffset &&
-    (!s.startMarker || s.startMarker==='none') && (!s.endMarker || s.endMarker==='none')
+  return rectangularGradientBorder(n,s) && n.radii[0]===0 &&
+    s.align==='center' && !n.fills.some(p=>p.visible)
 }
 
 function inspect(doc:DesignDocument,roots:readonly string[]) {

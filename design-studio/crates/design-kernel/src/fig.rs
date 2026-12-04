@@ -22,6 +22,7 @@ mod document;
 mod export;
 mod properties;
 mod singular;
+pub(crate) mod weight;
 pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use export::export_fig_owned;
@@ -2238,6 +2239,7 @@ impl FigImporter {
                         node.font_size,
                         str_of(change, "textDecoration"),
                         untranslated,
+                        &mut weight::WeightSlots::default(),
                     )
                     .into();
                 }
@@ -3492,6 +3494,17 @@ impl FigImporter {
                 }
             }
         }
+        let named_weight = style.weight;
+        let mut weights = weight::WeightSlots::default();
+        if let Some(items) = change.get("fontVariations") {
+            if let Some((_, Some((slot, value)))) = range_font_variations(items) {
+                style.weight = value;
+                weights.layer = Some(slot);
+            } else if items.as_array().is_some_and(|axes| axes.iter().any(|a|
+                a["axisTag"] == 0x77676874u32 || a["axisName"] == "wght")) {
+                push_note(untranslated, "fontVariations.wght");
+            }
+        }
         let characters = node.text.clone();
         let base_decoration = str_of(change, "textDecoration");
         let mut runs = if characters.is_empty() {
@@ -3504,8 +3517,18 @@ impl FigImporter {
                 node.font_size,
                 base_decoration,
                 untranslated,
+                &mut weights,
             )
         };
+        if weights.layer.is_some() {
+            // An explicit replacement without wght uses the named instance
+            // weight. Only a missing vector inherits the layer override.
+            for run in &mut runs {
+                if run.variations.is_some() && run.weight.is_none() {
+                    run.weight = Some(named_weight);
+                }
+            }
+        }
         // Node-level decoration applies across the whole string when there are
         // no per-character overrides; when overrides exist, `styled_text_runs`
         // already inherited `base_decoration` onto un-overridden segments and
@@ -3525,6 +3548,7 @@ impl FigImporter {
         apply_fig_text_lists(&mut style, &mut runs, &characters, &td, change, untranslated);
         node.text_runs = runs.into();
         node.text_style = Some(style.into());
+        weights.store(node);
     }
 }
 
@@ -3541,6 +3565,7 @@ pub(crate) fn styled_text_runs(
     font_size: f64,
     base_decoration: Option<&str>,
     untranslated: &mut Vec<String>,
+    weights: &mut weight::WeightSlots,
 ) -> Vec<crate::font::TextRun> {
     let empty = Vec::new();
     let style_ids = td
@@ -3600,8 +3625,12 @@ pub(crate) fn styled_text_runs(
             }
             axes
         });
+        let (axes, axis_weight) = match variations {
+            Some((axes, weight)) => (Some(axes), weight),
+            None => (None, None),
+        };
         let mut run = crate::font::TextRun {
-            variations,
+            variations: axes,
             paragraph: None,
             text_case: text_case_of(str_of(entry, "textCase")),
             color: None,
@@ -3626,6 +3655,10 @@ pub(crate) fn styled_text_runs(
             .and_then(style_weight)
         {
             run.weight = Some(weight);
+        }
+        if let Some((slot, value)) = axis_weight {
+            run.weight = Some(value);
+            weights.ranges.push([start,end,slot]);
         }
         if let Some(paint) = entry
             .get("fillPaints")
@@ -3714,9 +3747,9 @@ pub(crate) fn styled_text_runs(
 
 /// A range may replace all inherited axes, including with an empty list.
 /// Keep malformed records out of the replacement path.
-fn range_font_variations(items: &Value) -> Option<Vec<crate::font::TextVariation>> {
-    let items = items.as_array().filter(|v| v.len() <= 16)?;
-    let axes: Vec<_> = items.iter().map(|item| {
+fn range_font_variations(items: &Value) -> Option<(Vec<crate::font::TextVariation>, Option<(usize, f32)>)> {
+    let items = items.as_array().filter(|v| v.len() <= 17)?;
+    let mut axes: Vec<_> = items.iter().map(|item| {
         let tag = if let Some(raw) = item.get("axisTag") {
             let bytes = u32::try_from(raw.as_u64()?).ok()?.to_be_bytes();
             std::str::from_utf8(&bytes).ok()?.to_owned()
@@ -3725,7 +3758,12 @@ fn range_font_variations(items: &Value) -> Option<Vec<crate::font::TextVariation
         };
         Some(crate::font::TextVariation { tag, value: item.get("value")?.as_f64()? })
     }).collect::<Option<_>>()?;
-    crate::font::valid_run_variations(&axes).then_some(axes)
+    let weight = if let Some(slot) = axes.iter().position(|axis| axis.tag == "wght") {
+        let value = axes.remove(slot).value;
+        if !(1. ..=1000.).contains(&value) { return None; }
+        Some((slot, value as f32))
+    } else { None };
+    crate::font::valid_run_variations(&axes).then_some((axes,weight))
 }
 
 fn push_note(notes: &mut Vec<String>, message: &str) {
