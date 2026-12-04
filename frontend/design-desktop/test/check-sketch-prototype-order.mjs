@@ -90,7 +90,15 @@ try {
         await player.getByRole('button',{name,exact:true}).click()
         await expect(current).toHaveValue(id(n))
       },
-      close:()=>Promise.all([player.waitForEvent('close'),player.keyboard.press('Escape')]),
+      close:async()=>{
+        // Escape can destroy the native window before Playwright sends keyup.
+        const closing=player.waitForEvent('close')
+        const press=player.keyboard.press('Escape').catch(error=>{
+          if(!String(error).includes('Target page, context or browser has been closed'))throw error
+        })
+        await Promise.all([closing,press])
+        assert.ok(player.isClosed())
+      },
     }
   }
   let playback=await play()
