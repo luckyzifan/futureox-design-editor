@@ -8,8 +8,8 @@ import {fileURLToPath} from 'node:url'
 import {closeTestElectron,createTestScratch} from '../../../scripts/lib/test-scratch.mjs'
 import {execFileSync} from 'node:child_process'
 import {exportSketch} from './sketch-overlay-drag.mjs'
-import {initSync,forma_decode_json,forma_encode_json} from '../../design-client/src/generated/design-kernel/design_kernel.js'
-import {variantId as id} from '../../design-client/scripts/ghent-variant-fixture.ts'
+import {initSync,forma_decode_json,forma_encode_json,import_sketch_json} from '../../design-client/src/generated/design-kernel/design_kernel.js'
+import {variantId as id,variantFixture} from '../../design-client/scripts/ghent-variant-fixture.ts'
 import * as builds from '../scripts/build-inputs.mjs'
 
 const desktop=fileURLToPath(new URL('..',import.meta.url))
@@ -170,7 +170,9 @@ try {
 finally{await closeTestElectron(scratch,app)}
 
 function fixture(){
-  const common={width:100,height:80,kind:'frame',name:'Tile',fills:[],strokes:[],children:[]}
+  const template=JSON.parse(import_sketch_json(variantFixture(false))).document.nodes[id(4)]
+  const {component,componentKey,network,...defaults}=template
+  const common={...defaults,width:100,height:80,kind:'frame',name:'Tile',fills:[],strokes:[],children:[]}
   const shape=y=>({fillRule:'nonzero',fill:[
     {move:[0,0]},{cubic:[25.123456789012345,y,75,0,100,0]},
     {line:[100,80]},{line:[0,80]},{line:[0,0]},'close',
@@ -182,7 +184,7 @@ function fixture(){
     nodes:{
       [id(4)]:{...common,id:id(4),component:{properties:{},variants:{}},children:[id(12)]},
       [id(12)]:{...common,id:id(12),kind:'vector',name:'Path',componentKey:id(12),vectorGeometry:shape(0),
-        fills:[{id:id(13),kind:'solid',color:'#818cf8'}]},
+        fills:[{...template.fills[0],id:id(13),kind:'solid',color:'#818cf8'}]},
       [id(8)]:use(8),[id(9)]:use(9),
     },
   }
