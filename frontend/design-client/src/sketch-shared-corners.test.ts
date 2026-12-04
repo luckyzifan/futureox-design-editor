@@ -89,6 +89,8 @@ test('older schemas, invalid profiles and non-paint styles cannot activate corne
 test('a Sketch library refresh updates linked corners but cannot edit the library from its consumer', async () => {
   const { doc, id } = fixture()
   const source = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
+  const raw = source.designSystem!.sketchContainers!.sharedStyleFidelity as Record<string, {nativeCornerSettings: {corners: Record<string,unknown>}}>
+  raw[id].nativeCornerSettings.corners.futureParameter = 3
   const dest = blank(), target = node('rectangle', 0, 0, 200, 100)
   dest.nodes[target.id] = target; dest.pages[0].children = [target.id]
   const editor = new Editor(dest)
@@ -110,5 +112,6 @@ test('a Sketch library refresh updates linked corners but cannot edit the librar
     const linked = JSON.parse(strFromU8(exported['document.json'])).foreignLayerStyles[0]
     expect(linked.localSharedStyle.value.corners.radii[0]).toBe(26)
     expect(linked.localSharedStyle.value.skipCorners).toBe(false)
+    expect(linked.localSharedStyle.value.corners.futureParameter).toBe(3)
   } finally { editor.dispose() }
 })
