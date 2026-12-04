@@ -13,6 +13,8 @@ import { withGhentWindow } from './ghent-window.mjs'
 const original = fileURLToPath(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
 const native = fileURLToPath(new URL('../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig', import.meta.url))
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const tool = process.env.SKETCHTOOL
+if (tool) assert.match(execFileSync(tool, ['--version'], {encoding: 'utf8'}), /2026\.4\.1 \(238420\)/)
 await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspector, press }) => {
   const { unzipSync, inflateSync, deflateSync, zipSync } = client('fflate')
   const { decodeBinarySchema, compileSchema } = client('kiwi-schema')
@@ -61,7 +63,39 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     const { codec, message, definition } = schema(result)
     const layers = codec.decodeMessage(inflateSync(message)).nodeChanges.filter(n => n.type === 'TEXT')
     console.log('FIG download', name, result.length, digest(result), layers.length, 'text layers')
-    return { layers, definition, out }
+    const files = unzipSync(result, {filter(entry) {
+      if (entry.name === 'canvas.fig' || entry.name === 'thumbnail.png') assert.equal(entry.compression, 0)
+      return !entry.name.startsWith('images/')
+    }})
+    const canvasHash = digest(files['canvas.fig'])
+    const source = JSON.parse(Buffer.from(files['meta.json'])).thumbnail_source
+    const preview = await app.evaluate(({nativeImage}, bytes) => {
+      const image = nativeImage.createFromBuffer(Buffer.from(bytes))
+      const bitmap = image.toBitmap()
+      const colors = new Set()
+      for (let i = 0; i < bitmap.length; i += 4) colors.add(bitmap.readUint32LE(i))
+      return {...image.getSize(), colors: colors.size}
+    }, Array.from(files['thumbnail.png']))
+    assert.ok(preview.colors > 1 && preview.width <= 128 && preview.height <= 128)
+    console.log('Canvas SHA-256 and thumbnail', name, canvasHash, source, preview)
+    return { layers, definition, out, canvasHash, source, preview }
+  }
+  async function converted(archive) {
+    const file = archive.out + '.sketch'
+    const converter = path.join(path.dirname(tool), 'fig2sketch')
+    // The official converter can attempt external font downloads. Deny
+    // network access to it and its children, including for repository data.
+    execFileSync('/usr/bin/sandbox-exec', ['-p','(version 1)(allow default)(deny network*)',
+      converter, archive.out, file], {timeout: 180000})
+    execFileSync(tool, ['migrate', file], {timeout: 90000})
+    const files = unzipSync(await readFile(file))
+    const doc = JSON.parse(Buffer.from(files['document.json']))
+    const pages = doc.pages.map(p => JSON.parse(Buffer.from(files[p._ref+'.json'])))
+    const visit = n => [n, ...(n.layers || []).flatMap(visit)]
+    const layers = pages.flatMap(p => p.layers.flatMap(visit))
+    const images = Object.keys(files).filter(k => k.startsWith('images/') && !k.endsWith('/')).length
+    console.log('Native Sketch reopened', path.basename(file), pages.length, layers.length, images)
+    return { layers, images }
   }
   const input = await readFile(original)
   const files = unzipSync(input)
@@ -70,8 +104,10 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
   const expected = strings(sheet.layers).sort()
   assert.equal(expected.length, 106)
   await open(original, '117')
-  const { layers } = await download('117')
-  assert.deepEqual(layers.map(n => n.textData.characters).sort(), expected)
+  const real = await download('117')
+  assert.deepEqual(real.layers.map(n => n.textData.characters).sort(), expected)
+  assert.equal(real.source, 'first-page')
+  if (process.env.FIG_117_CANVAS_SHA256) assert.equal(real.canvasHash, process.env.FIG_117_CANVAS_SHA256)
   assert.equal(digest(await readFile(original)), digest(input))
 
   // Encode an independent control with the schema from a native document.
@@ -81,7 +117,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     toggledOnOTFeatures: ['PCAP', 'KERN', 'SS20', 'CV99'], toggledOffOTFeatures: ['LIGA', 'SS01'],
     fontVariations: [{ axisTag: 0x77647468, axisName: 'wdth', value: 90 }] }
   const message = deflateSync(codec.encodeMessage({ blobs: [], nodeChanges: [
-    { guid: guid(1), type: 'DOCUMENT', name: 'Example', documentColorProfile: 'SRGB' },
+    { guid: guid(1), type: 'DOCUMENT', name: 'Example', documentColorProfile: 'DISPLAY_P3' },
     { guid: guid(2), type: 'CANVAS', name: 'Page', parentIndex: { guid: guid(1), position: 'a' } },
     { guid: guid(3), type: 'TEXT', name: 'Caption', parentIndex: { guid: guid(2), position: 'a' },
       size: { x: 160, y: 56 }, textData: { characters: 'Balance across lines' }, fontSize: 21, ...typed },
@@ -97,6 +133,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
   await open(sample, 'Caption')
   await expectFeatures('Caption', 'pcap,kern,ss20,cv99,-liga,-ss01')
   const caption = await download('Caption')
+  assert.equal(caption.source, 'application-icon')
   const [text] = caption.layers
   assert.equal(text.maxLines, undefined)
   for (const [key, value] of Object.entries(typed)) assert.deepEqual(text[key], value, key)
@@ -114,11 +151,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
     nodes: {[id]: {id, name: 'Phrase', kind: 'text', text: 'office', width: 144, height: 36, fontSize: 20,
       fills: [{kind: 'solid', color: '#000000'}]}},
   })))
-  const tool = process.env.SKETCHTOOL
-  if (tool) {
-    assert.match(execFileSync(tool, ['--version'], {encoding: 'utf8'}), /2026\.4\.1 \(238420\)/)
-    execFileSync(tool, ['migrate', phrase], {timeout: 60000})
-  }
+  if (tool) execFileSync(tool, ['migrate', phrase], {timeout: 60000})
   const before = digest(await readFile(phrase))
   await open(phrase, 'Phrase')
   await expectFeatures('Phrase', '')
@@ -129,6 +162,7 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
   await press('Meta+Shift+z')
   await expect(features).toHaveValue('ss01,-liga,-ss02')
   const edited = await download('Phrase')
+  assert.equal(edited.source, 'first-page')
   assert.deepEqual(edited.layers[0].toggledOnOTFeatures, ['SS01'])
   assert.deepEqual(edited.layers[0].toggledOffOTFeatures, ['LIGA','SS02'])
   assert.equal(digest(await readFile(phrase)), before)
@@ -137,4 +171,17 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
   await open(edited.out, 'Phrase')
   await expectFeatures('Phrase', 'ss01,-liga,-ss02')
   console.log('PASS 117 strings, native OpenType schema, Sketch edit, undo, redo and FIG reimport')
+  if (tool) {
+    const restored = await converted(real)
+    assert.equal(restored.layers.length, 752)
+    assert.equal(restored.images, 2)
+    assert.deepEqual(restored.layers.filter(n => n._class === 'text').map(n => n.attributedString.string).sort(), expected)
+    const result = await converted(edited)
+    const words = result.layers.find(n => n._class === 'text').attributedString
+    assert.equal(words.string, 'office')
+    const settings = words.attributes[0].attributes.MSAttributedStringFontAttribute.attributes.featureSettings
+    assert.deepEqual(settings.map(s => [s.CTFeatureTypeIdentifier, s.CTFeatureSelectorIdentifier]), [[35,2],[1,3],[35,5]])
+    assert.equal(digest(await readFile(original)), digest(input))
+    console.log('PASS unmodified downloads converted locally and reopened in Sketch 2026.4.1')
+  }
 })
