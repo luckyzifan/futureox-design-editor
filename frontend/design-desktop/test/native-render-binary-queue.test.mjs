@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING } from '../src/native-render.mjs'
+import { DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 function fixture(t, options={}) {
  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),exitCode:null,signalCode:null})
  const writes=[],signals=[],spawns=[];child.stdin.on('data',bytes=>writes.push(JSON.parse(bytes.toString())))
@@ -17,6 +18,7 @@ function fixture(t, options={}) {
 test('FRB1 is explicit, correlated and FIFO with exact owned bytes',async t=>{
  const f=fixture(t),load=f.bridge.load('{}'),frame=f.bridge.frame({width:1,height:1}),stats=f.bridge.stats()
  assert.deepEqual(f.spawns[0][1],['--serve','--backend','cpu','--serve-protocol','frb1']);assert.equal(f.writes.length,1)
+ const env=f.spawns[0][2].env;assert.equal(env.CORE_DOCUMENT_MEMORY_BYTES,String(DOCUMENT_MEMORY_BYTES));assert.equal(env.CORE_DOCUMENT_MEMORY_INHERITED,'1')
  f.reply({type:'loaded'});await load
  f.reply({type:'frame',width:1,height:1,encoding:'rgba8',stats:{label:'中文'}},Uint8Array.of(0,1,254,255))
  const value=await frame;assert.deepEqual(value.rgba,Uint8Array.of(0,1,254,255));assert.equal(value.encoding,'rgba8');assert.equal(value.rgba.byteOffset,0);assert.equal(value.rgba.buffer.byteLength,4)

@@ -107,6 +107,12 @@ fn detected_memory_bytes() -> u64 {
         if let Some(available) = macos_available_memory_bytes() {
             return available_memory_budget(available);
         }
+        // Windows: the kernel forbids unsafe code, and the only in-process
+        // query (GlobalMemoryStatusEx) is an FFI call. The remaining options are
+        // a PowerShell/WMI spawn (well over 100 ms and absent on minimal hosts)
+        // or a new dependency. The desktop host samples the real allowance once
+        // in Node and injects CORE_DOCUMENT_MEMORY_BYTES into every native
+        // child, so a direct launch keeps the conservative fail-safe value.
     }
     UNKNOWN_RUNTIME_MEMORY_BYTES
 }
@@ -189,5 +195,37 @@ mod tests {
         let error = check_document_bytes(limit + 1).unwrap_err();
         assert!(error.contains("DOCUMENT_RESOURCE_LIMIT"));
         assert!(error.contains(&limit.to_string()));
+    }
+    /// The desktop host forwards its sampled budget as an environment value on
+    /// every OS. A valid value must be pinned verbatim, and a malformed or out
+    /// of range one must stay at the fail-safe floor instead of promoting.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn launch_budget_env_is_pinned_verbatim_and_invalid_values_fail_closed() {
+        const CHILD: &str = "CAPACITY_LAUNCH_BUDGET_CHILD";
+        const TEST: &str = "capacity::tests::launch_budget_env_is_pinned_verbatim_and_invalid_values_fail_closed";
+        if std::env::var_os(CHILD).is_none() {
+            for (value, expected) in [
+                ("1048576", 1048576u64),
+                ("not-a-number", REPRESENTATION_RESERVE),
+                ("0", REPRESENTATION_RESERVE),
+                ("4294967297", REPRESENTATION_RESERVE),
+            ] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, "1")
+                    .env("CORE_DOCUMENT_MEMORY_BYTES", value)
+                    .env("CAPACITY_LAUNCH_BUDGET_EXPECT", expected.to_string())
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{value}: {}",
+                    String::from_utf8_lossy(&output.stderr));
+            }
+            return;
+        }
+        let expected = std::env::var("CAPACITY_LAUNCH_BUDGET_EXPECT").unwrap()
+            .parse::<u64>().unwrap();
+        assert_eq!(memory_budget_bytes(), expected);
+        assert_eq!(document_byte_limit(), (expected / REPRESENTATION_RESERVE) as usize);
     }
 }
