@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { allParents } from './geometry'
 import { propertyUnits } from './property-units'
-import { interactivePath, marqueeScope } from './selection-hierarchy'
+import { interactivePath, marqueeScope, withoutSelectedAncestors } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
 import type { ShortcutContext, ShortcutProfile } from './shortcut-profiles'
 
@@ -69,13 +69,15 @@ export function rulersToggleEvent(
   return platform === 'mac' && profile === 'sketch-like' && event.ctrlKey && !event.shiftKey
 }
 
-/** Mac Figma and Sketch both select siblings inside the entered container.
- * An empty selection, a top-level selection, or a selection that does not
- * share one container falls back to the current page. Hidden and locked
- * paths stay out. */
+/** Mac Figma and Sketch both select siblings inside one entered container.
+ * Figma, an empty selection, a stale selection, or any direct page child
+ * falls back to that page. Sketch keeps one sibling set per nested parent
+ * and skips a sibling that contains another selected layer. Hidden and
+ * locked paths stay out of the ordinary command. */
 export function selectAllCanvasIds(document: DesignDocument, page: string, selection: readonly string[], profile: ShortcutProfile): string[] {
   if (profile !== 'figma-like' && profile !== 'sketch-like') return []
   const parents = allParents(document)
+  if (profile === 'sketch-like') return sketchSelectAllIds(document, page, selection, parents, false)
   return containerChildren(document, page, selection, parents).filter(id => interactivePath(document, page, id, false, parents).length > 0)
 }
 
@@ -85,8 +87,38 @@ function containerChildren(document: DesignDocument, page: string, selection: re
   return children ?? []
 }
 
+function layerChildren(document: DesignDocument, page: string, parent: string, parents: ReturnType<typeof allParents>): readonly string[] {
+  const ids = parent === page ? document.pages.find(item => item.id === page)?.children ?? [] : document.nodes[parent]?.children ?? []
+  return ids.filter(id => document.nodes[id] && parents.get(id) === parent)
+}
+
+/** Sketch ⌘A unions the direct children of each nested selection parent.
+ * A sibling that is an ancestor of another selected layer is left out, so
+ * Strip + Spot selects Strip, Spot and Accent without Nest. A page-level
+ * layer, or a selection that is not entirely on this page, still selects
+ * the active page. */
+function sketchSelectAllIds(document: DesignDocument, page: string, selection: readonly string[], parents: ReturnType<typeof allParents>, includeInactive: boolean): string[] {
+  const onCanvas = (id: string) => interactivePath(document, page, id, false, parents).length > 0
+  const admit = (ids: readonly string[]) => {
+    const unique = [...new Set(ids)]
+    return includeInactive ? unique : unique.filter(onCanvas)
+  }
+  const pageIds = layerChildren(document, page, page, parents)
+  if (!selection.length || selection.some(id => !onCanvas(id) || parents.get(id) === page)) return admit(pageIds)
+  const gathered: string[] = []
+  const seenParents = new Set<string>()
+  for (const id of selection) {
+    const parent = parents.get(id)
+    if (!parent || seenParents.has(parent)) continue
+    seenParents.add(parent)
+    gathered.push(...layerChildren(document, page, parent, parents))
+  }
+  return admit(withoutSelectedAncestors(gathered, parents, page))
+}
+
 export function selectAllForceCanvasIds(document: DesignDocument, page: string, selection: readonly string[]): string[] {
-  return [...containerChildren(document, page, selection, allParents(document))]
+  const parents = allParents(document)
+  return sketchSelectAllIds(document, page, selection, parents, true)
 }
 
 export function selectTopLevelCanvasIds(document: DesignDocument, page: string): string[] {

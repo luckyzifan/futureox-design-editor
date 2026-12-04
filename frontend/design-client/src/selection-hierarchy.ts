@@ -106,7 +106,24 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
       if (!allSelected && document.nodes[id]?.visible && !document.nodes[id].locked) next = id
     }
   }
-  return [...new Set(roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []))]
+  // A candidate child and its ancestor must not stay selected together.
+  // Strip → Nest while Nest's children collapse to Accent leaves only Accent.
+  return withoutSelectedAncestors([...new Set(roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []))], parents, page)
+}
+
+/** Drop any id that contains another id in the same list. Order of the rest stays. */
+export function withoutSelectedAncestors(ids: readonly string[], parents: ParentMap, page: string): string[] {
+  const keep = new Set(ids)
+  for (const id of ids) {
+    const seen = new Set<string>()
+    let at = parents.get(id)
+    while (at && at !== page && !seen.has(at)) {
+      keep.delete(at)
+      seen.add(at)
+      at = parents.get(at)
+    }
+  }
+  return ids.filter((id, index) => keep.has(id) && ids.indexOf(id) === index)
 }
 
 export function navigateSelection(document: DesignDocument, page: string, selection: readonly string[],

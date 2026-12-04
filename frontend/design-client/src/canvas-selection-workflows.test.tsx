@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, type DesignNode } from './model'
+import { blank, defaultLayout, node, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
@@ -122,6 +122,49 @@ test('Sketch canvas Tab starts at the page edges, cycles siblings, and stays off
   await press('Tab', [first.id], true)
   await act(async () => editor.select([front.id, middle.id]))
   await press('Tab', [middle.id, back.id])
+  unchanged(doc)
+})
+
+test('Sketch cross-container Cmd+A keeps each nested sibling set, and Tab drops the ancestor of the candidate', async () => {
+  const art = node('frame', 0, 0, 280, 260), panel = node('rectangle', 16, 22, 208, 190), chip = node('rectangle', 40, 54, 110, 65)
+  const dim = node('rectangle', 16, 120, 20, 20), locked = node('rectangle', 40, 120, 20, 20)
+  const stack = node('frame', 330, 0, 315, 240), nest = node('frame', 10, 10, 128, 140)
+  const spot = node('rectangle', 16, 25, 48, 48), accent = node('rectangle', 16, 95, 96, 24), strip = node('rectangle', 153, 10, 64, 140)
+  const wash = node('rectangle', 30, 328, 280, 168)
+  dim.visible = false; dim.name = 'Dim'; locked.locked = true; locked.name = 'Locked'
+  art.children = [panel.id, dim.id, chip.id, locked.id]
+  nest.children = [spot.id, accent.id]
+  stack.children = [nest.id, strip.id]
+  stack.layout = { ...defaultLayout(), gap: 15, padding: [10, 10, 10, 10] }
+  const layers = { Art: art, Panel: panel, Chip: chip, Stack: stack, Nest: nest, Spot: spot, Accent: accent, Strip: strip, Wash: wash }
+  for (const [name, layer] of Object.entries(layers)) layer.name = name
+  const doc = await render([art, panel, dim, chip, locked, stack, nest, spot, accent, strip, wash], [art.id, stack.id, wash.id])
+  const names = () => editor.state.selection.map(id => editor.state.doc.nodes[id].name)
+  const press = async (value: string, options: KeyboardEventInit = {}) => {
+    await act(async () => { expect(key(value, options).defaultPrevented).toBe(true) })
+  }
+  await act(async () => editor.select([chip.id, spot.id]))
+  await press('Tab')
+  expect(names()).toEqual(['Panel', 'Accent'])
+  await press('a', { metaKey: true })
+  expect(names()).toEqual(['Panel', 'Chip', 'Spot', 'Accent'])
+  await press('Tab')
+  expect(names()).toEqual(['Chip', 'Accent'])
+  await press('Escape')
+  expect(names()).toEqual(['Art', 'Nest'])
+  await press('Escape', { ctrlKey: true })
+  expect(editor.state.selection).toEqual([])
+  await act(async () => editor.select([strip.id, spot.id]))
+  await press('a', { metaKey: true })
+  expect(names()).toEqual(['Strip', 'Spot', 'Accent'])
+  await press('Tab')
+  expect(names()).toEqual(['Accent'])
+  await act(async () => editor.select([art.id, spot.id]))
+  await press('a', { metaKey: true })
+  expect(names()).toEqual(['Art', 'Stack', 'Wash'])
+  await act(async () => editor.select([chip.id, spot.id]))
+  await press('a', { ctrlKey: true, metaKey: true })
+  expect(names()).toEqual(['Panel', 'Dim', 'Chip', 'Locked', 'Spot', 'Accent'])
   unchanged(doc)
 })
 

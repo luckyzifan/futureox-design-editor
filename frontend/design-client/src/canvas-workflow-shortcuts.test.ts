@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, defaultSizing, defaultTextStyle } from './model'
+import { blank, defaultLayout, defaultSizing, defaultTextStyle, node } from './model'
 import { dispatchEditorCommand } from './editor-commands'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { rulersToggleEvent, selectAllCanvasIds, selectAllForceCanvasIds, selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
+import { marqueeScope, navigateSelection } from './selection-hierarchy'
 import { selectionMetric } from './selection-properties'
 import { resolveShortcut, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { shortcutPreference } from './shortcut-preference'
@@ -133,6 +134,67 @@ describe('profile-aware select all', () => {
   test('hidden/locked roots and inherited invalid paths are excluded under either profile', async () => {
     const { editor, frame, a, outside } = fixture(); editor.update([frame.id], { visible: false }, '切换可见性'); editor.update([outside.id], { locked: true }, '切换锁定')
     for (const shortcutProfile of ['figma-like', 'sketch-like'] as const) { editor.select([a.id]); await dispatchEditorCommand(editor, 'select-all', { shortcutProfile }); expect(editor.state.selection).toEqual([]) }
+  })
+})
+
+function atelier() {
+  const doc = blank('Atelier')
+  const art = node('frame', 0, 0, 280, 260), panel = node('rectangle', 16, 22, 208, 190), chip = node('rectangle', 40, 54, 110, 65)
+  const dim = node('rectangle', 16, 120, 20, 20), locked = node('rectangle', 40, 120, 20, 20)
+  const stack = node('frame', 330, 0, 315, 240), nest = node('frame', 10, 10, 128, 140)
+  const spot = node('rectangle', 16, 25, 48, 48), accent = node('rectangle', 16, 95, 96, 24), strip = node('rectangle', 153, 10, 64, 140)
+  const wash = node('rectangle', 30, 328, 280, 168), ghost = node('rectangle', 700, 20, 20, 20)
+  dim.visible = false; locked.locked = true; ghost.visible = false
+  const names = { Art: art, Panel: panel, Chip: chip, Dim: dim, Locked: locked, Stack: stack, Nest: nest, Spot: spot, Accent: accent, Strip: strip, Wash: wash, Ghost: ghost }
+  for (const [name, layer] of Object.entries(names)) layer.name = name
+  art.children = [panel.id, dim.id, chip.id, locked.id]
+  nest.children = [spot.id, accent.id]
+  stack.children = [nest.id, strip.id]
+  stack.layout = { ...defaultLayout(), gap: 15, padding: [10, 10, 10, 10] }
+  for (const layer of Object.values(names)) doc.nodes[layer.id] = layer
+  doc.pages[0].children = [art.id, stack.id, wash.id, ghost.id]
+  const editor = new Editor(doc); editors.push(editor)
+  const page = editor.state.page
+  const id = (name: keyof typeof names) => names[name].id
+  return { editor, doc: editor.state.doc, page, id }
+}
+
+describe('Sketch cross-container select all and Tab', () => {
+  test('nested parents keep their own direct children and skip an ancestor of the other selection', () => {
+    const { doc, page, id } = atelier()
+    expect(doc.nodes[id('Stack')].children).toEqual([id('Nest'), id('Strip')])
+    expect(marqueeScope(doc, page, [id('Chip'), id('Spot')])).toBe(page)
+    const four = [id('Panel'), id('Chip'), id('Spot'), id('Accent')]
+    expect(selectAllCanvasIds(doc, page, [id('Chip'), id('Spot')], 'sketch-like')).toEqual(four)
+    expect(selectAllCanvasIds(doc, page, [id('Spot'), id('Chip')], 'sketch-like')).toEqual([id('Spot'), id('Accent'), id('Panel'), id('Chip')])
+    expect(selectAllCanvasIds(doc, page, [id('Strip'), id('Spot')], 'sketch-like')).toEqual([id('Strip'), id('Spot'), id('Accent')])
+    expect(selectAllCanvasIds(doc, page, [id('Nest'), id('Spot')], 'sketch-like')).toEqual([id('Strip'), id('Spot'), id('Accent')])
+    expect(selectAllCanvasIds(doc, page, [id('Nest')], 'sketch-like')).toEqual([id('Nest'), id('Strip')])
+    expect(selectAllCanvasIds(doc, page, [id('Spot')], 'sketch-like')).toEqual([id('Spot'), id('Accent')])
+    expect(selectAllForceCanvasIds(doc, page, [id('Chip'), id('Spot')])).toEqual([id('Panel'), id('Dim'), id('Chip'), id('Locked'), id('Spot'), id('Accent')])
+    for (const selected of [[id('Art')], [id('Art'), id('Spot')], [id('Stack'), id('Spot')], [id('Wash'), id('Chip')]]) {
+      expect(selectAllCanvasIds(doc, page, selected, 'sketch-like')).toEqual([id('Art'), id('Stack'), id('Wash')])
+      expect(selectAllForceCanvasIds(doc, page, selected)).toEqual([id('Art'), id('Stack'), id('Wash'), id('Ghost')])
+    }
+    expect(selectAllCanvasIds(doc, page, [id('Chip'), id('Spot')], 'figma-like')).toEqual([id('Art'), id('Stack'), id('Wash')])
+    expect(selectAllCanvasIds(doc, page, [], 'sketch-like')).toEqual([id('Art'), id('Stack'), id('Wash')])
+    expect(navigateSelection(doc, page, [id('Chip'), id('Spot')], 'next', undefined, true)).toEqual([id('Panel'), id('Accent')])
+    expect(navigateSelection(doc, page, four, 'next', undefined, true)).toEqual([id('Chip'), id('Accent')])
+    expect(navigateSelection(doc, page, [id('Chip'), id('Accent')], 'parent')).toEqual([id('Art'), id('Nest')])
+    expect(navigateSelection(doc, page, [id('Strip'), id('Spot'), id('Accent')], 'next', undefined, true)).toEqual([id('Accent')])
+    expect(navigateSelection(doc, page, [id('Strip'), id('Spot')], 'next', undefined, true)).toEqual([id('Accent')])
+  })
+  test('the menu command follows the same Sketch scope and does not edit the document', async () => {
+    const { editor, doc, id } = atelier()
+    const version = editor.state.version
+    editor.select([id('Chip'), id('Spot')])
+    await dispatchEditorCommand(editor, 'select-all', { shortcutProfile: 'sketch-like' })
+    expect(editor.state.selection).toEqual([id('Panel'), id('Chip'), id('Spot'), id('Accent')])
+    await dispatchEditorCommand(editor, 'select-all', { shortcutProfile: 'figma-like' })
+    expect(editor.state.selection).toEqual([id('Art'), id('Stack'), id('Wash')])
+    expect(editor.state.doc).toBe(doc)
+    expect(editor.state.version).toBe(version)
+    expect(editor.canUndo).toBe(false)
   })
 })
 test('Figma Alt+Shift+A removes auto-layout reversibly without stealing Sketch auto-pin chord', async () => {
