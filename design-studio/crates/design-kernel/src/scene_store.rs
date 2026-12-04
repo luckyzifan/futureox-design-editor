@@ -314,6 +314,9 @@ fn read_json<T: serde::de::DeserializeOwned>(
 }
 /// Independent cursors over one opened immutable file, without cloning a
 /// platform file cursor or reopening a path that could now refer elsewhere.
+/// The read itself is positional on both platforms, but Windows (`seek_read`)
+/// also leaves the handle's own file cursor at `position + n`, unlike unix
+/// `pread`; a cursor-relative read on the same `File` must seek explicitly.
 struct RangeReader<'a> {
     file: &'a File,
     position: u64,
@@ -775,7 +778,15 @@ impl Reader {
         let archive_format=envelope.is_some();
         let expected=envelope.as_ref().map_or(expected,|envelope|&envelope.base);
         let mut magic = [0; 8];
-        file.read_exact(&mut magic)?;
+        // Address byte 0 explicitly: the envelope/directory probes above read
+        // through `RangeReader`, whose Windows implementation advances this
+        // handle's file cursor, so the magic cannot assume it is still at 0.
+        RangeReader {
+            file: &file,
+            position: 0,
+            end: 8,
+        }
+        .read_exact(&mut magic)?;
         if &magic != MAGIC && &magic != GEOMETRY_MAGIC && &magic != IMAGE_MAGIC && &magic != LEGACY_MAGIC {
             return Err(invalid("Invalid scene store format"));
         }
