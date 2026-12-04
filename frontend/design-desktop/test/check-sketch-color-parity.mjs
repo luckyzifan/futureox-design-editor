@@ -23,7 +23,8 @@ const tool=process.env.SKETCHTOOL
 const svgMode=process.argv.includes('--svg')
 const svgImport=process.argv.includes('--svg-import')
 const pdfMode=process.argv.includes('--pdf')
-const perceptual=process.argv.includes('--perceptual-svg')
+const borders=process.argv.includes('--perceptual-borders')
+const perceptual=borders || process.argv.includes('--perceptual-svg')
 const bounds=process.argv.includes('--path-bounds')
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
@@ -59,7 +60,11 @@ try {
     const parts=unzipSync(await readFile(file))
     const doc=JSON.parse(strFromU8(parts['document.json']))
     const layers=JSON.parse(strFromU8(parts['pages/'+id(2)+'.json'])).layers
-    return {space:doc.colorSpace,paint:n=>layers.find(layer=>layer.do_objectID===id(n)).style.fills[0]}
+    const paint=n=>{
+      const style=layers.find(layer=>layer.do_objectID===id(n)).style
+      return borders && n!==6 ? style.borders[0] : style.fills[0]
+    }
+    return {space:doc.colorSpace,paint}
   }
   const download=async (dest,trigger)=>{
     await app.evaluate(({BrowserWindow},dest)=>{
@@ -101,7 +106,7 @@ try {
       assert.equal(g.colorInterpolation,n-(n>=8?7:3))
       assert.equal(g.gradientType,n>=8?1:0)
       assert.equal(g.stops[1].color.red,0.214123456789)
-      assert.equal(g.stops[2].color.alpha,0)
+      assert.equal(g.stops[2].color.alpha,borders?0.2:0)
     }
   }
   const panel=inspector.getByRole('region',{name:'图层导出设置'})
@@ -114,15 +119,16 @@ try {
     await download(dest,()=>panel.getByRole('link',{name,exact:true}).click())
   }
   const svgDelta=async(actual,expected,stripMetadata=false)=>{
-    const args={data:[actual,expected].map(name=>({name})),stripMetadata}
+    const args={data:[actual,expected].map(name=>({name})),stripMetadata,w:borders?136:128,h:borders?40:32}
     for(const input of args.data)input.bytes=Array.from(await readFile(input.name))
-    return page.evaluate(async({data,stripMetadata})=>{
+    return page.evaluate(async({data,stripMetadata,w,h})=>{
       const frames=await Promise.all(data.map(async ({bytes,name},i)=>{
         const type=name.endsWith('.svg')?'image/svg+xml':'image/png'
         let input=Uint8Array.from(bytes)
         if(i===0 && stripMetadata){
           const svg=new DOMParser().parseFromString(new TextDecoder().decode(input),type)
           svg.querySelector('[data-futureox-gradient]').removeAttribute('data-futureox-gradient')
+          svg.querySelector('[data-futureox-center-dashes]')?.removeAttribute('data-futureox-center-dashes')
           input=new TextEncoder().encode(new XMLSerializer().serializeToString(svg))
         }
         const src=URL.createObjectURL(new Blob([input],{type}))
@@ -130,10 +136,10 @@ try {
           const bitmap=new Image()
           bitmap.src=src
           await bitmap.decode()
-          if(bitmap.width!==128 || bitmap.height!==32)throw Error('Unexpected gradient dimensions')
-          const ctx=new OffscreenCanvas(128,32).getContext('2d',{colorSpace:'srgb'})
+          if(bitmap.width!==w || bitmap.height!==h)throw Error('Unexpected gradient dimensions')
+          const ctx=new OffscreenCanvas(w,h).getContext('2d',{colorSpace:'srgb'})
           ctx.drawImage(bitmap,0,0)
-          return ctx.getImageData(0,0,128,32,{colorSpace:'srgb'}).data
+          return ctx.getImageData(0,0,w,h,{colorSpace:'srgb'}).data
         } finally {URL.revokeObjectURL(src)}
       }))
       const [a,b]=frames
@@ -170,12 +176,13 @@ try {
     const ours=await svgDelta(saved,png)
     assert.deepEqual(await svgDelta(saved,saved,true),{max:0,mean:0})
     console.log('sRGB SVG vs Sketch PNG',n,{degraded,ours,count,sha256:hash(output)})
-    assert.ok(degraded.max>=35 && degraded.mean>5)
+    // Borders paint a smaller fraction of the surface than filled rectangles.
+    assert.ok(degraded.max>=35 && degraded.mean>(borders?3:5))
     // Radial SVG and Sketch sample the center and steep hue changes at
     // different radii. Independent librsvg maxima are 2, 3, 9 and 17.
     // These are fixture-specific pixel gates, not interpolation error bounds.
-    const max={4:3,5:3,8:9,9:18}
-    assert.ok(ours.max<=max[n] && ours.mean<1)
+    const max=borders?{4:3,5:3,8:7,9:12}:{4:3,5:3,8:9,9:18}
+    assert.ok(ours.max<=max[n] && ours.mean<(borders?0.4:1))
     await option.uncheck()
     await expect(preview).toBeDisabled()
     await expect(panel.getByRole('link')).toHaveCount(0)
@@ -244,15 +251,25 @@ try {
     if(name==='Compatible'){
       assert.equal(doc.colorSpace,1)
       const visit=n=>[n,...(n.layers??[]).flatMap(visit)]
-      const shape=visit(root).find(n=>n.style?.fills?.some(f=>f.fillType===1))
+      const key=borders?'borders':'fills'
+      const shape=visit(root).find(n=>n.style?.[key]?.some(f=>f.fillType===1))
       assert.deepEqual([shape.frame.width,shape.frame.height],[128,32])
-      const gradient=shape.style.fills[0].gradient
+      if(borders){
+        assert.equal(shape._class,'rectangle')
+        assert.equal(shape.style.borders.length,1)
+        assert.equal(shape.style.borders[0].position,0)
+        assert.equal(shape.style.borders[0].thickness,8)
+        assert.equal(shape.style.miterLimit,10)
+        assert.equal(shape.style.borderOptions.centerDashes,true)
+        assert.deepEqual(shape.style.borderOptions.dashPattern,[])
+      }
+      const gradient=shape.style[key][0].gradient
       const original=(await inspect(path.join(scratch.root,'Input1.sketch'))).paint(n).gradient
       assert.deepEqual(gradient.stops,original.stops)
       assert.equal(gradient.stops.length,3)
       assert.equal(gradient.stops[1].color.red,0.214123456789)
       assert.equal(gradient.stops[2].color.blue,1)
-      assert.equal(gradient.stops[2].color.alpha,0)
+      assert.equal(gradient.stops[2].color.alpha,borders?0.2:0)
       assert.equal(gradient.colorInterpolation,n%2===0?1:2)
       assert.equal(gradient.gradientType,n>=8?1:0)
       assert.equal(gradient.from,n>=8?'{0.5, 0.5}':'{0, 0.5}')
@@ -328,7 +345,7 @@ try {
   }
   for(const space of svgMode || svgImport?[2]:bounds?[1]:[1,2]){
     const source=path.join(scratch.root,'Input'+space+'.sketch')
-    await writeFile(source,sketchColors(space))
+    await writeFile(source,sketchColors(space,borders))
     execFileSync(tool,['migrate',source],{timeout:60000})
     const before=hash(await readFile(source))
     await color(source,space,.75)
@@ -358,6 +375,21 @@ try {
     }
     if(perceptual){
       if(space===1){
+        if(borders) {
+          // Both controls bypass the approximation option. A checked
+          // but inactive centering preference must not move the gradient.
+          for (const n of [3,7]) {
+            await row(n).click()
+            await format.selectOption('svg')
+            await expect(panel.getByRole('checkbox',{name:'用 sRGB 色标近似渐变'})).toHaveCount(0)
+            const saved=path.join(scratch.root,'Control'+n+'.svg')
+            await asset('Paint'+n+'.svg',saved)
+            execFileSync(tool,['export','layers',source,'--item='+id(n),'--formats=png','--output='+scratch.root],{timeout:60000})
+            const observed=await svgDelta(saved,path.join(scratch.root,'Paint'+n+'.png'))
+            console.log('Unmodified SVG border vs Sketch PNG',n,observed)
+            assert.ok(observed.max<=2 && observed.mean<0.3)
+          }
+        }
         for(const n of [4,5,8,9])await compatible(source,n)
         execFileSync(tool,['export','layers',source,'--item='+id(3),'--formats=png,svg','--output='+scratch.root],{timeout:60000})
         const nativeName=(n,ext)=>path.join(scratch.root,'Paint'+n+'.'+ext)
@@ -376,7 +408,8 @@ try {
         // document remains open when verification fails.
         const stale=path.join(scratch.root,'Changed.svg')
         const valid=await readFile(path.join(scratch.root,'Compatible4.svg'),'utf8')
-        const edited=valid.replace('stop-opacity="1"','stop-opacity="0.125"')
+        const edited=borders?valid.replace('stroke-opacity="1"','stroke-opacity="0.125"')
+          :valid.replace('stop-opacity="1"','stop-opacity="0.125"')
         assert.notEqual(valid,edited)
         await writeFile(stale,edited)
         await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(stale)

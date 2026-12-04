@@ -3,7 +3,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import {
   canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart,
-  convertSelectionToHotspot, removePrototypeLinks, setPrototypeStart,
+  convertSelectionToHotspot, removePrototypeLinks, setPrototypeStart, sketchPreviewFrames, sketchPreviewStart,
 } from './sketch-prototype-actions'
 
 function fixture() {
@@ -85,22 +85,55 @@ test('Remove Links drops only the selected interactions and keeps undo history',
 })
 test('Sketch preview honors page, nested selection and multiple start points', async () => {
   const { editor, frame, other, button } = fixture()
-  const { sketchPreviewStart, setSketchStart, setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { setSketchStart, setSketchNavigation } = await import('./sketch-prototype-actions')
   try {
     editor.reparent(button.id, other.id)
     const page = editor.state.page
     const start = (id: string) => sketchPreviewStart(editor.state.doc, page, id)
     expect(start(button.id)).toBe(other.id)
     editor.change('Link', draft => setSketchNavigation(draft, [button.id], frame.id))
-    expect(start(frame.id)).toBe(other.id)
+    expect(start(frame.id)).toBe(frame.id)
+    expect(sketchPreviewStart(editor.state.doc, page, frame.id, false)).toBe(other.id)
     editor.select([frame.id]); setPrototypeStart(editor)
     expect(start(frame.id)).toBe(frame.id)
     expect(start(other.id)).toBe(other.id)
     editor.change('Unmark', draft => setSketchStart(draft, page, other.id, false))
-    expect(start(other.id)).toBe(frame.id)
+    expect(start(other.id)).toBe(other.id)
+    expect(sketchPreviewStart(editor.state.doc, page)).toBe(frame.id)
     editor.undo()
     expect(start(other.id)).toBe(other.id)
   } finally { editor.dispose() }
+})
+
+test('238420 uses the selected screen or the first visible start in Layer List order', () => {
+  const doc = blank()
+  const [cart, order, welcome, account, profile] = [210, 420, 0, 210, 0].map(x => node('frame', x, 0, 160, 180))
+  const group = node('section', 0, 0, 600, 240), child = node('rectangle', 0, 0, 30, 30)
+  order.children.push(child.id)
+  group.children = [order.id, welcome.id]
+  const layers = [cart, order, welcome, group, child, account, profile]
+  doc.nodes = Object.fromEntries(layers.map(n => [n.id, n]))
+  const page = doc.pages[0]
+  page.children = [cart.id, group.id]
+  doc.pages.push({ ...page, id: 'other', name: 'Admin', children: [account.id, profile.id] })
+  doc.prototype = { startNode: cart.id, interactions: {}, flows: [
+    { id: 'two', name: 'Onboarding', startNode: welcome.id },
+    { id: 'three', name: 'User profile', startNode: profile.id },
+  ] }
+  const menu = sketchPreviewFrames(doc, page.id)
+  expect(menu.starts).toEqual([profile, welcome, cart])
+  expect(menu.currentStarts).toEqual([welcome, cart])
+  expect(menu.pages.map(p => p.frames)).toEqual([[welcome, order, cart], [profile, account]])
+  expect(sketchPreviewFrames(doc, 'other').pages[0].page.id).toBe('other')
+  expect(sketchPreviewStart(doc, page.id)).toBe(welcome.id)
+  expect(sketchPreviewStart(doc, page.id, child.id)).toBe(order.id)
+  expect(sketchPreviewStart(doc, page.id, profile.id)).toBe(welcome.id)
+  page.children.reverse()
+  expect(sketchPreviewStart(doc, page.id)).toBe(cart.id)
+  group.visible = false
+  expect(sketchPreviewFrames(doc, page.id).starts).toEqual([profile, cart])
+  expect(sketchPreviewStart(doc, page.id, child.id)).toBe(cart.id)
+  expect(doc.prototype.startNode).toBe(cart.id)
 })
 
 test('Ghent automatic links follow reordered frames and fall back below, even after a Sketch round-trip', async () => {

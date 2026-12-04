@@ -298,11 +298,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => subscribePrototypeTab(() => setPropertiesTabState(getPrototypeTab())), [])
   const [sketchPropertiesTab, setSketchPropertiesTab] = useState<'design' | 'prototype'>('design')
   const [showPrototype, setShowPrototype] = useState<{ kind: 'inline' | 'present'; startNode?: string } | false>(false)
-  const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number }>()
-  const requestSketchPreview = () => {
+  const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number; from?: string }>()
+  const requestSketchPreview = (from?: string) => {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const session = editor.sessionGeneration
-    setSketchPreview(current => ({ session, request: (current?.request ?? 0) + 1 }))
+    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
   }
   useEffect(() => { if (uiMode !== 'figma') setShowPrototype(false) }, [uiMode])
   const [showCommands, setShowCommands] = useState(false)
@@ -676,8 +676,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [editor, variablesExpanded, returnFromVariables])
   const sketchHotspotArmed = uiMode === 'sketch' && s.tool === 'hotspot'
   const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed || s.sketchWire ? 'prototype' : sketchPropertiesTab
-  const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0]) : undefined,
-    [uiMode, s.doc, s.page, s.selection[0]])
+  const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0] ?? sketchPreview?.from) : undefined,
+    [uiMode, s.doc, s.page, s.selection[0], sketchPreview?.from])
   useEffect(() => {
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
@@ -1890,6 +1890,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : <PendingEditContext.Provider value={editor} key={`${editor.sessionGeneration}:${s.selection.join(',')}`}>
         <Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
+              onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
               onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
@@ -2496,8 +2497,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
         (desktop?.prototypePreview
           ? <SketchDesktopPreview key={editor.sessionGeneration} editor={editor} host={desktop.prototypePreview}
-              locale={locale} start={sketchStart} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
-          : <PrototypePlayer sketch key={editor.sessionGeneration} document={s.doc} pageId={s.page} startNode={sketchStart}
+              locale={locale} start={sketchStart} restart={!!sketchPreview.from} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
+          : <PrototypePlayer sketch key={sketchPreview.request} document={s.doc} pageId={s.page} startNode={sketchStart}
               onClose={() => setSketchPreview(undefined)} />)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}

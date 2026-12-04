@@ -384,8 +384,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         : '导出为矢量色标。渲染前每个 RGB 分量的插值误差不超过 0.5/255。查看器可能舍入颜色。未改动色标时，Futureox 可恢复原始渐变。'}</p>
     </>}
     {svgMode==='blocked' && <p role="note" className="muted">{en
-      ? 'Portable perceptual SVG requires simple, bounded sRGB linear or radial fills. Keep the Sketch file for this layer.'
-      : '兼容 SVG 仅支持有界 sRGB 的简单线性或径向填充。请保留此图层的 Sketch 文件。'}</p>}
+      ? 'Use bounded sRGB linear or radial gradients. Supported layers include simple fills and unfilled rectangles with one centered border. Keep this layer in Sketch.'
+      : '兼容 SVG 支持有界 sRGB 的线性或径向渐变，可用于简单填充或无填充矩形的单条居中描边。请保留此图层的 Sketch 文件。'}</p>}
     {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
     {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}

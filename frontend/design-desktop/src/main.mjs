@@ -1837,8 +1837,10 @@ async function buildWindow() {
         ] : []),
         { type: 'separator' },
         ...(!sketchMenu ? [
-          { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined, click: () => sendCommand('select-matching') },
-          { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A', click: () => sendCommand('select-inverse') },
+          { label: 'Select Matching', accelerator: figmaMenu ? 'CmdOrCtrl+Alt+A' : undefined,
+            registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-matching') },
+          { label: 'Select Inverse', accelerator: 'CmdOrCtrl+Shift+A',
+            registerAccelerator: process.platform !== 'darwin', click: () => sendCommand('select-inverse') },
           { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
         ] : []),
         ...(sketchMenu ? [
@@ -1846,7 +1848,7 @@ async function buildWindow() {
             { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
             { label: 'Select All Including Locked and Hidden', accelerator: 'Control+Command+A', registerAccelerator: false, click: () => sendCommand('select-all-force') },
             { label: 'Select All Frames and Graphics', accelerator: 'Shift+Command+A', registerAccelerator: false, click: () => sendCommand('select-all-top-level') },
-            { label: 'Select Matching Layers', accelerator: 'CmdOrCtrl+Shift+M', click: () => sendCommand('select-matching') },
+            { label: 'Select Matching Layers', accelerator: 'CmdOrCtrl+Shift+M', registerAccelerator: false, click: () => sendCommand('select-matching') },
             { label: 'Select Next', accelerator: 'Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-next') },
             { label: 'Select Previous', accelerator: 'Shift+Tab', registerAccelerator: false, click: () => sendCommand('sketch-select-previous') },
             { label: 'Select Children', accelerator: 'Return', registerAccelerator: false, click: () => sendCommand('select-children') },

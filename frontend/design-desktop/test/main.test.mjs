@@ -2050,3 +2050,28 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     assert.equal(window.getMinimumSize()[0], 1000)
   } finally { await state.dispose() }
 })
+
+test('Mac selection menu labels keep explicit click actions without registering layout-specific keys', async () => {
+  const state = await host()
+  try {
+    await state.invoke('renderer-ready')
+    await state.invoke('set-interface-locale', 'en')
+    const edit = () => state.menu.find(menu => menu.label === 'Edit').submenu
+    const cases = [
+      ['Select Matching', 'CmdOrCtrl+Alt+A', 'select-matching'],
+      ['Select Inverse', 'CmdOrCtrl+Shift+A', 'select-inverse'],
+      ['Select Matching Layers', 'CmdOrCtrl+Shift+M', 'select-matching'],
+      ['Select All Frames and Graphics', 'Shift+Command+A', 'select-all-top-level'],
+    ]
+    for (const [i, [label, chord, command]] of cases.entries()) {
+      if (i === 2) await state.invoke('set-interface-mode', 'sketch')
+      const menu = i < 2 ? edit() : edit().find(item => item.label === 'Select').submenu
+      const item = menu.find(item => item.label === label)
+      assert.equal(item.accelerator, chord)
+      assert.equal(item.registerAccelerator, false)
+      state.sent = []
+      item.click()
+      assert.deepEqual(state.sent, [['design-desktop:command', command]])
+    }
+  } finally { await state.dispose() }
+})

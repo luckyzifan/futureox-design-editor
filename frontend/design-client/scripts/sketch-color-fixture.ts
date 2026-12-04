@@ -5,10 +5,13 @@ const rgba=(red:number,green:number,blue:number,alpha=1)=>({_class:'color',red,g
 const colors=[rgba(1,0,0),rgba(0.214123456789,0.75,0.3,0.7),rgba(0,0,1,0)]
 const id=colorId
 
-export function sketchColors(colorSpace:1|2) {
+export function sketchColors(colorSpace:1|2, borders=false) {
   const layer=(n:number,fill:object)=>({
     _class:'rectangle',do_objectID:id(n),name:'Paint'+n,isVisible:true,
-    style:{_class:'style',fills:[{_class:'fill',isEnabled:true,...fill}]},
+    style:borders && n!==6
+      ? {_class:'style',fills:[],miterLimit:10,borderOptions:{_class:'borderOptions',isEnabled:true,centerDashes:true,dashPattern:[]},
+          borders:[{_class:'border',isEnabled:true,position:0,thickness:8,...fill}]}
+      : {_class:'style',fills:[{_class:'fill',isEnabled:true,...fill}]},
     frame:{_class:'rect',x:0,y:48*(n-3),width:128,height:32},
     points:['{0, 0}','{1, 0}','{1, 1}','{0, 1}'].map(point=>({_class:'curvePoint',point,curveMode:1,cornerRadius:0})),
     exportOptions:{_class:'exportOptions',exportFormats:[{_class:'exportFormat',fileFormat:'png',name:'',scale:1}]},
@@ -16,7 +19,9 @@ export function sketchColors(colorSpace:1|2) {
   const gradient=(colorInterpolation:number,radial=false)=>layer(colorInterpolation+(radial?7:3),{
     fillType:1,gradient:{_class:'gradient',gradientType:radial?1:0,from:radial?'{0.5, 0.5}':'{0, 0.5}',
       to:'{1, 0.5}',elipseLength:1,colorInterpolation,
-      stops:colors.map((color,i)=>({_class:'gradientStop',position:i/2,color})),
+      // The last border stop keeps nonzero alpha so Sketch's layer PNG
+      // and SVG have the same 136 × 40 viewport, including the outer edge.
+      stops:colors.map((color,i)=>({_class:'gradientStop',position:i/2,color:borders && i===2 ? {...color,alpha:0.2} : color})),
     },
   })
   const layers=[

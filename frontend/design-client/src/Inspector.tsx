@@ -26,6 +26,7 @@ import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
+import { SketchStartPoints } from './SketchStartPoints'
 import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -636,7 +637,7 @@ function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
 }
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenPageStyles, onOpenPageExport }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onPreviewSketchStart, onOpenPageStyles, onOpenPageExport }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -645,6 +646,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   allowSpatial?: boolean
   allowSourceCanvasColor?: boolean
   onOpenDocumentColors?: () => void
+  onPreviewSketchStart?: (id: string) => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
 }) {
@@ -729,6 +731,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <summary>{tr('视图选项')}</summary>{viewOptions}
           </details> : viewOptions}
         </section>
+        {sketchStyles && onPreviewSketchStart && <SketchStartPoints editor={editor} english={locale === 'en'} play={onPreviewSketchStart} />}
         {uiMode === 'figma' && s.tool === 'pencil' && <PencilCapSection editor={editor} cap={s.pencil.cap ?? 'round'} />}
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
           <h3>{locale === 'en' ? 'Styles' : '样式'}

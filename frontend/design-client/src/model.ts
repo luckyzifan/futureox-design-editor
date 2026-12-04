@@ -621,7 +621,7 @@ export function validTextParagraph(p: TextParagraph): boolean {
     && (p.maximumLineHeight===0||p.maximumLineHeight>=p.minimumLineHeight)
     && validTextList(p.list, p.listLevel, true)
 }
-function validRangeAxes(axes: unknown): boolean {
+export function validRangeAxes(axes: unknown): boolean {
   if (!Array.isArray(axes) || axes.length > 16) return false
   const seen = new Set<string>()
   for (const axis of axes) {

@@ -2,12 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { forwardNativeEditorShortcut, nativeShortcutRoute } from '../src/keyboard-shortcuts.mjs'
 const input = (key, extra = {}) => ({ type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: false, meta: false, alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra })
-test('macOS leaves Sketch Option-Command-A with the renderer and retains Figma Select Matching', () => {
-  const event = input('å', { code: 'KeyA', alt: true, meta: true })
-  const sketch = nativeShortcutRoute(event, 'darwin', 'sketch')
-  assert.equal(sketch.consume, false)
-  assert.equal(sketch.command, undefined)
-  assert.equal(nativeShortcutRoute(event, 'darwin', 'figma').command, 'select-matching')
+test('macOS selection chords stay with the current renderer even when the native menu is stale', () => {
+  const chords = [
+    input('A', { code: 'KeyA', shift: true, meta: true }),
+    input('å', { code: 'KeyA', alt: true, meta: true }),
+    input('M', { code: 'KeyM', shift: true, meta: true }),
+  ]
+  for (const mode of ['sketch', 'figma'])
+    for (const chord of chords)
+      assert.deepEqual(nativeShortcutRoute(chord, 'darwin', mode), { suppressMenu: true, consume: false })
+  for (const platform of ['win32', 'linux'])
+    assert.equal(nativeShortcutRoute(input('A', { code: 'KeyA', control: true, shift: true }), platform).command, 'select-inverse')
 })
 for (const platform of ['darwin', 'win32', 'linux']) {
   const mod = platform === 'darwin' ? { meta: true } : { control: true }

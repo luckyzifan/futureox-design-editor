@@ -11,7 +11,7 @@ type Snapshot = {
   selection: string | null
   snapshot?: string
 }
-export type PrototypeWindowState = Snapshot & PrototypePreferences
+export type PrototypeWindowState = Snapshot & PrototypePreferences & { playbackRequest: number }
 type Update = Snapshot & { owner: string }
 type OwnerEvent = { owner: string } & (
   { kind: 'flag'; id: string; revision: number; page: string; enabled: boolean } |
@@ -19,7 +19,7 @@ type OwnerEvent = { owner: string } & (
   ({ kind: 'settings' } & PrototypePreferences)
 )
 export type PrototypeHost = {
-  open(value: Update & { snapshot: string } & PrototypePreferences): Promise<DesktopResult>
+  open(value: Update & { snapshot: string; restart?: boolean } & PrototypePreferences): Promise<DesktopResult>
   update(value: Update): Promise<DesktopResult>
   close(owner: string): Promise<DesktopResult>
   subscribe(callback: (event: OwnerEvent) => void): () => void

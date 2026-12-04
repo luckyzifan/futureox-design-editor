@@ -22,6 +22,7 @@ mod extended_fills;
 mod foreign_sets;
 mod swatches;
 mod sections;
+mod start_points;
 #[cfg(not(target_arch="wasm32"))]
 pub use sections::sketch_variant_source_changes;
 #[cfg(not(target_arch="wasm32"))]
@@ -1804,8 +1805,8 @@ struct Importer<'a> {
     /// Node ids whose interactions came from the userInfo payload verbatim
     /// (they must not be double-mapped from a native flow dict).
     has_user_prototype: std::collections::HashSet<String>,
-    /// First layer flagged isFlowHome becomes the prototype start node.
-    flow_home: Option<String>,
+    /// Native isFlowHome flags in archive order across the imported pages.
+    flow_homes: Vec<String>,
 }
 
 impl<'a> Importer<'a> {
@@ -3680,8 +3681,8 @@ impl<'a> Importer<'a> {
                 _ => import_lossy.push("unsupported-prototype-visibility".into()),
             }
         }
-        if bool_at(layer, "isFlowHome") && self.flow_home.is_none() {
-            self.flow_home = Some(id.clone());
+        if bool_at(layer, "isFlowHome") {
+            self.flow_homes.push(id.clone());
         }
 
         if bool_at(layer, "shouldBreakMaskChain") {
@@ -4858,7 +4859,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         flows: Vec::new(),
         visibility: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
-        flow_home: None,
+        flow_homes: Vec::new(),
     };
     // Native page order is authored data. Resolve archive identities directly;
     // originalId only renames the resulting kernel identity, never its file.
@@ -5414,16 +5415,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             });
         }
     }
-    let start = importer
-        .flow_home
-        .clone()
-        .filter(|id| doc.nodes.contains_key(id));
-    if !interactions.is_empty() || start.is_some() {
-        doc.prototype = Some(crate::prototype::Prototype {
-            start_node: start,
-            interactions,
-            flows: None,
-        });
+    let mut prototype = start_points::read(&doc, document, &importer.flow_homes);
+    if !interactions.is_empty() || prototype.default_start().is_some() {
+        prototype.interactions = interactions;
+        doc.prototype = Some(prototype);
     }
     // honest serialization version, mirroring the fig importer gates: the
     // newly imported constraints/layouts/components/text styles need 4+,
@@ -5693,7 +5688,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         flows: Vec::new(),
         visibility: Vec::new(),
         has_user_prototype: Default::default(),
-        flow_home: None,
+        flow_homes: Vec::new(),
     };
     let mut lossy = Vec::new();
     for key in ["fills", "borders"] {
@@ -7411,6 +7406,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
 
 struct ExportedImages {
     archive_version: u32,
+    flow_homes: BTreeSet<String>,
     font_weight_axes: BTreeMap<String, bool>,
     color_settings: Option<ColorSettings>,
     entries: Vec<(String, Vec<u8>)>,
@@ -9668,12 +9664,7 @@ fn export_prepared_layer(
                     "backgroundColor".into(),
                     hex_to_rgba("#ffffff", 0., images.color_settings.unwrap_or_default())?,
                 );
-                layer.insert(
-                    "isFlowHome".into(),
-                    json!(
-                        doc.prototype.as_ref().and_then(|p| p.default_start()) == Some(n.id.as_str())
-                    ),
-                );
+                layer.insert("isFlowHome".into(), json!(images.flow_homes.contains(&n.id)));
                 layer.insert("includeInCloudUpload".into(), json!(true));
                 layer.insert("presetItemType".into(), json!(0));
                 layer.insert("resizesContent".into(), json!(false));
@@ -11079,6 +11070,7 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
         ));
     }
     let mut images = ExportedImages {
+        flow_homes: start_points::ids(doc),
         // Field diffs must not migrate an existing source archive.
         archive_version: 0,
         font_weight_axes: BTreeMap::new(),
@@ -11672,6 +11664,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
     let archive_version = if ghent { 197 } else if has_glass { 196 } else { 160 };
     let mut images = ExportedImages {
+        flow_homes: start_points::ids(doc),
         archive_version,
         font_weight_axes: BTreeMap::new(),
         color_settings: doc.color_management,
@@ -11958,6 +11951,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
             .collect();
         document["userInfo"] = json!({"com.futureox.design-kernel":{"sharedStyleIds":ids}});
     }
+    start_points::write_names(doc, &mut document);
     let linear_composite_marker = doc.color_management.and_then(|settings| {
         match settings.document_space {
             crate::color::ColorSpace::Srgb => Some("linearSrgbComposite"),
@@ -14802,6 +14796,48 @@ mod tests {
         assert_eq!(events[0].trigger, "click");
         assert_eq!(events[0].actions[0].duration_ms, 600);
         assert_eq!(events[1].actions[0].value, Some(json!("show")));
+    }
+
+    #[test]
+    fn ghent_keeps_start_flags_and_flow_names_until_unmarked_in_sketch() {
+        let frame = |id: &str, home: bool| json!({
+            "_class":"group","groupBehavior":1,"do_objectID":id,"name":id,
+            "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":50},
+            "isFlowHome":home
+        });
+        let archive = gap_test_files(json!([frame("cart",true),frame("order",false),frame("welcome",true)]), json!({}));
+        let mut doc = import_sketch(&archive).unwrap();
+        assert!(doc.schema_version >= 35);
+        let starts = doc.prototype.as_mut().unwrap();
+        let children = &doc.pages[0].children;
+        assert_eq!(starts.start_node.as_ref(), Some(&children[0]));
+        let flows = starts.flows.as_mut().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].start_node, children[2]);
+        flows[0].name = "Onboarding".into();
+        flows[0].id = "custom-name".into();
+        let bytes = export_sketch(&doc).unwrap();
+        assert_eq!(doc.prototype, import_sketch(&bytes).unwrap().prototype);
+
+        let mut parts = read_zip(&bytes).unwrap();
+        let name = parts.keys().find(|key| key.starts_with("pages/")).unwrap().clone();
+        let mut page: Value = serde_json::from_slice(&parts[&name]).unwrap();
+        let layers = page["layers"].as_array_mut().unwrap();
+        assert_eq!(layers.iter().map(|l| l["isFlowHome"].as_bool().unwrap()).collect::<Vec<_>>(),
+            [true, false, true]);
+        layers[0]["isFlowHome"] = json!(false);
+        layers[1]["isFlowHome"] = json!(true);
+        parts.insert(name.clone(), serde_json::to_vec(&page).unwrap());
+        let edited = import_sketch_files(&parts).unwrap();
+        let p = edited.prototype.as_ref().unwrap();
+        assert!(p.start_node.is_none());
+        assert_eq!(p.flows.as_ref().unwrap()[0].name, "Onboarding");
+        assert_eq!(start_points::ids(&edited), [children[1].clone(), children[2].clone()].into());
+        assert_eq!(edited.prototype, import_sketch(&export_sketch(&edited).unwrap()).unwrap().prototype);
+        page["layers"][1]["isFlowHome"] = json!(false);
+        page["layers"][2]["isFlowHome"] = json!(false);
+        parts.insert(name, serde_json::to_vec(&page).unwrap());
+        assert!(import_sketch_files(&parts).unwrap().prototype.is_none());
     }
 
     #[test]

@@ -18,6 +18,14 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   // synchronizing after a switch.
   if (!input.alt && input.shift && key === 'c')
     return { suppressMenu: true, consume: false }
+  // The native menu can still describe the previous layout during a switch.
+  // Let the active Mac renderer resolve frame selection, inverse selection
+  // and matching, including chords reserved by just one of the two layouts.
+  const layoutSelection = platform === 'darwin' && (
+    (!input.alt && input.shift && (key === 'a' || key === 'm')) ||
+    (input.alt && !input.shift && input.code === 'KeyA')
+  )
+  if (layoutSelection) return { suppressMenu: true, consume: false }
   // German Figma assigns this chord to the renderer's Quick actions route.
   if (!input.alt && !input.shift && key === ',' && !nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout))
     return { suppressMenu: true, consume: false }
@@ -26,11 +34,10 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   if (input.type !== 'keyDown') return { suppressMenu, consume: false }
   let command
   if (input.alt) {
-    if (!input.shift) command = { KeyC: 'copy-properties', KeyV: 'paste-properties',
-      KeyA: interfaceMode === 'sketch' ? undefined : 'select-matching' }[input.code]
+    if (!input.shift) command = { KeyC: 'copy-properties', KeyV: 'paste-properties' }[input.code]
   } else if (zoom) command = key === '-' ? 'zoomOut' : 'zoomIn'
   else if (input.shift) command = { z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
-    a: platform === 'darwin' && interfaceMode === 'sketch' ? undefined : 'select-inverse', g: 'ungroup' }[key]
+    a: 'select-inverse', g: 'ungroup' }[key]
   else command = { ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }
 }

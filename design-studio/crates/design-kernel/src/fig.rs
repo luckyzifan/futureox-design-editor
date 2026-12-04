@@ -3589,8 +3589,19 @@ pub(crate) fn styled_text_runs(
         }
         utf16 = end;
         let entry = entry.expect("checked");
+        let variations = entry.get("fontVariations").and_then(|items| {
+            // A UTF-16 style change inside a grapheme cannot become a
+            // whole-grapheme axis override.
+            let axes = style_ids.get(start..end)
+                .filter(|ids| ids.iter().all(|v| v == &ids[0]))
+                .and_then(|_| range_font_variations(items));
+            if axes.is_none() {
+                dropped.push("fontVariations".into());
+            }
+            axes
+        });
         let mut run = crate::font::TextRun {
-            variations: None,
+            variations,
             paragraph: None,
             text_case: text_case_of(str_of(entry, "textCase")),
             color: None,
@@ -3699,6 +3710,22 @@ pub(crate) fn styled_text_runs(
         ));
     }
     runs
+}
+
+/// A range may replace all inherited axes, including with an empty list.
+/// Keep malformed records out of the replacement path.
+fn range_font_variations(items: &Value) -> Option<Vec<crate::font::TextVariation>> {
+    let items = items.as_array().filter(|v| v.len() <= 16)?;
+    let axes: Vec<_> = items.iter().map(|item| {
+        let tag = if let Some(raw) = item.get("axisTag") {
+            let bytes = u32::try_from(raw.as_u64()?).ok()?.to_be_bytes();
+            std::str::from_utf8(&bytes).ok()?.to_owned()
+        } else {
+            item.get("axisName")?.as_str().filter(|v| v.len() == 4)?.to_owned()
+        };
+        Some(crate::font::TextVariation { tag, value: item.get("value")?.as_f64()? })
+    }).collect::<Option<_>>()?;
+    crate::font::valid_run_variations(&axes).then_some(axes)
 }
 
 fn push_note(notes: &mut Vec<String>, message: &str) {
