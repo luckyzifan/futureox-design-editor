@@ -7,7 +7,7 @@ use crate::{
     font::Fonts,
     math::{Point, Rect, Transform},
     memory::{Allocation, Budget, COMPOSITING_BYTES},
-    paint::{Images, Sampler},
+    paint::{Images, PlainLinearImage, Sampler},
     path::Contour,
     raster::{Coverage, Mask, RasterWorkspace, SampleMasks},
     scene::{Document, Node, Paint},
@@ -840,6 +840,9 @@ pub struct Engine {
     /// Recent exact analytic viewports. A repeat or a reversal copies them
     /// while the shared byte budget admits the frame.
     exact_viewports: Vec<ExactViewport>,
+    /// Decoded image placements reused when a later pan keeps the same
+    /// source-coordinate bits. Not a GPU budget and not a second decode.
+    image_planes: crate::image_plane::ImagePlaneCache,
     analytic_backdrop_page: Option<(u64, String, bool)>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
@@ -904,6 +907,7 @@ impl Engine {
             render_index: None,
             tiled: None,
             exact_viewports: Vec::new(),
+            image_planes: crate::image_plane::ImagePlaneCache::default(),
             analytic_backdrop_page: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
@@ -2141,7 +2145,10 @@ impl Engine {
             None
         };
         self.images.set_color_settings(doc.color_management);
-        if !stable_images { self.images.retain_document(&doc); }
+        if !stable_images {
+            self.images.retain_document(&doc);
+            self.image_planes = crate::image_plane::ImagePlaneCache::default();
+        }
         if self.doc.as_ref().is_some_and(|old| old.fonts != doc.fonts) {
             self.paths.clear();
         }
@@ -3531,6 +3538,7 @@ impl Engine {
             parents: self.render_index.as_ref().map(|index| &index.parents),
             prepared: &prepared,
             images: &mut self.images,
+            image_planes: &mut self.image_planes,
             stats: &mut self.stats,
             budget,
             extent,
@@ -4512,6 +4520,7 @@ impl Engine {
             render_index: self.render_index.clone(),
             tiled: None,
             exact_viewports: Vec::new(),
+            image_planes: crate::image_plane::ImagePlaneCache::default(),
             analytic_backdrop_page: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
@@ -4684,6 +4693,7 @@ struct Painter<'a> {
     doc: &'a Document,
     prepared: &'a HashMap<String, Prepared>,
     images: &'a mut Images,
+    image_planes: &'a mut crate::image_plane::ImagePlaneCache,
     stats: &'a mut Stats,
     budget: Budget,
     extent: Rect,
@@ -6174,6 +6184,17 @@ impl Painter<'_> {
         } else {
             None
         };
+        let plain = if measured_gradient.is_none() && direct_constant.is_none() && quantized_solid.is_none()
+            && !(self.compatible && self.sample.is_some())
+            && u64::from(r.w).saturating_mul(u64::from(r.h)) >= 4096
+        {
+            sampler.plain_linear_image()
+        } else {
+            None
+        };
+        if let Some(plain) = plain {
+            return self.paint_plain_image(&plain, m, mask, layer, r, blend_mode, extra);
+        }
         // A rotation has no row the two-line window can keep. Load each
         // source-row window once, then sample it. Axis-aligned paints pass
         // through with an empty window and keep the scanline cache.
@@ -6278,6 +6299,86 @@ impl Painter<'_> {
         }
         Ok(())
     }
+
+    /// Shade an axis-aligned decoded bitmap. Columns and rows are separable, so
+    /// a later pan reuses a texel only when its source coordinate bits match.
+    fn paint_plain_image(
+        &mut self,
+        plain: &PlainLinearImage,
+        matrix: Transform,
+        mask: &impl Coverage,
+        layer: &mut Surface,
+        area: Rect,
+        blend: crate::blend::BlendMode,
+        extra: impl Fn(i32, i32) -> f32,
+    ) -> Result<(), String> {
+        let (sx, sy) = self
+            .sample
+            .map_or((0.5, 0.5), |index| crate::fidelity::SAMPLE_OFFSETS[index]);
+        let phase_x = crate::image_plane::translation_phase(matrix.0[4]);
+        let phase_y = crate::image_plane::translation_phase(matrix.0[5]);
+        let key = match (phase_x, phase_y) {
+            (Some((_, fract_x)), Some((_, fract_y))) => Some(plain.plane_key(fract_x, fract_y)),
+            _ => None,
+        };
+        let width = area.w as usize;
+        let mut columns = Vec::with_capacity(width);
+        for x in area.x..area.right() {
+            columns.push(plain.x_sample(x as f64 + sx));
+        }
+        let image = Arc::clone(plain.surface());
+        let reuse_plane = key
+            .as_ref()
+            .is_some_and(|key| self.image_planes.has(&image, key));
+        let mut stored = Vec::with_capacity(width.saturating_mul(area.h as usize));
+        let mut rows = Vec::with_capacity(area.h as usize);
+        for y in area.y..area.bottom() {
+            let row = plain.y_sample(y as f64 + sy);
+            let iy = phase_y.and_then(|(floor, _)| y.checked_sub(floor));
+            for (i, x) in (area.x..area.right()).enumerate() {
+                let color = if reuse_plane {
+                    let ix = phase_x.and_then(|(floor, _)| x.checked_sub(floor));
+                    match (key.as_ref(), ix, iy) {
+                        (Some(key), Some(ix), Some(iy)) => self
+                            .image_planes
+                            .reuse(&image, key, ix, iy, columns[i].q_bits, row.q_bits)
+                            .unwrap_or_else(|| plain.pixel(&columns[i], &row)),
+                        _ => plain.pixel(&columns[i], &row),
+                    }
+                } else {
+                    plain.pixel(&columns[i], &row)
+                };
+                stored.push(color);
+                let alpha = mask.at(x, y) * extra(x, y);
+                if alpha <= 0. {
+                    continue;
+                }
+                let index = layer.rect.index(x, y).expect("plain image");
+                layer.pixels[index] =
+                    crate::blend::over_mode(layer.pixels[index], color.opacity(alpha), blend);
+                self.stats.shaded_pixels += 1;
+            }
+            rows.push(row.q_bits);
+        }
+        if let (Some(key), Some((floor_x, _)), Some((floor_y, _))) = (key, phase_x, phase_y)
+            && let (Some(origin_x), Some(origin_y)) =
+                (area.x.checked_sub(floor_x), area.y.checked_sub(floor_y))
+        {
+            self.image_planes.store(
+                Arc::clone(&image),
+                key,
+                origin_x,
+                origin_y,
+                area.w,
+                area.h,
+                stored,
+                columns.into_iter().map(|column| column.q_bits).collect(),
+                rows,
+            );
+        }
+        Ok(())
+    }
+
     fn fill_opaque_solid(&mut self, mask: &impl Coverage, layer: &mut Surface, r: Rect, src: Pixel) {
         for y in r.y..r.bottom() {
             let mut x = r.x;

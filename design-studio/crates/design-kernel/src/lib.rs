@@ -136,6 +136,7 @@ mod mutation;
 pub mod ops;
 pub mod optics;
 pub mod paint;
+mod image_plane;
 pub mod path;
 pub mod pattern_fill;
 pub mod pdf_export;
