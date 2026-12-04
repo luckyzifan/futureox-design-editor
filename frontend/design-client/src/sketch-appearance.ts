@@ -25,6 +25,7 @@ export function useSketchAppearance() {
 // No authored paint, image, explicit page color or exported pixel is inverted.
 const source = new WeakMap<DesignDocument, DesignDocument>()
 const backgrounds = new WeakMap<DesignDocument, { pageId: string; color: string; view: DesignDocument }>()
+const projectedPages = new WeakMap<DesignDocument['pages'], { pageId: string; color: string; pages: DesignDocument['pages'] }>()
 export function paperDocument(doc: DesignDocument, pageId: string, color?: string) {
   if (!color) return doc
   const page = doc.pages.find(item => item.id === pageId)
@@ -33,7 +34,14 @@ export function paperDocument(doc: DesignDocument, pageId: string, color?: strin
   // before the gesture. Reuse its projected identity for that frame too.
   const cached = backgrounds.get(doc)
   if (cached?.pageId === pageId && cached.color === color) return cached.view
-  const projected = { ...doc, pages: doc.pages.map(p => p === page ? { ...p, background: color } : p) }
+  // A node-only edit is still incremental after projection. Reusing the
+  // immutable page table avoids sending a page replacement to the renderer
+  // and rebuilding its scene index for every new transform.
+  const priorPages = projectedPages.get(doc.pages)
+  const pages = priorPages?.pageId === pageId && priorPages.color === color ? priorPages.pages :
+    doc.pages.map(p => p === page ? { ...p, background: color } : p)
+  projectedPages.set(doc.pages, { pageId, color, pages })
+  const projected = { ...doc, pages }
   backgrounds.set(doc, { pageId, color, view: projected })
   source.set(projected, doc)
   return projected
