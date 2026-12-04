@@ -1,22 +1,26 @@
 import type { DesignDocument } from '../model'
 import { effectsAreKnown } from './render-dependency'
 
-/** Motion-time affine content preview policy. While a rotate or
- * scale gesture streams poses, the cached native pose texture is reprojected on
+/** Motion-time content preview policy. While a rotate, scale, or pure
+ * translation streams poses, the cached native pose texture is reprojected on
  * the GPU instead of re-rasterized per sample. The preview is transient: the
- * quiet window and every terminal/release pose still render exact, and a resize
- * pose (non-affine gesture) never enters this path. */
+ * quiet window and every terminal/release pose still render exact. A resize
+ * (width/height or a changed linear transform that is not an affine session)
+ * never enters this path. */
 export type MotionAffineSessionFlags = {
   affineContentRoot?: string
   native?: boolean
   affine?: boolean
   fixedWindow?: boolean
+  /** Clipped-board translation has its own phase atlas. Do not steal those samples. */
+  clippedBoard?: boolean
   stopped: boolean
   bitmapPreviewOnly?: boolean
   nativePosePending?: boolean
 }
 export type MotionAffineSceneFlags = {
   checkerboard?: boolean
+  grid?: boolean
   interactionLocalFootprint?: unknown
   interactionFixedMask?: unknown
   displayFilters?: unknown
@@ -31,11 +35,17 @@ export type MotionAffineAdmission = {
   enabled: boolean
   terminal?: boolean
   forceExact?: boolean
+  /** The already compiled capture covers the display. Callers measure the
+   * texture window, not a window grown for a pose that has not been rasterized. */
   coversDisplay: boolean
+  /** Set only while an older compile is still in flight. The displayed texture
+   * still matches the compiled scene; the pointer must not wait for that compile. */
+  compileInFlight?: boolean
   transforms: Readonly<Record<string, unknown>>
   session: MotionAffineSessionFlags
   scene: MotionAffineSceneFlags
 }
+export type MotionTranslationAdmission = MotionAffineAdmission & { pureTranslation: boolean }
 /** The cached slot contains the whole capture. Moving it is valid only when
  * its visible content belongs to the selected root and does not sample a
  * stationary backdrop. Check the immutable source once when opening the slot. */
@@ -56,19 +66,30 @@ export function affineContentRoot(document: DesignDocument, pageId: string, sele
   }
   return root
 }
-/** Conservative admission: a single-selection, full-viewport native affine
- * capture whose cached pixels can be reprojected without structural surprises.
- * Anything else keeps the existing fresh-native-render-per-pose path. */
-export function motionAffineEligible(input: MotionAffineAdmission): boolean {
+function motionCaptureReprojectable(input: MotionAffineAdmission, gesture: boolean) {
   const session = input.session, scene = input.scene
-  return input.enabled && !input.terminal && !input.forceExact && input.coversDisplay &&
-    session.native === true && session.affine === true && session.fixedWindow === true &&
-    !session.stopped && !session.bitmapPreviewOnly && !session.nativePosePending &&
+  return gesture && input.enabled && !input.terminal && !input.forceExact && input.coversDisplay &&
+    session.native === true && !session.stopped && !session.bitmapPreviewOnly &&
+    (!session.nativePosePending || input.compileInFlight === true) &&
     session.affineContentRoot !== undefined && Object.hasOwn(input.transforms, session.affineContentRoot) &&
     Object.keys(input.transforms).length === 1 && !scene.checkerboard &&
     !scene.interactionLocalFootprint && !scene.interactionFixedMask &&
     !scene.displayFilters && !scene.displayMaterialSource && !scene.displayImageSource &&
     !scene.linearRetainedCapture && !scene.resolve && !scene.presentation && !scene.softwareRaster
+}
+/** Conservative admission: a single-selection, full-viewport native affine
+ * capture whose cached pixels can be reprojected without structural surprises.
+ * Anything else keeps the existing fresh-native-render-per-pose path. */
+export function motionAffineEligible(input: MotionAffineAdmission): boolean {
+  return motionCaptureReprojectable(input, input.session.affine === true && input.session.fixedWindow === true)
+}
+/** Pure translation of that same isolated capture. The linear part is unchanged,
+ * so the cached device coverage only needs a composition translate. Resize,
+ * clipped-board phase replay, and a baked page grid stay on the exact path.
+ * Motion frames are a transient bilinear placement; quiet/release still rasterize. */
+export function motionTranslationEligible(input: MotionTranslationAdmission): boolean {
+  return motionCaptureReprojectable(input,
+    input.pureTranslation && input.session.affine !== true && !input.session.clippedBoard && !input.scene.grid)
 }
 /** One armed quiet timer per worker. Re-arming replaces the previous timer, and
  * cancelling retires it, so a stale callback can never request an exact pose for
