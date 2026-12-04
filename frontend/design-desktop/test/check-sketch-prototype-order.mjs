@@ -130,21 +130,25 @@ try {
   const selector=page.locator('.sketch-prototype-popup').getByRole('combobox',{name:/链接到/})
   await expect(selector).toHaveValue('__automatic_frame__')
   await expect(selector.locator('option:checked')).toHaveText('自动链接到左侧的画框')
+  const rootFrom = async archive => {
+    const files = unzipSync(await readFile(archive))
+    return JSON.parse(strFromU8(files['pages/'+id(2)+'.json']))
+  }
+  const route = (root, n) => root.layers.find(l=>l.do_objectID===id(3))
+    .layers.find(l=>l.do_objectID===id(n)).flow?.destinationArtboardID
   await shortcut('Meta+z')
-  await expect(selector).not.toHaveValue('__automatic_frame__')
+  await expect(selector).toHaveCount(0)
+  const undone=path.join(scratch.root,'Undone.sketch')
+  await exportSketch(app,page,undone)
+  assert.equal(route(await rootFrom(undone),15),undefined)
   await shortcut('Meta+Shift+z')
-  await expect(selector).toHaveValue('__automatic_frame__')
-  await shortcut('Escape')
   const saved=path.join(scratch.root,'Saved.sketch')
   await exportSketch(app,page,saved)
   const check=async()=>{
-    const files=unzipSync(await readFile(saved))
-    const root=JSON.parse(strFromU8(files['pages/'+id(2)+'.json']))
-    const center=root.layers.find(l=>l.do_objectID===id(3))
-    const route=n=>center.layers.find(l=>l.do_objectID===id(n)).flow.destinationArtboardID
-    assert.equal(route(12),'automatic')
-    assert.equal(route(14),id(5))
-    assert.equal(route(15),'automatic')
+    const root=await rootFrom(saved)
+    assert.equal(route(root,12),'automatic')
+    assert.equal(route(root,14),id(5))
+    assert.equal(route(root,15),'automatic')
     assert.ok(!JSON.stringify(root).includes('sketchFrameOrder'))
   }
   await check()
