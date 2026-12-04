@@ -729,28 +729,40 @@ impl TiledRenderer {
                 instruction.content_revision,
             )?
         };
+        let visible_addresses = {
+            let level = self
+                .levels
+                .get(index)
+                .and_then(|slot| slot.as_ref())
+                .expect("level ensured above");
+            level.addresses_for_world(instruction.viewport)?
+        };
+        let visible_count = visible_addresses.len();
+        let visible_set: HashSet<[i32; 2]> = visible_addresses.into_iter().collect();
         let mut addresses = Vec::with_capacity(queued.len());
         for address in queued {
-            match self
-                .caches
-                .lookup(address, instruction.content_revision, scale)
-            {
-                Some(bytes) => {
-                    let level = self
-                        .levels
-                        .get_mut(index)
-                        .and_then(|slot| slot.as_mut())
-                        .expect("level ensured above");
-                    let mut surface = self.surfaces.vend(TILE_SIZE as u32, TILE_SIZE as u32);
-                    surface.replace_region(
-                        (0, 0, TILE_SIZE as u32, TILE_SIZE as u32),
-                        &bytes,
-                        TILE_SIZE as usize * 4,
-                    )?;
-                    level.commit_tile(address, surface, instruction.content_revision);
-                    self.last_committed.push(address);
+            self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
+        }
+        // Once the visible set is mostly resident, raster the next column in
+        // the pan direction. The frame that reveals it then finds those tiles
+        // already committed. A cold frame and an edit do not guess ahead.
+        if damage.is_none()
+            && !first_frame
+            && addresses.len().saturating_mul(2) <= visible_count
+            && let Some(extra) = self.leading_pan_addresses(index, instruction, scale, &visible_set)
+        {
+            let dirty = self
+                .level(index)
+                .map(|level| level.dirty_tile_addresses())
+                .unwrap_or_default();
+            for address in extra {
+                let resident = self.level(index).and_then(|level| level.tile(&address)).is_some_and(|entry| {
+                    entry.content_revision >= instruction.content_revision && !dirty.contains(&address)
+                });
+                if resident {
+                    continue;
                 }
-                None => addresses.push(address),
+                self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
             }
         }
         if !addresses.is_empty() {
@@ -792,6 +804,92 @@ impl TiledRenderer {
             }
         }
         Ok(UpdateStatus::Completed)
+    }
+
+    fn take_cached_or_queue(
+        &mut self,
+        level_index: usize,
+        address: [i32; 2],
+        revision: u64,
+        scale: f64,
+        missing: &mut Vec<[i32; 2]>,
+    ) -> Result<(), String> {
+        match self.caches.lookup(address, revision, scale) {
+            Some(bytes) => {
+                let level = self
+                    .levels
+                    .get_mut(level_index)
+                    .and_then(|slot| slot.as_mut())
+                    .expect("level ensured above");
+                let mut surface = self.surfaces.vend(TILE_SIZE as u32, TILE_SIZE as u32);
+                surface.replace_region(
+                    (0, 0, TILE_SIZE as u32, TILE_SIZE as u32),
+                    &bytes,
+                    TILE_SIZE as usize * 4,
+                )?;
+                level.commit_tile(address, surface, revision);
+                self.last_committed.push(address);
+            }
+            None => missing.push(address),
+        }
+        Ok(())
+    }
+
+    /// One tile-wide strip just outside the viewport, on the side the camera
+    /// is moving toward. At most eight addresses, never a teleport.
+    fn leading_pan_addresses(
+        &self,
+        level_index: usize,
+        instruction: &RenderInstruction,
+        scale: f64,
+        visible: &HashSet<[i32; 2]>,
+    ) -> Option<Vec<[i32; 2]>> {
+        let previous = self.rendered_instruction.as_ref()?;
+        if previous.level_scale != instruction.level_scale {
+            return None;
+        }
+        let tile = f64::from(TILE_SIZE) / scale;
+        if !tile.is_finite() || tile <= 0. {
+            return None;
+        }
+        let prev = previous.viewport;
+        let next = instruction.viewport;
+        let dx = next[0] - prev[0];
+        let dy = next[1] - prev[1];
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0.) {
+            return None;
+        }
+        if dx.abs() > next[2] + tile || dy.abs() > next[3] + tile {
+            return None;
+        }
+        let mut rects = Vec::new();
+        if dx > 0. {
+            rects.push([next[0] + next[2], next[1], tile, next[3]]);
+        } else if dx < 0. {
+            rects.push([next[0] - tile, next[1], tile, next[3]]);
+        }
+        if dy > 0. {
+            rects.push([next[0], next[1] + next[3], next[2], tile]);
+        } else if dy < 0. {
+            rects.push([next[0], next[1] - tile, next[2], tile]);
+        }
+        let level = self.level(level_index)?;
+        let mut extra = Vec::new();
+        for rect in rects {
+            let Ok(addresses) = level.addresses_for_world(rect) else {
+                continue;
+            };
+            for address in addresses {
+                if visible.contains(&address) || extra.contains(&address) {
+                    continue;
+                }
+                extra.push(address);
+                if extra.len() == 8 {
+                    return Some(extra);
+                }
+            }
+        }
+        (!extra.is_empty()).then_some(extra)
     }
 
     fn tile_requests(

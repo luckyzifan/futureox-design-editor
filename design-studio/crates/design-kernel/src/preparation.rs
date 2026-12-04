@@ -428,6 +428,25 @@ fn render_cpu_frame(
     options: &crate::RenderOptions,
     damage: Option<&Value>,
 ) -> Result<(Vec<u8>, &'static str), String> {
+    // A leading-edge tile rendered for an earlier camera is already exact.
+    // Damage still has to repaint; a cached tile would hide that edit.
+    if damage.is_none()
+        && let Some((bytes, mode)) = engine.recall_pan_tile(options)
+    {
+        return Ok((bytes, mode));
+    }
+    let (bytes, mode) = render_cpu_frame_uncached(engine, options, damage)?;
+    if damage.is_none() {
+        engine.remember_pan_tile(options, &bytes, mode);
+    }
+    Ok((bytes, mode))
+}
+
+fn render_cpu_frame_uncached(
+    engine: &mut Engine,
+    options: &crate::RenderOptions,
+    damage: Option<&Value>,
+) -> Result<(Vec<u8>, &'static str), String> {
     // Reuse only exact-aligned analytic frames. Resampling tile pixels is not
     // an exact replacement for rasterising at the requested camera. This is
     // intentionally stricter than the older WASM route for animation/chrome.

@@ -1772,6 +1772,9 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         const samePanDensity = Number.isFinite(liveDensity) && liveDensity > 0 && Math.abs(wait.density - liveDensity) <= 1e-6
         const keepLowZoom = !reversing && wait.density <= LOW_ZOOM_SAMPLING_LIMIT &&
           !(liveDensity > 0 && (wait.density > liveDensity * 1.15 || wait.density * 1.5 < liveDensity))
+        // A same-zoom pan keeps the leading-edge compile. Zoom and reversal
+        // still abort it; those densities are no longer the picture being shown.
+        if (wait.prefetch && samePanDensity && !reversing) continue
         if (!wait.prefetch && (keepLowZoom || samePanDensity)) continue
         terminalDiagnostics.record('cancel', { requestId: wait.requestId, reasonCode: 3, channel: 0,
           generation: previewGenerations.canvas, fillGeneration: tileFillGeneration })

@@ -10,9 +10,10 @@
 //! The fingerprint has two layers:
 //!
 //! * a **global key** — every input that affects all pixels at once (viewport
-//!   transform, background, raster flags, colour management). A change here
-//!   drops the whole cache: panning or zooming honestly pays a full repaint
-//!   rather than faking a hit.
+//!   transform, background, raster flags, colour management). A zoom or a
+//!   content change drops the tile entries. An integer device-pixel pan keeps
+//!   the previous presented frame, shifts the overlap, and draws only the
+//!   exposed band plus effect support.
 //! * a **per-tile key** — every node whose *influence rectangle* covers the
 //!   tile, each contributing a SHA-256 of its serialized GPU command form
 //!   plus the exact analytic curve segments it references (indices alone
@@ -56,7 +57,10 @@ use futureox_design_kernel::gpu::{GpuNode, GpuScene};
 use futureox_design_kernel::math::{Point, Rect};
 use futureox_design_kernel::scene::selected_backdrop;
 use futureox_design_kernel::tile_stack::TILE_SIZE;
-use futureox_design_kernel::{Engine, RenderOptions};
+use futureox_design_kernel::{
+    Engine, RenderOptions,
+    renderer::{pan_repaint_rects, shift_viewport_bytes},
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -152,10 +156,29 @@ struct RetainedDesktop {
     managed: bool,
 }
 
+/// Last presented viewport that an integer pan may shift. Tile fingerprints
+/// stay on the edit path; this frame is only a camera translation source.
+struct PanFrame {
+    lineage: (u64, bool, bool),
+    page: String,
+    width: u32,
+    height: u32,
+    zoom_bits: u64,
+    x_bits: u64,
+    y_bits: u64,
+    profile: RasterProfile,
+    transparent: bool,
+    grid: bool,
+    checkerboard: bool,
+    rgba: Vec<u8>,
+    linear: Option<Vec<f32>>,
+}
+
 pub struct TileCache {
     entries: HashMap<(i32, i32), CachedTile>,
     global_key: Option<(Key, bool)>,
     retained: Option<RetainedDesktop>,
+    pan_frame: Option<PanFrame>,
     fingerprints: HashMap<String, NodeFingerprint>,
     fingerprint_bytes: usize,
     fingerprint_epoch: u64,
@@ -195,6 +218,79 @@ fn tiles_for(width: u32, height: u32) -> Vec<Tile> {
         row += 1;
     }
     tiles
+}
+
+fn chunk_pan_rects(rects: &[(u32, u32, u32, u32)]) -> Vec<Rect> {
+    let side = TILE_SIZE as u32;
+    let mut chunks = Vec::new();
+    for &(x, y, w, h) in rects {
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let mut top = y;
+        while top < y + h {
+            let height = side.min(y + h - top);
+            let mut left = x;
+            while left < x + w {
+                let width = side.min(x + w - left);
+                chunks.push(Rect::new(left as i32, top as i32, width, height));
+                left += width;
+            }
+            top += height;
+        }
+    }
+    chunks
+}
+
+fn shift_linear_frame(previous: &[f32], width: u32, height: u32, dx: i32, dy: i32) -> Vec<f32> {
+    let w = width as i32;
+    let h = height as i32;
+    let stride = width as usize * 4;
+    let mut out = vec![0f32; stride * height as usize];
+    let dest_x0 = dx.max(0);
+    let dest_x1 = (w + dx).min(w);
+    let dest_y0 = dy.max(0);
+    let dest_y1 = (h + dy).min(h);
+    if dest_x1 <= dest_x0 || dest_y1 <= dest_y0 {
+        return out;
+    }
+    let row = (dest_x1 - dest_x0) as usize * 4;
+    for y in dest_y0..dest_y1 {
+        let src_y = y - dy;
+        let src_x = dest_x0 - dx;
+        let dst = y as usize * stride + dest_x0 as usize * 4;
+        let src = src_y as usize * stride + src_x as usize * 4;
+        out[dst..dst + row].copy_from_slice(&previous[src..src + row]);
+    }
+    out
+}
+
+fn copy_rgba_rect(frame: &mut [u8], frame_w: u32, rect: Rect, packed: &[u8]) -> bool {
+    copy_packed(frame, frame_w, rect, packed, 1)
+}
+
+fn copy_linear_rect(frame: &mut [f32], frame_w: u32, rect: Rect, packed: &[f32]) -> bool {
+    copy_packed(frame, frame_w, rect, packed, 1)
+}
+
+fn copy_packed<T: Copy>(frame: &mut [T], frame_w: u32, rect: Rect, packed: &[T], _unit: u8) -> bool {
+    let w = rect.w as usize;
+    let h = rect.h as usize;
+    if w == 0 || h == 0 || packed.len() != w * h * 4 {
+        return false;
+    }
+    let stride = frame_w as usize * 4;
+    let x = rect.x as usize;
+    let y = rect.y as usize;
+    if x.saturating_mul(4).saturating_add(w * 4) > stride || y.saturating_add(h) > frame.len() / stride {
+        return false;
+    }
+    for row in 0..h {
+        let dst = (y + row) * stride + x * 4;
+        let src = row * w * 4;
+        frame[dst..dst + w * 4].copy_from_slice(&packed[src..src + w * 4]);
+    }
+    true
 }
 
 fn digest(parts: &[&[u8]]) -> Key {
@@ -640,6 +736,7 @@ impl TileCache {
             entries: HashMap::new(),
             global_key: None,
             retained: None,
+            pan_frame: None,
             fingerprints: HashMap::new(),
             fingerprint_bytes: 0,
             fingerprint_epoch: 0,
@@ -745,6 +842,7 @@ impl TileCache {
         self.entries.clear();
         self.global_key = None;
         self.retained = None;
+        self.pan_frame = None;
     }
 
     /// Decide the next desktop `serve_frame` draw.
@@ -944,7 +1042,16 @@ impl TileCache {
         engine: &mut Engine,
         options: &RenderOptions,
     ) -> Result<RenderedFrame, String> {
-        self.render_with_scene(gpu, engine, options, None)
+        self.stats = TileCacheStats::default();
+        if let Some(frame) = self.replay_pan_frame(options, engine) {
+            return Ok(frame);
+        }
+        if let Some(frame) = self.shift_pan_frame(gpu, engine, options)? {
+            return Ok(frame);
+        }
+        let frame = self.render_with_scene(gpu, engine, options, None)?;
+        self.remember_pan_frame(engine, options, &frame);
+        Ok(frame)
     }
 
     /// Partition only an oversized analytic SDR scene. Serve callers already
@@ -963,6 +1070,221 @@ impl TileCache {
         }
         self.render_with_scene(gpu, engine, options, Some(scene))
             .map(Some)
+    }
+
+    fn pan_identity(engine: &Engine, options: &RenderOptions) -> Option<(u64, bool, bool)> {
+        if options.grid
+            || options.checkerboard
+            || options.interactive_effects
+            || options.pixel_preview.is_some()
+            || options.animation.is_some()
+        {
+            return None;
+        }
+        engine.gpu_scene_lineage()
+    }
+
+    fn remember_pan_frame(&mut self, engine: &Engine, options: &RenderOptions, frame: &RenderedFrame) {
+        let Some(lineage) = Self::pan_identity(engine, options) else {
+            self.pan_frame = None;
+            return;
+        };
+        let expected = options.width as usize * options.height as usize * 4;
+        if frame.width != options.width || frame.height != options.height || frame.rgba.len() != expected {
+            self.pan_frame = None;
+            return;
+        }
+        if frame.linear.as_ref().is_some_and(|values| values.len() != expected) {
+            self.pan_frame = None;
+            return;
+        }
+        self.pan_frame = Some(PanFrame {
+            lineage,
+            page: options.page_id.clone(),
+            width: options.width,
+            height: options.height,
+            zoom_bits: options.view.zoom.to_bits(),
+            x_bits: options.view.x.to_bits(),
+            y_bits: options.view.y.to_bits(),
+            profile: options.raster_profile,
+            transparent: options.transparent,
+            grid: options.grid,
+            checkerboard: options.checkerboard,
+            rgba: frame.rgba.clone(),
+            linear: frame.linear.clone(),
+        });
+    }
+
+    fn replay_pan_frame(&mut self, options: &RenderOptions, engine: &Engine) -> Option<RenderedFrame> {
+        let saved = self.pan_frame.as_ref()?;
+        let lineage = Self::pan_identity(engine, options)?;
+        if saved.lineage != lineage
+            || saved.page != options.page_id
+            || saved.width != options.width
+            || saved.height != options.height
+            || saved.zoom_bits != options.view.zoom.to_bits()
+            || saved.x_bits != options.view.x.to_bits()
+            || saved.y_bits != options.view.y.to_bits()
+            || saved.profile != options.raster_profile
+            || saved.transparent != options.transparent
+            || saved.grid != options.grid
+            || saved.checkerboard != options.checkerboard
+        {
+            return None;
+        }
+        let tiles = tiles_for(options.width, options.height);
+        self.stats.tiles_total = tiles.len();
+        self.stats.tiles_cached = tiles.len();
+        self.stats.scene_reuses = 1;
+        self.stats.cache_bytes = saved.rgba.len() + saved.linear.as_ref().map_or(0, |v| v.len() * 4);
+        Some(RenderedFrame {
+            width: options.width,
+            height: options.height,
+            rgba: saved.rgba.clone(),
+            linear: saved.linear.clone(),
+            draw_calls: 0,
+            submissions: 0,
+            peak_texture_bytes: 0,
+            render_ms: 0.,
+            encode_ms: 0.,
+            readback_ms: 0.,
+        })
+    }
+
+    /// Shift the last presented frame and draw only the exposed band. `Ok(None)`
+    /// leaves the cache untouched so the caller paints a full frame.
+    fn shift_pan_frame(
+        &mut self,
+        gpu: &mut NativeGpu,
+        engine: &mut Engine,
+        options: &RenderOptions,
+    ) -> Result<Option<RenderedFrame>, String> {
+        let Some(saved) = self.pan_frame.as_ref() else {
+            return Ok(None);
+        };
+        let Some(lineage) = Self::pan_identity(engine, options) else {
+            return Ok(None);
+        };
+        if saved.lineage != lineage
+            || saved.page != options.page_id
+            || saved.width != options.width
+            || saved.height != options.height
+            || saved.zoom_bits != options.view.zoom.to_bits()
+            || saved.profile != options.raster_profile
+            || saved.transparent != options.transparent
+            || saved.grid != options.grid
+            || saved.checkerboard != options.checkerboard
+            || saved.rgba.len() != options.width as usize * options.height as usize * 4
+        {
+            return Ok(None);
+        }
+        let old_x = f64::from_bits(saved.x_bits);
+        let old_y = f64::from_bits(saved.y_bits);
+        let dx = options.view.x - old_x;
+        let dy = options.view.y - old_y;
+        if !dx.is_finite()
+            || !dy.is_finite()
+            || dx.fract() != 0.
+            || dy.fract() != 0.
+            || old_x.fract() != options.view.x.fract()
+            || old_y.fract() != options.view.y.fract()
+        {
+            return Ok(None);
+        }
+        let dx_i = dx as i32;
+        let dy_i = dy as i32;
+        if dx != f64::from(dx_i)
+            || dy != f64::from(dy_i)
+            || (dx_i == 0 && dy_i == 0)
+            || dx_i.abs() >= options.width as i32
+            || dy_i.abs() >= options.height as i32
+        {
+            return Ok(None);
+        }
+        let Some(halo) = engine.pan_translation_halo(options, dx_i, dy_i)? else {
+            return Ok(None);
+        };
+        let rects = pan_repaint_rects(options.width, options.height, dx_i, dy_i, halo);
+        let mut repaint = 0u64;
+        for (_, _, w, h) in &rects {
+            repaint = repaint.saturating_add(u64::from(*w).saturating_mul(u64::from(*h)));
+        }
+        let frame_pixels = u64::from(options.width).saturating_mul(u64::from(options.height));
+        if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let saved_rgba = saved.rgba.clone();
+        let saved_linear = saved.linear.clone();
+        let mut rgba = shift_viewport_bytes(&saved_rgba, options.width, options.height, dx_i, dy_i);
+        let mut linear = saved_linear
+            .as_ref()
+            .map(|values| shift_linear_frame(values, options.width, options.height, dx_i, dy_i));
+        let chunks = chunk_pan_rects(&rects);
+        if chunks.is_empty() {
+            return Ok(None);
+        }
+        let prepare = chunks.iter().skip(1).fold(chunks[0], |acc, rect| acc.union(*rect));
+        let mut totals = FrameTotals::default();
+        for chunk in chunks {
+            let scene = match engine.compile_gpu_region(options, chunk, Some(prepare)) {
+                Ok(scene) => scene,
+                Err(_) => return Ok(None),
+            };
+            let raw = match self.compose_and_read(gpu, &scene, chunk, &mut totals) {
+                Ok(raw) => raw,
+                Err(_) => return Ok(None),
+            };
+            let (presented, presented_linear) = present_bytes(
+                raw,
+                scene.float_compositing,
+                scene.color_management,
+                scene.software_raster,
+                false,
+            )?;
+            if !copy_rgba_rect(&mut rgba, options.width, chunk, &presented) {
+                return Ok(None);
+            }
+            match (linear.as_mut(), presented_linear) {
+                (None, None) => {}
+                (Some(dst), Some(src)) => {
+                    if !copy_linear_rect(dst, options.width, chunk, &src) {
+                        return Ok(None);
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        let tiles = tiles_for(options.width, options.height);
+        let dirty = tiles
+            .iter()
+            .filter(|tile| {
+                rects.iter().any(|(x, y, w, h)| {
+                    let rect = Rect::new(*x as i32, *y as i32, *w, *h);
+                    tile.rect.checked_intersect(rect).is_some_and(|hit| !hit.empty())
+                })
+            })
+            .count();
+        self.stats.tiles_total = tiles.len();
+        self.stats.tiles_rendered = dirty;
+        self.stats.tiles_cached = tiles.len().saturating_sub(dirty);
+        self.stats.render_ms = started.elapsed().as_secs_f64() * 1000.;
+        self.stats.compile_ms = 0.;
+        let frame = RenderedFrame {
+            width: options.width,
+            height: options.height,
+            rgba,
+            linear,
+            draw_calls: totals.draw_calls,
+            submissions: totals.submissions,
+            peak_texture_bytes: totals.peak_bytes,
+            render_ms: self.stats.render_ms,
+            encode_ms: totals.encode_ms,
+            readback_ms: totals.readback_ms,
+        };
+        self.remember_pan_frame(engine, options, &frame);
+        self.stats.cache_bytes = frame.rgba.len() + frame.linear.as_ref().map_or(0, |v| v.len() * 4);
+        Ok(Some(frame))
     }
 
     fn render_with_scene(

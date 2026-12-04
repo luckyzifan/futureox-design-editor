@@ -335,3 +335,41 @@ fn integer_device_pan_matches_an_unretained_frame_at_the_same_sample_phase() {
         assert_eq!(live.stats().nodes, oracle.stats().nodes, "camera {x},{y} layer count");
     }
 }
+
+#[test]
+fn integer_pan_across_a_background_blur_matches_the_unretained_frame() {
+    let document = json!({
+        "schemaVersion": 1, "id": "blur-pan", "name": "blur-pan",
+        "pages": [{"id": "p", "name": "p", "background": "#f7f4ee", "children": ["back", "lens"]}],
+        "nodes": {
+            "back": {"id": "back", "kind": "rectangle", "transform": [1, 0, 0, 1, -20., 8.],
+                "width": 220., "height": 80.,
+                "fills": [{"kind": "solid", "color": "#d4532b"}]},
+            "lens": {"id": "lens", "kind": "rectangle", "transform": [1, 0, 0, 1, 24., 18.],
+                "width": 90., "height": 48.,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+                "effects": [{"kind": "background-blur", "radius": 6, "color": "#000000"}]}
+        }
+    }).to_string();
+    let mut live = Engine::new();
+    let mut oracle = Engine::new();
+    let mut tiled = Engine::new();
+    live.load_document(&document).unwrap();
+    oracle.load_document(&document).unwrap();
+    tiled.load_document(&document).unwrap();
+    let camera = |x: f64| RenderOptions {
+        view: View { x, y: 4., zoom: 1. },
+        ..analytic(0., 160, 96)
+    };
+    let halo = live.pan_translation_halo(&camera(8.), 8, 0).unwrap();
+    assert!(halo.is_some_and(|px| (1..=256).contains(&px)), "blur pan halo {halo:?}");
+    for x in [0., 8., 16., 24., 24.5, 8.5, -12.] {
+        let options = camera(x);
+        let actual = live.render(&options).unwrap();
+        let expected = oracle.render_unretained(&options).unwrap();
+        assert_eq!(actual, expected, "render camera {x}");
+        let assembled = tiled.render_tiled_frame(&options, None).unwrap();
+        assert!(assembled.exact_viewport, "backdrop camera {x} stays on the exact viewport");
+        assert_eq!(assembled.rgba, expected, "tiled camera {x}");
+    }
+}

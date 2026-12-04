@@ -216,13 +216,41 @@ fn pan_rasterises_only_newly_exposed_tiles() {
         .update_with_instruction(&mut source, &right, &panned, None)
         .expect("pan update");
     assert_eq!(status, UpdateStatus::Completed);
-    assert_eq!(source.rasterized(), 2, "pan rasterises only the exposed tile");
+    assert_eq!(source.rasterized(), 2, "a one-tile jump has no resident neighbour to prefetch from");
     assert!(renderer.level(3).is_some());
     assert_eq!(
         renderer.level(3).expect("level one").tile_count(),
         2,
         "both tiles stay resident"
     );
+}
+
+#[test]
+fn continuing_pan_prefetches_the_next_column_once() {
+    let mut engine = Engine::new();
+    engine.load_document(&doc()).expect("document");
+    let mut source = CountingSource::new(engine);
+    let mut renderer = TiledRenderer::default();
+    let cold_camera = frame(View { x: 0., y: 0., zoom: 1. }, 1024, 512);
+    let step_camera = frame(View { x: 16., y: 0., zoom: 1. }, 1024, 512);
+    let next_camera = frame(View { x: 32., y: 0., zoom: 1. }, 1024, 512);
+    let cold_plan = instruction(&source.engine, [0., 0., 1024., 512.], 1.);
+    let step_plan = instruction(&source.engine, [-16., 0., 1024., 512.], 1.);
+    let next_plan = instruction(&source.engine, [-32., 0., 1024., 512.], 1.);
+    renderer
+        .update_with_instruction(&mut source, &cold_camera, &cold_plan, None)
+        .expect("cold frame");
+    let cold = source.rasterized();
+    assert!(cold >= 2, "a 1024px viewport covers more than one tile");
+    renderer
+        .update_with_instruction(&mut source, &step_camera, &step_plan, None)
+        .expect("first step");
+    let warmed = source.rasterized();
+    assert!(warmed > cold, "the exposed edge and the following column rasterise");
+    renderer
+        .update_with_instruction(&mut source, &next_camera, &next_plan, None)
+        .expect("second step");
+    assert_eq!(source.rasterized(), warmed, "the prefetched column is already resident");
 }
 
 #[test]
