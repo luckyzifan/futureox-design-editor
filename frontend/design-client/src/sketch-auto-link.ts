@@ -2,18 +2,30 @@ import { allParents, apply, bounds, boxPoints, worldMatrix } from './geometry'
 import type { Bounds, DesignDocument } from './model'
 import type { Interaction, PrototypeAction } from './prototype'
 import { outerPrototypeFrame } from './prototype-flows'
+import { interfacePreference, type SketchFrameOrder } from './interface-preference'
 
 /** A relative link uses its source as the anchor in the existing typed action.
- * This remains a valid reference when the next frame is deleted or moved. */
+ * Keep the historical FD marker. Direction is an app preference, never
+ * part of the document. Sketch serializes both as "automatic". */
 export const SKETCH_AUTO_LINK = 'sketch-auto-link-right'
 
 export function isSketchAutoLink(action: PrototypeAction | undefined, source: string) {
   return action?.kind === 'navigate' && action.target === source && action.value === SKETCH_AUTO_LINK
 }
 
-/** Prefer the closest visible frame on the right on this row. If there is
- * none, look below. Sections participate without acting as screens. */
-export function nextSketchFrame(doc: DesignDocument, source: string): string | undefined {
+export function activeSketchFrameOrder(): SketchFrameOrder {
+  const preferences = interfacePreference.getSnapshot()
+  return preferences.uiMode === 'sketch' ? preferences.sketchFrameOrder : 'ltr'
+}
+
+export function autoLinkLabel(locale: string, order = activeSketchFrameOrder()) {
+  if (order==='rtl') return locale==='en' ? 'Auto Link to Left Frame' : '自动链接到左侧的画框'
+  return locale==='en' ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'
+}
+
+/** Follow the preferred horizontal order within each row and then advance
+ * downwards. Sections participate without acting as screens. */
+export function nextSketchFrame(doc: DesignDocument, source: string, order = activeSketchFrameOrder()): string | undefined {
   const parents = allParents(doc)
   const anchor = outerPrototypeFrame(doc, source, parents)
   if (!anchor) return
@@ -50,9 +62,9 @@ export function nextSketchFrame(doc: DesignDocument, source: string): string | u
     bottom = Math.max(bottom, f.y + f.height)
     insetBottom = Math.max(insetBottom, f.y + f.height * 4 / 5)
   }
-  // Equal coordinates retain canvas order. The first item in the row
-  // below is its leftmost, even if the source is in another column.
-  frames.sort((a, b) => a.row - b.row || a.x - b.x || a.y - b.y)
+  // Flip only the horizontal ordering. A row wrap starts at the leading
+  // frame of the next row. Equal positions retain their stable canvas order.
+  frames.sort((a,b) => a.row-b.row || (order==='rtl' ? b.x-a.x : a.x-b.x) || a.y-b.y)
   const index = frames.findIndex(f => f.id === anchor)
   return index < 0 ? undefined : frames[index + 1]?.id
 }

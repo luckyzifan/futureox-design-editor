@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { SketchCanvasOverlay } from './SketchCanvasOverlay'
 import { sketchOverlay } from './sketch-overlay'
 import { jumpToNode } from './canvas-navigation'
-import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
+import { activeSketchFrameOrder, autoLinkLabel, isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import { setSketchNavigation, sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { ArrowRight, ArrowLeft, Play, Plus } from 'lucide-react'
 import type { Editor } from './engine'
@@ -81,10 +81,11 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   if (!source || !usable || !sketch && !targets.length) return null
   const outer = sketch ? outerPrototypeFrame(doc, source.id, editor.parentMap(doc)) : undefined
   const frame = outer && entries.find(entry => entry.id === outer)
+  const rtl=sketch && activeSketchFrameOrder()==='rtl'
   const shortcuts = frame ? (['back', 'automatic'] as const).map(mode => {
-    const right = mode === 'automatic'
+    const right = (mode === 'automatic') !== rtl
     const corner = worldToScreen(view, { x: frame.bounds.x + (right ? frame.bounds.width : 0), y: frame.bounds.y })
-    return { mode, point: { x: corner.x + (right ? 10 : -10), y: corner.y - 11 } }
+    return { mode, right, point: { x: corner.x + (right ? 10 : -10), y: corner.y - 11 } }
   }) : []
   const shortcutAt = (point: Point) => shortcuts.find(({ point: button }) =>
     Math.hypot(button.x - point.x, button.y - point.y) <= 12)
@@ -92,8 +93,9 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const action = existing?.actions[sketchNavigationIndex(existing)]
   const targetId = isSketchAutoLink(action, source.id) ? nextSketchFrame(doc, source.id) : action?.target
   const end = targetId && !armed ? targets.find(entry => entry.id === targetId) : undefined
-  const head = end && worldToScreen(view, { x: end.bounds.x, y: end.bounds.y + end.bounds.height / 2 })
-  const from = worldToScreen(view, { x: source.bounds.x + source.bounds.width, y: source.bounds.y + source.bounds.height / 2 })
+  const left = rtl && isSketchAutoLink(action,source.id)
+  const head = end && worldToScreen(view, { x: end.bounds.x + (left ? end.bounds.width : 0), y: end.bounds.y + end.bounds.height / 2 })
+  const from = worldToScreen(view, { x: source.bounds.x + (left ? 0 : source.bounds.width), y: source.bounds.y + source.bounds.height / 2 })
   const position = (event: PointerEvent) => {
     const box = layer.current!.getBoundingClientRect()
     return { x: event.clientX - box.left, y: event.clientY - box.top }
@@ -146,7 +148,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   const to = quick?.point ?? (preview?.target ? worldToScreen(view, {
     x: preview.target.bounds.x, y: preview.target.bounds.y + preview.target.bounds.height / 2,
   }) : preview?.point)
-  const bend = to ? Math.max(18, Math.abs(from.x - to.x) * 0.45) : 0
+  const bend = to ? (left ? -1 : 1) * Math.max(18, Math.abs(from.x - to.x) * 0.45) : 0
   const outline = quick ? undefined : preview?.target?.bounds
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
@@ -170,14 +172,14 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       {outline && <rect x={outline.x*view.zoom+view.x} y={outline.y*view.zoom+view.y}
         width={outline.width*view.zoom} height={outline.height*view.zoom} />}
     </svg>}
-    {(armed || press.current?.moved) && shortcuts.map(({ mode, point }) => {
+    {(armed || press.current?.moved) && shortcuts.map(({ mode, right, point }) => {
       const title = mode === 'back' ? (en ? 'Previous Frame' : '上一个画框')
-        : en ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'
+        : autoLinkLabel(locale)
       return <button key={mode} type="button" className="prototype-wire-handle sketch-wire-shortcut"
         aria-label={title} title={title} data-testid={`sketch-wire-${mode}`} data-active={quick?.mode === mode}
         style={{ left: point.x, top: point.y }} onPointerDown={event => event.stopPropagation()}
         onClick={() => link('', undefined, mode)}>
-        {mode === 'back' ? <ArrowLeft size={13} /> : <ArrowRight size={13} />}
+        {right ? <ArrowRight size={13} /> : <ArrowLeft size={13} />}
       </button>
     })}
     {(head ? [from, head] : [from]).map((anchor, i) => <button type="button" key={i}

@@ -1,9 +1,10 @@
 import type { DesktopResult } from './desktop'
-import type { InterfaceLocale } from './interface-preference'
+import type { InterfaceLocale, SketchFrameOrder } from './interface-preference'
 
 export type PrototypePreferences = { follow: boolean; floating: boolean }
 type Snapshot = {
   locale: InterfaceLocale
+  frameOrder?: SketchFrameOrder
   revision: number
   start: string
   page: string

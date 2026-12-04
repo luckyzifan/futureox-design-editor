@@ -1,4 +1,5 @@
 import { detachSketchSymbols } from './sketch-detach'
+import { autoLinkLabel } from './sketch-auto-link'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, type ActionSourceCode } from './canvas-action-diagnostics'
@@ -536,7 +537,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode !== 'sketch') break
         const ids = sketchWireSources(editor)
         if (command === 'sketch-auto-link-right') {
-          if (ids.length) editor.change('自动链接到右侧的画框', draft => setSketchNavigation(draft, ids, null, true))
+          if (ids.length) editor.change(autoLinkLabel(interfacePreference.getSnapshot().locale), draft => setSketchNavigation(draft, ids, null, true))
         } else if (command === 'sketch-link-back') {
           if (ids.length) editor.change('链接到上一个画框', draft => setSketchNavigation(draft, ids, null))
         } else if (ids.length) editor.set({ tool: 'select', sketchWire: true })

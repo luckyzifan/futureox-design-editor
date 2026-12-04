@@ -67,6 +67,7 @@ const menuLabels = {
   'Section': '分区', 'Group as Section': '编组为分区', 'Size to Fit': '调整尺寸以适应',
   'Select Containing Component': '选择包含的组件', 'Interaction': '交互',
   'Auto Link to Right Frame': '自动链接到右侧的画框',
+  'Auto Link to Left Frame': '自动链接到左侧的画框',
   'Create Interaction': '创建交互', 'Link to Previous Frame': '链接到上一个画框',
   'Stack': '层叠', 'Align': '对齐', 'Align in Frame': '与画框对齐', 'Distribute': '分布', 'Tidy': '整理',
   'Left': '左', 'Horizontally': '水平', 'Right': '右', 'Top': '顶部', 'Vertically': '垂直', 'Bottom': '底部',

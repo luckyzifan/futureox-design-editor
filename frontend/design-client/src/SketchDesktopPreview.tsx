@@ -2,7 +2,7 @@ import { fitsPreviewWindow, sketchPreviewSnapshot } from './prototype-snapshot'
 import { useEffect, useRef, useState } from 'react'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { Editor } from './engine'
-import type { InterfaceLocale } from './interface-preference'
+import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { jumpToNode } from './canvas-navigation'
 import { outerPrototypeFrame } from './prototype-flows'
 import type { PrototypeHost, PrototypePreferences } from './prototype-window-contract'
@@ -30,6 +30,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
 }) {
   const active = useRef<{ key: string; request: number; version?: number } | undefined>(undefined)
   const [inWindow,setInWindow] = useState(false)
+  const {sketchFrameOrder:frameOrder}=useInterfacePreferences()
   const onClose = useRef(close)
   onClose.current = close
   useEffect(()=>{
@@ -86,7 +87,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
   useEffect(() => {
     const state = active.current
     if (!state || paused) return
-    const request = { owner: state.key, revision: version, locale, start, page, selection: selected }
+    const request = { owner: state.key, revision: version, locale, frameOrder, start, page, selection: selected }
     const opening = state.request !== sequence
     const snapshot = opening || version !== state.version ? JSON.stringify(sketchPreviewSnapshot(editor.authoredDocument, start)) : undefined
     if(snapshot!==undefined && !fitsPreviewWindow(snapshot)) {
@@ -110,7 +111,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
       if (reply.status === 'error' || reply.status === 'conflict') fail(reply.message)
       if (reply.status === 'cancelled' && active.current === state) onClose.current()
     }).catch(fail)
-  }, [editor, host, sequence, version, locale, start, page, selected, paused])
+  }, [editor, host, sequence, version, locale, frameOrder, start, page, selected, paused])
   return inWindow ? <PrototypePlayer sketch document={doc} pageId={page} startNode={start}
     onClose={close} previewNotice={locale==='en'
       ? 'This preview exceeds the 64 MiB separate-window limit. Playing in the editor. Press Esc to close.'

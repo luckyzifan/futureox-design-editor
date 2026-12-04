@@ -2,7 +2,7 @@ import { ChevronRight, Layers, PanelsTopLeft } from 'lucide-react'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay, setSketchOverlay } from './sketch-overlay'
 import { setSketchAnimation, setSketchTrigger } from './sketch-prototype-menu'
 import { SketchScrollControls } from './SketchScrollControls'
-import { isSketchAutoLink } from './sketch-auto-link'
+import { autoLinkLabel, isSketchAutoLink } from './sketch-auto-link'
 import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
 import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
@@ -87,7 +87,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       }}>
         <option value="">{english ? 'None' : '无'}</option>
         <option value={previous}>{english ? 'Previous Frame' : '上一个画框'}</option>
-        <option value={automatic}>{english ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'}</option>
+        <option value={automatic}>{autoLinkLabel(locale)}</option>
         {sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
           {frames.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
         </optgroup>)}
@@ -251,7 +251,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       }}>
       <option value="">{english ? 'None' : '无'}</option>
       <option value={previous}>{english ? 'Previous frame' : '上一画框'}</option>
-      <option value={automatic}>{english ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'}</option>
+      <option value={automatic}>{autoLinkLabel(locale)}</option>
       {action?.target && target !== automatic && doc.nodes[action.target]?.kind !== 'frame' &&
         <option value={action.target}>{doc.nodes[action.target]?.name ?? action.target}</option>}
       {floating ? sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
