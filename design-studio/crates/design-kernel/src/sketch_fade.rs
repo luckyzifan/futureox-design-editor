@@ -129,6 +129,7 @@ impl Fade {
         content: &Node,
         mask: &mut Node,
         fonts: &Fonts,
+        slanted_interval: bool,
     ) -> Result<(), String> {
         let mut paint = self.paint(content);
         mask.width = content.width;
@@ -137,7 +138,7 @@ impl Fade {
         // the shape's fractional coverage by itself. Extend the opacity
         // surface to the conservative render bounds and keep its original
         // endpoints. The shape and sibling silhouette still own clipping.
-        if content.transform.0[1] != 0. || content.transform.0[2] != 0.
+        if slanted_interval || content.transform.0[1] != 0. || content.transform.0[2] != 0.
             || content.effects.iter().any(|e| e.visible)
             || content
                 .strokes

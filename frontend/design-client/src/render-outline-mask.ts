@@ -17,7 +17,7 @@ export function outlineMaskForRendering(node:DesignNode,inherited=false):DesignN
 type DrawChange =
   | {op:'coverage'; id:string; source:string; children:string[]; mask:boolean; visible:boolean}
   | {op:'group'|'children'; id:string; children:string[]}
-  | {op:'fadeScope'; id:string; paint:string; children:string[]}
+  | {op:'fadeScope'; id:string; paint:string; children:string[]; slanted:boolean}
   | {op:'blend'; source:string; target:string}
   | {op:'paint'|'alpha'; id:string}
   | {op:'page'; index:number; children:string[]}
@@ -41,6 +41,10 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
     })),
     nodes: Object.fromEntries(values.filter(n => reachable.has(n.id)).map(n => [n.id, {
       id:n.id, kind:n.booleanOperation ? 'vector' : 'group', width:1, height:1,
+      // Rotation may belong to a containing frame. The kernel only needs
+      // the linear part to decide edge coverage, not absolute positions.
+      transform: n.transform[0] !== 1 || n.transform[1] !== 0 || n.transform[2] !== 0 || n.transform[3] !== 1
+        ? [...n.transform.slice(0,4),0,0] : undefined,
       children:n.children, booleanOperation:n.booleanOperation, visible:n.visible,
       mask:n.mask, maskType:n.maskType, maskChain:n.maskChain, blend:n.blend,
       sketchFade:n.mask && n.sketchFade?.enabled ? n.sketchFade : undefined,
@@ -66,7 +70,7 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
       if (siblings) nodes[siblings] = {...nodes[siblings], transform:inverse(paint.transform)}
       if (siblings && paint.kind === 'rectangle' && !paint.children.length && !paint.clip
           && !paint.network && !paint.vectorGeometry && !paint.pathOffset && !paint.vectorBrush
-          && (paint.transform[1] !== 0 || paint.transform[2] !== 0)
+          && op.slanted
           && !paint.cornerStyle && !paint.cornerStyles && !paint.smoothing && paint.radii.every(r => r === paint.radii[0])
           && !paint.strokes.length && !paint.effects.length && paint.blend === 'normal'
           && paint.fills.length === 1 && paint.fills[0].kind === 'solid' && paint.fills[0].blend === 'normal'

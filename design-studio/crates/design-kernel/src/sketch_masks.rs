@@ -1,6 +1,6 @@
 //! Lower Sketch's ordered sibling masks on the private render document. The
 //! authored node keeps its ID, material, placement and history in the editor.
-use crate::{font::Fonts, scene::{Document, MaskChain, Node}, sketch_fade};
+use crate::{font::Fonts, math::Transform, scene::{Document, MaskChain, Node}, sketch_fade};
 use std::collections::HashSet;
 
 #[derive(serde::Serialize)]
@@ -28,6 +28,7 @@ pub(crate) enum DrawChange<'a> {
         id: &'a str,
         paint: &'a str,
         children: &'a [String],
+        slanted: bool,
     },
     Alpha {
         id: &'a str,
@@ -181,14 +182,14 @@ fn coverage(
 /// siblings *before* applying progressive opacity. Keep all three surfaces
 /// in the original parent space so no child placement is rebased or baked.
 fn fade_interval(
-    doc: &mut Document, id: &str, children: Vec<String>, fonts: &Fonts, limit: usize,
+    doc: &mut Document, id: &str, children: Vec<String>, fonts: &Fonts, limit: usize, slanted: bool,
 ) -> Result<String, String> {
     let content = &doc.nodes[id];
     let fade = content.sketch_fade.as_deref().ok_or("Missing shape mask Fade")?;
     let mut gradient = crate::facet::sample_node(&sketch_fade::mask_id(id), "rectangle");
     gradient.mask = true;
     gradient.mask_type = Some("alpha".into());
-    fade.apply_to_mask(doc, content, &mut gradient, fonts)?;
+    fade.apply_to_mask(doc, content, &mut gradient, fonts, slanted)?;
     gradient.transform = content.transform.concat(gradient.transform);
 
     let shared = children.get(1).filter(|group| {
@@ -198,7 +199,7 @@ fn fade_interval(
         content.kind == "rectangle" && content.children.is_empty() && !content.clip
             && content.network.is_none() && content.vector_geometry.is_none()
             && content.derived_path.is_none() && content.path_offset == 0.
-            && (content.transform.0[1] != 0. || content.transform.0[2] != 0.)
+            && slanted
             && content.corner_style.is_none() && content.corner_styles.is_none()
             && content.smoothing == 0. && content.radii == [content.radii[0]; 4]
             && content.strokes.is_empty() && content.effects.is_empty()
@@ -267,6 +268,7 @@ fn move_blend(doc: &mut Document, source: &str, target: &str, emit: &mut impl Fn
 fn siblings(
     d: &mut Document,
     ids: &[String],
+    parent: Transform,
     limit: usize,
     fonts: Option<&Fonts>,
     emit: &mut impl FnMut(DrawChange),
@@ -326,9 +328,16 @@ fn siblings(
             source.visible = true;
         }
         if faded {
+            // A rotated ancestor puts a locally aligned mask on the same
+            // fractional edges as a direct rotation. Keep all geometry local;
+            // only the decision to share coverage needs the composed basis.
+            let local = d.nodes[id].transform;
+            let world = parent.concat(local);
+            let slanted = local.0[1] != 0. || local.0[2] != 0. ||
+                world.0[1] != 0. || world.0[2] != 0.;
             let children = out.split_off(scope_start);
             let scope = if let Some(fonts) = fonts {
-                fade_interval(d, id, children, fonts, limit)?
+                fade_interval(d, id, children, fonts, limit, slanted)?
             } else {
                 // The SVG adapter owns the original paint and geometry.
                 // Send it the same interval, without duplicating that data.
@@ -338,6 +347,7 @@ fn siblings(
                     id: &scope.id,
                     paint: id,
                     children: &scope.children,
+                    slanted,
                 });
                 insert(d, scope, limit)?
             };
@@ -377,7 +387,7 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         let mut mask = crate::facet::sample_node(&mask_id, "rectangle");
         mask.mask = true;
         mask.mask_type = Some("alpha".into());
-        fade.apply_to_mask(d, &content, &mut mask, fonts)?;
+        fade.apply_to_mask(d, &content, &mut mask, fonts, false)?;
         let mut group = crate::facet::sample_node(&id, "group");
         // A faded alpha mask still masks its original sibling interval.
         // Only the new internal gradient is the mask of the wrapper itself.
@@ -431,6 +441,7 @@ fn resolve_intervals(
     fn visit(
         d: &mut Document,
         ids: &[String],
+        parent: Transform,
         limit: usize,
         fonts: Option<&Fonts>,
         emit: &mut impl FnMut(DrawChange),
@@ -440,10 +451,11 @@ fn resolve_intervals(
             if n.render_children().is_empty() {
                 continue;
             }
+            let placement = parent.concat(n.transform);
             let children = n.children.clone();
-            visit(d, &children, limit, fonts, emit)?;
+            visit(d, &children, placement, limit, fonts, emit)?;
             if children.iter().any(|id| starts(&d.nodes[id])) {
-                let resolved = siblings(d, &children, limit, fonts, emit)?;
+                let resolved = siblings(d, &children, placement, limit, fonts, emit)?;
                 emit(DrawChange::Children {
                     id,
                     children: &resolved,
@@ -459,9 +471,9 @@ fn resolve_intervals(
         .saturating_add((crate::capacity::memory_budget_bytes() / 4096) as usize);
     for i in 0..d.pages.len() {
         let roots = d.pages[i].children.clone();
-        visit(d, &roots, limit, fonts, emit)?;
+        visit(d, &roots, Transform::default(), limit, fonts, emit)?;
         if roots.iter().any(|id| starts(&d.nodes[id])) {
-            d.pages[i].children = siblings(d, &roots, limit, fonts, emit)?;
+            d.pages[i].children = siblings(d, &roots, Transform::default(), limit, fonts, emit)?;
             emit(DrawChange::Page {
                 index: i,
                 children: &d.pages[i].children,

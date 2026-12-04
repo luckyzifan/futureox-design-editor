@@ -1087,6 +1087,88 @@ fn rotated_fade_masks_do_not_square_edge_coverage() {
     assert!(pixels.get_pixel(11, 45)[3].abs_diff(134) <= 6);
 }
 
+fn parent_rotated_mask(opaque: bool) -> Vec<u8> {
+    // Identical layer positions on the page. Move the mask rotation up
+    // one level and counter-rotate the clipped sibling about the same center.
+    let files = interop::read_zip_public(&rotated_mask_archive(opaque)).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut frame = page["layers"][0].clone();
+    let mut parent = frame.clone();
+    parent["do_objectID"] = json!(id(32));
+    parent["rotation"] = json!(21);
+    let mut counter = parent.clone();
+    counter["do_objectID"] = json!(id(33));
+    counter["rotation"] = json!(-21);
+    counter["layers"] = json!([frame["layers"][1]]);
+    let mut mask = frame["layers"][0].clone();
+    mask["rotation"] = json!(0);
+    parent["layers"] = json!([mask, counter]);
+    frame["layers"] = json!([parent, frame["layers"][2]]);
+    archive(vec![frame])
+}
+
+#[test]
+fn parent_rotated_fade_preserves_the_clipped_edge() {
+    let doc = interop::import_sketch_report(&parent_rotated_mask(true)).unwrap().document;
+    let pixels = render(&doc, 1);
+    let edge = pixels.get_pixel(4, 27).0;
+    assert_eq!(&edge[..3], &[0, 0, 255]);
+    assert!(edge[3].abs_diff(110) <= 2);
+    assert_eq!(doc.nodes[&id(10)].transform.0, [1., 0., 0., 1., 8., 8.]);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Requires SKETCHTOOL 2026.4.1, Quartz and scripts/run-test.mjs"]
+fn parent_rotated_mask_matches_native_and_keeps_vector_pdf() {
+    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    let reader = dir.join("pdf-read");
+    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../frontend/design-desktop/test/ghent-pdf-compare.swift");
+    assert!(Command::new("swiftc").arg(helper).arg("-o").arg(&reader).status().unwrap().success());
+    for opaque in [false, true] {
+        let local = rotated_mask_archive(opaque);
+        let inherited = parent_rotated_mask(opaque);
+        let doc = interop::import_sketch_report(&inherited).unwrap().document;
+        let path = dir.join("parent-rotation.pdf");
+        let pdf = futureox_design_kernel::pdf_export::encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
+        let body = String::from_utf8_lossy(&pdf);
+        assert!(body.contains("/SMask") && body.contains(" c ") && !body.contains("/Subtype /Image"));
+        fs::write(&path, &pdf).unwrap();
+        let result = Command::new(&reader).arg(&path).args(["srgb", "192", "64"]).output().unwrap();
+        assert!(result.status.success() && result.stdout.len() == 192 * 64 * 4);
+        let premul = |p: &image::Rgba<u8>, c: usize| {
+            if c == 3 { p[3] } else { ((u32::from(p[c]) * u32::from(p[3]) + 127) / 255) as u8 }
+        };
+        for scale in [1, 2, 4] {
+            let expected = native(&format!("inherited-{opaque}"), &inherited, scale);
+            let direct = native(&format!("direct-{opaque}"), &local, scale);
+            assert!(expected == direct, "Native placement changed");
+            let actual = render(&doc, scale);
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            let mut max = 0;
+            let (mut pdf_max, mut over_ten) = (0, 0);
+            for (i, (p, q)) in expected.pixels().zip(actual.pixels()).enumerate() {
+                let mut worst = 0;
+                for c in 0..4 {
+                    max = max.max(premul(p, c).abs_diff(premul(q, c)));
+                    if scale == 1 {
+                        worst = worst.max(premul(p, c).abs_diff(result.stdout[4*i+c]));
+                    }
+                }
+                pdf_max = pdf_max.max(worst);
+                over_ten += usize::from(worst > 10);
+            }
+            eprintln!("Parent rotation opaque={opaque} {scale}x PNG maximum {max}");
+            if scale == 1 {
+                eprintln!("PDF maximum {pdf_max}, over 10 {over_ten}");
+                assert!(pdf_max <= 28 && over_ten <= 11);
+            }
+            assert!(max <= 4);
+        }
+    }
+}
+
 #[test]
 #[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
 fn rotated_mask_edge_coverage_matches_sketch_at_multiple_scales() {

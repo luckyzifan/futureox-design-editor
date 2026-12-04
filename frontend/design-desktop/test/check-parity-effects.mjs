@@ -34,7 +34,8 @@ const fade = radial => ({
 const ramps = process.argv.includes('--ramps')
 const blends = process.argv.includes('--blends')
 const opaque = process.argv.includes('--opaque')
-const rotated = opaque || process.argv.includes('--rotated')
+const parentRotation = process.argv.includes('--parent-rotation')
+const rotated = opaque || parentRotation || process.argv.includes('--rotated')
 assert.ok(!rotated || (!ramps && !blends), '--rotated uses the original Nested fixture')
 assert.ok(!ramps || !blends, 'Choose one fixture')
 const extraSets = ['--contrast', '--channels'].filter(option => process.argv.includes(option))
@@ -48,7 +49,7 @@ const names = blends ? Object.keys(blendExamples) : ramps ? ['Linear','Radial','
 const p3 = process.argv.includes('--p3')
 const colorSpace = p3 ? 'display-p3' : 'srgb'
 
-function fixture() {
+function fixture(inherited = parentRotation) {
   const layers = names.map((name, i) => {
     const n = i * 10 + 10
     const outline = rectangle(n+1, box(8,8,48,48), color(1,0,0, i === 1 ? 0.65 : 1))
@@ -74,6 +75,16 @@ function fixture() {
       if (opaque) {
         contents[1] = overlay
         overlay.style.fills[0].color.alpha = 1
+      }
+      if (inherited) {
+        // Keep the page-space appearance while moving rotation off the mask.
+        const place = (key, name, rotation, layers) => ({
+          _class:'group', name, do_objectID:id(key), frame:box(0,0,64,64), rotation,
+          groupBehavior:1, clippingBehavior:1, style:{_class:'style'}, layers,
+        })
+        outline.rotation = 0
+        const counter = place(n+7,'Sibling placement',-21,[contents[1]])
+        contents.splice(0,2,place(n+6,'Mask placement',21,[outline,counter]))
       }
     }
     if (blends) {
@@ -232,6 +243,20 @@ async function checkHost(file, scratch) {
     if (rotated && name !== 'Nested') continue
     await row(i*10+10).click()
     const control = await pixels(path.join(scratch.root,'native',name+'.png'))
+    if (parentRotation) {
+      // Independent positive control for each scale, including transparent
+      // pixels. The directly rotated archive remains the existing fixture.
+      const file = path.join(scratch.root,'direct.sketch')
+      const dir = path.join(scratch.root,'direct')
+      await writeFile(file,fixture(false))
+      await reference(file,dir)
+      for (const scale of [1,2,4]) {
+        const filename = name + (scale === 1 ? '' : `@${scale}x`) + '.png'
+        const inherited = await pixels(path.join(scratch.root,'native',filename),scale*64)
+        const direct = await pixels(path.join(dir,filename),scale*64)
+        assert.equal(digest(Buffer.from(inherited)),digest(Buffer.from(direct)))
+      }
+    }
     await expect(format).toHaveValue('svg')
     const comparisons = []
     if (p3) {
