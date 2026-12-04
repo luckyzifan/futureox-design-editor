@@ -3,6 +3,7 @@ import { validColor } from './color'
 import type { Editor } from './engine'
 import { blank, defaultTextStyle, node, paint, type DesignDocument, type DesignNode, type Effect, type Paint, type TextStyle } from './model'
 import { editableAsset } from './sketch-assets'
+import { applySharedCorners } from './sketch-shared-corners'
 import { type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
@@ -51,6 +52,7 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
         inheritSketchTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
       if (kind === 'paint' && selected.has(ref.fills) && !n.sketchLayerStyleOverridden) {
         const style = styles[ref.fills]
+        applySharedCorners(n, style.sketchCorners)
         n.fills = cloneValue(style.value as Paint[])
         if (!ref.strokes && (style.strokes?.length || system.styles[ref.fills].strokes?.length))
           n.strokes = cloneValue(style.strokes ?? [])
@@ -85,6 +87,7 @@ export function styleSpecimen(doc: DesignDocument, id: string) {
     if (name && shape.textStyle.fontId === 'default')
       setSketchNodeBinding(out, shape, 'sketchSourceFonts', JSON.stringify({ style: name }))
   } else if (style.kind === 'paint') {
+    applySharedCorners(shape, style.sketchCorners)
     shape.fills = style.value as Paint[]
     shape.strokes = style.strokes ?? []
     shape.effects = style.effects ?? []

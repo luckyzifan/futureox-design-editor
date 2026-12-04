@@ -2,6 +2,7 @@ import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-d
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure } from './document-capacity'
 import { immutableDocument } from './immutable-document'
+import { validSharedCorners } from './sketch-shared-corners'
 import { hasSchema15Features, hasSchema38Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 export { hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
@@ -1114,6 +1115,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   if (d.schemaVersion < 21 && hasSchema21Features(featureDoc)) throw new Error('片段字距或行高需要设计文件版本 21')
   if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
   if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('平衡换行和末尾截断需要设计文件版本 37')
+  for (const style of Object.values(featureDoc.designSystem?.styles ?? {})) {
+    if (style.sketchCorners !== undefined &&
+        (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
+      throw new Error('共享样式的角属性无效或文件版本低于 38')
+  }
   if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc)) {
     if (Object.values(featureDoc.nodes).some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')

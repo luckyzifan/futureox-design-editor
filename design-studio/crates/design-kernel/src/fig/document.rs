@@ -182,6 +182,7 @@ fn build_style(
     };
     let style = match style_type {
         "FILL" => SharedStyle {
+            sketch_corners: None,
             name,
             kind: "paint".into(),
             value: serde_json::to_value(&node.fills)
@@ -190,6 +191,7 @@ fn build_style(
             effects: Vec::new(),
         },
         "STROKE" => SharedStyle {
+            sketch_corners: None,
             name,
             kind: "paint".into(),
             value: serde_json::json!([]),
@@ -202,6 +204,7 @@ fn build_style(
                 return Ok(None);
             };
             SharedStyle {
+                sketch_corners: None,
                 name,
                 kind: "text".into(),
                 value: serde_json::to_value(text).map_err(|e| Error::Malformed(e.to_string()))?,
@@ -210,6 +213,7 @@ fn build_style(
             }
         }
         "EFFECT" => SharedStyle {
+            sketch_corners: None,
             name,
             kind: "effect".into(),
             value: serde_json::to_value(&node.effects)

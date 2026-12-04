@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod shared_corners;
 mod extended_fills;
 mod foreign_sets;
 mod swatches;
@@ -711,7 +712,7 @@ pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
 
 // The point enum differs from MSImmutableStyleCorners: an inside
 // arc is 1 on a curve point, but 4 on a frame or graphic.
-fn cut_corner_style(code: i64, point: bool) -> Option<crate::scene::CornerStyle> {
+pub(crate) fn cut_corner_style(code: i64, point: bool) -> Option<crate::scene::CornerStyle> {
     use crate::scene::CornerStyle::*;
     match code {
         2 => Some(Angled),
@@ -2482,6 +2483,11 @@ impl<'a> Importer<'a> {
                 node.style_refs
                     .insert("sketchSharedStyleID".into(), shared.into());
                 node.sketch_layer_style_overridden = self.shared_paint_sources.get(shared).is_some_and(|definition| {
+                    if matches!(node.kind.as_str(), "frame" | "rectangle")
+                        && shared_corners::local_override(definition, style)
+                    {
+                        return true;
+                    }
                     if self.futureox_archive {
                         // Older Futureox exports wrote authored fallback fills even for live links.
                         return layer.pointer("/userInfo/com.futureox.design-kernel/sketchLayerStyleOverridden")
@@ -5117,9 +5123,13 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             // Every shared style keeps the admitted paint/text model, including
             // styles with no adaptable-color payload. Export uses it to notice
             // an edit without rewriting an unchanged foreign definition.
+            let sketch_corners = if kind == "paint" {
+                shared_corners::read(&style_object, &mut entry)
+            } else { None };
             entry.insert("model".into(), json!({"value":value,"strokes":strokes,"effects":effects}));
             style_fidelity.insert(style_id.to_string(), Value::Object(entry));
             let admitted = crate::design_system::SharedStyle {
+                sketch_corners,
                 name,
                 kind: kind.into(),
                 value,
@@ -7298,6 +7308,11 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
                     } else {
                         "fills"
                     };
+                    if !node.sketch_layer_style_overridden
+                        && let Some(corners) = &shared.sketch_corners
+                    {
+                        corners.apply(node);
+                    }
                     node.style_refs.insert(field.into(), id);
                 } else {
                     warnings.insert(
@@ -9457,6 +9472,12 @@ fn export_prepared_layer(
             );
         }
         style.insert("_class".into(), json!("style"));
+        let linked_corners = n.style_refs.get("fills")
+            .and_then(|id| doc.design_system.as_ref()?.styles.get(id))
+            .and_then(|s| s.sketch_corners.as_ref());
+        if let Some(shared) = linked_corners {
+            style.insert("skipCorners".into(), json!(!shared.enabled));
+        }
         style.insert(
             "windingRule".into(),
             json!(if n.fill_even_odd() { 1 } else { 0 }),
@@ -9539,6 +9560,7 @@ fn export_prepared_layer(
         let rounded_border = class == "rectangle" && n.radii != [0.; 4]
             && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
+            || (class == "rectangle" && linked_corners.is_some_and(|s| s.enabled))
             || (class == "rectangle" && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
             || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() || n.radii.contains(&MAX_SKETCH_RADIUS)))
@@ -11517,7 +11539,11 @@ fn sync_foreign_paint_styles(document: &mut Value, doc: &Document, images: &mut 
         let Some(local_id) = entry.pointer("/localSharedStyle/do_objectID").and_then(Value::as_str).map(str::to_owned) else { continue };
         let Some(shared) = system.styles.get(&local_id) else { continue };
         if shared.kind != "paint" { continue };
-        let stored = system.sketch_containers.get("sharedStyleFidelity").and_then(|styles| styles.get(&local_id)).and_then(|style| style.get("model"));
+        let fidelity = system.sketch_containers.get("sharedStyleFidelity").and_then(|styles| styles.get(&local_id));
+        if let Some(value) = entry.pointer_mut("/localSharedStyle/value") {
+            shared_corners::write(value, shared.sketch_corners.as_ref(), fidelity);
+        }
+        let stored = fidelity.and_then(|style| style.get("model"));
         if stored == Some(&shared_style_model(shared)) { continue };
         let mut paints = Vec::new();
         if let Some(values) = shared.value.as_array() {
@@ -11878,6 +11904,10 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 if fidelity.get("model") == Some(&json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects})) {
                     adaptable_apply_shared_style(&mut object, fidelity);
                 }
+            }
+            if shared.kind == "paint" {
+                let fidelity = system.sketch_containers.get("sharedStyleFidelity").and_then(|styles| styles.get(style_id));
+                shared_corners::write(&mut object["value"], shared.sketch_corners.as_ref(), fidelity);
             }
             if shared.kind == "paint" && shared.effects.iter().any(|e| e.kind == "blur" || e.glass.is_some() || (e.kind=="background-blur" && e.gradient_blur.is_some())) {
                 object["userInfo"] = json!({"com.futureox.design-kernel": {"legacyEffectModel": {
@@ -14045,6 +14075,7 @@ mod tests {
         system.styles.insert(
             "11112222-3333-4444-5555-666677778888".into(),
             crate::design_system::SharedStyle {
+                sketch_corners: None,
                 name: "Brand Fill".into(),
                 kind: "paint".into(),
                 strokes: Vec::new(),
@@ -14059,6 +14090,7 @@ mod tests {
         system.styles.insert(
             "99998888-7777-6666-5555-444433332222".into(),
             crate::design_system::SharedStyle {
+                sketch_corners: None,
                 name: "Body".into(),
                 kind: "text".into(),
                 strokes: Vec::new(),
@@ -14419,6 +14451,7 @@ mod tests {
         system.styles.insert(
             "aaaa1111-2222-3333-4444-555566667777".into(),
             crate::design_system::SharedStyle {
+                sketch_corners: None,
                 name: "Card Style".into(),
                 kind: "paint".into(),
                 strokes: vec![border],

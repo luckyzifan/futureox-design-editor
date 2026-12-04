@@ -83,6 +83,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
   if (d.designSystem?.styles) {
     for (const style of Object.values(d.designSystem.styles)) {
       if (
+        style.sketchCorners !== undefined ||
         style.strokes?.some(strokeHas38) ||
         (Array.isArray(style.value) && style.value.some(paintRequires38)) ||
         paintRequires38(style.value)
