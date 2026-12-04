@@ -393,7 +393,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {node.exportSettings?.some(s=>s.format==='jpeg')&&<p className="muted">{tr('JPEG 使用质量 100，透明区域填充为白色。')}</p>}
     {node.exportSettings?.some(s=>s.format==='webp')&&<p className="muted">{tr('WebP 使用无损编码。')}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
-    {p3Svg && !colorNotice && <p role="note" className="muted">{en
+    {p3Svg && svgMode==='none' && !colorNotice && <p role="note" className="muted">{en
       ? 'SVG preserves Display P3 values. Use a viewer that supports CSS Color 4.'
       : 'SVG 保留 Display P3 分量。请使用支持 CSS Color 4 的查看器。'}</p>}
     {hasVectorPreset && !colorNotice && <p className="muted">{locale === 'en'

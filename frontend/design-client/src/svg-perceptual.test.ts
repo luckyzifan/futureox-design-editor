@@ -21,11 +21,21 @@ test.each([4,5,8,9])('case %s has an opt-in portable vector representation with 
   const restored=validateDocument(importSvg(svg).document)
   const paint=Object.values(restored.nodes).flatMap(n=>n.fills).find(p=>!!p.colorInterpolation)!
   expect(restored.schemaVersion).toBe(38)
+  expect(restored.designSystem!.sketchContainers!.sketchDocumentColorSpace).toBe(1)
   expect(paint).toMatchObject({kind:source.kind,colorInterpolation:source.colorInterpolation,stops:source.stops})
   expect(export_sketch_json(JSON.stringify(restored)).length).toBeGreaterThan(0)
   expect(doc).toEqual(original)
   expect(()=>importSvg(svg.replace('stop-opacity="1"','stop-opacity="0.5"'))).toThrow(/无法安全恢复/)
+  expect(()=>importSvg(svg.replace('fill-opacity="1"','fill-opacity="0.5"'))).toThrow(/无法安全恢复/)
+  expect(()=>importSvg(svg.replace('gradientTransform="matrix(', 'gradientTransform="translate(1) matrix('))).toThrow(/无法安全恢复/)
+  expect(()=>importSvg(svg.replace(/stop-color="[^"]+"/,'stop-color="#000000"'))).toThrow(/无法安全恢复/)
+  const changed=importSvg(svg.replace(/(<g [^>]* opacity=")1"/,'$10.7"')).document
+  expect(Object.values(changed.nodes).some(n=>n.opacity===0.7)).toBe(true)
   expect(()=>importSvg(svg.replace('stop-color="','style="stop-opacity:.5" stop-color="'))).toThrow()
+  expect(()=>importSvg(svg.replace('<defs>', '<defs><style>stop{stop-color:blue!important}</style>'))).toThrow()
+  expect(()=>importSvg(svg.replace('data-futureox-gradient=', 'class="changed" data-futureox-gradient='))).toThrow()
+  expect(()=>importSvg(svg.replace('<stop ', '<stop class="changed" '))).toThrow()
+  expect(()=>importSvg(svg.replace('style="mix-blend-mode:normal"', 'style="mix-blend-mode:normal;fill-opacity:0.2"'))).toThrow()
 })
 
 test('P3, effects, blends, angular paints and gradient strokes stay blocked',()=>{

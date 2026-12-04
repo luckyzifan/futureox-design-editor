@@ -61,15 +61,20 @@ function Color({ paint: p, id, n, compatible }: { paint: Paint; id: string; n: D
   const stops=()=>compatible
     ? compatible.stops.map((s,i)=><stop key={i} {...s}/>)
     : p.stops.map((s,i)=><stop key={i} offset={s.offset} {...svgStop(s.color)}/>)
+  const geometry={
+    ...(p.kind==='linear' ? (p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle)) : {}),
+    gradientTransform:p.transform?matrixString(p.transform):undefined,
+  }
+  const receipt=compatible ? JSON.stringify({...compatible.source,kind:p.kind,opacity:p.opacity,geometry}) : undefined
   if (p.kind === 'linear')
     return (
-      <linearGradient id={id} {...(p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle))} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB" data-futureox-gradient={compatible?.receipt}>
+      <linearGradient id={id} {...geometry} colorInterpolation="sRGB" data-futureox-gradient={receipt}>
         {stops()}
       </linearGradient>
     )
   if (p.kind === 'radial')
     return (
-      <radialGradient id={id} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB" data-futureox-gradient={compatible?.receipt}>
+      <radialGradient id={id} {...geometry} colorInterpolation="sRGB" data-futureox-gradient={receipt}>
         {stops()}
       </radialGradient>
     )

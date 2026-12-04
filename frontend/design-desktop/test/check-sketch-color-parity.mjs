@@ -231,7 +231,7 @@ try {
     const doc=JSON.parse(strFromU8(files['document.json']))
     const root=JSON.parse(strFromU8(files[doc.pages[0]._ref+'.json']))
     if(name==='Compatible'){
-      assert.ok([0,1].includes(doc.colorSpace))
+      assert.equal(doc.colorSpace,1)
       const visit=n=>[n,...(n.layers??[]).flatMap(visit)]
       const shape=visit(root).find(n=>n.style?.fills?.some(f=>f.fillType===1))
       const gradient=shape.style.fills[0].gradient
@@ -313,6 +313,17 @@ try {
         await layout('Figma')
         await expect(page.getByRole('checkbox',{name:'用 sRGB 色标近似渐变'})).toHaveCount(0)
         await layout('Sketch')
+        // Stale metadata must not undo a third-party edit. The active
+        // document remains open when verification fails.
+        const stale=path.join(scratch.root,'Changed.svg')
+        const valid=await readFile(path.join(scratch.root,'Compatible4.svg'),'utf8')
+        const edited=valid.replace('stop-opacity="1"','stop-opacity="0.125"')
+        assert.notEqual(valid,edited)
+        await writeFile(stale,edited)
+        await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(stale)
+        await expect(shell.locator('footer').last()).toContainText('无法安全恢复原始插值')
+        await expect(row(9)).toBeVisible()
+        assert.equal(await readFile(stale,'utf8'),edited)
         for(const n of [4,5,8,9])await readSvg('Compatible',n)
       }else{
         await row(4).click()

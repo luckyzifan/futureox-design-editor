@@ -5,7 +5,7 @@ import { svgPresentation } from './svg-presentation'
 import { svgStopOpacity } from './svg-color'
 import { originalSvgRamp } from './svg-perceptual'
 
-type Template = { attributes: Map<string, string>; stops: Element[]; parsedStops?: Paint['stops']; mode?:'oklab'|'oklch'; matrix?: Matrix }
+type Template = { attributes: Map<string, string>; stops: Element[]; parsedStops?: Paint['stops']; mode?:'oklab'|'oklch'; opacity?:number; matrix?: Matrix }
 const attributes = ['gradientUnits', 'gradientTransform', 'spreadMethod', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'fx', 'fy', 'fr']
 const isGradient = (element: Element) => ['linearGradient', 'radialGradient'].includes(element.localName)
 
@@ -51,8 +51,10 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
         if (content.some(child => child.localName !== 'stop')) throw new Error('SVG 渐变包含尚不支持的动态或非色标内容')
         const original=originalSvgRamp(item,content)
         if(original){
+          if(item!==element)throw Error('SVG 渐变引用已更改，无法安全恢复原始插值')
           result.parsedStops=original.stops
           result.mode=original.mode
+          result.opacity=original.opacity
         }else if (content.length > 64) throw new Error('SVG 渐变超过 64 个色标；不能无损缩减')
         result.stops = content
       }
@@ -63,6 +65,8 @@ export function svgGradientParser(xml: Document, color: (value: string) => strin
   return (element: Element, size: { width: number; height: number }, box: { x: number; y: number }, viewport: { width: number; height: number }, opacity: number): Paint => {
     if (!isGradient(element)) throw new Error(`不支持的 SVG 填充 ${element.localName}`)
     const template = resolve(element), radial = element.localName === 'radialGradient'
+    if(template.mode && opacity!==template.opacity)
+      throw Error('SVG 填充不透明度已更改，无法安全恢复原始插值')
     const attr = (key: string, fallback: string) => template.attributes.get(key) ?? fallback
     const units = attr('gradientUnits', 'objectBoundingBox')
     if (!['objectBoundingBox', 'userSpaceOnUse'].includes(units)) throw new Error(`不支持的 SVG 渐变坐标单位 ${units}`)
