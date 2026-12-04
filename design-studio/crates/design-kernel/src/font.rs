@@ -1023,6 +1023,45 @@ impl Default for ShapedRunCache {
         }
     }
 }
+/// HarfBuzz shape plans, shared by every string that uses the same face,
+/// script, direction, language and feature list. Plans hold lookup indices,
+/// not glyph outlines or raster coverage.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapePlanKey {
+    face: FontFaceKey,
+    features: Vec<([u8; 4], u32, u32, u32)>,
+    direction: rustybuzz::Direction,
+    /// `None` is rustybuzz's unset script. `Script::UNKNOWN` is a different
+    /// plan input, so the two must not collapse.
+    script: Option<rustybuzz::Script>,
+    language: Option<rustybuzz::Language>,
+}
+struct ShapePlanCache {
+    inner: crate::read_cache::ReadCache<ShapePlanKey, rustybuzz::ShapePlan>,
+    builds: u64,
+}
+impl Default for ShapePlanCache {
+    fn default() -> Self {
+        Self {
+            inner: crate::read_cache::ReadCache::new(2 * 1024 * 1024, 32),
+            builds: 0,
+        }
+    }
+}
+/// Shaped layout for `OutlineOutput::None`: glyph ids, advances and line
+/// boxes. Outline commands and raster coverage stay in the glyph cache.
+struct MeasureCache {
+    inner: crate::read_cache::ReadCache<Arc<[u8]>, TextLayout>,
+    builds: u64,
+}
+impl Default for MeasureCache {
+    fn default() -> Self {
+        Self {
+            inner: crate::read_cache::ReadCache::new(4 * 1024 * 1024, 2048),
+            builds: 0,
+        }
+    }
+}
 #[derive(Clone, Default)]
 pub struct Fonts {
     data: Arc<Vec<u8>>,
@@ -1031,6 +1070,8 @@ pub struct Fonts {
     text_paths: Arc<RwLock<crate::text_path_cache::Cache>>,
     faces: Arc<RwLock<FontFaceCache>>,
     shaped_runs: Arc<RwLock<ShapedRunCache>>,
+    shape_plans: Arc<RwLock<ShapePlanCache>>,
+    measures: Arc<RwLock<MeasureCache>>,
     named: BTreeMap<String, FontData>,
     /// Runtime-only host faces for missing Sketch source fonts.
     local: LocalFonts,
@@ -1097,7 +1138,7 @@ pub(crate) struct ListMarker {
     pub y: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Glyph {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1133,7 +1174,7 @@ impl Glyph {
         !self.vars.is_empty() || self.width_scale != 1. || self.height_scale != 1. || self.ink_offset != Point::default()
     }
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextLine {
     pub start: usize,
@@ -1142,7 +1183,7 @@ pub struct TextLine {
     pub y: f64,
     pub height: f64,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct TextLayout {
     pub spans: Vec<TextSpan>,
     pub width: f64,
@@ -1162,7 +1203,7 @@ pub struct TextLayout {
 }
 
 /// Node-local cap line of the first laid-out text line and baseline of the last.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextVerticalMeasurement {
     pub cap_y: Option<f64>,
@@ -1174,7 +1215,7 @@ fn capital_height(face: &ttf_parser::Face<'_>) -> Option<i16> {
         face.glyph_bounding_box(face.glyph_index('H')?).map(|rect| rect.y_max)
     }).filter(|&height| height > 0)
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct TextSpan {
     pub path: String,
     pub color: Option<String>,
@@ -2372,6 +2413,8 @@ impl Fonts {
             text_paths: Default::default(),
             faces: self.faces.clone(),
             shaped_runs: self.shaped_runs.clone(),
+            shape_plans: self.shape_plans.clone(),
+            measures: self.measures.clone(),
             named: BTreeMap::new(),
             local: self.local.clone(),
             local_source_fonts: self.local_source_fonts,
@@ -2528,12 +2571,15 @@ impl Fonts {
         face: &ParsedFontFace,
         text: &str,
         features: &[rustybuzz::Feature],
-        buffer: rustybuzz::UnicodeBuffer,
+        mut buffer: rustybuzz::UnicodeBuffer,
     ) -> Result<Arc<ShapedRun>, String> {
         // Cache font-unit shaping only. Node ids, UTF-16 bases, size, spacing,
         // wrap/paragraph placement and outlines are applied afresh by layout.
         // Keep the actual resolved script/language/direction and feature ranges
         // in the key, rather than assuming all same-text runs shape alike.
+        // rustybuzz::shape guesses once more before it builds a plan. Do that
+        // first so the cached run and the reused plan see the same properties.
+        buffer.guess_segment_properties();
         let key = ShapedRunKey {
             face: face.borrow_key().clone(),
             text: text.to_owned(),
@@ -2556,7 +2602,8 @@ impl Fonts {
         {
             return Ok(shaped);
         }
-        let shaped = rustybuzz::shape(face.borrow_face(), features, buffer);
+        let plan = self.shape_plan(face, &buffer, features)?;
+        let shaped = rustybuzz::shape_with_plan(face.borrow_face(), &plan, buffer);
         let value = ShapedRun {
             infos: shaped.glyph_infos().to_vec(),
             positions: shaped.glyph_positions().to_vec(),
@@ -2574,6 +2621,53 @@ impl Fonts {
             .map_err(|_| "Shaping cache poisoned")?;
         cache.builds += 1;
         Ok(cache.inner.insert(key, value, charge))
+    }
+    fn shape_plan(
+        &self,
+        face: &ParsedFontFace,
+        buffer: &rustybuzz::UnicodeBuffer,
+        features: &[rustybuzz::Feature],
+    ) -> Result<Arc<rustybuzz::ShapePlan>, String> {
+        let script = buffer.script();
+        // guess_segment_properties never stores Some(UNKNOWN); it leaves the
+        // script unset. ShapePlan::new treats that as the default shaper.
+        let script = (script != rustybuzz::script::UNKNOWN).then_some(script);
+        let key = ShapePlanKey {
+            face: face.borrow_key().clone(),
+            features: features
+                .iter()
+                .map(|feature| (feature.tag.to_bytes(), feature.value, feature.start, feature.end))
+                .collect(),
+            direction: buffer.direction(),
+            script,
+            language: buffer.language(),
+        };
+        if let Some(plan) = self
+            .shape_plans
+            .read()
+            .map_err(|_| "Shaping plan cache poisoned")?
+            .inner
+            .get(&key)
+        {
+            return Ok(plan);
+        }
+        let plan = rustybuzz::ShapePlan::new(
+            face.borrow_face(),
+            buffer.direction(),
+            script,
+            buffer.language().as_ref(),
+            features,
+        );
+        // A plan is lookup indices for one face/script/feature set. Charge a
+        // fixed residency so a large CJK face cannot pin an unbounded number
+        // of plans. This is not glyph-outline storage.
+        let charge = 64 * 1024 + key.features.capacity() * 32 + key.face.axes.capacity() * 16;
+        let mut cache = self
+            .shape_plans
+            .write()
+            .map_err(|_| "Shaping plan cache poisoned")?;
+        cache.builds += 1;
+        Ok(cache.inner.insert(key, plan, charge))
     }
     /// Bounded derived-cache diagnostics; neither cache changes authored font
     /// identity, typography, layout precision or the fallback chain.
@@ -2597,7 +2691,105 @@ impl Fonts {
                 v
             })
             .unwrap_or_else(|_| serde_json::json!({"error":"Shaping cache poisoned"}));
-        serde_json::json!({"faces":faces,"runs":shapes})
+        let plans = self
+            .shape_plans
+            .read()
+            .map(|c| {
+                let mut v = c.inner.stats();
+                v["builds"] = c.builds.into();
+                v
+            })
+            .unwrap_or_else(|_| serde_json::json!({"error":"Shaping plan cache poisoned"}));
+        let measures = self
+            .measures
+            .read()
+            .map(|c| {
+                let mut v = c.inner.stats();
+                v["builds"] = c.builds.into();
+                v
+            })
+            .unwrap_or_else(|_| serde_json::json!({"error":"Text measure cache poisoned"}));
+        serde_json::json!({"faces":faces,"runs":shapes,"plans":plans,"measures":measures})
+    }
+    fn append_measure_stamp(&self, key: &mut Vec<u8>) {
+        let push_str = |key: &mut Vec<u8>, value: &str| {
+            let len = u32::try_from(value.len()).unwrap_or(u32::MAX);
+            key.extend(len.to_le_bytes());
+            key.extend(value.as_bytes());
+        };
+        key.extend(self.data_digest);
+        key.push(u8::from(self.local_sketch_ui));
+        key.push(u8::from(self.local_source_fonts));
+        key.push(u8::from(self.quantize_glyph_origins));
+        for (id, font) in &self.named {
+            push_str(key, id);
+            key.extend(font.digest);
+            key.extend(font.index.to_le_bytes());
+        }
+        key.push(0xff);
+        for (id, font) in &self.local.faces {
+            push_str(key, id);
+            key.extend(font.digest);
+            key.extend(font.index.to_le_bytes());
+        }
+        key.push(0xff);
+        for id in &self.local.sketch_system_fallbacks {
+            push_str(key, id);
+        }
+    }
+    fn measure_key(
+        &self,
+        text: &str,
+        size: f64,
+        style: &TextStyle,
+        runs: &[TextRun],
+        width: Option<f64>,
+        text_path: Option<&crate::text_path::TextPath>,
+        font_line_box: bool,
+        max_height: Option<f64>,
+    ) -> Option<Vec<u8>> {
+        // Same bounded JSON identity the text-path cache uses, plus the font
+        // bytes that shaping actually read. Paint, node id and outlines are
+        // absent: this entry is a measurement, not a raster.
+        let mut key = serde_json::to_vec(&(
+            text,
+            size.to_bits(),
+            width.map(f64::to_bits),
+            style,
+            runs,
+            text_path,
+            font_line_box,
+            max_height.map(f64::to_bits),
+        ))
+        .ok()?;
+        if key.len() > 65_536 {
+            return None;
+        }
+        self.append_measure_stamp(&mut key);
+        Some(key)
+    }
+    fn cached_measure(&self, key: &[u8]) -> Result<Option<TextLayout>, String> {
+        let hit = self
+            .measures
+            .read()
+            .map_err(|_| "Text measure cache poisoned")?
+            .inner
+            .get(key);
+        Ok(hit.map(|hit| (*hit).clone()))
+    }
+    fn remember_measure(&self, key: Vec<u8>, layout: TextLayout) -> Result<TextLayout, String> {
+        let charge = 256
+            + key.len()
+            + layout.glyphs.len() * 160
+            + layout.lines.len() * 48
+            + layout.spans.len() * 64
+            + layout.path.commands.len() * 32;
+        let mut cache = self
+            .measures
+            .write()
+            .map_err(|_| "Text measure cache poisoned")?;
+        cache.builds += 1;
+        Ok((*cache.inner.insert(key.into(), layout, charge)).clone())
     }
     fn variations(axes: &[TextVariation]) -> Result<Vec<rustybuzz::Variation>, String> {
         axes.iter()
@@ -3470,6 +3662,56 @@ impl Fonts {
     }
     #[allow(clippy::too_many_arguments)]
     fn layout(
+        &self,
+        text: &str,
+        size: f64,
+        style: &TextStyle,
+        runs: &[TextRun],
+        width: Option<f64>,
+        output: OutlineOutput,
+        text_path: Option<&crate::text_path::TextPath>,
+        font_line_box: bool,
+        max_height: Option<f64>,
+    ) -> Result<TextLayout, String> {
+        // Only the measurement lane is memoised here. Geometry, SVG and span
+        // output still build outlines through the separate glyph cache.
+        let key = if output == OutlineOutput::None {
+            self.measure_key(
+                text,
+                size,
+                style,
+                runs,
+                width,
+                text_path,
+                font_line_box,
+                max_height,
+            )
+        } else {
+            None
+        };
+        if let Some(key) = &key {
+            if let Some(hit) = self.cached_measure(key)? {
+                return Ok(hit);
+            }
+        }
+        let layout = self.layout_computed(
+            text,
+            size,
+            style,
+            runs,
+            width,
+            output,
+            text_path,
+            font_line_box,
+            max_height,
+        )?;
+        if let Some(key) = key {
+            return self.remember_measure(key, layout);
+        }
+        Ok(layout)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn layout_computed(
         &self,
         text: &str,
         size: f64,
@@ -5866,6 +6108,14 @@ mod persistent_font_cache_tests {
             inner: crate::read_cache::ReadCache::new(0, 0),
             builds: 0,
         }));
+        result.shape_plans = Arc::new(RwLock::new(ShapePlanCache {
+            inner: crate::read_cache::ReadCache::new(0, 0),
+            builds: 0,
+        }));
+        result.measures = Arc::new(RwLock::new(MeasureCache {
+            inner: crate::read_cache::ReadCache::new(0, 0),
+            builds: 0,
+        }));
         result.outlines = Default::default();
         result.text_paths = Default::default();
         result
@@ -6047,6 +6297,139 @@ mod persistent_font_cache_tests {
                 .shape_run(&a, text, &features, changed_script)
                 .unwrap()
         ));
+    }
+
+    #[test]
+    fn shape_plans_match_direct_shaping_and_are_reused_across_distinct_strings() {
+        let fonts = fonts();
+        let samples = [
+            "14:37:30",
+            "系统名称",
+            "36% YoY",
+            "Thursday",
+            "856,230",
+            "指标名称",
+            "Hello",
+            "中文",
+            "AV ffi",
+            "...",
+        ];
+        let face = fonts.face("default", 400.).unwrap();
+        for text in samples {
+            let cached = fonts
+                .shape_run(&face, text, &[], buffer(text, false, "en"))
+                .unwrap();
+            let direct = rustybuzz::shape(face.borrow_face(), &[], buffer(text, false, "en"));
+            assert_eq!(
+                shaped_signature(&cached),
+                shaped_signature(&ShapedRun {
+                    infos: direct.glyph_infos().to_vec(),
+                    positions: direct.glyph_positions().to_vec(),
+                }),
+                "{text}"
+            );
+        }
+        let stats = fonts.shaping_cache_stats();
+        let plans = stats["plans"]["builds"].as_u64().unwrap();
+        let runs = stats["runs"]["builds"].as_u64().unwrap();
+        assert!(runs >= samples.len() as u64, "runs {runs}");
+        assert!(plans < runs && plans <= 4, "plans {plans} runs {runs}");
+        assert_eq!(fonts.glyph_cache_stats()["builds"].as_u64().unwrap(), 0);
+    }
+
+    #[test]
+    fn measure_cache_reuses_shaped_layout_and_tracks_typography_changes() {
+        let fonts = fonts();
+        let reference = uncached(&fonts);
+        let sample = node(
+            "系统名称 36%",
+            serde_json::json!({"wrap":true,"letterSpacing":0.5,"lineHeight":1.4}),
+        );
+        let measured = fonts.node_measure(&sample, Some(sample.width)).unwrap();
+        let fresh = reference
+            .node_measure(&sample, Some(sample.width))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&measured).unwrap(),
+            serde_json::to_value(&fresh).unwrap()
+        );
+        let builds = fonts.shaping_cache_stats()["measures"]["builds"]
+            .as_u64()
+            .unwrap();
+        let run_builds = fonts.shaping_cache_stats()["runs"]["builds"]
+            .as_u64()
+            .unwrap();
+        let again = fonts.node_measure(&sample, Some(sample.width)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&measured).unwrap(),
+            serde_json::to_value(&again).unwrap()
+        );
+        let after = fonts.shaping_cache_stats();
+        assert_eq!(after["measures"]["builds"].as_u64().unwrap(), builds);
+        assert!(after["measures"]["hits"].as_u64().unwrap() >= 1);
+        assert_eq!(after["runs"]["builds"].as_u64().unwrap(), run_builds);
+        assert_eq!(fonts.glyph_cache_stats()["builds"].as_u64().unwrap(), 0);
+
+        let mut cases = Vec::new();
+        let mut sized = sample.clone();
+        sized.font_size = 33.;
+        cases.push(sized);
+        let mut tracked = sample.clone();
+        tracked.text_style.as_mut().unwrap().letter_spacing = 4.;
+        cases.push(tracked);
+        let mut weighted = sample.clone();
+        weighted.text_style.as_mut().unwrap().weight = 700.;
+        cases.push(weighted);
+        let mut rewritten = sample.clone();
+        rewritten.text = "别的字".into();
+        cases.push(rewritten);
+        for case in &cases {
+            let cached = fonts.node_measure(case, Some(case.width)).unwrap();
+            let expected = reference.node_measure(case, Some(case.width)).unwrap();
+            assert_eq!(
+                serde_json::to_value(&cached).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+            assert_ne!(
+                serde_json::to_value(&cached).unwrap(),
+                serde_json::to_value(&measured).unwrap()
+            );
+        }
+        let mut featured = sample.clone();
+        featured.text_style.as_mut().unwrap().features = vec!["-liga".into()];
+        assert_eq!(
+            serde_json::to_value(fonts.node_measure(&featured, Some(featured.width)).unwrap())
+                .unwrap(),
+            serde_json::to_value(
+                reference
+                    .node_measure(&featured, Some(featured.width))
+                    .unwrap()
+            )
+            .unwrap()
+        );
+        let narrow = fonts.node_measure(&sample, Some(20.)).unwrap();
+        let wide = fonts.node_measure(&sample, Some(400.)).unwrap();
+        assert!(narrow.lines.len() > wide.lines.len());
+        assert_eq!(
+            serde_json::to_value(&narrow).unwrap(),
+            serde_json::to_value(reference.node_measure(&sample, Some(20.)).unwrap()).unwrap()
+        );
+
+        let mut replaced = Fonts::new();
+        replaced.load(&bytes()).unwrap();
+        replaced.load(&poppins_v2("Regular")).unwrap();
+        let mut fresh_poppins = Fonts::new();
+        fresh_poppins.load(&poppins_v2("Regular")).unwrap();
+        let label = node("AV", serde_json::json!({}));
+        assert_eq!(
+            serde_json::to_value(replaced.node_measure(&label, Some(label.width)).unwrap()).unwrap(),
+            serde_json::to_value(fresh_poppins.node_measure(&label, Some(label.width)).unwrap())
+                .unwrap()
+        );
+        assert_ne!(
+            serde_json::to_value(replaced.node_measure(&label, Some(label.width)).unwrap()).unwrap(),
+            serde_json::to_value(fonts.node_measure(&label, Some(label.width)).unwrap()).unwrap()
+        );
     }
 
     // Build a small TTC wrapper with two directories sharing all font data,
