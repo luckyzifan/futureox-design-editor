@@ -326,7 +326,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
-  const adaptivePanels = useAdaptivePanels()
+  const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
+  const adaptivePanels = useAdaptivePanels(insetWindowControls)
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
   const panelText = interfaceText[adaptivePanels.preferences.locale]
@@ -2066,8 +2067,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }}
       style={adaptivePanels.style}
       data-host={desktop ? 'electron' : 'web'}
-      data-window-controls={desktop && /Mac OS X/.test(navigator.userAgent) ? 'inset' : undefined}
+      data-window-controls={insetWindowControls ? 'inset' : undefined}
       data-density={adaptivePanels.density}
+      data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-ui-mode={uiMode}
       data-document-chooser={documentChooserActive || undefined}
       className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockOpen ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}

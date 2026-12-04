@@ -35,6 +35,10 @@ test('window preferences use bounded reads and atomic replacement without tempor
     assert.deepEqual(await readWindowState(file), state)
     await writeWindowState(file, { ...state, bounds: { ...state.bounds, x: 100 } })
     assert.equal((await readWindowState(file)).bounds.x, 100)
+    await writeWindowState(file, { ...state, layout: 'sketch', layoutWidths: { sketch: 840, figma: 1120 } })
+    assert.deepEqual(await readWindowState(file), { ...state, layout: 'sketch', layoutWidths: { sketch: 840, figma: 1120 } })
+    await writeFile(file, JSON.stringify({ ...state, layout: 'figma', layoutWidths: { figma: 'wide', sketch: 800, unrelated: 222 } }))
+    assert.deepEqual((await readWindowState(file)).layoutWidths, { sketch: 800 })
     assert.deepEqual(await readdir(root), ['window.json'])
     await writeFile(file, '{bad preferences')
     await assert.rejects(readWindowState(file))
@@ -66,8 +70,8 @@ test('display changes synchronize minimum before bounds and defer bounds until r
 test('host connects restore/move and display changes to the same constraint coordinator', async () => {
   const source = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   assert.match(source, /for \(const event of \['unmaximize', 'leave-full-screen'\]\)/)
-  assert.match(source, /ownedWindow\.on\(event, \(\) => constrainWindowToDisplays\(ownedWindow, screen\.getAllDisplays\(\), screen\.getPrimaryDisplay\(\)\)\)/)
-  assert.match(source, /const constrainWindow = \(\) => constrainWindowToDisplays\(window, screen\.getAllDisplays\(\), screen\.getPrimaryDisplay\(\)\)/)
+  assert.match(source, /ownedWindow\.on\(event, \(\) => constrainEditorWindow\(ownedWindow\)\)/)
+  assert.match(source, /const constrainWindow = \(\) => constrainEditorWindow\(window\)/)
 })
 
 
@@ -90,5 +94,16 @@ test('cross-display drag updates minimum without snapping intermediate bounds ba
   constrainWindowToDisplays(window, [small], small)
   assert.deepEqual(bounds, { x: 1440, y: 0, width: 800, height: 600 })
   const source = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(source, /ownedWindow\.on\('move', \(\) => constrainWindowToDisplays\(ownedWindow, screen\.getAllDisplays\(\), screen\.getPrimaryDisplay\(\), \{ fitBounds: false \}\)\)/)
+  assert.match(source, /ownedWindow\.on\('move', \(\) => constrainEditorWindow\(ownedWindow, \{ fitBounds: false \}\)\)/)
+})
+
+test('only Sketch admits a compact window on a larger display', () => {
+  const saved = { version: 1, bounds: { x: 60, y: 55, width: 840, height: 690 } }
+  assert.equal(fitWindowState(saved, [primary], primary, { layout: 'sketch' }).bounds.width, 840)
+  assert.equal(fitWindowState(saved, [primary], primary, { layout: 'figma' }).bounds.width, 1000)
+  assert.equal(fitWindowState(saved, [primary], primary, { layout: 'figma', preferredWidth: 1120 }).bounds.width, 1120)
+  const small = { workArea: { x: 40, y: 20, width: 760, height: 600 } }
+  const fitted = fitWindowState(saved, [small], small, { layout: 'sketch' })
+  assert.deepEqual(fitted.bounds, small.workArea)
+  assert.equal(fitted.minWidth, 760)
 })

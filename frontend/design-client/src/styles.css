@@ -2309,23 +2309,23 @@ body:has(.app-shell[data-color-picking="true"]) .feature-backdrop{visibility:hid
 .editor-shell .floating-toolbar button { transition: background-color 160ms var(--workspace-ease), color 160ms var(--workspace-ease); }
 .editor-shell .floating-toolbar button:active:not(:disabled) { transform: none; background: var(--workspace-hover); }
 @media (max-width: 900px) {
-  .editor-shell { --workspace-panel-cap: calc(100vw - 80px); grid-template-columns: 0px 0 minmax(0, 1fr) 0 !important; }
-  .editor-shell .adaptive-layers-shell { grid-column: 3; grid-row: 3; align-self: stretch; justify-self: start; z-index: 35; width: min(var(--workspace-layers-width), calc(100vw - 80px)); border: 1px solid var(--workspace-border); border-radius: 8px; }
-  .editor-shell .properties-workspace { grid-column: 3; grid-row: 3; justify-self: end; z-index: 36; width: min(var(--workspace-inspector-width), calc(100vw - 80px)); padding-top: 0; border: 1px solid var(--workspace-border); border-radius: 8px; }
-  .editor-shell .editor-header .document-title { width: min(220px, 45vw); margin: 0; border-radius: 0; }
-  .editor-shell .editor-header .header-right { width: auto; margin: 0; border-radius: 0; background: transparent; }
-  .editor-shell .header-right .save-status { display: none; }
-  .editor-shell .panel-resize-handle { display: none; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) { --workspace-panel-cap: calc(100vw - 80px); grid-template-columns: 0px 0 minmax(0, 1fr) 0 !important; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) .adaptive-layers-shell { grid-column: 3; grid-row: 3; align-self: stretch; justify-self: start; z-index: 35; width: min(var(--workspace-layers-width), calc(100vw - 80px)); border: 1px solid var(--workspace-border); border-radius: 8px; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) .properties-workspace { grid-column: 3; grid-row: 3; justify-self: end; z-index: 36; width: min(var(--workspace-inspector-width), calc(100vw - 80px)); padding-top: 0; border: 1px solid var(--workspace-border); border-radius: 8px; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) .editor-header .document-title { width: min(220px, 45vw); margin: 0; border-radius: 0; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) .editor-header .header-right { width: auto; margin: 0; border-radius: 0; background: transparent; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) .header-right .save-status { display: none; }
+  .editor-shell:where(:not([data-docked-sketch-compact])) .panel-resize-handle { display: none; }
   /* Keep both mounted drafts reachable: dual compact panels occupy separate
      scrollable vertical slots rather than covering one another horizontally. */
-  .editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell,
-  .editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace {
+  .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell,
+  .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace {
     height: calc((100% - 8px) / 2); min-height: 0; overflow: auto; overscroll-behavior: contain;
   }
-  .editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell { align-self: start; }
-  .editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace { align-self: end; }
-  .editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell > .layers-panel { min-height: 240px; }
-  .editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace > .properties-content { min-height: 160px; flex-shrink: 0; }
+  .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell { align-self: start; }
+  .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace { align-self: end; }
+  .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell > .layers-panel { min-height: 240px; }
+  .editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace > .properties-content { min-height: 160px; flex-shrink: 0; }
 }
 @media (max-width: 560px) {
   .editor-shell .floating-toolbar { bottom: 10px; height: auto; min-height: 44px; padding: 4px; border-radius: 12px; }
@@ -3281,8 +3281,10 @@ html[data-reduced-motion=true] .animation-modal * {
 .sketch-document-view-options { margin-top: 10px; }
 .sketch-document-view-options > summary { cursor: pointer; color: var(--workspace-muted); }
 .editor-shell[data-ui-mode="sketch"] .properties-workspace { background: #ececec; padding-top: 0; grid-row: 3; }
-@media (max-width: 900px) {
-  .editor-shell[data-ui-mode="sketch"] { grid-template-columns: 0 0 minmax(0, 1fr) 0 !important; }
+@media (min-width: 800px) {
+  .editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] {
+    --workspace-panel-cap: calc((100vw - 280px) / 2);
+  }
 }
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector > section,
 .editor-shell[data-ui-mode="sketch"] .properties-content .property-card {
