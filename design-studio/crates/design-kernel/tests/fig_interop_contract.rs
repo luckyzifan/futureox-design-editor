@@ -658,6 +658,24 @@ fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
     assert_eq!(exchanged["textData"]["styleOverrideTable"][0]["fontVariations"],custom);
     assert!(exchanged["textData"]["styleOverrideTable"][3].get("fontVariations").is_none());
     assert_eq!(exchanged["textData"]["styleOverrideTable"][4]["fontVariations"],json!([axis("wght",700.)]));
+    // Keep the private receipt but change a real native descriptor.
+    // The current number must win even if text and range bounds match.
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (path, mut data) in futureox_design_kernel::interop::read_zip_public(&sketch).unwrap() {
+        if path.starts_with("pages/") {
+            let mut page: Value = serde_json::from_slice(&data).unwrap();
+            let layer = &mut page["layers"][0];
+            layer["attributedString"]["attributes"][1]["attributes"]["MSAttributedStringFontAttribute"]
+                ["attributes"]["variation"]["2003265652"] = json!(621.25);
+            data = serde_json::to_vec(&page).unwrap();
+        }
+        zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip,&data).unwrap();
+    }
+    let adjusted = futureox_design_kernel::interop::import_sketch_report(&zip.finish().unwrap().into_inner()).unwrap();
+    let changed = &adjusted.document.nodes["fig-1-3"];
+    let run = changed.text_runs.iter().find(|r|r.start==1).unwrap();
+    assert_eq!(run.weight,Some(621.25));
     doc.nodes.get_mut("fig-1-3").unwrap().text_runs[0].weight=Some(435.25);
     assert_eq!(download(&doc)["textData"]["styleOverrideTable"][0]["fontVariations"][1],axis("wght",435.25));
 
