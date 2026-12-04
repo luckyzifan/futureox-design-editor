@@ -1,32 +1,39 @@
 // Direct imports in the Sketch workspace, followed by the desktop File
 // menu and its real FIG export worker. All written files are disposable.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { export_sketch_json } from '../../design-client/src/generated/design-kernel/design_kernel.js'
+import { layerId } from './ghent-ui-fixture.mjs'
 import { withGhentWindow } from './ghent-window.mjs'
 
 const original = fileURLToPath(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
 const native = fileURLToPath(new URL('../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig', import.meta.url))
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
-await withGhentWindow(async ({ client, page, app, expect, scratch, canvas }) => {
+await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspector, press }) => {
   const { unzipSync, inflateSync, deflateSync, zipSync } = client('fflate')
   const { decodeBinarySchema, compileSchema } = client('kiwi-schema')
   function schema(bytes) {
     const canvas = bytes[0] === 80 ? unzipSync(bytes)['canvas.fig'] : bytes
     const end = 16 + new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
     const part = canvas.slice(16, end)
-    return { codec: compileSchema(decodeBinarySchema(inflateSync(part))), header: canvas.slice(0, end),
+    const definition = decodeBinarySchema(inflateSync(part))
+    return { codec: compileSchema(definition), definition, header: canvas.slice(0, end),
       message: canvas.slice(end + 4) }
   }
-  async function check(file, name) {
+  async function open(file, name) {
     await page.locator('input[type=file][accept*=".fd"]').setInputFiles(file)
     await expect(page.getByRole('treeitem', { name, exact: true })).toBeVisible({ timeout: 120000 })
     await expect(page.locator('.document-transition')).toHaveCount(0, { timeout: 120000 })
     const notice = page.getByRole('button', { name: /关闭导入提示|Dismiss import/ })
     if (await notice.isVisible()) await notice.click()
     await expect(canvas.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 120000 })
+    await expect(page.locator('.save-status-label')).toHaveText('已自动保存到工作副本', { timeout: 120000 })
+  }
+  async function download(name) {
     const out = path.join(scratch.root, name + '-result.fig')
     await app.evaluate(({ BrowserWindow }, file) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents
@@ -51,10 +58,10 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas }) => 
     await page.getByRole('button', { name: /导出 Figma（原生 .fig）|Export Figma \(native .fig\)/ }).click()
     await app.evaluate(async () => { await globalThis.figResult; delete globalThis.figResult })
     const result = await readFile(out)
-    const { codec, message } = schema(result)
+    const { codec, message, definition } = schema(result)
     const layers = codec.decodeMessage(inflateSync(message)).nodeChanges.filter(n => n.type === 'TEXT')
     console.log('FIG download', name, result.length, digest(result), layers.length, 'text layers')
-    return layers
+    return { layers, definition, out }
   }
   const input = await readFile(original)
   const files = unzipSync(input)
@@ -62,14 +69,16 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas }) => 
   const strings = list => list.flatMap(n => n._class === 'text' ? [n.attributedString.string] : strings(n.layers ?? []))
   const expected = strings(sheet.layers).sort()
   assert.equal(expected.length, 106)
-  const layers = await check(original, '117')
+  await open(original, '117')
+  const { layers } = await download('117')
   assert.deepEqual(layers.map(n => n.textData.characters).sort(), expected)
   assert.equal(digest(await readFile(original)), digest(input))
 
   // Encode an independent control with the schema from a native document.
-  const { header, codec } = schema(await readFile(native))
+  const { header, codec, definition } = schema(await readFile(native))
   const guid = localID => ({ sessionID: 1, localID })
   const typed = { textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5,
+    toggledOnOTFeatures: ['PCAP', 'KERN', 'SS20', 'CV99'], toggledOffOTFeatures: ['LIGA', 'SS01'],
     fontVariations: [{ axisTag: 0x77647468, axisName: 'wdth', value: 90 }] }
   const message = deflateSync(codec.encodeMessage({ blobs: [], nodeChanges: [
     { guid: guid(1), type: 'DOCUMENT', name: 'Example', documentColorProfile: 'SRGB' },
@@ -80,8 +89,52 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas }) => 
   const length = Buffer.alloc(4); length.writeUInt32LE(message.length)
   const sample = path.join(scratch.root, 'Source.fig')
   await writeFile(sample, zipSync({ 'canvas.fig': Buffer.concat([header, length, message]) }))
-  const [text] = await check(sample, 'Caption')
+  const features = inspector.getByLabel('OpenType 特性', { exact: true })
+  const expectFeatures = async (name, value) => {
+    await page.getByRole('treeitem', {name, exact: true}).click()
+    await expect(features).toHaveValue(value)
+  }
+  await open(sample, 'Caption')
+  await expectFeatures('Caption', 'pcap,kern,ss20,cv99,-liga,-ss01')
+  const caption = await download('Caption')
+  const [text] = caption.layers
   assert.equal(text.maxLines, undefined)
-  for (const [key, value] of Object.entries(typed)) assert.deepEqual(text[key], value)
-  console.log('PASS 117 original strings and native typography via the Sketch file menu')
+  for (const [key, value] of Object.entries(typed)) assert.deepEqual(text[key], value, key)
+  const enumDef = s => s.definitions.find(t => t.name === 'OpenTypeFeature')
+  const toggles = s => s.definitions.find(t => t.name === 'NodeChange').fields.filter(f => /OTFeatures$/.test(f.name))
+  assert.deepEqual(enumDef(caption.definition), enumDef(definition))
+  assert.deepEqual(toggles(caption.definition), toggles(definition))
+
+  // Apply new switches in the actual inspector of an imported Sketch text
+  // layer. Use a separate, synthetic document and leave 117 untouched.
+  const id = layerId(31)
+  const phrase = path.join(scratch.root, 'Phrase.sketch')
+  await writeFile(phrase, export_sketch_json(JSON.stringify({ id: layerId(30), name: 'Example', schemaVersion: 38,
+    pages: [{id: layerId(32), name: 'Page', children: [id], background: '#ffffff'}],
+    nodes: {[id]: {id, name: 'Phrase', kind: 'text', text: 'office', width: 144, height: 36, fontSize: 20,
+      fills: [{kind: 'solid', color: '#000000'}]}},
+  })))
+  const tool = process.env.SKETCHTOOL
+  if (tool) {
+    assert.match(execFileSync(tool, ['--version'], {encoding: 'utf8'}), /2026\.4\.1 \(238420\)/)
+    execFileSync(tool, ['migrate', phrase], {timeout: 60000})
+  }
+  const before = digest(await readFile(phrase))
+  await open(phrase, 'Phrase')
+  await expectFeatures('Phrase', '')
+  await features.fill('ss01,-liga,-ss02')
+  await features.press('Enter')
+  await press('Meta+z')
+  await expect(features).toHaveValue('')
+  await press('Meta+Shift+z')
+  await expect(features).toHaveValue('ss01,-liga,-ss02')
+  const edited = await download('Phrase')
+  assert.deepEqual(edited.layers[0].toggledOnOTFeatures, ['SS01'])
+  assert.deepEqual(edited.layers[0].toggledOffOTFeatures, ['LIGA','SS02'])
+  assert.equal(digest(await readFile(phrase)), before)
+  await open(caption.out, 'Caption')
+  await expectFeatures('Caption', 'pcap,kern,ss20,cv99,-liga,-ss01')
+  await open(edited.out, 'Phrase')
+  await expectFeatures('Phrase', 'ss01,-liga,-ss02')
+  console.log('PASS 117 strings, native OpenType schema, Sketch edit, undo, redo and FIG reimport')
 })

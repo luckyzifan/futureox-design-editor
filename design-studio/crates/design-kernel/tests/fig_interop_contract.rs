@@ -16,6 +16,32 @@ fn import(layer: Value) -> Document {
 }
 
 #[test]
+fn fig_export_keeps_only_representable_whole_layer_opentype_toggles() {
+    let mut doc = import(json!({"type":"TEXT","fontSize":16,"textData":{"characters":"office"}}));
+    let style = doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap();
+    style.features = [
+        "pcap", "+kern", "ss20=1", "cv99", "liga=0", "-cv01", "pcap",
+        // Unknown, numeric, conflicting, ranged and case-sensitive tags
+        // must not acquire a new ordinal or become boolean switches.
+        "zzzz", "aalt=2", "calt", "-calt", "clig", "clig[0:2]=0", "DLIG",
+    ].map(String::from).to_vec();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (raw, _, _) = fig::read_fig(&bytes).unwrap();
+    let layer = raw["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap();
+    assert_eq!(layer["toggledOnOTFeatures"], json!(["PCAP","KERN","SS20","CV99"]));
+    assert_eq!(layer["toggledOffOTFeatures"], json!(["LIGA","CV01"]));
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().features,
+        ["pcap", "kern", "ss20", "cv99", "-liga", "-cv01"]);
+
+    doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap().features = vec!["-liga".into()];
+    let (raw, _, _) = fig::read_fig(&fig::export_fig(&doc).unwrap()).unwrap();
+    let layer = raw["nodeChanges"].as_array().unwrap().iter().find(|n| n["type"] == "TEXT").unwrap();
+    assert!(layer.get("toggledOnOTFeatures").is_none());
+    assert_eq!(layer["toggledOffOTFeatures"], json!(["LIGA"]));
+}
+
+#[test]
 fn fig_export_keeps_overflow_pixels_when_frame_clipping_is_disabled() {
     let mut input = tree(json!({"type": "FRAME", "frameMaskDisabled": true, "fillPaints": []}));
     input["nodeChanges"].as_array_mut().unwrap().push(json!({

@@ -999,9 +999,14 @@ test('FIG image CROP transform, showShadowBehindNode knockout, NOISE, mixed-run 
 })
 
 test('FIG re-export keeps the native layer typography fields and message types', () => {
+  const toggles = {
+    toggledOnOTFeatures: ['PCAP', 'CALT', 'SS01', 'SS20', 'CV99'],
+    toggledOffOTFeatures: ['LIGA', 'KERN', 'CV01'],
+  }
   const source = encoded({
     type: 'TEXT', textData: { characters: 'Balance across lines' }, fontSize: 21,
     textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5,
+    ...toggles,
     fontVariations: [{ axisTag: 0x77647468, value: 90 }, { axisTag: 0x736c6e74, value: -8 }],
   })
   const bytes = geometryKernel.export_fig_json(JSON.stringify(importFig(source).document))
@@ -1012,23 +1017,25 @@ test('FIG re-export keeps the native layer typography fields and message types',
     const type = s.definitions.find(t => t.name === name)!
     return { kind: type.kind, fields: type.fields.map(f => [f.name, f.value, f.type, f.isArray]) }
   }
-  for (const name of ['FontVariation', 'TextWrapStyle', 'TextTruncation'])
+  for (const name of ['FontVariation', 'TextWrapStyle', 'TextTruncation', 'OpenTypeFeature'])
     expect(signature(output, name)).toEqual(signature(schema, name))
   const fields = signature(output, 'NodeChange').fields
   expect(new Set(fields.map(f => f[1])).size).toBe(fields.length)
-  for (const name of ['fontVariations', 'textWrapStyle', 'listSpacing'])
+  for (const name of ['fontVariations', 'textWrapStyle', 'listSpacing', ...Object.keys(toggles)])
     expect(fields.find(f => f[0] === name)).toEqual(signature(schema, 'NodeChange').fields.find(f => f[0] === name))
   const raw = decodeFig(bytes).data.nodeChanges.find((n: { type: string }) => n.type === 'TEXT')
-  expect(raw).toMatchObject({ textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5 })
+  expect(raw).toMatchObject({ textWrapStyle: 'BALANCE', textTruncation: 'ENDING', listSpacing: 6.5, ...toggles })
   expect(raw.maxLines).toBeUndefined()
   // Independently round-trip the exported field values through the native
   // fixture's schema. This is not an external Figma application check.
   const encodedAgain = encoded({
     type: 'TEXT', textData: { characters: 'Balance across lines' }, textWrapStyle: raw.textWrapStyle,
     textTruncation: raw.textTruncation, listSpacing: raw.listSpacing, fontVariations: raw.fontVariations,
+    toggledOnOTFeatures: raw.toggledOnOTFeatures, toggledOffOTFeatures: raw.toggledOffOTFeatures,
   })
   const style = Object.values(importFig(encodedAgain).document.nodes).find(n => n.kind === 'text')!.textStyle
   expect(style).toMatchObject({ wrapStyle: 'balance', truncation: 'ending', listSpacing: 6.5,
+    features: ['pcap', 'calt', 'ss01', 'ss20', 'cv99', '-liga', '-kern', '-cv01'],
     variations: [{ tag: 'wdth', value: 90 }, { tag: 'slnt', value: -8 }] })
 })
 

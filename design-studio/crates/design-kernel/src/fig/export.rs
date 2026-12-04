@@ -19,6 +19,65 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const FIG_KIWI_VERSION: u32 = 106;
 
+// In Kiwi these are numeric enum values, not strings or OpenType tag bytes.
+// Array positions are the ordinals in figma-materials-native-2026-10-08.fig.
+const OPEN_TYPE_FEATURES: [&str; 229] = [
+    "PCAP", "C2PC", "CASE", "CPSP", "TITL", "UNIC", "ZERO", "SINF", "ORDN", "AFRC",
+    "DNOM", "NUMR", "LIGA", "CLIG", "DLIG", "HLIG", "RLIG", "AALT", "CALT", "RCLT",
+    "SALT", "RVRN", "VERT", "SWSH", "CSWH", "NALT", "CCMP", "STCH", "HIST", "SIZE",
+    "ORNM", "ITAL", "RAND", "DTLS", "FLAC", "MGRK", "SSTY", "KERN", "FWID", "HWID",
+    "HALT", "TWID", "QWID", "PWID", "JUST", "LFBD", "OPBD", "RTBD", "PALT", "PKNA",
+    "LTRA", "LTRM", "RTLA", "RTLM", "ABRV", "ABVM", "ABVS", "VALT", "VHAL", "BLWF",
+    "BLWM", "BLWS", "AKHN", "CJCT", "CFAR", "CPCT", "CURS", "DIST", "EXPT", "FALT",
+    "FINA", "FIN2", "FIN3", "HALF", "HALN", "HKNA", "HNGL", "HOJO", "INIT", "ISOL",
+    "JP78", "JP83", "JP90", "JP04", "LJMO", "LOCL", "MARK", "MEDI", "MED2", "MKMK",
+    "NLCK", "NUKT", "PREF", "PRES", "VPAL", "PSTF", "PSTS", "RKRF", "RPHF", "RUBY",
+    "SMPL", "TJMO", "TNAM", "TRAD", "VATU", "VJMO", "VKNA", "VKRN", "VRTR", "VRT2",
+    "SS01", "SS02", "SS03", "SS04", "SS05", "SS06", "SS07", "SS08", "SS09", "SS10",
+    "SS11", "SS12", "SS13", "SS14", "SS15", "SS16", "SS17", "SS18", "SS19", "SS20",
+    "CV01", "CV02", "CV03", "CV04", "CV05", "CV06", "CV07", "CV08", "CV09", "CV10",
+    "CV11", "CV12", "CV13", "CV14", "CV15", "CV16", "CV17", "CV18", "CV19", "CV20",
+    "CV21", "CV22", "CV23", "CV24", "CV25", "CV26", "CV27", "CV28", "CV29", "CV30",
+    "CV31", "CV32", "CV33", "CV34", "CV35", "CV36", "CV37", "CV38", "CV39", "CV40",
+    "CV41", "CV42", "CV43", "CV44", "CV45", "CV46", "CV47", "CV48", "CV49", "CV50",
+    "CV51", "CV52", "CV53", "CV54", "CV55", "CV56", "CV57", "CV58", "CV59", "CV60",
+    "CV61", "CV62", "CV63", "CV64", "CV65", "CV66", "CV67", "CV68", "CV69", "CV70",
+    "CV71", "CV72", "CV73", "CV74", "CV75", "CV76", "CV77", "CV78", "CV79", "CV80",
+    "CV81", "CV82", "CV83", "CV84", "CV85", "CV86", "CV87", "CV88", "CV89", "CV90",
+    "CV91", "CV92", "CV93", "CV94", "CV95", "CV96", "CV97", "CV98", "CV99",
+];
+
+fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
+    // Use the shaper's own parser for -liga, liga=0, +kern, etc. Exclude
+    // a tag with a scoped, non-boolean or conflicting value rather than
+    // promoting a range to a whole-layer setting. Leave unknown tags out.
+    let parsed: Vec<rustybuzz::Feature> = features.iter().filter_map(|s| s.parse().ok()).collect();
+    let (mut on, mut off) = (Vec::new(), Vec::new());
+    for (i, feature) in parsed.iter().enumerate() {
+        if parsed[..i].iter().any(|f| f.tag == feature.tag) ||
+            parsed[i..].iter().any(|f| f.tag == feature.tag &&
+                (f.start != 0 || f.end != u32::MAX || f.value > 1 || f.value != feature.value)) {
+            continue;
+        }
+        let mut tag = feature.tag.to_bytes();
+        // Feature tags are case-sensitive. FIG imports use lowercase.
+        if tag.iter().any(u8::is_ascii_uppercase) {
+            continue;
+        }
+        tag.make_ascii_uppercase();
+        if let Some(name) = OPEN_TYPE_FEATURES.iter().find(|name| name.as_bytes() == tag) {
+            let switches = if feature.value == 1 { &mut on } else { &mut off };
+            switches.push(json!(name));
+        }
+    }
+    if !on.is_empty() {
+        node.insert("toggledOnOTFeatures".into(), Value::Array(on));
+    }
+    if !off.is_empty() {
+        node.insert("toggledOffOTFeatures".into(), Value::Array(off));
+    }
+}
+
 fn guid_json(pair: (u32, u32)) -> Value {
     json!({ "sessionID": pair.0, "localID": pair.1 })
 }
@@ -1503,6 +1562,7 @@ impl<'a> FigExporter<'a> {
         if let Some(spacing) = style.list_spacing {
             m.insert("listSpacing".into(), json!(spacing));
         }
+        encode_open_type(&style.features, m);
         if !style.variations.is_empty() {
             let mut axes = Vec::with_capacity(style.variations.len());
             for axis in &style.variations {
@@ -2276,7 +2336,7 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-fn build_export_schema(extended_text: bool) -> Vec<TypeDef> {
+fn build_export_schema(extended_text: bool, open_type: bool) -> Vec<TypeDef> {
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
         ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
@@ -2900,6 +2960,14 @@ fn build_export_schema(extended_text: bool) -> Vec<TypeDef> {
             ("textWrapStyle", "TextWrapStyle", false),
         ]);
     }
+    if open_type {
+        raw.push(("OpenTypeFeature", 0, OPEN_TYPE_FEATURES.iter().map(|&name| (name, "", false)).collect()));
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.extend([
+            ("toggledOnOTFeatures", "OpenTypeFeature", true),
+            ("toggledOffOTFeatures", "OpenTypeFeature", true),
+        ]);
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -2934,6 +3002,8 @@ fn build_export_schema(extended_text: bool) -> Vec<TypeDef> {
                     type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
                     array,
                     ordinal: match (name, fname) {
+                        ("NodeChange", "toggledOnOTFeatures") => 205,
+                        ("NodeChange", "toggledOffOTFeatures") => 206,
                         ("NodeChange", "fontVariations") => 260,
                         ("NodeChange", "listSpacing") => 264,
                         ("NodeChange", "textWrapStyle") => 594,
@@ -3112,7 +3182,9 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
 
     let extended_text = node_changes.iter().any(|n|
         n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some());
-    let types = build_export_schema(extended_text);
+    let open_type = node_changes.iter().any(|n|
+        n.get("toggledOnOTFeatures").is_some() || n.get("toggledOffOTFeatures").is_some());
+    let types = build_export_schema(extended_text, open_type);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;
