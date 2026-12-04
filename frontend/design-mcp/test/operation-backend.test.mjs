@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { OperationBackend } from '../src/operation-backend.mjs'
+import { OPERATION_BACKEND_LIMITS, OperationBackend } from '../src/operation-backend.mjs'
 
 export const capabilities = { version: 1, methods: [
   { name: 'document.inspect', description: 'Inspect document', inputSchema: { type: 'object', properties: {} }, mutates: false },
@@ -96,4 +96,16 @@ test('safe integer maximum is forwarded rather than rejected as a wrapper type e
   assert.equal((await backend.callTool('design_document_inspect', { session: Number.MAX_SAFE_INTEGER, expectedRevision: Number.MAX_SAFE_INTEGER })).ok, true)
   assert.equal(calls[0].request.session, Number.MAX_SAFE_INTEGER)
   assert.equal(calls[0].request.expectedRevision, Number.MAX_SAFE_INTEGER)
+})
+
+test('adapter limits are frozen, listTools returns defensive copies, and sparse method arrays fail closed', () => {
+  assert.equal(Object.isFrozen(OPERATION_BACKEND_LIMITS), true)
+  assert.deepEqual(OPERATION_BACKEND_LIMITS, { maxMethods: 512, maxAuditEntries: 512, maxIdentifierLength: 128 })
+  const { backend } = fixture()
+  const tools = backend.listTools()
+  tools.push({ name: 'design_fake' })
+  assert.equal(backend.listTools().length, 2)
+  const sparse = [capabilities.methods[0]]
+  sparse.length = 2
+  assert.throws(() => fixture({ capabilities: { version: 1, methods: sparse } }), TypeError)
 })

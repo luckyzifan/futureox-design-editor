@@ -18,6 +18,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(desktopDir, '../..')
 const requireClient = createRequire(path.join(repoRoot, 'frontend/design-client/package.json'))
@@ -261,6 +262,7 @@ try {
   const cleanEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)),
   )
+  await assertCurrentDesktopBuild(desktopDir)
   app = await _electron.launch({
     executablePath: electronBinary,
     args: [desktopDir, '--desktop-gui-test', '--force-device-scale-factor=1'],

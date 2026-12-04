@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { unzipSync, strFromU8 } from 'fflate'
 import { chromium, _electron, expect, type Page } from '@playwright/test'
 import { createServer } from 'vite'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 
 const client = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = path.resolve(client, '../design-desktop')
@@ -39,6 +40,7 @@ try {
     const executablePath = option('app') || requireDesktop('electron')
     const profiles = path.join(output, 'profiles'); await mkdir(profiles, { recursive: true })
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
+    if (!option('app')) await assertCurrentDesktopBuild(desktop)
     application = await _electron.launch({ executablePath,
       args: [...(option('app') ? [] : [desktop]), '--desktop-gui-test'],
       env: { ...env, TMPDIR: profiles }, chromiumSandbox: true, timeout: 45_000,

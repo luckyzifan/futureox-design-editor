@@ -62,10 +62,10 @@ A **Rust kernel** owns the document, geometry, layout, history, and file meaning
 
 | Area | What is in the tree today | Read next |
 | --- | --- | --- |
-| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | [Capability review (Chinese)](docs/LOCAL_DESIGN_FEATURE_MATRIX.zh-CN.md) |
+| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | Capability review (Chinese) |
 | **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md#5-编辑功能) |
 | **Local workspace** | Rust and SQLite on disk, save, and recovery | [Desktop development](frontend/design-desktop/README.md) |
-| **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | [File contract](docs/IMPORT_AND_LOCAL_OPERATION_CONTRACT_V1.md) |
+| **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | File contract |
 | **Automation** | A local MCP adapter for query, edit, and export through the shared transaction | [MCP guide](frontend/design-mcp/README.md) |
 
 The capability review is a map of modules and entry points. It is not a claim that every edge, pixel, or operating system has been accepted.
@@ -127,7 +127,7 @@ docs/                               Architecture, guides, feature contracts, tes
 testing/                            Test commands and regression fixtures
 ```
 
-Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. [Architecture (Chinese)](docs/architecture/README.zh-CN.md) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
+Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. Architecture (Chinese) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
 
 ## Help shape it
 
@@ -137,7 +137,7 @@ A useful change can be small: a reproduction, a clearer sentence, a translation,
 - **Have a workflow in mind?** Describe it in a [feature request](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml).
 - **Ready to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md#english), keep the diff focused, and open a [pull request](https://github.com/luckyzifan/futureox-design-editor/pulls).
 
-Talk through a large feature or an architecture change in an issue first. Rendering work follows the [rendering-first engineering contract (Chinese)](docs/RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md). Real interaction problems come before new art tools.
+Talk through a large feature or an architecture change in an issue first. Rendering work follows the rendering-first engineering contract (Chinese). Real interaction problems come before new art tools.
 
 ## Contributors
 

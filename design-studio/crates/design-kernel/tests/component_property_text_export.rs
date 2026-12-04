@@ -1,0 +1,287 @@
+//! Issue #1773: instance copy set only through a component text property must
+//! survive FIG and Sketch export. Official clients draw that copy from a
+//! child text override. A property assignment alone is not enough.
+use futureox_design_kernel::{components, fig, interop, scene::Document};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Write;
+
+fn orbit() -> Document {
+    let text = |id: &str, key: &str, copy: &str| {
+        json!({"id":id,"name":id,"kind":"text","text":copy,"componentKey":key,"width":80,"height":16})
+    };
+    let property = |target: &str, also: Option<&str>, default: &str| {
+        let mut value = json!({"name":"Caption","kind":"text","targetKey":target,"defaultValue":default});
+        if let Some(also) = also {
+            value["alsoTargets"] = json!([also]);
+        }
+        value
+    };
+    let component = |id: &str, tone: &str, children: &[&str], property: Value| {
+        json!({
+            "id": id, "name": id, "kind": "frame", "width": 120, "height": 32,
+            "children": children,
+            "component": {"variants": {"Tone": tone}, "properties": {"caption": property}}
+        })
+    };
+    let instance = |id: &str, component_id: &str, value: &str, text_override: Option<&str>| {
+        let mut node = json!({
+            "id": id, "name": id, "kind": "frame", "width": 120, "height": 32,
+            "instance": {"componentId": component_id, "propertyValues": {"caption": value}}
+        });
+        if let Some(copy) = text_override {
+            node["instance"]["overrides"] = json!({"caption": {"text": copy}});
+        }
+        node
+    };
+    serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "id": "orbit",
+        "name": "Orbit",
+        "pages": [{"id":"page","name":"Page","background":"#ffffff","children":[
+            "set","ocean-instance","violet-instance","quiet-instance"
+        ]}],
+        "nodes": {
+            "set": {"id":"set","name":"Orbit","kind":"frame","width":400,"height":80,"componentSet":true,
+                "children":["ocean","violet","quiet"]},
+            "ocean": component("ocean", "Ocean", &["ocean-caption","ocean-note"], property("caption", Some("note"), "Ocean signal")),
+            "ocean-caption": text("ocean-caption", "caption", "Ocean signal"),
+            "ocean-note": text("ocean-note", "note", "Side note"),
+            "violet": component("violet", "Violet", &["violet-caption"], property("caption", None, "Violet signal")),
+            "violet-caption": text("violet-caption", "caption", "Violet signal"),
+            "quiet": component("quiet", "Quiet", &["quiet-caption"], property("caption", None, "Hold")),
+            "quiet-caption": text("quiet-caption", "caption", "Hold"),
+            "ocean-instance": instance("ocean-instance", "ocean", "Launch scan", None),
+            "violet-instance": instance("violet-instance", "violet", "From property", Some("Review results")),
+            "quiet-instance": instance("quiet-instance", "quiet", "Hold", None)
+        }
+    })).unwrap()
+}
+
+fn text_copies(node: &Value) -> Vec<String> {
+    node["symbolData"]["symbolOverrides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["textData"]["characters"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn assignment_copies(node: &Value) -> Vec<String> {
+    node["componentPropAssignments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["value"]["textValue"]["characters"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn instance_id(doc: &Document, name: &str) -> String {
+    doc.nodes
+        .values()
+        .find(|node| node.name == name && node.instance.is_some() && node.instance_origin.is_none())
+        .unwrap_or_else(|| panic!("missing instance {name}"))
+        .id
+        .clone()
+}
+
+fn rendered(doc: &Document, owner_id: &str) -> Vec<String> {
+    let owner = &doc.nodes[owner_id];
+    assert!(
+        doc.nodes[&owner.instance.as_ref().unwrap().component_id].component.is_some(),
+        "{owner_id} stays linked to its main component"
+    );
+    let mut copies: Vec<_> = doc
+        .nodes
+        .values()
+        .filter(|node| {
+            node.kind == "text"
+                && node.instance_origin.as_ref().is_some_and(|origin| origin.owner == owner.id)
+        })
+        .map(|node| node.text.clone())
+        .collect();
+    copies.sort();
+    copies
+}
+
+fn notes(doc: &Document) -> String {
+    doc.design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("figDocument"))
+        .and_then(|receipt| receipt.get("notes"))
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default()
+}
+
+#[test]
+fn property_only_caption_is_an_executable_fig_text_override() {
+    let doc = orbit();
+    doc.validate().unwrap();
+    let mut shown = doc.clone();
+    let ocean_id = instance_id(&shown, "ocean-instance");
+    let violet_id = instance_id(&shown, "violet-instance");
+    let quiet_id = instance_id(&shown, "quiet-instance");
+    components::resolve(&mut shown).unwrap();
+    assert_eq!(rendered(&shown, &ocean_id), ["Launch scan", "Launch scan"]);
+    assert_eq!(rendered(&shown, &violet_id), ["Review results"]);
+    assert_eq!(rendered(&shown, &quiet_id), ["Hold"]);
+
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (mut tree, _, _) = fig::read_fig(&bytes).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let by_name = |name: &str| {
+        rows.iter().find(|row| row["name"] == name).unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let ocean = by_name("ocean-instance");
+    let violet = by_name("violet-instance");
+    let quiet = by_name("quiet-instance");
+    let mut ocean_text = text_copies(ocean);
+    ocean_text.sort();
+    assert_eq!(ocean_text, ["Launch scan", "Launch scan"], "property-only copy must not leave symbolOverrides empty");
+    assert_eq!(assignment_copies(ocean), ["Launch scan"]);
+    assert_eq!(text_copies(violet), ["Review results"]);
+    assert_eq!(assignment_copies(violet), ["From property"]);
+    assert!(text_copies(quiet).is_empty(), "a property value equal to the master text is not a second override");
+    assert_eq!(assignment_copies(quiet), ["Hold"]);
+    assert_eq!(ocean["symbolData"]["symbolID"], by_name("Tone=Ocean")["guid"]);
+    assert_eq!(violet["symbolData"]["symbolID"], by_name("Tone=Violet")["guid"]);
+    let ocean_symbol = by_name("Tone=Ocean");
+    let master_text: Vec<_> = rows
+        .iter()
+        .filter(|row| row["type"] == "TEXT" && row["parentIndex"]["guid"] == ocean_symbol["guid"])
+        .map(|row| row["textData"]["characters"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(master_text.contains(&"Ocean signal".to_owned()));
+    assert!(master_text.contains(&"Side note".to_owned()));
+    assert!(rows.iter().any(|row| {
+        row["parentIndex"]["guid"] == ocean_symbol["guid"]
+            && row["componentPropRefs"].as_array().is_some_and(|refs| {
+                refs.iter().any(|reference| reference["componentPropNodeField"] == "TEXT_DATA")
+            })
+    }));
+
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    let ocean_id = instance_id(&reopened, "ocean-instance");
+    let violet_id = instance_id(&reopened, "violet-instance");
+    let quiet_id = instance_id(&reopened, "quiet-instance");
+    let mut resolved = reopened.clone();
+    components::resolve(&mut resolved).unwrap();
+    assert_eq!(rendered(&resolved, &ocean_id), ["Launch scan", "Launch scan"]);
+    assert_eq!(rendered(&resolved, &violet_id), ["Review results"]);
+    assert_eq!(rendered(&resolved, &quiet_id), ["Hold"]);
+    let violet_node = &resolved.nodes[&violet_id];
+    let violet_instance = violet_node.instance.as_ref().unwrap();
+    assert!(violet_instance.property_values.values().any(|value| value == "From property"));
+    assert!(violet_instance.overrides.values().any(|fields| fields.get("text").and_then(Value::as_str) == Some("Review results")));
+
+    // A resave that drops property definitions but keeps the text records and
+    // the now-unresolved assignments. The copy and the main-component link stay.
+    for row in tree["nodeChanges"].as_array_mut().unwrap() {
+        if row["type"] == "SYMBOL" {
+            row.as_object_mut().unwrap().remove("componentPropDefs");
+        }
+    }
+    let dropped = fig::document_from_canvas(&tree, BTreeMap::new(), Vec::new()).unwrap();
+    let warning = notes(&dropped);
+    assert!(warning.contains("property assignment"), "{warning}");
+    let ocean_id = instance_id(&dropped, "ocean-instance");
+    let violet_id = instance_id(&dropped, "violet-instance");
+    let quiet_id = instance_id(&dropped, "quiet-instance");
+    let mut dropped = dropped;
+    components::resolve(&mut dropped).unwrap();
+    assert_eq!(rendered(&dropped, &ocean_id), ["Launch scan", "Launch scan"]);
+    assert_eq!(rendered(&dropped, &violet_id), ["Review results"]);
+    assert_eq!(rendered(&dropped, &quiet_id), ["Hold"]);
+}
+
+fn sketch_layers(bytes: &[u8]) -> Vec<Value> {
+    let files = interop::read_zip_public(bytes).unwrap();
+    let page = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+    let page: Value = serde_json::from_slice(page.1).unwrap();
+    page["layers"].as_array().unwrap().clone()
+}
+
+fn walk<'a>(layers: &'a [Value], found: &mut Vec<&'a Value>) {
+    for layer in layers {
+        found.push(layer);
+        if let Some(children) = layer["layers"].as_array() {
+            walk(children, found);
+        }
+    }
+}
+
+fn string_overrides(layer: &Value) -> Vec<String> {
+    let mut copies: Vec<_> = layer["overrideValues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["overrideName"].as_str().is_some_and(|name| name.ends_with("_stringValue")))
+        .filter_map(|row| row["value"].as_str().map(str::to_owned))
+        .collect();
+    copies.sort();
+    copies
+}
+
+fn rewrite_zip(files: BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn strip_user_info(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else { return };
+    object.remove("userInfo");
+    if let Some(layers) = object.get_mut("layers").and_then(Value::as_array_mut) {
+        for layer in layers {
+            strip_user_info(layer);
+        }
+    }
+}
+
+#[test]
+fn property_only_caption_is_an_executable_sketch_text_override() {
+    let doc = orbit();
+    let bytes = interop::export_sketch(&doc).unwrap();
+    let layers = sketch_layers(&bytes);
+    let mut flat = Vec::new();
+    walk(&layers, &mut flat);
+    let named = |name: &str| *flat.iter().find(|layer| layer["name"] == name).unwrap_or_else(|| panic!("missing {name}"));
+    assert_eq!(string_overrides(named("ocean-instance")), ["Launch scan", "Launch scan"]);
+    assert_eq!(string_overrides(named("violet-instance")), ["Review results"]);
+    assert!(string_overrides(named("quiet-instance")).is_empty());
+    assert_eq!(named("ocean-instance")["symbolID"], named("ocean")["symbolID"]);
+    assert_eq!(named("violet-instance")["symbolID"], named("violet")["symbolID"]);
+    assert_eq!(named("quiet-instance")["symbolID"], named("quiet")["symbolID"]);
+
+    let mut reopened = interop::import_sketch_report(&bytes).unwrap().document;
+    let ocean_id = instance_id(&reopened, "ocean-instance");
+    let violet_id = instance_id(&reopened, "violet-instance");
+    let quiet_id = instance_id(&reopened, "quiet-instance");
+    let ocean = &reopened.nodes[&ocean_id];
+    assert!(ocean.instance.as_ref().unwrap().property_values.values().any(|value| value == "Launch scan"));
+    assert!(ocean.instance.as_ref().unwrap().overrides.values().all(|fields| fields.get("text").is_none()));
+    components::resolve(&mut reopened).unwrap();
+    assert_eq!(rendered(&reopened, &ocean_id), ["Launch scan", "Launch scan"]);
+    assert_eq!(rendered(&reopened, &violet_id), ["Review results"]);
+    assert_eq!(rendered(&reopened, &quiet_id), ["Hold"]);
+
+    let mut files = interop::read_zip_public(&bytes).unwrap();
+    for (name, bytes) in files.iter_mut() {
+        if !name.ends_with(".json") { continue; }
+        let mut value: Value = serde_json::from_slice(bytes).unwrap();
+        strip_user_info(&mut value);
+        *bytes = serde_json::to_vec(&value).unwrap();
+    }
+    let mut native = interop::import_sketch_report(&rewrite_zip(files)).unwrap().document;
+    let ocean_id = instance_id(&native, "ocean-instance");
+    let violet_id = instance_id(&native, "violet-instance");
+    let quiet_id = instance_id(&native, "quiet-instance");
+    components::resolve(&mut native).unwrap();
+    assert_eq!(rendered(&native, &ocean_id), ["Launch scan", "Launch scan"]);
+    assert_eq!(rendered(&native, &violet_id), ["Review results"]);
+    assert_eq!(rendered(&native, &quiet_id), ["Hold"]);
+}

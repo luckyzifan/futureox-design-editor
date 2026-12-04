@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { _electron, chromium, expect, type Page } from '@playwright/test'
 import { createServer } from 'vite'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 
 const { values } = parseArgs({ options: {
   fixture: { type: 'string' }, electron: { type: 'boolean' },
@@ -175,6 +176,7 @@ try {
     const profiles = path.join(output, 'profiles'); await mkdir(profiles)
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([key]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
+    if (!values.app) await assertCurrentDesktopBuild(desktop)
     application = await _electron.launch({ executablePath: values.app || requireDesktop('electron'),
       args: [...(values.app ? [] : [desktop]), '--desktop-gui-test'], env: { ...env, TMPDIR: profiles },
       chromiumSandbox: true, timeout: 45_000 })

@@ -1,3 +1,4 @@
+export declare const OPERATION_BACKEND_LIMITS: Readonly<{ maxMethods: 512; maxAuditEntries: 512; maxIdentifierLength: 128 }>
 export interface BackendContext { signal?: AbortSignal; requestId?: string | number }
 export interface OperationRequest { id?: string | number; method: string; params?: Record<string, unknown>; expectedRevision?: number; documentId?: string; session?: number }
 export interface OperationMethod { name: string; description: string; inputSchema: Record<string, unknown>; mutates: boolean; grant?: 'workspace' | 'settings' }

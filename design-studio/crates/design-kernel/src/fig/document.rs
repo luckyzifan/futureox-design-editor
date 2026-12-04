@@ -1732,6 +1732,13 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     if doc.nodes.values().any(|node| node.effects.iter().any(|effect| effect.gradient_blur.is_some())) {
         *version = (*version).max(9);
     }
+    let mut spatial_band = 0;
+    for effects in doc.nodes.values().filter_map(|node| node.spatial.as_ref()) {
+        spatial_band = spatial_band.max(if effects.preserve3d { 25 } else { 24 });
+    }
+    if spatial_band != 0 {
+        *version = (*version).max(spatial_band);
+    }
     if doc.requires_schema17() {
         *version = (*version).max(17);
     }

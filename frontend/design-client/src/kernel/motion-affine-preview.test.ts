@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, effect, node } from '../model'
-import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, type MotionAffineAdmission } from './motion-affine-preview'
+import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible, type MotionAffineAdmission } from './motion-affine-preview'
 
 afterEach(() => vi.useRealTimers())
 
@@ -45,6 +45,24 @@ test('only an isolated moving root can reproject the cached capture', () => {
   expect(affineContentRoot(doc, page.id, [board.id])).toBeUndefined()
   expect(motionAffineEligible(admission({ transforms: { other: [1, 0, 0, 1, 0, 0] } }))).toBe(false)
   expect(motionAffineEligible(admission({ scene: { checkerboard: true } }))).toBe(false)
+})
+
+test('a pure translation of the isolated capture is admitted and a resize is not', () => {
+  const base = admission({
+    transforms: { 'node-1': [1, 0, 0, 1, 12, -4] },
+    session: { ...admission().session, affine: false, fixedWindow: false },
+  })
+  expect(motionTranslationEligible({ ...base, pureTranslation: true })).toBe(true)
+  // Width/height edits are not an affine session and are not a pure translation.
+  expect(motionTranslationEligible({ ...base, pureTranslation: false })).toBe(false)
+  expect(motionAffineEligible(base)).toBe(false)
+  expect(motionTranslationEligible({ ...base, pureTranslation: true, scene: { grid: true } })).toBe(false)
+  expect(motionTranslationEligible({ ...base, pureTranslation: true, session: { ...base.session, clippedBoard: true } })).toBe(false)
+  expect(motionTranslationEligible({ ...base, pureTranslation: true, session: { ...base.session, nativePosePending: true } })).toBe(false)
+  // An older compile may still own the GPU. The displayed texture matches the
+  // compiled scene, so the pointer pose can move before that compile returns.
+  expect(motionTranslationEligible({ ...base, pureTranslation: true, compileInFlight: true, session: { ...base.session, nativePosePending: true } })).toBe(true)
+  expect(motionAffineEligible(admission({ compileInFlight: true, session: { ...admission().session, nativePosePending: true } }))).toBe(true)
 })
 
 test('resize and other non-affine or structural sessions are not covered', () => {

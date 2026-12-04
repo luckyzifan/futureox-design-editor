@@ -2,7 +2,7 @@
 
 This exercise creates an original three-page design through the local MCP server, shared operation registry, Editor and repository Rust/WASM. It sends JSON-RPC over in-memory NDJSON. It exercises the actual font, geometry, editing and native codec paths with an authored replay plan.
 
-Build the current WASM first. The full bundled font brings the serialized draft to about 24 MB. Run it on a host with enough working memory for the editor's 16× reserve. For a dedicated Node replay, the commands below configure a 384 MiB test-session budget. Use that setting on a host with at least 768 MiB of available memory at launch. [Document capacity](../../../docs/DOCUMENT_CAPACITY_V1.md)
+Build the current WASM first. The full bundled font brings the serialized draft to about 24 MB. Run it on a host with enough working memory for the editor's 16× reserve. For a dedicated Node replay, the commands below configure a 384 MiB test-session budget. Use that setting on a host with at least 768 MiB of available memory at launch. Document capacity
 
 ## First checkpoint
 

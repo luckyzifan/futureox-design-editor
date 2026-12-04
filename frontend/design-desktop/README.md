@@ -2,7 +2,7 @@
 
 Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. The desktop starts in local mode and can connect to the separately maintained collaboration service from Settings.
 
-Open `.fd` for the native editable document. The file menu imports Sketch, FIG, SVG and PDF with format-specific reporting. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and [architecture](../../docs/architecture/README.zh-CN.md).
+Open `.fd` for the native editable document. The file menu imports Sketch, FIG, SVG and PDF with format-specific reporting. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
 
 ## Develop and test
 
@@ -44,7 +44,7 @@ bun run test:smoke
 bun run start
 ```
 
-The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · [Package acceptance](../../docs/RELEASE_PACKAGE_ACCEPTANCE.zh-CN.md)
+The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · Package acceptance
 
 ### Optional GPU working-set ceiling
 
@@ -166,7 +166,7 @@ The regular variant is under `release/` and the tagged local variant under `rele
 bun run test:canvas-interaction --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-desgin
 ```
 
-Pass `--output=/absolute/new-directory` to retain the screenshots and results for review. The check keeps its Electron profile in disposable storage. The release documentation lists the separate target-platform and signing requirements. Historical macOS results are available in [early desktop validation](../../docs/verification/HISTORICAL_ACCEPTANCE_202610.zh-CN.md). [Release package acceptance](../../docs/RELEASE_PACKAGE_ACCEPTANCE.zh-CN.md)
+Pass `--output=/absolute/new-directory` to retain the screenshots and results for review. The check keeps its Electron profile in disposable storage. The release documentation lists the separate target-platform and signing requirements. Historical macOS results are available in early desktop validation. Release package acceptance
 
 If the official Electron ZIP is available locally, use `ELECTRON_ZIP_DIR` to name its directory. The package script matches `electron-v<version>-<platform>-<arch>.zip` to the pinned Electron checksum.
 
@@ -175,7 +175,7 @@ If the official Electron ZIP is available locally, use `ELECTRON_ZIP_DIR` to nam
 - Main process dialogs select `.fd` destinations; the renderer receives opaque
   capabilities and file display names, never arbitrary filesystem access.
 - Local files are checked against the Rust model. Document payloads are bounded to
-  **a trusted startup memory allowance**, stdio frames to **64 MiB**, and pending RPC requests to eight. Larger admitted documents use ordered 1 MiB multipart chunks, not larger frames. See [document capacity](../../docs/DOCUMENT_CAPACITY_V1.md).
+  **a trusted startup memory allowance**, stdio frames to **64 MiB**, and pending RPC requests to eight. Larger admitted documents use ordered 1 MiB multipart chunks, not larger frames. See document capacity.
 - Saving uses the last observed hash and rejects external changes. Save As obtains a
   new destination baseline; when adding an extension changes the selected destination,
   an existing normalized target needs its own explicit replacement confirmation.
@@ -207,7 +207,7 @@ If the official Electron ZIP is available locally, use `ELECTRON_ZIP_DIR` to nam
 - [Electron process sandboxing](https://www.electronjs.org/docs/latest/tutorial/sandbox)
 - [Electron custom protocols](https://www.electronjs.org/docs/latest/api/protocol)
 
-See the [repository architecture](../../docs/architecture/README.zh-CN.md) and [rendering architecture](../../docs/architecture/RENDERING.zh-CN.md) for current boundaries.
+See the repository architecture and rendering architecture for current boundaries.
 
 ## Legacy native archive admission and bounded read-only preview
 

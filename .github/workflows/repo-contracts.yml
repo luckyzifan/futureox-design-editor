@@ -1,0 +1,24 @@
+name: Repository contracts and render invariants
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  repo-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check repository architecture, hygiene, and link contracts
+        run: node scripts/check-repo-contracts.mjs
+      - name: Run repository contract and script hygiene tests
+        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs
+      - name: Run zero-dependency kernel policy and diagnostics contracts
+        working-directory: frontend/design-client
+        run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs
+      - name: Run MCP adapter syntax and unit tests
+        working-directory: frontend/design-mcp
+        run: npm run check && npm test
