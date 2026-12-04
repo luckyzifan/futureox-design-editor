@@ -95,6 +95,12 @@ pub fn bilinear(p: [f32; 4], u: f32, v: f32) -> f32 {
         // output validation; never panic or turn an invalid input into pixels.
         return f32::NAN;
     }
+    bilinear_finite(p, u, v)
+}
+
+/// [`bilinear`] after the caller has proved finite colors and fractions in [0, 1].
+#[inline(always)]
+pub(crate) fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
     let p = p.map(|x| if x == 0. { 0. } else { x });
     if p.iter().all(|x| x.to_bits() == p[0].to_bits()) {
         return p[0];

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 struct Fixture {
     doc: Document,
     images: Images,
+    image_planes: crate::image_plane::ImagePlaneCache,
     prepared: HashMap<String, Prepared>,
     concealed_glass: std::collections::HashSet<String>,
     stats: Stats,
@@ -33,6 +34,7 @@ impl Fixture {
             doc: engine.doc.take().unwrap().into(),
             // Loading the document configures the real Images color settings.
             images: engine.images,
+            image_planes: crate::image_plane::ImagePlaneCache::default(),
             prepared: HashMap::new(),
             concealed_glass: Default::default(),
             stats: Stats {
@@ -61,6 +63,7 @@ impl Fixture {
             doc: &self.doc,
             prepared: &self.prepared,
             images: &mut self.images,
+            image_planes: &mut self.image_planes,
             stats: &mut self.stats,
             budget: Budget::new(COMPOSITING_BYTES),
             extent,
