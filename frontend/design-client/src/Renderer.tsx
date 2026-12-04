@@ -1,4 +1,5 @@
 import { color_controls_matrix } from './generated/design-kernel/design_kernel'
+import type {CompatibleRamp,CompatibleRamps} from './svg-perceptual'
 import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
@@ -56,21 +57,20 @@ export function gradientLine(angle: number) {
   const half = (Math.abs(x) + Math.abs(y)) / 2
   return { x1: 0.5 - x * half, y1: 0.5 - y * half, x2: 0.5 + x * half, y2: 0.5 + y * half }
 }
-function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode }) {
+function Color({ paint: p, id, n, compatible }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp }) {
+  const stops=()=>compatible
+    ? compatible.stops.map((s,i)=><stop key={i} {...s}/>)
+    : p.stops.map((s,i)=><stop key={i} offset={s.offset} {...svgStop(s.color)}/>)
   if (p.kind === 'linear')
     return (
-      <linearGradient id={id} {...(p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle))} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB">
-        {p.stops.map((s, i) => (
-          <stop key={i} offset={s.offset} {...svgStop(s.color)} />
-        ))}
+      <linearGradient id={id} {...(p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle))} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB" data-futureox-gradient={compatible?.receipt}>
+        {stops()}
       </linearGradient>
     )
   if (p.kind === 'radial')
     return (
-      <radialGradient id={id} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB">
-        {p.stops.map((s, i) => (
-          <stop key={i} offset={s.offset} {...svgStop(s.color)} />
-        ))}
+      <radialGradient id={id} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB" data-futureox-gradient={compatible?.receipt}>
+        {stops()}
       </radialGradient>
     )
   if (p.kind === 'image')
@@ -347,8 +347,8 @@ const Surface = React.memo(function Surface({ n, fonts, textMode, nativeRect }: 
     </>
   )
 })
-type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable' }
-export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines' }: Props) {
+type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable'; svgRamps?:CompatibleRamps }
+export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines',svgRamps }: Props) {
   const expanded = useMemo(() => expandRepeats(doc), [doc])
   doc = useMemo(() => sketchMaskScene(expanded), [expanded])
   const page = doc.pages.find((p) => p.id === pageId)!
@@ -476,7 +476,8 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
               {n.fills
                 .filter((p) => p.visible)
                 .map((p, i) => (
-                  <Color key={p.id} paint={p} id={`paint-${id}-${i}`} n={n} />
+                  <Color key={p.id} paint={p} id={`paint-${id}-${i}`} n={n}
+                    compatible={exporting ? svgRamps?.get(`paint-${id}-${i}`) : undefined} />
                 ))}
               {n.strokes
                 .filter((s) => s.visible)

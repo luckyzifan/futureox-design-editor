@@ -1,4 +1,5 @@
 import { TriangleAlert } from 'lucide-react'
+import { svgGradientOption } from './svg-perceptual'
 import { selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
 import {
@@ -71,6 +72,12 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     ()=>hasSettings ? pdfVectorIssues(editor.state.doc,editor.state.page,{kind:'selection',nodeIds:[node.id]},figmaMode) : [],
     [editor.state.doc,editor.state.page,node.id,hasSettings,figmaMode])
   const hasVectorPreset = !!node.exportSettings?.some(s => s.format === 'pdf-vector')
+  const hasSvg=node.exportSettings?.some(s=>s.format==='svg')
+  const svgMode=useMemo(()=>!figmaMode && hasSvg && node.kind!=='slice'
+    ? svgGradientOption(editor.state.doc,node.id) : 'none', [editor.state.doc,node.id,node.kind,hasSvg,figmaMode])
+  const [allowApproximation,setAllowApproximation]=useState(false)
+  const approximate=svgMode==='available' && allowApproximation
+  useEffect(()=>{setAllowApproximation(false)},[node.id,editor.sessionGeneration,svgMode,figmaMode])
   const p3Svg = !figmaMode && editor.state.doc.colorManagement?.compositingSpace === 'display-p3' &&
     node.exportSettings?.some(s=>s.format==='svg')
   const extendedPreview = vectorIssues.includes('扩展 sRGB 预览')
@@ -88,11 +95,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         : undefined
   )
   const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
-  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice)
+  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) || (svgMode!=='none' && !approximate)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
-  useEffect(()=>{release();setPreviews([])},[node,editor.state.doc,editor.state.page])
+  useEffect(()=>{release();setPreviews([])},[node,editor.state.doc,editor.state.page,approximate])
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
@@ -160,7 +167,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
       const colorOutput=layerExportColorOutput(request.document,node.id,selected)
-      const {exportImage,targetBounds,filename}=await import('./export')
+      const {exportImage,compatibleSketchSvg,targetBounds,filename}=await import('./export')
       const bounds=targetBounds(request.document,request.page,target)
       const pngBounds=sketchGroupPngBounds(request.document,target,bounds)
       const batch = settings.map((setting, i) => {
@@ -198,7 +205,9 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
         const fitted = fitSketchExport(target, size, remaining + pixels)
-        const asset = await exportImage(document, request.page, format, scale, colorOutput, request.signal, fitted)
+        const asset = format==='svg' && approximate
+          ? compatibleSketchSvg(document,request.page,fitted,scale)
+          : await exportImage(document, request.page, format, scale, colorOutput, request.signal, fitted)
         if (pixels && asset.width && asset.height) remaining += pixels - asset.width * asset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
@@ -366,6 +375,17 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     {managed && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
     {explicit && !selected && <p className="muted">{tr('此图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码；未选择时不会导出，也不会把高光静默压成 8 位。')}</p>}
     {managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
+    {svgMode==='available' && <>
+      <label className="check-row"><input type="checkbox" checked={approximate} disabled={busy}
+        onChange={event=>{setAllowApproximation(event.currentTarget.checked);setMessage('')}}/>
+        {en?'Approximate with sRGB SVG stops':'用 sRGB 色标近似渐变'}</label>
+      <p role="note" className="muted">{en
+        ? 'Adds vector stops. RGB interpolation error is at most 0.5/255 per channel before rendering. Other viewers may round colors. Futureox restores the original stops if unchanged.'
+        : '导出为矢量色标。渲染前每个 RGB 分量的插值误差不超过 0.5/255。查看器可能舍入颜色。未改动色标时，Futureox 可恢复原始渐变。'}</p>
+    </>}
+    {svgMode==='blocked' && <p role="note" className="muted">{en
+      ? 'Portable perceptual SVG requires simple, bounded sRGB linear or radial fills. Keep the Sketch file for this layer.'
+      : '兼容 SVG 仅支持有界 sRGB 的简单线性或径向填充。请保留此图层的 Sketch 文件。'}</p>}
     {node.exportSettings?.length === 1 && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate(true)}>{tr('导出此图层…')}</button>}
     {!!node.exportSettings?.length && <button type="button" className="wide-button" disabled={blocked} onClick={()=>void generate()}>{busy?tr('生成中…'):tr('预览并导出此图层')}</button>}
     {busy && <button type="button" className="wide-button" onClick={()=>owner.current.close()}>{tr('取消导出')}</button>}
