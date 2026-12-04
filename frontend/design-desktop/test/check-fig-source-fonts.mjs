@@ -24,6 +24,7 @@ const baseline = process.argv.includes('--baseline')
 // The candidate compares every decompressed byte except type and session.
 const envelopeReference = process.env.FIG_117_ENVELOPE_REFERENCE
 const oldCanvas = 'c6aaf72cc2b6bbb12ceca3625b2ae68aafe1045b30a385d23f51cad0c260e4c6'
+const standaloneCanvas = '838f18f6d5367d5ab7308a38e9e1b8d393be2f5389faa561f82bf8503fe8ea9b'
 const hash = data => createHash('sha256').update(data).digest('hex')
 assert.ok(tool, 'Provide SKETCHTOOL for Sketch 238420')
 assert.match(execFileSync(tool, ['--version'], { encoding:'utf8' }), /2026\.4\.1 \(238420\)/)
@@ -91,12 +92,9 @@ function checkFonts(data, expected) {
 
 async function check117(data) {
   const p = parts(data)
-  if (baseline) assert.equal(p.digest,oldCanvas)
-  if (process.env.FIG_117_CANVAS_SHA256) assert.equal(p.digest,process.env.FIG_117_CANVAS_SHA256)
-  if (!envelopeReference) {
-    if (!process.env.FIG_117_CANVAS_SHA256) assert.equal(p.digest,oldCanvas)
-    return p.digest
-  }
+  const expectedCanvas = baseline ? oldCanvas : process.env.FIG_117_CANVAS_SHA256 ?? standaloneCanvas
+  assert.equal(p.digest,expectedCanvas)
+  if (!envelopeReference) return p.digest
   assert.ok(path.isAbsolute(envelopeReference))
   const zip=unzipSync(data), raw=Buffer.from(inflateSync(p.data))
   const msg=p.codec.decodeMessage(raw)
