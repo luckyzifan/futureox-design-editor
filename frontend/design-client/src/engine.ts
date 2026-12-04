@@ -60,7 +60,7 @@ import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
 import { breakOpenPageMaskChain } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
-import { deeperSelectionHit, interactivePath, marqueeScope, navigateSelection, shallowSelectionHit } from './selection-hierarchy'
+import { deeperSelectionHit, interactivePath, marqueeScope, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
 import type { ComponentProperty } from './model'
 import {
@@ -2062,7 +2062,12 @@ export class Editor {
   remove() {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)
     try {
-    this.removeNodes(this.topSelection(), '删除图层', [])
+    const ids = this.topSelection()
+    // Figma clears the selection. Sketch stays on the next Layer List sibling.
+    const selection = interfacePreference.getSnapshot().uiMode === 'sketch'
+      ? sketchDeleteSuccessor(this.state.doc, this.state.page, ids, this.parentMap())
+      : []
+    this.removeNodes(ids, '删除图层', selection)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
