@@ -3,7 +3,10 @@ import {certifyExactImageRange,createExactImageRangeAccumulator} from './exact-i
 /** Validate a complete monotone upload. Caller owns and destroys an unpublished
  * target on any decoder/write/length failure. No partial resource is reusable. */
 export function validateLinearImageDimensions(width:number,height:number){
-  if(![width,height].every(n=>Number.isSafeInteger(n)&&n>0&&n<=8192)||width*height>16_777_216)throw Error('Invalid PNG row upload dimensions')
+  if(!linearImageDimensionsSupported(width,height))throw Error('Invalid PNG row upload dimensions')
+}
+export function linearImageDimensionsSupported(width:number,height:number){
+  return [width,height].every(n=>Number.isSafeInteger(n)&&n>0&&n<=8192)&&width*height<=16_777_216
 }
 export function writeLinearImageRows(width:number,height:number,rows:LinearImageRows,
   write:(y:number,height:number,pixels:Float32Array)=>void,collectRange=false){

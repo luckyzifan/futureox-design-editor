@@ -1,5 +1,5 @@
 import {expect,test} from 'vitest'
-import {copySourceWindow,linearSrgbWindow,magnifiedImageWindow,sourceImageWindow} from './source-image-window'
+import {boundedPngSourceWindow,copySourceWindow,linearSrgbWindow,magnifiedImageWindow,sourceImageWindow} from './source-image-window'
 test('a sampling window includes every bilinear neighbour and preserves oriented premultiplied float words',()=>{
  const rect={x:-9,y:5,w:4,h:3},axes=new Float32Array(32)
  for(let i=0;i<4;i++)axes.set([254+i,.375,1,-1],4*i)
@@ -29,6 +29,18 @@ test('magnified bilinear windows include the neighbours of all four native phase
  planes[3].forEach((_,i,a)=>{if(i>=4*size && i%4===0)a[i]=31})
  expect(magnifiedImageWindow(planes,target,40,32)).toEqual({x:0,y:29,w:4,h:3})
  expect(magnifiedImageWindow(planes.slice(1),target,40,32)).toBeUndefined()
+})
+
+test('an oversized PNG window uses unaligned exact taps when alignment exceeds the decoder budget',()=>{
+ const size=514,target={x:0,y:0,w:size,h:size}
+ const axes=new Float32Array(size*8)
+ for(let i=0;i<size;i++){
+   axes.set([255+i,.25,1,-1],4*i)
+   axes.set([8191+i,.5,1,-1],4*(size+i))
+ }
+ expect(sourceImageWindow(axes,target,3840,19686,256)).toBeUndefined()
+ expect(boundedPngSourceWindow(axes,target,3840,19686,4_194_304,8192)).toEqual({x:255,y:8191,w:515,h:515})
+ expect(boundedPngSourceWindow(axes,target,3840,19686,262144,8192)).toBeUndefined()
 })
 
 test('straight texel crop uses both transfer rows and preserves transparent edges',()=>{

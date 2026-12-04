@@ -1,7 +1,29 @@
 import {describe,it,expect,vi,afterEach} from 'vitest'
-import {compactSourceAxes,denseSourceReadAccounting,hostedDenseByteFrame,hostedStraightFloatInputs,noteHostedStraightImage,readDenseSourceGrid,readDenseSourceGridBytes,sampleHostedByteImage,straightImageUploadRows} from './source-bitmap-grid'
+import {compactSourceAxes,denseSourceReadAccounting,hostedDenseByteFrame,hostedStraightFloatInputs,noteHostedStraightImage,readDenseSourceGrid,readDenseSourceGridBytes,readSourceGrid,readSourceWindow,sampleHostedByteImage,straightImageUploadRows} from './source-bitmap-grid'
 import {straight_srgb8_table} from '../../generated/design-kernel/design_kernel'
 afterEach(()=>vi.unstubAllGlobals())
+
+it('reads an exact source rectangle with the same premultiplication as the grid reader',()=>{
+ const bytes=Uint8Array.of(23,100,196,128, 190,42,51,0)
+ const calls:{url:string,samples:number[]}[]=[]
+ let pressure=false
+ vi.stubGlobal('XMLHttpRequest',class{
+  status=200;response=new ArrayBuffer(0);url=''
+  open(_method:string,url:string){this.url=url}
+  send(samples:Uint32Array){
+   calls.push({url:this.url,samples:[...samples]})
+   if(this.url.endsWith('&span=1')&&pressure){this.status=503;return}
+   this.response=bytes.slice().buffer
+  }
+ })
+ const table=straight_srgb8_table(),lut=new Float32Array(table.buffer,table.byteOffset,512)
+ const image='source?samples=1',window={x:256,y:8192,w:2,h:1}
+ expect(readSourceWindow(image,window,lut)).toEqual(readSourceGrid(image,[256,257],[8192],lut))
+ expect(calls[0]).toEqual({url:image+'&span=1',samples:[256,8192,2,1]})
+ pressure=true
+ expect(readSourceWindow(image,window,lut)).toBeUndefined()
+})
+
 describe('file-backed image grid',()=>{
  it('preserves fractions and contain margins, mapping repeated and last texels to the same samples',()=>{
  const axes=new Float32Array([4,.125,1,-1,4,.75,1,-1,9,.5,1,-1,2,.25,1,-1,0,0,0,-1,0,0,0,0])
