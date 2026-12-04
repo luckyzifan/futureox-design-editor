@@ -1,6 +1,6 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { apply, inverse, multiply, boxPoints, bounds } from './commands/affine'
-import { captureBoardFrame } from './retained-board-capture'
+import { captureBoardFrame, retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { formatAngleDegrees } from './selection-handles'
 import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
@@ -72,6 +72,172 @@ export function isolatedGestureCrop(box: Bounds, others: readonly Bounds[], view
   if (!others.some(other=>overlaps(crop,other) || overlaps(moved,other))) return box
 }
 
+/** Copy the nearest pixel just outside a cleared rectangle into that rectangle.
+ * A backdrop blur has no second layer in the composited frame; the border of
+ * the lifted leaf is the blur already on screen, and stretching it across the
+ * hole keeps the leaf from leaving a flat rectangle while the exact frame
+ * catches up. */
+export function fillHoleFromBorder(pixels: Uint8ClampedArray, width: number, height: number,
+  hole: { x: number; y: number; width: number; height: number }): void {
+  const x0 = Math.max(0, Math.floor(hole.x))
+  const y0 = Math.max(0, Math.floor(hole.y))
+  const x1 = Math.min(width, Math.ceil(hole.x + hole.width))
+  const y1 = Math.min(height, Math.ceil(hole.y + hole.height))
+  if (!(x1 > x0) || !(y1 > y0) || pixels.length < width * height * 4) return
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const candidates: Array<[number, number, number]> = [
+        [x0 - 1, y, x - (x0 - 1)],
+        [x1, y, x1 - x],
+        [x, y0 - 1, y - (y0 - 1)],
+        [x, y1, y1 - y],
+      ]
+      let source: [number, number] | null = null
+      let distance = Infinity
+      for (const [sx, sy, span] of candidates) {
+        if (sx < 0 || sy < 0 || sx >= width || sy >= height || span >= distance) continue
+        distance = span
+        source = [sx, sy]
+      }
+      if (!source) continue
+      const from = (source[1] * width + source[0]) * 4
+      const to = (y * width + x) * 4
+      pixels[to] = pixels[from]
+      pixels[to + 1] = pixels[from + 1]
+      pixels[to + 2] = pixels[from + 2]
+      pixels[to + 3] = pixels[from + 3]
+    }
+  }
+}
+
+const backdropKinds = new Set(['background-blur', 'glass'])
+
+function boundsOverlap(a: Bounds, b: Bounds): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  if (!(right > x) || !(bottom > y)) return null
+  return { x, y, width: right - x, height: bottom - y }
+}
+
+function axisAligned(matrix: Matrix): boolean {
+  return Math.abs(matrix[1]) < 1e-6 && Math.abs(matrix[2]) < 1e-6 && matrix[0] > 1e-6 && matrix[3] > 1e-6
+}
+
+function parentMap(document: DesignDocument): Map<string, string> {
+  const parents = new Map<string, string>()
+  const visit = (id: string) => {
+    const node = document.nodes[id]
+    if (!node) return
+    for (const child of node.children) {
+      if (parents.has(child)) continue
+      parents.set(child, id)
+      visit(child)
+    }
+  }
+  for (const page of document.pages) for (const id of page.children) visit(id)
+  return parents
+}
+
+function masksChild(document: DesignDocument, node: DesignNode): boolean {
+  return !node.booleanOperation && node.children.some(id => {
+    const child = document.nodes[id]
+    return !!child?.visible && child.mask
+  })
+}
+
+function ancestorMatrix(document: DesignDocument, id: string, parents: Map<string, string>): Matrix | null {
+  const chain: Matrix[] = []
+  let cursor: string | undefined = id
+  for (let depth = 0; cursor && depth < 64; depth++) {
+    const node = document.nodes[cursor]
+    if (!node || node.transform.length !== 6 || !node.transform.every(Number.isFinite)) return null
+    chain.push(node.transform)
+    cursor = parents.get(cursor)
+  }
+  if (cursor) return null
+  let world: Matrix = [1, 0, 0, 1, 0, 0]
+  for (let index = chain.length - 1; index >= 0; index--) world = multiply(world, chain[index])
+  return world
+}
+
+/** A childless layer can ride the pointer as a bitmap when the exact CPU
+ * frame would otherwise repaint the whole viewport. Backdrop blur on an
+ * ancestor stays behind the leaf. A later sibling that already overlaps the
+ * leaf cannot be split out of the same pixels, so that drag keeps the exact
+ * renderer. Non-overlapping later siblings are returned as fixed covers. */
+export function cpuLeafTranslationPlan(
+  document: DesignDocument,
+  pageId: string,
+  id: string,
+  entries: readonly { id: string; bounds: Bounds }[],
+): { box: Bounds; covers: Bounds[]; clip: Bounds | null } | null {
+  const node = document.nodes[id]
+  const page = document.pages.find(item => item.id === pageId)
+  if (!node?.visible || !page || node.children.length > 0 || node.mask || node.booleanOperation ||
+      node.connector || node.fixedToViewport || node.opacity !== 1 ||
+      !['normal', 'pass-through'].includes(node.blend)) return null
+  if (node.effects.some(effect => effect.visible && (
+    backdropKinds.has(effect.kind) || effect.zoomBlur || effect.gradientBlur ||
+    effect.kind === 'noise' || effect.kind === 'texture'))) return null
+  const self = entries.find(entry => entry.id === id)
+  if (!self || ![self.bounds.x, self.bounds.y, self.bounds.width, self.bounds.height].every(Number.isFinite) ||
+      self.bounds.width <= 0 || self.bounds.height <= 0) return null
+  let pad = 0
+  for (const effect of node.effects) {
+    if (!effect.visible) continue
+    pad = Math.max(pad, Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0))
+  }
+  if (!Number.isFinite(pad) || pad > 4096) return null
+  const box = {
+    x: self.bounds.x - pad, y: self.bounds.y - pad,
+    width: self.bounds.width + pad * 2, height: self.bounds.height + pad * 2,
+  }
+  const parents = parentMap(document)
+  let clip: Bounds | null = null
+  for (let at = parents.get(id); at; at = parents.get(at)) {
+    const parent = document.nodes[at]
+    if (!parent?.visible || parent.mask || parent.booleanOperation || parent.opacity !== 1 ||
+        !['normal', 'pass-through'].includes(parent.blend) ||
+        (parent.layout && parent.layout.mode !== 'none') || masksChild(document, parent)) return null
+    if (parent.effects.some(effect => effect.visible && !backdropKinds.has(effect.kind))) return null
+    if (!parent.clip) continue
+    const entry = entries.find(item => item.id === at)
+    const matrix = ancestorMatrix(document, at, parents)
+    if (!entry || !matrix || !axisAligned(matrix)) return null
+    const next = intersectBounds(clip || entry.bounds, entry.bounds)
+    if (!next) return null
+    clip = next
+  }
+  const covers: Bounds[] = []
+  let cursor = id
+  let container = parents.get(id)
+  for (;;) {
+    const siblings = container ? document.nodes[container]?.children : page.children
+    if (!siblings) return null
+    const index = siblings.indexOf(cursor)
+    if (index < 0) return null
+    for (const siblingId of siblings.slice(index + 1)) {
+      const sibling = document.nodes[siblingId]
+      if (!sibling?.visible) continue
+      const bounds = entries.find(entry => entry.id === siblingId)?.bounds
+      if (!bounds) return null
+      if (boundsOverlap(bounds, box)) return null
+      covers.push(bounds)
+      if (covers.length > 32) return null
+    }
+    if (!container) break
+    cursor = container
+    container = parents.get(container)
+  }
+  return { box, covers, clip }
+}
+
 /** Fill the punched-out snapshot hole. A solid parent frame is closer to what
  * was behind the object than the page color; otherwise use the page. */
 export function gestureHoleColor(document: DesignDocument, pageId: string, parent: DesignNode | undefined): string {
@@ -82,6 +248,7 @@ export function gestureHoleColor(document: DesignDocument, pageId: string, paren
 }
 
 export type GestureFollowLayer = {
+  readonly leaf?: boolean
   holding: boolean
   waiting?: DesignDocument
   place(worldDelta: Matrix, screen: Point, degrees?: number): void
@@ -99,7 +266,11 @@ export function mountGestureFollow(host: HTMLElement, options: {
   box: Bounds
   view: FollowCamera
   corners: readonly Point[]
-  hole: string
+  hole: string | 'border'
+  fixedCovers?: readonly Bounds[]
+  clip?: Bounds | null
+  leaf?: boolean
+  holdMs?: number
   drawSelection: boolean
   selectionColor?: string
   ids: readonly string[]
@@ -113,6 +284,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
   if (!warp0) return null
   const root = document.createElement('div')
   root.dataset.testid = 'gesture-follow'
+  if (options.leaf) root.dataset.leafFollow = 'true'
   root.setAttribute('aria-hidden', 'true')
   Object.assign(root.style, {
     position: 'absolute', inset: '0', zIndex: '2', pointerEvents: 'none', overflow: 'hidden',
@@ -121,12 +293,52 @@ export function mountGestureFollow(host: HTMLElement, options: {
   background.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px`
   foreground.style.cssText = `position:absolute;left:${crop.x}px;top:${crop.y}px;width:${crop.width}px;height:${crop.height}px;will-change:transform;transform-origin:0 0`
   const context = background.getContext('2d')
-  if (context) {
+  const covers: HTMLCanvasElement[] = []
+  if (context && options.hole === 'border') {
+    try {
+      context.setTransform(1, 0, 0, 1, 0, 0)
+      const geometry = retainedCaptureGeometry(width, height, options.box, options.view, pixelRatio)
+      if (!geometry) return null
+      const image = context.getImageData(0, 0, background.width, background.height)
+      fillHoleFromBorder(image.data, background.width, background.height, geometry.pixelCrop)
+      context.putImageData(image, 0, 0)
+    } catch { return null }
+  } else if (context && options.hole !== 'border') {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
     context.fillStyle = options.hole
     context.fillRect(crop.x, crop.y, crop.width, crop.height)
   }
-  root.append(background, foreground)
+  if (context && options.fixedCovers?.length) {
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+    for (const cover of options.fixedCovers) {
+      const visible = visibleFollowBox(cover, options.view, width, height)
+      const geometry = visible && retainedCaptureGeometry(width, height, visible, options.view, pixelRatio)
+      if (!visible || !geometry) continue
+      const layer = document.createElement('canvas')
+      layer.width = geometry.pixelCrop.width
+      layer.height = geometry.pixelCrop.height
+      const layerContext = layer.getContext('2d')
+      if (!layerContext) return null
+      layerContext.drawImage(background, geometry.pixelCrop.x, geometry.pixelCrop.y, geometry.pixelCrop.width, geometry.pixelCrop.height,
+        0, 0, geometry.pixelCrop.width, geometry.pixelCrop.height)
+      layer.style.cssText = `position:absolute;left:${geometry.crop.x}px;top:${geometry.crop.y}px;width:${geometry.crop.width}px;height:${geometry.crop.height}px`
+      context.clearRect(geometry.crop.x, geometry.crop.y, geometry.crop.width, geometry.crop.height)
+      covers.push(layer)
+    }
+  }
+  const sprite = document.createElement('div')
+  if (options.clip) {
+    const origin = apply(followCamera(options.view), { x: options.clip.x, y: options.clip.y })
+    const far = apply(followCamera(options.view), { x: options.clip.x + options.clip.width, y: options.clip.y + options.clip.height })
+    Object.assign(sprite.style, {
+      position: 'absolute', overflow: 'hidden', pointerEvents: 'none',
+      left: `${origin.x}px`, top: `${origin.y}px`, width: `${far.x - origin.x}px`, height: `${far.y - origin.y}px`,
+    })
+    foreground.style.left = `${crop.x - origin.x}px`
+    foreground.style.top = `${crop.y - origin.y}px`
+    sprite.append(foreground)
+    root.append(background, sprite, ...covers)
+  } else root.append(background, foreground, ...covers)
   const hidden = new Map<SVGElement, string>()
   concealCanvasFeedback(host, options.ids, hidden)
   let polygon: SVGPolygonElement | undefined
@@ -154,11 +366,13 @@ export function mountGestureFollow(host: HTMLElement, options: {
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const layer: GestureFollowLayer = {
+    leaf: options.leaf === true,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(host) { if (!destroyed) concealCanvasFeedback(host, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
+      const started = performance.now()
       const warp = screenWarp(options.view, worldDelta)
       if (!warp) return
       const matrix = elementMatrix(warp, crop)
@@ -177,6 +391,9 @@ export function mountGestureFollow(host: HTMLElement, options: {
         hint.style.top = `${screen.y + 18}px`
         hint.textContent = `${formatAngleDegrees(degrees)}°`
       }
+      const samples = root.dataset.placeSamples ? JSON.parse(root.dataset.placeSamples) as number[] : []
+      samples.push(performance.now() - started)
+      root.dataset.placeSamples = JSON.stringify(samples.slice(-120))
     },
     holdForCommit() {
       holding = true
@@ -188,7 +405,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
       clearTimeout(timer)
       // Exact pixels replace this preview. If they never arrive, uncover the
       // canvas anyway so a commit cannot stay hidden behind the snapshot.
-      timer = setTimeout(() => layer.destroy(), 1500)
+      timer = setTimeout(() => layer.destroy(), options.holdMs ?? 1500)
     },
     releaseIfPresented(frame) {
       if (frame && waiting && frame.document === waiting && !frame.preview) layer.destroy()
