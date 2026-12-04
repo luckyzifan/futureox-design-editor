@@ -39,6 +39,11 @@ function inspect(files, edited) {
   assert.equal(asleep.value.skipCorners, true)
   assert.deepEqual(asleep.value.corners, smooth)
   if (!edited) return
+  const copy = doc.layerStyles.objects.find(s => s.name === 'Trim 2')
+  assert.notEqual(copy.do_objectID, edge.do_objectID)
+  assert.equal(copy.userDescription, edge.userDescription)
+  assert.equal(copy.value.skipCorners, edge.value.skipCorners)
+  assert.deepEqual(copy.value.corners, edge.value.corners)
   const all = layers => layers.flatMap(n => [n, ...all(n.layers ?? [])])
   const layers = all(read(files, doc.pages[0]._ref + '.json').layers)
   for (const name of ['Wash', 'Trim']) {
@@ -107,6 +112,9 @@ if (process.argv.includes('--native-only')) {
     await key('Meta+Shift+z'); await expect(radius).toHaveValue('26')
     await expect.poll(alpha, { timeout: 60000 }).toBe(0)
     await shot('style-corners')
+    await card('Trim').focus()
+    await key('Meta+d')
+    await expect(card('Trim 2')).toBeVisible()
     await card('应用 Trim').click()
     await expect(assets).toHaveCount(0)
     await show()
@@ -119,6 +127,6 @@ if (process.argv.includes('--native-only')) {
     await exportSketch(app, page, file)
     native('migrate', file)
     inspect(unzipSync(await readFile(file)), true)
-    console.log('PASS shared corner opt-in, thumbnail alpha, profile, radius, undo, redo, apply, insert, native reopen')
+    console.log('PASS shared corner opt-in, thumbnail alpha, profile, radius, undo, redo, duplicate, apply, insert, native reopen')
   }, { fixture })
 }
