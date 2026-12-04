@@ -9752,6 +9752,13 @@ fn export_prepared_layer(
                     entry
                 }).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));
+                // A rectangle is a closed contour. Sketch's rectangle carries
+                // isClosed, and Sketch 2026 writes true when it re-saves.
+                // Readers that treat a missing flag as false keep four
+                // vertices and only three segments, so the edge back to the
+                // first point — and the two corners on that edge — disappear.
+                // Open shapePaths still write their own isClosed below.
+                layer.insert("isClosed".into(), json!(true));
                 layer.insert("needsConversion".into(), json!(false));
                 if n.smoothing > 0. {
                     layer.insert("pointRadiusBehaviour".into(), json!(2));
@@ -10053,6 +10060,24 @@ fn export_prepared_layer(
                             "_class":"overrideValue",
                             "overrideName":format!("{native_path}_layerStyle"),
                             "value":{"_class":"style","fills":paints,"borders":borders,"shadows":shadows,"innerShadows":inner_shadows,"blur":blur,"borderOptions":border_options,"miterLimit":override_miter,"colorControls":override_controls}
+                        }));
+                    }
+                    // Sketch draws instance text from stringValue. A caption
+                    // that exists only as a component property has no such
+                    // record, so the master string comes back. Explicit text
+                    // overrides are already in `values` and are left alone.
+                    for (path, fields) in crate::components::property_text_export_overrides(
+                        doc, &inst.component_id, &inst.property_values, &inst.overrides,
+                    ) {
+                        let Some(text) = fields.get("text").and_then(Value::as_str) else { continue };
+                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path, Some(n)) else {
+                            note_lossy(&mut lossy, "component-override-path-in-userInfo");
+                            continue;
+                        };
+                        values.push(json!({
+                            "_class": "overrideValue",
+                            "overrideName": format!("{native_path}_stringValue"),
+                            "value": text,
                         }));
                     }
                     if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
@@ -15782,6 +15807,10 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "interop/source_edit_tests.rs"]
 mod source_edit_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "interop/rectangle_closed_tests.rs"]
+mod rectangle_closed_tests;
 
 #[cfg(all(test,unix))]
 mod converter_isolation_tests {
