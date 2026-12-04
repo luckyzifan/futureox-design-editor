@@ -644,6 +644,15 @@ mod wasm {
         let size = (width.is_finite() && height.is_finite()).then_some([width, height]);
         serde_json::to_string(&fig::progressive_background_import(&effect, size, kind)).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+    /// Native FIG scene3d / transform3d fields, shared with the editor importer.
+    #[wasm_bindgen]
+    pub fn fig_spatial_json(query: &str) -> Result<String, JsValue> {
+        if query.len() > 262_144 {
+            return Err(JsValue::from_str("FIG 3D record is too large"));
+        }
+        let value: serde_json::Value = serde_json::from_str(query).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&fig::fig_spatial_from_json(&value)).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
     /// Shared admission for a singular FIG container. `null` keeps the source matrix.
     #[wasm_bindgen]
     pub fn fig_singular_container_json(query: &str) -> Result<String, JsValue> {
