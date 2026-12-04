@@ -326,6 +326,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
+  const [desktop] = useState(desktopBridge)
   const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
   const adaptivePanels = useAdaptivePanels(insetWindowControls)
   const showLayers = adaptivePanels.leftOpen
@@ -350,7 +351,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const [desktop] = useState(desktopBridge)
   const [editor] = useState(() => source?.editor || new Editor(blank()))
   useLayoutEffect(() => {
     if (!showShapeBuilder) return
