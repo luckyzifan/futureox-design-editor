@@ -11,6 +11,21 @@ export function smallSelectionInterior(corners: Point[], zoom: number, point: Po
   }) && pointInContours(point, [corners])
 }
 
+/** A line has no quad interior. Its painted body can be grabbed while its
+ * endpoints keep the ordinary handle targets. */
+export function lineSelectionBody(corners: readonly Point[], zoom: number, point: Point): boolean {
+  if (corners.length !== 4 || !Number.isFinite(zoom) || zoom <= 0) return false
+  const [origin, right, , bottom] = corners
+  const width = Math.hypot(right.x - origin.x, right.y - origin.y)
+  const height = Math.hypot(bottom.x - origin.x, bottom.y - origin.y)
+  const length = Math.max(width, height)
+  if (Math.min(width, height) * zoom > 1e-7 || !(length * zoom > SELECTION_HANDLE_PX)) return false
+  const end = width > height ? right : bottom
+  const along = ((point.x - origin.x) * (end.x - origin.x) + (point.y - origin.y) * (end.y - origin.y)) / length * zoom
+  const inset = SELECTION_HANDLE_PX / 2
+  return along > inset && along < length * zoom - inset
+}
+
 const unit = (p: Point, q: Point) => {
   const length = Math.hypot(q.x - p.x, q.y - p.y)
   return length > 1e-10 ? { x: (q.x - p.x) / length, y: (q.y - p.y) / length } : null
