@@ -75,7 +75,11 @@ export function sendTargets(editor: Editor, request: SendSelection): SendTarget[
   if (!currentSendSelection(editor, request)) return []
   const { doc, roots } = request, library = libraryMembers(doc), parents = editor.parentMap(doc)
   const targets: SendTarget[] = []
+  // Library refresh owns these page roots, even when there is no installed
+  // symbol yet. They must not become destinations for authored content.
+  const managed = new Set(Object.values(doc.designSystem?.libraries ?? {}).map(lib => lib.pageId))
   for (const page of userPages(doc)) {
+    if (managed.has(page.id)) continue
     const visit = (id: string, name: string, depth: number, children: string[]) => {
       targets.push({ id, name, page: page.id, depth, current: roots.every(root => parents.get(root) === id) })
       for (const child of children)

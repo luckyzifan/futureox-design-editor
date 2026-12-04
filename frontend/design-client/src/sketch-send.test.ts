@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import { insertInstance, stampKeys } from './components'
+import { installLibrary, prepareSketchLibrary } from './design-system'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, node, uid } from './model'
@@ -125,4 +126,18 @@ test('mixed locks, nested or derived layers, foreign sources and Figma cannot se
   interfacePreference.set({uiMode:'figma'})
   expect(sendSketchLayers(editor,request,{newPage:'Wrong mode'})).toBeUndefined()
   expect(editor.authoredDocument).toBe(before)
+})
+
+test('the page managed by an installed library is never a destination', async () => {
+  const { editor, art } = sample()
+  const library = sample().editor.authoredDocument
+  const release = await prepareSketchLibrary(library, editor.authoredDocument)
+  expect(editor.change('Install library', draft => installLibrary(draft, release)).status).toBe('committed')
+  editor.select([art.id])
+  const doc = editor.authoredDocument, managed = doc.designSystem!.libraries[release.id].pageId!
+  expect(managed).toBeTruthy()
+  const selection = sendSelection(editor)!
+  expect(sendTargets(editor, selection).some(target => target.page === managed)).toBe(false)
+  expect(sendSketchLayers(editor, selection, { id: managed })).toBeUndefined()
+  expect(editor.authoredDocument).toBe(doc)
 })
