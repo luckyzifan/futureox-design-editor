@@ -126,7 +126,7 @@ foreign documents/sessions remain rejected. Receipts are bounded and session-loc
 not durable across process restart or bridge recreation. Authored edit and batch.apply responses
 include a bounded JSON-pointer before/after summary that omits image/font payloads.
 
-See [granular editing contract and examples](../../docs/GRANULAR_MCP_EDITING.zh-CN.md)
+See granular editing contract and examples
 for precise coverage, limits and unsupported fields. This is not a claim of Figma
 leaf-level component inheritance or pixel equivalence.
 
@@ -161,7 +161,7 @@ node_modules/.bin/vitest run src/automation/mcp-e2e.test.ts
 
 Real-Editor tests use existing WASM/font setup: native node creation, layout/text fine-editing, checks, HTML/CSS/SVG/resources, JSON, true `.fd` and Sketch resource roundtrips, full 17.77 MB font export isolation, stale-write/rollback/undo boundaries and 3,000-node paginated queries. No GPU renderer is launched. Some sandboxes reject Unix `listen` with `EPERM`; injected streams are not a substitute for OS-level socket verification. Live desktop opt-in/clipboard, Windows/macOS sockets, real preview capture and actual Codex acceptance require on-device verification.
 
-The ordinary integration suite creates real temporary Unix sockets and a stdio CLI subprocess against a deterministic bridge fixture; it does not launch Electron or a real Editor/SQLite backend. Official-SDK stdio tests are separate and skip when `MCP_OFFICIAL_SDK_ROOT` is absent; a skip is not acceptance. [Local test commands](../../testing/README.md) · [Historical validation](../../docs/verification/HISTORICAL_ACCEPTANCE_202610.zh-CN.md)
+The ordinary integration suite creates real temporary Unix sockets and a stdio CLI subprocess against a deterministic bridge fixture; it does not launch Electron or a real Editor/SQLite backend. Official-SDK stdio tests are separate and skip when `MCP_OFFICIAL_SDK_ROOT` is absent; a skip is not acceptance. [Local test commands](../../testing/README.md) · Historical validation
 
 Run both official SDK suites with a temporary dependency directory from `frontend/design-mcp`. They exercise auto negotiation, pinned modern, and legacy stdio against the protocol fixture and the production desktop bridge with a deterministic editor fixture. [Official SDK 2.4.0](https://github.com/modelcontextprotocol/typescript-sdk/releases/tag/v2.4.0)
 
@@ -180,7 +180,7 @@ cd frontend/design-client
 FUTUREOX_MCP_EXAMPLE_DIR=/absolute/output/directory node_modules/.bin/vitest run --config ../design-mcp/examples/vitest.config.mjs
 ```
 
-The documented example uses the bundled full font and needs a document allowance large enough for its base64 data and authored nodes. Its HTML/CSS packaging adds the licensed font, `@font-face` and a self-only font CSP. The manifest records export warnings and actual test scope. [Resource capacity](../../docs/DOCUMENT_CAPACITY_V1.md) · [Draft and refinement example](examples/AI_GENERATION_README.md)
+The documented example uses the bundled full font and needs a document allowance large enough for its base64 data and authored nodes. Its HTML/CSS packaging adds the licensed font, `@font-face` and a self-only font CSP. The manifest records export warnings and actual test scope. Resource capacity · [Draft and refinement example](examples/AI_GENERATION_README.md)
 
 ### Product CPU preview feedback
 

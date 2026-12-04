@@ -6,12 +6,14 @@ import {execFileSync} from 'node:child_process'
 import {createRequire} from 'node:module'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {assertCurrentDesktopBuild} from './build-inputs.mjs'
 assert.equal(process.platform,'darwin','This physical-footprint check targets macOS')
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 const require=createRequire(path.join(desktop,'../design-client/package.json'))
 const {_electron,expect}=require('@playwright/test')
 const [fixture,builtHost,rawOutput]=process.argv.slice(2)
 assert(fixture&&builtHost&&rawOutput,'Expected fixture, built host, new output directory')
+await assertCurrentDesktopBuild(path.resolve(builtHost),{core:path.resolve(builtHost,'../..')})
 const output=path.resolve(rawOutput),host=path.join(output,'host')
 await mkdir(output,{recursive:false});await mkdir(host)
 await cp(path.join(desktop,'src'),path.join(host,'src'),{recursive:true})

@@ -1,5 +1,13 @@
 import { isRecord } from './framing.mjs'
 
+/** Closed, frozen adapter limits shared across capability registration and
+ * optional local instrumentation. */
+export const OPERATION_BACKEND_LIMITS = Object.freeze({
+  maxMethods: 512,
+  maxAuditEntries: 512,
+  maxIdentifierLength: 128,
+})
+
 const GUARDS = {
   documentId: { type: 'string', minLength: 1, description: 'Document ID returned by the preceding read operation.' },
   session: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Editor session generation returned by the preceding read operation.' },
@@ -27,7 +35,7 @@ function schemaAcceptsEmptyObject(spec, depth = 0) {
 /** Converts the real shared API capabilities to MCP tools; never implements design operations. */
 export class OperationBackend {
   constructor({ capabilities, execute, close, scope = 'write', grants = {}, target }) {
-    if (!isRecord(capabilities) || capabilities.version !== 1 || !Array.isArray(capabilities.methods) || capabilities.methods.length > 512 || typeof execute !== 'function') {
+    if (!isRecord(capabilities) || capabilities.version !== 1 || !Array.isArray(capabilities.methods) || capabilities.methods.length > OPERATION_BACKEND_LIMITS.maxMethods || typeof execute !== 'function') {
       throw new TypeError('Invalid shared design operation backend')
     }
     if (!isRecord(grants) || Object.keys(grants).some(key => !['workspace', 'settings'].includes(key)) || Object.values(grants).some(value => !['read', 'write'].includes(value))) throw new TypeError('Invalid operation grants')
@@ -38,7 +46,9 @@ export class OperationBackend {
     this.target = target
     this.methods = new Map()
     this.tools = []
-    for (const method of capabilities.methods) {
+    for (let i = 0; i < capabilities.methods.length; i++) {
+      if (!Object.hasOwn(capabilities.methods, i)) throw new TypeError('Invalid shared design method descriptor')
+      const method = capabilities.methods[i]
       if (!isRecord(method) || typeof method.name !== 'string' || !/^[A-Za-z][A-Za-z0-9_.-]{0,110}$/.test(method.name) ||
         typeof method.description !== 'string' || typeof method.mutates !== 'boolean' || !isRecord(method.inputSchema) || method.inputSchema.type !== 'object') {
         throw new TypeError('Invalid shared design method descriptor')
@@ -64,7 +74,7 @@ export class OperationBackend {
     }
   }
 
-  listTools() { return this.tools }
+  listTools() { return this.tools.slice() }
 
   async callTool(name, args, context = {}) {
     const method = this.methods.get(name)

@@ -11,4 +11,4 @@
 | `sketch-explicit-clipped-group.sketch` | 项目自建的两个矩形，经 Sketch 2025.1.3（203472）把已剪裁的画框转为图形、再转为编组后保存。验证容器类型、剪裁状态与归档回存（#1655） |
 | `canvas-spatial-blur.sketch` | 从 `5f5ad9bd9^` 恢复的小型位图模糊用例，含三张合成位图，用于比较 Sketch 导入后 CPU 与 WebGPU 预览 |
 
-恢复时逐字节沿用 Git 中封存的输入。新增夹具记录来源和许可信息。[测试贡献指南](../../../docs/TESTING_CONTRIBUTIONS.zh-CN.md)
+恢复时逐字节沿用 Git 中封存的输入。新增夹具记录来源和许可信息。测试贡献指南

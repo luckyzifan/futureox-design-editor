@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
@@ -65,6 +66,7 @@ try {
     worker: await hash(path.join(assets, worker)),
     prepare: await hash(path.join(build, `bin/design-prepare${process.platform === 'win32' ? '.exe' : ''}`)),
     sidecar: await hash(path.join(build, `sidecar/futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`)) }
+  await assertCurrentDesktopBuild(application)
   const manifest = JSON.parse(await readFile(path.join(build, 'build-manifest.json'), 'utf8'))
   result.build.profile = manifest.profile
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>

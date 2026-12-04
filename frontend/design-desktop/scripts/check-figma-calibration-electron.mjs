@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { forma_decode_json, forma_encode_json, GraphApi, initSync, VectorEngine } from '../../design-client/src/generated/design-kernel/design_kernel.js'
@@ -448,6 +449,7 @@ try {
     engine.free()
   }
 
+  await assertCurrentDesktopBuild(application)
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^(CORE_|VITE_DESIGN_|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
   app = await _electron.launch({
