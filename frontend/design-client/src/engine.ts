@@ -11,8 +11,9 @@ import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from '.
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
-import { SelectionCommandError, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
+import { SelectionCommandError, containerContentBounds, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
+import { frameCropPatches } from './selection-properties'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
@@ -150,6 +151,22 @@ function applyInferredFrame(doc: DesignDocument, id: string, inferred: {directio
   for(const child of inferred.bannerChildren) doc.nodes[child].sizing={...defaultSizing(),...doc.nodes[child].sizing,absolute:true}
   const flow=new Set(inferred.flowOrder);let at=0
   n.children=n.children.map(id=>flow.has(id)?inferred.flowOrder[at++]:id)
+  return true
+}
+
+/** A group's inspector size is its content union. Declared width/height can be
+ * stale after import, so Shift+A / ⌘L must not turn that slack into padding. */
+function materializeGroupContent(doc: DesignDocument, id: string) {
+  const target = doc.nodes[id]
+  if (target.kind !== 'group' || !target.children.some(child => doc.nodes[child]?.visible)) return false
+  const box = containerContentBounds(doc, id, allParents(doc))
+  if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) return false
+  const patches = frameCropPatches(doc, id, {
+    transform: multiply(target.transform, translate(box.x, box.y)),
+    width: Math.max(0.01, box.width),
+    height: Math.max(0.01, box.height),
+  })
+  for (const [nodeId, patch] of Object.entries(patches)) Object.assign(doc.nodes[nodeId], patch)
   return true
 }
 
@@ -2159,6 +2176,9 @@ export class Editor {
           assertOwner(doc); layoutCommandAdmission(doc, ids)
           const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), roots[0]))
           const target = doc.nodes[roots[0]]
+          const hugGroup = (inferred.direction === 'horizontal' || inferred.direction === 'vertical')
+            && materializeGroupContent(doc, roots[0])
+          if (hugGroup) inferred.padding = [0, 0, 0, 0]
           if (!sketch || target.kind !== 'section') target.kind = 'frame'
           target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal' }
           if (!applyInferredFrame(doc, target.id, inferred) && target.kind !== 'section' && target.children.length >= 2) {
@@ -2172,6 +2192,7 @@ export class Editor {
             applyInferredHierarchyToFrame(doc, target.id, tree)
           }
           restoreSketchContainerFit(doc, target)
+          if (hugGroup) target.sizing = { ...defaultSizing(), ...target.sizing, width: 'hug', height: 'hug' }
         })
         if (result.status === 'rejected') throw new Error(result.message)
         return result
