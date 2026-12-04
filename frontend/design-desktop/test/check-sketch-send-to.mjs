@@ -41,10 +41,14 @@ await withGhentWindow(async ({ client, app, page, expect, row, sel, tree, canvas
     const records = JSON.parse(Buffer.from(zip['document.json'])).pages.map(ref =>
       JSON.parse(Buffer.from(zip[ref._ref + '.json'])))
     const all = records.flatMap(p => layers(p.layers))
-    const mark = all.find(n => n.name === 'Mark'), placed = all.find(n => n.name === 'Placed')
-    assert.equal(mark.do_objectID, id(6))
-    assert.ok(mark.symbolID)
-    assert.equal(placed.symbolID, mark.symbolID)
+    // An instance inherits the master's displayed name on materialization.
+    // Distinguish source and placement by class, then check both original IDs.
+    const masters = all.filter(n => n._class === 'symbolMaster')
+    const instances = all.filter(n => n._class === 'symbolInstance')
+    assert.deepEqual(masters.map(n => n.do_objectID), [id(6)])
+    assert.deepEqual(instances.map(n => n.do_objectID), [id(8)])
+    assert.equal(masters[0].symbolID, id(6))
+    assert.equal(instances[0].symbolID, masters[0].symbolID)
     return records
   }
   const go = async text => {
