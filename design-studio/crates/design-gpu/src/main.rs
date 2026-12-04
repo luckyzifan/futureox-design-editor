@@ -178,11 +178,7 @@ async fn run() -> Result<(), String> {
         "cpu" => Backends::empty(),
         _ => return Err("Unknown backend".into()),
     };
-    let mut gpu = if backends.is_empty() {
-        None
-    } else {
-        Some(NativeGpu::new(backends).await?)
-    };
+    let mut gpu = acquire_gpu(backends, a.backend == "auto")?;
     let compare = a.compare;
     let repeat = a.repeat;
     let output_color = a.color_output;
@@ -296,6 +292,50 @@ async fn run() -> Result<(), String> {
 // render bridge (frontend/design-client/src/kernel/native-render-bridge.ts).
 // ---------------------------------------------------------------------------
 
+// Some Windows driver stacks (hybrid GPUs, remote or virtual displays) block
+// adapter/device creation indefinitely. `auto` falls back to the exact CPU
+// tiled renderer instead of stalling the first frame; an explicitly named
+// backend keeps reporting the failure.
+const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
+    if backends.is_empty() {
+        return Ok(None);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    // A blocked driver call cannot be cancelled; the thread is left to the
+    // process exit rather than wedging startup.
+    std::thread::Builder::new()
+        .name("futureox-gpu-init".into())
+        .spawn(move || {
+            let result = match tokio::runtime::Builder::new_current_thread().build() {
+                Ok(runtime) => runtime.block_on(NativeGpu::new(backends)),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(result);
+        })
+        .map_err(|error| format!("Could not start GPU initialization: {error}"))?;
+    match rx.recv_timeout(GPU_INIT_TIMEOUT) {
+        Ok(Ok(gpu)) => Ok(Some(gpu)),
+        Ok(Err(error)) if fallback => {
+            eprintln!("Native GPU unavailable ({error}); using CPU tiled renderer");
+            Ok(None)
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) if fallback => {
+            eprintln!(
+                "Native GPU initialization timed out after {}s; using CPU tiled renderer",
+                GPU_INIT_TIMEOUT.as_secs()
+            );
+            Ok(None)
+        }
+        Err(_) => Err(format!(
+            "Native GPU initialization timed out after {}s",
+            GPU_INIT_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 async fn serve(a: Args) -> Result<(), String> {
     let font = if let Some(path) = &a.font {
         Some(read(path, 32 * 1024 * 1024).await?)
@@ -310,11 +350,7 @@ async fn serve(a: Args) -> Result<(), String> {
         "cpu" => Backends::empty(),
         _ => return Err("Unknown backend".into()),
     };
-    let gpu = if backends.is_empty() {
-        None
-    } else {
-        Some(NativeGpu::new(backends).await?)
-    };
+    let gpu = acquire_gpu(backends, a.backend == "auto")?;
     // A CPU backend renders through the Sketch-parity tiled host, keeping the
     // debugging counters the bridge protocol was shaped around.
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
