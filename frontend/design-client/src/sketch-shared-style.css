@@ -19,6 +19,8 @@
   .asset-style-align button { flex: 1; }
   .asset-style-align button[aria-checked=true] { color: white; background: var(--workspace-accent); }
   .asset-style-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+  .asset-style-corners { display: grid; gap: 7px; }
+  .asset-style-include { background: transparent; gap: 8px; }
   label { min-width: 0; display: flex; align-items: center; gap: 3px; background: var(--workspace-field); border-radius: 6px; }
   label > span { padding-left: 7px; color: var(--workspace-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   label input { flex: 1; min-width: 41px; text-align: right; }

@@ -2209,6 +2209,7 @@ impl Document {
     fn has_cut_corners(&self) -> bool {
         self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() ||
             n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("cornerStyles") || ov.contains_key("autoCorners"))))
+            || self.design_system.as_ref().is_some_and(|system| system.styles.values().any(|style| style.corners.as_ref().is_some_and(|corners| corners.auto_corners || corners.corner_style.is_some())))
     }
     fn has_range_font_axes(&self) -> bool {
         self.nodes.values().any(|n| n.text_runs.iter().any(|run| run.variations.is_some())

@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 共享图层样式保留角型、分角和光滑度](SKETCH_SHARED_STYLE_CORNERS_1731.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 组件库、实例分离、文字、蒙版与文件兼容](SKETCH_LIBRARY_RENDER_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 历史热区的返回动画、12 种混合和完整桌面复测](SKETCH_LEGACY_FLOWS_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 资源视图、组件预览、多选、色板和关键词](SKETCH_ASSETS_20261204.zh-CN.md)

@@ -15,6 +15,12 @@ export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
 export type VariableKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
+export type StyleCorners = {
+  radii: [number, number, number, number]
+  cornerStyle?: import('./model').CornerStyle
+  smoothing?: number
+  autoCorners?: boolean
+}
 export const isMotionVariable = (kind: unknown) => kind === 'timing' || kind === 'easing'
 export type DesignSystem = {
   sketchDatasets?: Record<string, import('./sketch-data').SketchDataset>
@@ -38,13 +44,18 @@ export type DesignSystem = {
   >
   activeModes: Record<string, string>
   /** Paint styles may carry the borders/shadows of a full Sketch layer
-   * style; they resolve together with the fills (schema 12). */
+   * style; they resolve together with the fills (schema 12). Corners are
+   * the same record Sketch stores in `style.corners`. `skipCorners` is
+   * 「在样式中包含角」turned off: the record stays, and apply leaves the
+   * layer's corners unchanged. */
   styles: Record<string, {
     name: string
     kind: 'paint' | 'text' | 'effect'
     value: unknown
     strokes?: import('./model').Stroke[]
     effects?: import('./model').Effect[]
+    corners?: StyleCorners
+    skipCorners?: boolean
   }>
   libraries: Record<
     string,

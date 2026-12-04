@@ -188,6 +188,8 @@ fn build_style(
                 .map_err(|e| Error::Malformed(e.to_string()))?,
             strokes: Vec::new(),
             effects: Vec::new(),
+            corners: None,
+            skip_corners: false,
         },
         "STROKE" => SharedStyle {
             name,
@@ -195,6 +197,8 @@ fn build_style(
             value: serde_json::json!([]),
             strokes: node.strokes,
             effects: Vec::new(),
+            corners: None,
+            skip_corners: false,
         },
         "TEXT" => {
             let Some(text) = node.text_style else {
@@ -207,6 +211,8 @@ fn build_style(
                 value: serde_json::to_value(text).map_err(|e| Error::Malformed(e.to_string()))?,
                 strokes: Vec::new(),
                 effects: Vec::new(),
+                corners: None,
+                skip_corners: false,
             }
         }
         "EFFECT" => SharedStyle {
@@ -216,6 +222,8 @@ fn build_style(
                 .map_err(|e| Error::Malformed(e.to_string()))?,
             strokes: Vec::new(),
             effects: Vec::new(),
+            corners: None,
+            skip_corners: false,
         },
         _ => return Ok(None),
     };

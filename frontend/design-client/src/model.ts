@@ -1297,6 +1297,22 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       }
     }
   }
+  for (const style of Object.values(d.designSystem?.styles ?? {})) {
+    if (!style || (style.corners === undefined && style.skipCorners === undefined)) continue
+    if (style.kind !== 'paint' || typeof style.skipCorners === 'number' || (style.skipCorners !== undefined && typeof style.skipCorners !== 'boolean'))
+      throw new Error('只有图层样式可以包含角')
+    if (d.schemaVersion < 12) throw new Error('共享样式的角需要设计文件版本 12')
+    if (style.corners === undefined) continue
+    const corners = style.corners
+    const fields = corners && typeof corners === 'object' ? Object.keys(corners) : []
+    if (!corners || fields.some(key => !['radii', 'cornerStyle', 'smoothing', 'autoCorners'].includes(key)) ||
+        !Array.isArray(corners.radii) || corners.radii.length !== 4 || !corners.radii.every(radius => finite(radius, 0, 1e7)) ||
+        (corners.cornerStyle !== undefined && !['angled', 'inside-square', 'inside-arc'].includes(corners.cornerStyle)) ||
+        (corners.smoothing !== undefined && !finite(corners.smoothing, 0, 1)) ||
+        (corners.autoCorners !== undefined && typeof corners.autoCorners !== 'boolean') ||
+        ((corners.cornerStyle || corners.autoCorners) && d.schemaVersion < 38))
+      throw new Error('共享样式的角无效')
+  }
   const constraintModes = ['start', 'center', 'end', 'stretch', 'scale']
   let hasRepeat = false
   for (let index = 0; index < nodes.length; index++) {

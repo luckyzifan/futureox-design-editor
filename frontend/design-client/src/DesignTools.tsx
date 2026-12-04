@@ -27,6 +27,7 @@ import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './p
 import { jumpToNode } from './canvas-navigation'
 import { ImportOwner, importStep } from './import-ownership'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
+import { applySketchLayerStyle, captureLayerStyle, layerStyleCorners } from './sketch-layer-style'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 import { registerLibrarySource, librarySource, editLibrary } from './sketch-library-links'
@@ -66,7 +67,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
       // Paint styles carrying strokes/effects are a schema-12 facet.
       if (
         Object.values(d.designSystem?.styles || {}).some(
-          (s) => s.kind === 'paint' && ((s.strokes?.length ?? 0) > 0 || (s.effects?.length ?? 0) > 0),
+          (s) => s.kind === 'paint' && ((s.strokes?.length ?? 0) > 0 || (s.effects?.length ?? 0) > 0 || !!s.corners || !!s.skipCorners),
         )
       )
         d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
@@ -153,6 +154,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 effects: structuredClone(n.effects),
                               }
                             : {}),
+                          ...(n && kind === 'paint' && layerStyleCorners(n) ? { corners: layerStyleCorners(n) } : {}),
                           value: structuredClone(
                             kind === 'paint'
                               ? n.fills
@@ -181,16 +183,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         onClick={() =>
                           editor.update(
                             selection,
-                            (n) => {
-                              n.styleRefs = {
-                                ...n.styleRefs,
-                                [s.kind === 'paint'
-                                  ? 'fills'
-                                  : s.kind === 'effect'
-                                    ? 'effects'
-                                    : 'textStyle']: id,
+                            (node) => {
+                              if (s.kind === 'paint') applySketchLayerStyle(node, id, s)
+                              else node.styleRefs = {
+                                ...node.styleRefs,
+                                [s.kind === 'effect' ? 'effects' : 'textStyle']: id,
                               }
-                              if (s.kind === 'paint') delete n.sketchLayerStyleOverridden
                             },
                             '应用共享样式',
                           )
@@ -212,8 +210,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   : n.textStyle || defaultTextStyle(),
                             )
                             if (s.kind === 'paint') {
-                              sys.styles[id].strokes = structuredClone(n.strokes)
-                              sys.styles[id].effects = structuredClone(n.effects)
+                              const captured = captureLayerStyle(n, sys.styles[id].name, !!sys.styles[id].corners)
+                              sys.styles[id].strokes = captured.strokes
+                              sys.styles[id].effects = captured.effects
+                              if (captured.corners) sys.styles[id].corners = captured.corners
+                              else delete sys.styles[id].corners
                             }
                           })
                         }

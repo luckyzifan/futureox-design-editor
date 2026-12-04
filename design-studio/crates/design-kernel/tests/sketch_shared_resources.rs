@@ -86,6 +86,95 @@ fn with_changed_document(change: impl FnOnce(&mut Value)) -> Vec<u8> {
 }
 
 #[test]
+fn shared_style_corners_keep_their_record_when_included_or_skipped() {
+    use futureox_design_kernel::design_system::{apply_shared_corners, StyleCorners};
+    use futureox_design_kernel::scene::CornerStyle;
+    let corners = json!({"_class":"MSImmutableStyleCorners","radii":[8,12,16,20],"style":1,"smoothing":0.7});
+    let point = |place| json!({"_class":"curvePoint","point":place,"cornerRadius":28,"cornerStyle":2,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false});
+    let bytes = with_changed_part("document.json", |document| {
+        let value = &mut document["layerStyles"]["objects"][0]["value"];
+        value["corners"] = corners.clone();
+        value["skipCorners"] = json!(false);
+    });
+    let bytes = {
+        let mut files = interop::read_zip_public(&bytes).unwrap();
+        let mut page: Value = serde_json::from_slice(&files["pages/p.json"]).unwrap();
+        page["layers"][0]["points"] = json!([point("{0, 0}"), point("{1, 0}"), point("{1, 1}"), point("{0, 1}")]);
+        files.insert("pages/p.json".into(), serde_json::to_vec(&page).unwrap());
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in files {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let doc = interop::import_sketch_report(&bytes).unwrap().document;
+    let style = &doc.design_system.as_ref().unwrap().styles[PAINT];
+    assert_eq!(style.corners, Some(StyleCorners { radii: [8., 12., 16., 20.], corner_style: None, smoothing: 0.7, auto_corners: false }));
+    assert!(!style.skip_corners);
+    assert_eq!(doc.nodes["r"].radii, [28., 28., 28., 28.]);
+    assert_eq!(doc.nodes["r"].corner_style, Some(CornerStyle::Angled));
+    let mut kept = doc.clone();
+    kept.design_system.as_mut().unwrap().styles.get_mut(PAINT).unwrap().skip_corners = true;
+    assert!(!apply_shared_corners(&kept.design_system.as_ref().unwrap().styles[PAINT], kept.nodes.get_mut("r").unwrap()));
+    design_system::resolve(&mut kept).unwrap();
+    assert_eq!(kept.nodes["r"].radii, [28., 28., 28., 28.]);
+    assert_eq!(kept.nodes["r"].corner_style, Some(CornerStyle::Angled));
+    assert_eq!(kept.design_system.as_ref().unwrap().styles[PAINT].corners.as_ref().unwrap().radii, [8., 12., 16., 20.]);
+    let skipped = exported_style(&interop::export_sketch(&kept).unwrap());
+    assert_eq!(skipped["skipCorners"], true);
+    assert_eq!(skipped["corners"]["radii"], json!([8., 12., 16., 20.]));
+    assert_eq!(skipped["corners"]["style"], 1);
+    assert_eq!(skipped["corners"]["smoothing"], 0.7);
+    let reopened = interop::import_sketch_report(&interop::export_sketch(&kept).unwrap()).unwrap().document;
+    let again = &reopened.design_system.as_ref().unwrap().styles[PAINT];
+    assert!(again.skip_corners);
+    assert_eq!(again.corners.as_ref().unwrap().smoothing, 0.7);
+    assert_eq!(reopened.nodes["r"].corner_style, Some(CornerStyle::Angled));
+
+    let mut applied = doc.clone();
+    assert!(apply_shared_corners(&applied.design_system.as_ref().unwrap().styles[PAINT], applied.nodes.get_mut("r").unwrap()));
+    assert_eq!(applied.nodes["r"].radii, [8., 12., 16., 20.]);
+    assert_eq!(applied.nodes["r"].smoothing, 0.7);
+    assert!(applied.nodes["r"].corner_style.is_none());
+    assert!(applied.nodes["r"].corner_styles.is_none());
+    design_system::resolve(&mut applied).unwrap();
+    assert_eq!(applied.nodes["r"].radii, [8., 12., 16., 20.]);
+    let included = exported_style(&interop::export_sketch(&applied).unwrap());
+    assert_eq!(included["skipCorners"], false);
+    assert_eq!(included["corners"]["style"], 1);
+    assert_eq!(included["corners"]["smoothing"], 0.7);
+    assert_eq!(included["corners"]["radii"], json!([8., 12., 16., 20.]));
+    let page = exported_page(&interop::export_sketch(&applied).unwrap());
+    let radii: Vec<f64> = page["layers"].as_array().unwrap().iter().find(|layer| layer["name"] == "Rectangle").unwrap()["points"]
+        .as_array().unwrap().iter().map(|point| point["cornerRadius"].as_f64().unwrap()).collect();
+    assert_eq!(radii, vec![8., 12., 16., 20.]);
+
+    applied.design_system.as_mut().unwrap().styles.get_mut(PAINT).unwrap().corners = Some(StyleCorners {
+        radii: [28.; 4], corner_style: Some(CornerStyle::Angled), smoothing: 0., auto_corners: false,
+    });
+    let angled = exported_style(&interop::export_sketch(&applied).unwrap());
+    assert_eq!(angled["corners"]["style"], 2);
+    assert_eq!(angled["corners"]["radii"], json!([28.]));
+    assert_eq!(angled["skipCorners"], false);
+    let angled_back = interop::import_sketch_report(&interop::export_sketch(&applied).unwrap()).unwrap().document;
+    assert_eq!(angled_back.design_system.as_ref().unwrap().styles[PAINT].corners.as_ref().unwrap().corner_style, Some(CornerStyle::Angled));
+    assert_eq!(angled_back.design_system.as_ref().unwrap().styles[PAINT].corners.as_ref().unwrap().radii, [28.; 4]);
+}
+
+fn exported_style(bytes: &[u8]) -> Value {
+    let files = interop::read_zip_public(bytes).unwrap();
+    let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
+    document["layerStyles"]["objects"][0]["value"].clone()
+}
+
+fn exported_page(bytes: &[u8]) -> Value {
+    let files = interop::read_zip_public(bytes).unwrap();
+    let name = files.keys().find(|name| name.starts_with("pages/") && name.ends_with(".json")).unwrap().clone();
+    serde_json::from_slice(&files[&name]).unwrap()
+}
+
+#[test]
 fn native_local_fills_keep_their_shared_style_link() {
     let bytes = with_changed_part("pages/p.json", |page| {
         let mut local = page["layers"][0].clone();

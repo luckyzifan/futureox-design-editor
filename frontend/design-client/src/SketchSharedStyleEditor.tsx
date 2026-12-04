@@ -6,6 +6,8 @@ import type { Editor } from './engine'
 import { effect, paint, stroke, type DesignDocument, type Effect, type Paint, type Stroke } from './model'
 import { changedColor, colorFields } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
+import type { StyleCorners } from './design-system'
+import type { CornerStyle } from './model'
 import { editAssetStyles, sourceFace, type Typography } from './sketch-shared-style'
 import './sketch-shared-style.css'
 
@@ -131,6 +133,48 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
           <option value="outside">{t('外部', 'Outside')}</option>
         </select>
       </>)}
+      {(() => {
+        const stored = style.corners
+        const radii = stored?.radii ?? [0, 0, 0, 0]
+        const shape = stored?.cornerStyle ?? ((stored?.smoothing ?? 0) > 0 ? 'smooth' : 'rounded')
+        const write = (edit: (corners: StyleCorners) => void) => update(draft => {
+          edit(draft.corners ??= { radii: [0, 0, 0, 0] })
+        })
+        return <section className="asset-style-corners" aria-label={t('角', 'Corners')}>
+          <header><strong>{t('角', 'Corners')}</strong></header>
+          <label className="asset-style-include">
+            <input type="checkbox" aria-label={t('在样式中包含角', 'Include corners in style')}
+              checked={!style.skipCorners} onChange={event => {
+                const include = event.target.checked
+                update(draft => { if (include) delete draft.skipCorners; else draft.skipCorners = true })
+              }} />
+            <span>{t('在样式中包含角', 'Include corners in style')}</span>
+          </label>
+          <select aria-label={t('圆角样式', 'Corner style')} value={shape} onChange={event => {
+            const next = event.target.value as 'rounded' | 'smooth' | CornerStyle
+            write(corners => {
+              if (next === 'rounded' || next === 'smooth') delete corners.cornerStyle
+              else corners.cornerStyle = next
+              corners.smoothing = next === 'smooth' ? corners.smoothing || 0.6 : 0
+              if (next !== 'smooth') delete corners.autoCorners
+            })
+          }}>
+            <option value="rounded">{t('圆角', 'Rounded')}</option>
+            <option value="smooth">{t('平滑', 'Smooth')}</option>
+            <option value="angled">{t('成角度的', 'Angled')}</option>
+            <option value="inside-square">{t('内直角', 'Inside Square')}</option>
+            <option value="inside-arc">{t('内弧', 'Inside Arc')}</option>
+          </select>
+          <div className="asset-style-pair">
+            {([[0, '左上', 'Top left'], [1, '右上', 'Top right'], [3, '左下', 'Bottom left'], [2, '右下', 'Bottom right']] as const)
+              .map(([index, zh, english]) => <div key={index}>{field(t(zh, english), radii[index], 0, 1e7, value => write(corners => { corners.radii[index] = value }))}</div>)}
+          </div>
+          {shape === 'smooth' && field(t('光滑度', 'Smoothness'), (stored?.smoothing ?? 0.6) * 100, 0, 100, value => write(corners => {
+            corners.smoothing = value / 100
+            delete corners.cornerStyle
+          }), true)}
+        </section>
+      })()}
     </>}
     {stack(t('效果', 'Effect'), s => s.kind === 'effect' ? s.value as Effect[] : s.effects ?? [],
       () => effect('shadow'), (item, set) => {

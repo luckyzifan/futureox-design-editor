@@ -100,6 +100,70 @@ pub struct SharedStyle {
     pub strokes: Vec<crate::scene::Stroke>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<crate::scene::Effect>,
+    /// Sketch `style.corners`: one corner type, four radii, and smoothing.
+    /// Present for both include and exclude. Applying it is controlled by
+    /// `skip_corners`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<StyleCorners>,
+    /// Sketch `style.skipCorners`. True keeps the target layer's corners.
+    #[serde(default, rename = "skipCorners", skip_serializing_if = "crate::components::is_false")]
+    pub skip_corners: bool,
+}
+/// Corner record stored on a shared layer style. `corner_style` none with
+/// `smoothing > 0` is Sketch style 1 (smooth). A cut style is angled,
+/// inside-square, or inside-arc.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StyleCorners {
+    pub radii: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_style: Option<crate::scene::CornerStyle>,
+    #[serde(default, skip_serializing_if = "smoothing_is_zero")]
+    pub smoothing: f64,
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
+    pub auto_corners: bool,
+}
+fn smoothing_is_zero(value: &f64) -> bool {
+    *value == 0.
+}
+/// Copy a paint style's corners onto a layer. `skipCorners` and a missing
+/// record leave the layer unchanged. A cut style clears smoothing, matching
+/// rectangle import.
+pub fn apply_shared_corners(style: &SharedStyle, node: &mut crate::scene::Node) -> bool {
+    if style.kind != "paint" || style.skip_corners {
+        return false;
+    }
+    let Some(corners) = &style.corners else {
+        return false;
+    };
+    node.radii = corners.radii;
+    node.corner_style = corners.corner_style;
+    node.corner_styles = None;
+    node.smoothing = if corners.corner_style.is_some() { 0. } else { corners.smoothing };
+    node.auto_corners = corners.auto_corners;
+    true
+}
+pub(crate) fn write_corner_profile(object: &mut serde_json::Map<String, Value>, corners: &StyleCorners) {
+    object.insert("radii".into(), serde_json::json!(corners.radii));
+    match corners.corner_style {
+        Some(style) => {
+            object.insert(
+                "cornerStyle".into(),
+                serde_json::to_value(style).unwrap_or(Value::Null),
+            );
+        }
+        None => {
+            object.remove("cornerStyle");
+        }
+    }
+    object.remove("cornerStyles");
+    let smoothing = if corners.corner_style.is_some() { 0. } else { corners.smoothing };
+    object.insert("smoothing".into(), serde_json::json!(smoothing));
+    if corners.auto_corners {
+        object.insert("autoCorners".into(), Value::Bool(true));
+    } else {
+        object.remove("autoCorners");
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -480,6 +544,27 @@ pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String
 /// Node-side stroke/effect rules applied to a paint style's carried
 /// borders/shadows (mirrors scene.rs `validate_nodes` checks so a style can
 /// never inject parameters a node could not author).
+fn validate_style_corners(doc: &Document, style: &SharedStyle) -> Result<(), String> {
+    if style.corners.is_none() && !style.skip_corners {
+        return Ok(());
+    }
+    if doc.schema_version < 12 {
+        return Err("Shared style corners require schema 12".into());
+    }
+    let Some(corners) = &style.corners else {
+        return Ok(());
+    };
+    if (corners.corner_style.is_some() || corners.auto_corners) && doc.schema_version < 38 {
+        return Err("Cut corner styles require document schema 38".into());
+    }
+    if corners.radii.iter().any(|radius| !radius.is_finite() || *radius < 0. || *radius > 1e7)
+        || !corners.smoothing.is_finite()
+        || !(0. ..=1.).contains(&corners.smoothing)
+    {
+        return Err("Invalid shared style corners".into());
+    }
+    Ok(())
+}
 fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), String> {
     for paint in style.strokes.iter().map(|s| &s.paint) {
         if !paint.opacity.is_finite()
@@ -695,20 +780,21 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     }
                     validate_style_parts(doc, style)?;
                 }
+                validate_style_corners(doc, style)?;
             }
             "text" => {
                 let s: crate::font::TextStyle =
                     serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
                 s.validate()?;
-                if !style.strokes.is_empty() || !style.effects.is_empty() {
-                    return Err("Only paint styles carry strokes/effects".into());
+                if !style.strokes.is_empty() || !style.effects.is_empty() || style.corners.is_some() || style.skip_corners {
+                    return Err("Only paint styles carry strokes, effects, or corners".into());
                 }
             }
             "effect" => {
                 let _: Vec<crate::scene::Effect> =
                     serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
-                if !style.strokes.is_empty() || !style.effects.is_empty() {
-                    return Err("Only paint styles carry strokes/effects".into());
+                if !style.strokes.is_empty() || !style.effects.is_empty() || style.corners.is_some() || style.skip_corners {
+                    return Err("Only paint styles carry strokes, effects, or corners".into());
                 }
             }
             _ => return Err("Unknown shared style kind".into()),
@@ -852,6 +938,17 @@ pub(crate) fn resolve_node(
                 if !shared.effects.is_empty() && !overridden("effects") {
                     json["effects"] =
                         serde_json::to_value(&shared.effects).map_err(|e| e.to_string())?;
+                }
+                if !shared.skip_corners
+                    && let Some(corners) = &shared.corners
+                    && !overridden("radii")
+                    && !overridden("cornerStyle")
+                    && !overridden("cornerStyles")
+                    && !overridden("smoothing")
+                    && !overridden("autoCorners")
+                    && let Some(object) = json.as_object_mut()
+                {
+                    write_corner_profile(object, corners);
                 }
             }
         }

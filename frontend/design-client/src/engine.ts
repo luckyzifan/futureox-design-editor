@@ -1013,6 +1013,8 @@ export class Editor {
         if (draft.schemaVersion < 37 && hasSchema37Features(featureDocOf(authored))) draft.schemaVersion = 37
         if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
         if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
+        if (draft.schemaVersion < 12 && Object.values(featureDocOf(authored).designSystem?.styles ?? {}).some(style => style.corners || style.skipCorners))
+          draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))

@@ -84,6 +84,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     for (const style of Object.values(d.designSystem.styles)) {
       if (
         style.strokes?.some(strokeHas38) ||
+        !!style.corners?.cornerStyle || !!style.corners?.autoCorners ||
         (Array.isArray(style.value) && style.value.some(paintRequires38)) ||
         paintRequires38(style.value)
       ) return true

@@ -123,6 +123,8 @@ fn shared_style_filters_preserve_old_radius_and_color_controls() {
                 value: json!([{"kind":"solid","color":"#3366b3"}]),
                 strokes: vec![],
                 effects: vec![fx.clone()],
+                corners: None,
+                skip_corners: false,
             },
         );
         d.design_system = Some(system);

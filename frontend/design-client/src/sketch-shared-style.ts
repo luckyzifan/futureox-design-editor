@@ -3,7 +3,7 @@ import { validColor } from './color'
 import type { Editor } from './engine'
 import { blank, defaultTextStyle, node, paint, type DesignDocument, type DesignNode, type Effect, type Paint, type TextStyle } from './model'
 import { editableAsset } from './sketch-assets'
-import { type LayerStyle } from './sketch-layer-style'
+import { applyLayerStyleCorners, type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 
@@ -44,6 +44,10 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
     const styles = draft.designSystem!.styles
     for (const id of selected) change(styles[id])
     if (draft.schemaVersion < 12 && kind === 'paint') draft.schemaVersion = 12
+    if (draft.schemaVersion < 38 && [...selected].some(id => {
+      const corners = styles[id].corners
+      return !!corners?.cornerStyle || !!corners?.autoCorners
+    })) draft.schemaVersion = 38
     for (const n of Object.values(draft.nodes)) {
       if (!n.styleRefs || n.instanceOrigin) continue
       const ref = n.styleRefs
@@ -56,6 +60,7 @@ export function editAssetStyles(editor: Editor, snapshot: DesignDocument, ids: s
           n.strokes = cloneValue(style.strokes ?? [])
         if (!ref.effects && (style.effects?.length || system.styles[ref.fills].effects?.length))
           n.effects = cloneValue(style.effects ?? [])
+        applyLayerStyleCorners(n, style)
       }
     }
   }).status === 'committed'
@@ -88,6 +93,7 @@ export function styleSpecimen(doc: DesignDocument, id: string) {
     shape.fills = style.value as Paint[]
     shape.strokes = style.strokes ?? []
     shape.effects = style.effects ?? []
+    applyLayerStyleCorners(shape, style)
   } else {
     shape.fills = [paint('#ffffff')]
     shape.effects = style.value as Effect[]

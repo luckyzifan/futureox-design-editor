@@ -834,6 +834,83 @@ pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &m
     Some(sketch_corner_receipt(corners))
 }
 
+struct ImportedStyleCorners {
+    corners: Option<crate::design_system::StyleCorners>,
+    skip: bool,
+    invalid_radii: bool,
+    unknown_style: bool,
+}
+
+/// Read `style.corners` and `style.skipCorners` from a shared layer style.
+/// An explicit corners object is kept for both skip states. Style 1 is smooth
+/// and keeps its smoothing (0.6 when the archive omits it).
+fn import_shared_style_corners(style: &Value) -> ImportedStyleCorners {
+    let skip = style.get("skipCorners").is_some_and(sketch_flag);
+    let Some(raw) = style.get("corners").filter(|value| value.is_object()) else {
+        return ImportedStyleCorners { corners: None, skip, invalid_radii: false, unknown_style: false };
+    };
+    let style_code = raw.get("style").and_then(Value::as_i64);
+    let unknown_style = style_code.is_some_and(|code| !(0..=4).contains(&code));
+    let invalid_radii = raw.get("radii").is_some() && sketch_container_radii(raw).is_none();
+    if invalid_radii {
+        return ImportedStyleCorners { corners: None, skip, invalid_radii, unknown_style };
+    }
+    let radii = sketch_container_radii(raw).unwrap_or([0.; 4]);
+    let corner_style = style_code.and_then(|code| cut_corner_style(code, false));
+    let authored = raw.get("smoothing").and_then(Value::as_f64).filter(|value| value.is_finite() && (0. ..=1.).contains(value));
+    let smoothing = if corner_style.is_some() {
+        authored.unwrap_or(0.)
+    } else if style_code == Some(1) {
+        authored.unwrap_or(0.6)
+    } else {
+        0.
+    };
+    let corners = crate::design_system::StyleCorners {
+        radii,
+        corner_style,
+        smoothing,
+        auto_corners: sketch_bool(raw.get("prefersConcentric")) == Some(true),
+    };
+    ImportedStyleCorners { corners: Some(corners), skip, invalid_radii, unknown_style }
+}
+
+fn shared_corner_code(corners: &crate::design_system::StyleCorners) -> u8 {
+    use crate::scene::CornerStyle::*;
+    match corners.corner_style {
+        Some(Angled) => 2,
+        Some(InsideSquare) => 3,
+        Some(InsideArc) => 4,
+        None => u8::from(corners.smoothing > 0.),
+    }
+}
+
+fn export_shared_style_corners(shared: &crate::design_system::SharedStyle) -> Option<Value> {
+    let corners = shared.corners.as_ref()?;
+    let mut value = json!({
+        "_class": "MSImmutableStyleCorners",
+        "radii": sketch_corner_list(corners.radii),
+        "style": shared_corner_code(corners),
+        "smoothing": corners.smoothing,
+    });
+    if corners.auto_corners {
+        value["prefersConcentric"] = json!(true);
+    }
+    Some(value)
+}
+
+fn write_shared_style_corners(value: &mut Value, shared: &crate::design_system::SharedStyle) {
+    if let Some(corners) = export_shared_style_corners(shared) {
+        value["corners"] = corners;
+    } else if let Some(object) = value.as_object_mut() {
+        object.remove("corners");
+    }
+    if shared.corners.is_some() || shared.skip_corners {
+        value["skipCorners"] = json!(shared.skip_corners);
+    } else if let Some(object) = value.as_object_mut() {
+        object.remove("skipCorners");
+    }
+}
+
 fn sketch_smoothing_rejected(kind: &str, smoothing: f64) -> bool {
     smoothing != 0.
         && match kind {
@@ -5082,6 +5159,17 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                     serde_json::to_string(updatable).unwrap_or_default(),
                 ));
             }
+            let imported_corners = if kind == "paint" {
+                import_shared_style_corners(&style_object)
+            } else {
+                ImportedStyleCorners { corners: None, skip: false, invalid_radii: false, unknown_style: false }
+            };
+            if imported_corners.invalid_radii {
+                style_lossy.push("invalid-shared-style-corner-radii".into());
+            }
+            if imported_corners.unknown_style {
+                style_lossy.push("unknown-shared-style-corner-shape".into());
+            }
             if !style_lossy.is_empty() {
                 // Shared styles have no node bindings; marker degradations
                 // ride the fidelity map so export round-trips stay honest.
@@ -5114,18 +5202,20 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             if !swatches.is_empty() {
                 entry.insert("swatchID".into(), Value::Object(swatches));
             }
-            // Every shared style keeps the admitted paint/text model, including
-            // styles with no adaptable-color payload. Export uses it to notice
-            // an edit without rewriting an unchanged foreign definition.
-            entry.insert("model".into(), json!({"value":value,"strokes":strokes,"effects":effects}));
-            style_fidelity.insert(style_id.to_string(), Value::Object(entry));
             let admitted = crate::design_system::SharedStyle {
                 name,
                 kind: kind.into(),
                 value,
                 strokes,
                 effects,
+                corners: imported_corners.corners,
+                skip_corners: imported_corners.skip,
             };
+            // Every shared style keeps the admitted paint/text model, including
+            // styles with no adaptable-color payload. Export uses it to notice
+            // an edit without rewriting an unchanged foreign definition.
+            entry.insert("model".into(), shared_style_model(&admitted));
+            style_fidelity.insert(style_id.to_string(), Value::Object(entry));
             if let Some(existing) = styles.get(style_id) {
                 if existing != &admitted {
                     return Err(Error::MalformedJson(format!(
@@ -5458,7 +5548,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         || doc.design_system.as_ref().is_some_and(|s| {
             s.styles
                 .values()
-                .any(|st| !st.strokes.is_empty() || !st.effects.is_empty())
+                .any(|st| !st.strokes.is_empty() || !st.effects.is_empty() || st.corners.is_some() || st.skip_corners)
         })
     {
         version = version.max(12);
@@ -11504,7 +11594,14 @@ fn baked_curves(
 }
 
 fn shared_style_model(shared: &crate::design_system::SharedStyle) -> Value {
-    json!({"value": shared.value, "strokes": shared.strokes, "effects": shared.effects})
+    let mut model = json!({"value": shared.value, "strokes": shared.strokes, "effects": shared.effects});
+    if let Some(corners) = &shared.corners {
+        model["corners"] = serde_json::to_value(corners).unwrap_or(Value::Null);
+    }
+    if shared.skip_corners {
+        model["skipCorners"] = json!(true);
+    }
+    model
 }
 
 /// Write an edited foreign layer style back into `foreignLayerStyles`.
@@ -11549,6 +11646,7 @@ fn sync_foreign_paint_styles(document: &mut Value, doc: &Document, images: &mut 
             value["miterLimit"] = limit.clone();
         }
         value["borderOptions"] = border_options;
+        write_shared_style_corners(value, shared);
     }
     Ok(())
 }
@@ -11875,9 +11973,12 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     }
                     restore_fade(context, fade);
                 }
-                if fidelity.get("model") == Some(&json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects})) {
+                if fidelity.get("model") == Some(&shared_style_model(shared)) {
                     adaptable_apply_shared_style(&mut object, fidelity);
                 }
+            }
+            if shared.kind == "paint" {
+                write_shared_style_corners(&mut object["value"], shared);
             }
             if shared.kind == "paint" && shared.effects.iter().any(|e| e.kind == "blur" || e.glass.is_some() || (e.kind=="background-blur" && e.gradient_blur.is_some())) {
                 object["userInfo"] = json!({"com.futureox.design-kernel": {"legacyEffectModel": {
@@ -14054,6 +14155,8 @@ mod tests {
                     "id": "", "transform": null, "angle": 0., "stops": [], "image": null,
                     "fit": "cover", "blend": "normal"
                 }]),
+                corners: None,
+                skip_corners: false,
             },
         );
         system.styles.insert(
@@ -14064,6 +14167,8 @@ mod tests {
                 strokes: Vec::new(),
                 effects: Vec::new(),
                 value: json!({"align": "end", "lineHeight": 1.35, "wrap": false}),
+                corners: None,
+                skip_corners: false,
             },
         );
         doc.design_system = Some(system);
@@ -14428,6 +14533,8 @@ mod tests {
                     "id": "", "transform": null, "angle": 0., "stops": [], "image": null,
                     "fit": "cover", "blend": "normal"
                 }]),
+                corners: None,
+                skip_corners: false,
             },
         );
         doc.design_system = Some(system);
