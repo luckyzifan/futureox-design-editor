@@ -1,4 +1,4 @@
-import { layerFlowOrder } from './layer-order'
+import { displayedLayerChildren, layerFlowOrder } from './layer-order'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -115,6 +115,46 @@ function sketchSiblingSelection(document: DesignDocument, page: string, roots: r
     }
   }
   return excludeSelectionAncestors(document, page, roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []), parents)
+}
+
+/** Sketch selects the next Layer List row after a delete, including a locked
+ * or hidden neighbor. The last row falls back to the previous sibling.
+ * https://www.sketch.com/docs/designing/layer-basics/grouping-layers/ */
+export function sketchDeleteSuccessor(document: DesignDocument, page: string, deletedIds: readonly string[],
+  parents: ParentMap = allParents(document)): string[] {
+  const removing = new Set(deletedIds.filter(id => document.nodes[id]))
+  for (const id of [...removing]) {
+    let at = parents.get(id)
+    const seen = new Set<string>()
+    while (at && at !== page && !seen.has(at)) {
+      if (removing.has(at)) { removing.delete(id); break }
+      seen.add(at)
+      at = parents.get(at)
+    }
+  }
+  if (!removing.size) return []
+  const chosen: string[] = []
+  const seenParents = new Set<string>()
+  for (const id of deletedIds) {
+    if (!removing.has(id)) continue
+    const parent = parents.get(id)
+    if (!parent || seenParents.has(parent)) continue
+    seenParents.add(parent)
+    const owner = document.nodes[parent]
+    const stored = owner ? owner.children : document.pages.find(item => item.id === parent)?.children
+    if (!stored) continue
+    // Layers always passes visual flow, so a freeform group is front-to-back.
+    const order = displayedLayerChildren(owner, stored, true)
+    let last = -1
+    for (let index = 0; index < order.length; index++) if (removing.has(order[index])) last = index
+    if (last < 0) continue
+    const keep = (candidate: string) => !!document.nodes[candidate] && !removing.has(candidate)
+    let next: string | undefined
+    for (let index = last + 1; index < order.length; index++) if (keep(order[index])) { next = order[index]; break }
+    if (!next) for (let index = last - 1; index >= 0; index--) if (keep(order[index])) { next = order[index]; break }
+    if (next) chosen.push(next)
+  }
+  return [...new Set(chosen)]
 }
 
 export function navigateSelection(document: DesignDocument, page: string, selection: readonly string[],

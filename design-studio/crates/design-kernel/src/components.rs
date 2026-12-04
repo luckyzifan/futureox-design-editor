@@ -748,6 +748,80 @@ fn bound_overrides(
     }
     Ok(result)
 }
+
+/// Text stored only on an instance property. FIG `symbolOverrides` and Sketch
+/// `overrideValues` are the records official clients draw. An explicit child
+/// `text` override already fills that record and wins, matching expansion
+/// (properties first, then overrides). A value equal to the main component
+/// layer is already the text those clients show.
+pub(crate) fn property_text_export_overrides(
+    doc: &Document,
+    component_id: &str,
+    values: &BTreeMap<String, Value>,
+    existing: &Overrides,
+) -> Overrides {
+    let Some(component) = doc
+        .nodes
+        .get(component_id)
+        .and_then(|node| node.component.as_ref())
+    else {
+        return Overrides::new();
+    };
+    let mut chosen: BTreeMap<String, String> = BTreeMap::new();
+    for (id, property) in &component.properties {
+        if property.kind != PropertyKind::Text || property.unbound {
+            continue;
+        }
+        let Some(text) = values.get(id).and_then(Value::as_str) else {
+            continue;
+        };
+        for target in std::iter::once(&property.target_key).chain(property.also_targets.iter()) {
+            if !target.is_empty() {
+                chosen.insert(target.clone(), text.to_owned());
+            }
+        }
+    }
+    let mut extra = Overrides::new();
+    for (target, text) in chosen {
+        if existing
+            .get(&target)
+            .is_some_and(|fields| fields.contains_key("text"))
+        {
+            continue;
+        }
+        let Some(master) = component_layer_text(doc, component_id, &target) else {
+            continue;
+        };
+        if master == text {
+            continue;
+        }
+        extra
+            .entry(target)
+            .or_default()
+            .insert("text".into(), Value::String(text));
+    }
+    extra
+}
+
+fn component_layer_text(doc: &Document, component_id: &str, key: &str) -> Option<String> {
+    let root = doc.nodes.get(component_id)?;
+    let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) || seen.len() > 20000 {
+            return None;
+        }
+        let node = doc.nodes.get(id)?;
+        let layer_key = node.component_key.as_deref().unwrap_or(id);
+        if layer_key == key || id == key {
+            return (node.kind == "text").then(|| node.text.clone());
+        }
+        if node.instance.is_none() {
+            stack.extend(node.children.iter().map(String::as_str));
+        }
+    }
+    None
+}
 struct LayerContext<'a> {
     depth: usize,
     modes: &'a Modes,

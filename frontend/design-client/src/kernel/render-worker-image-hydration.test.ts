@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   renderGate: undefined as undefined | Promise<void>, renderBlocked: false, bitmaps: [] as any[],
   font: undefined as Uint8Array | undefined,
   disposed: [] as number[], createCount: 0, onPost: undefined as undefined | ((value: any) => void),
-  captureCommit: false, capturedViewports: [] as any[], presentedViewports: [] as any[],
+  captureCommit: false, recordFrames: false, capturedViewports: [] as any[], presentedViewports: [] as any[],
 }))
 vi.mock('./image-mip-cache', () => ({
   imageCacheKey: async (uri: string, variant: string, settings: string) => {
@@ -37,8 +37,9 @@ vi.mock('./gpu/factory', async () => {
         bytes: data.byteLength, resource: { image: data.slice() } })
       const resources = new GpuRenderer({ scratchBytes: 0, uploadRgba8: upload, uploadLinear: upload,
         destroy() {}, dispose() {} } as any, true, true, loader) as any
-      return { driver: { name: backend, managed: floating, displayMath, lost: false, description: 'CPU test driver', ...(state.captureCommit ? {
+      return { driver: { name: backend, managed: floating, displayMath, lost: false, description: 'CPU test driver', ...(state.captureCommit || state.recordFrames ? {
           presentFrame(frame: unknown) { state.presentedViewports.push(frame) },
+        } : {}), ...(state.captureCommit ? {
           snapshotPresented() { return undefined },
           captureInteractionViewport(frame: unknown) {
             state.capturedViewports.push(frame)
@@ -97,7 +98,7 @@ function fixture(count = 1000) {
 }
 async function worker(desktopFullMath = false, withPreparation = false, desktopDisplay = false) {
   vi.resetModules()
-  Object.assign(state, { poseTiles: false, replacements: [], failAttach: false, failBudgetOnce: false, renders: [], transfers: [], keys: [], reads: [], scenes: [], loads: [], keyGate: undefined, readGate: undefined, renderGate: undefined, renderBlocked: false, bitmaps: [], disposed: [], createCount: 0, onPost: undefined, captureCommit: false, capturedViewports: [], presentedViewports: [] })
+  Object.assign(state, { poseTiles: false, replacements: [], failAttach: false, failBudgetOnce: false, renders: [], transfers: [], keys: [], reads: [], scenes: [], loads: [], keyGate: undefined, readGate: undefined, renderGate: undefined, renderBlocked: false, bitmaps: [], disposed: [], createCount: 0, onPost: undefined, captureCommit: false, recordFrames: false, capturedViewports: [], presentedViewports: [] })
   state.font = withPreparation ? new Uint8Array(readFileSync(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url))) : undefined
   const kernel = await import('../generated/design-kernel/design_kernel')
   await (await import('./module')).initializeKernelModule(wasm)
@@ -649,9 +650,10 @@ test('request-scoped cancellation applies its ordered patch but leaves independe
 
 // Real worker/native scene path; GPU transport deliberately mocked. These
 // assertions certify queue/pose ownership, not physical display or GPU pixels.
-async function affineWorker(affine=true,masked=false,fixedMaskWidth?:number,canvasCommit=false) {
-  const f = fixture(1), w = canvasCommit ? await worker(true, true, true) : await worker(); state.poseTiles = true
+async function affineWorker(affine=true,masked=false,fixedMaskWidth?:number,canvasCommit=false, fullMath=false) {
+  const f = fixture(1), w = canvasCommit ? await worker(true, true, true) : await worker(fullMath); state.poseTiles = true
   state.captureCommit = canvasCommit
+  state.recordFrames = fullMath
   if(masked){
     const group=node('group',0,0,48,16),mask=node('rectangle',0,0,48,16)
     f.doc.schemaVersion=20
@@ -717,6 +719,28 @@ test('the acknowledged bitmap edit composes the terminal viewport without publis
     state.renderGate = undefined
     release()
   }
+})
+
+test('an isolated full-viewport translation moves the cached texture before the next raster', async () => {
+  const w = await affineWorker(false, false, undefined, false, true)
+  const rendersBefore = state.renders.length
+  w.send({ command: 'display-frame', sequence: 1, frame: {
+    view: { x: 0, y: 0, zoom: 1 }, width: 48, height: 16, dpr: 1, interaction: true,
+    items: [{ active: true, layer: 1, gutter: 0, tile: { key: 'pose', serial: 1, gpuTile: 77, x: 0, y: 0, width: 48, height: 16, zoom: 1 } }],
+  } })
+  w.send(w.pose(1))
+  await vi.waitFor(() => expect(w.messages.some(m => m.presentation?.residentSample?.translationPreview === true)).toBe(true))
+  const sample = w.messages.find(m => m.presentation?.residentSample?.translationPreview)?.presentation.residentSample
+  expect(sample).toMatchObject({ sequence: 1, affinePreview: true, compileMs: 0, nativePose: true })
+  expect(state.renders).toHaveLength(rendersBefore)
+  const frame = state.presentedViewports.at(-1)
+  expect(frame.affinePreview).toBe(true)
+  expect(frame.items[0].affine[0]).toBeCloseTo(1)
+  expect(frame.items[0].affine[1]).toBeCloseTo(0)
+  expect(frame.items[0].affine[4]).not.toBe(0)
+  w.send({ ...w.pose(2), terminal: true })
+  await vi.waitFor(() => expect(state.renders.length).toBeGreaterThan(rendersBefore))
+  expect(state.scenes.at(-1).nodes['image-0'].matrix).toEqual(w.pose(2).transforms['image-0'])
 })
 
 test('affine worker compiles the latest absolute pose and never acknowledges skipped queued inputs', async () => {

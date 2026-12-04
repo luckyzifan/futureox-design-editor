@@ -52,6 +52,20 @@ test('screen content affine is the camera conjugate of the inverse world chrome 
   conjugated.forEach((value, i) => expect(content[i]).toBeCloseTo(value, 8))
 })
 
+test('a pure translation is a screen-space shift of the cached coverage', () => {
+  const document = blank(), selected = node('rectangle', 10, 20, 30, 40)
+  document.nodes[selected.id] = selected
+  document.pages[0].children = [selected.id]
+  const camera: Matrix = [2, 0, 0, 2, 4, 6]
+  const scene = compiledScene(camera, [1, 0, 0, 1, 0, 0], selected.transform, 'page', selected.id)
+  scene.roots = [selected.id]
+  scene.nodes = { [selected.id]: scene.nodes[selected.id] }
+  const moved: Matrix = [1, 0, 0, 1, 18, 27]
+  const content = residentContentAffines(scene, { [selected.id]: moved })[selected.id]
+  // Device pixels: camera scale 2, so a local (8, 7) move is a (16, 14) screen shift.
+  ;[1, 0, 0, 1, 16, 14].forEach((value, index) => expect(content[index]).toBeCloseTo(value, 8))
+})
+
 test('identity pose yields identity content affine; singular poses are rejected', () => {
   const f = fixture(), camera: Matrix = [1, 0, 0, 1, 0, 0]
   const scene = compiledScene(camera, f.parent.transform, f.selected.transform, f.parent.id, f.selected.id)

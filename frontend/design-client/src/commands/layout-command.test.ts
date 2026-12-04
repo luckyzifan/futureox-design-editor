@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
 import { Editor } from '../engine'
+import { apply, worldMatrix } from '../geometry'
 import { interfacePreference } from '../interface-preference'
 import { blank, defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type DesignDocument } from '../model'
+import { selectionMetric } from '../selection-properties'
 import { createEditorDesignAutomation } from '../automation/index'
 import { prepareLayoutAdd, prepareLayoutRemove } from './layout-command'
 const request = (e: Editor, method: string, params: Record<string, unknown>) => ({ method, params, expectedRevision: e.state.version, documentId: e.state.doc.id, session: e.sessionGeneration })
@@ -324,4 +326,82 @@ test('existing master frame layout is a property edit, updates instances and rem
   expect(()=>editor.autoLayout('horizontal',[f.frame.id,instance.id])).toThrow()
   expect(editor.state.doc).toBe(before)
  }finally{editor.dispose()}
+})
+
+function cardsDocument(kind: 'group' | 'frame', origin: { x: number; y: number }) {
+  const doc = blank(), board = node('frame', 0, 0, 800, 400), cards = node(kind, 40, 50, 450, 102)
+  board.name = 'Board Alpha'; cards.name = 'Cards'
+  const children = [0, 150, 300].map(x => node('rectangle', x + origin.x, origin.y, 114, 90))
+  cards.children = children.map(child => child.id); board.children = [cards.id]
+  doc.pages[0].children = [board.id]
+  for (const item of [board, cards, ...children]) doc.nodes[item.id] = item
+  return { doc, board, cards, children }
+}
+
+test.each(['figma', 'sketch'] as const)('inferred %s layout hugs an imported group to its content bounds and undoes', uiMode => {
+  const previous = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode })
+  const { doc, board, cards, children } = cardsDocument('group', { x: 0, y: 0 })
+  const editor = new Editor(doc)
+  try {
+    editor.select([cards.id])
+    const before = editor.state.doc
+    expect(selectionMetric(before.nodes[cards.id], 'width', before)).toBe(414)
+    expect(selectionMetric(before.nodes[cards.id], 'height', before)).toBe(90)
+    const placed = children.map(child => apply(worldMatrix(before, child.id), { x: 0, y: 0 }))
+    for (let round = 0; round < 2; round++) {
+      editor.autoLayout()
+      const next = editor.state.doc.nodes[cards.id]
+      expect(next).toMatchObject({
+        kind: 'frame', width: 414, height: 90,
+        sizing: { width: 'hug', height: 'hug' },
+        layout: { mode: 'horizontal', gap: 36, padding: [0, 0, 0, 0] },
+      })
+      expect(selectionMetric(next, 'width', editor.state.doc)).toBe(414)
+      expect(selectionMetric(next, 'height', editor.state.doc)).toBe(90)
+      expect(children.map(child => apply(worldMatrix(editor.state.doc, child.id), { x: 0, y: 0 }))).toEqual(placed)
+      expect(editor.state.doc.nodes[board.id].width).toBe(800)
+      editor.undo()
+      expect(editor.state.doc).toEqual(before)
+      expect(editor.state.doc.nodes[cards.id].kind).toBe('group')
+    }
+  } finally { editor.dispose(); interfacePreference.set({ uiMode: previous }) }
+})
+
+test('inferred layout keeps an inset group on its content box without moving children', () => {
+  const { doc, cards, children } = cardsDocument('group', { x: 10, y: 6 })
+  const editor = new Editor(doc)
+  try {
+    editor.select([cards.id])
+    const before = editor.state.doc
+    expect(selectionMetric(before.nodes[cards.id], 'width', before)).toBe(414)
+    expect(selectionMetric(before.nodes[cards.id], 'height', before)).toBe(90)
+    const placed = children.map(child => apply(worldMatrix(before, child.id), { x: 0, y: 0 }))
+    editor.autoLayout()
+    const next = editor.state.doc.nodes[cards.id]
+    expect(next).toMatchObject({
+      width: 414, height: 90,
+      sizing: { width: 'hug', height: 'hug' },
+      layout: { mode: 'horizontal', gap: 36, padding: [0, 0, 0, 0] },
+    })
+    expect(next.transform).toEqual([1, 0, 0, 1, 50, 56])
+    expect(children.map(child => apply(worldMatrix(editor.state.doc, child.id), { x: 0, y: 0 }))).toEqual(placed)
+    editor.undo(); expect(editor.state.doc).toEqual(before)
+  } finally { editor.dispose() }
+})
+
+test('inferred layout on a frame keeps declared padding instead of hugging away the frame box', () => {
+  const { doc, cards } = cardsDocument('frame', { x: 0, y: 0 })
+  const editor = new Editor(doc)
+  try {
+    editor.select([cards.id]); const before = editor.state.doc
+    editor.autoLayout()
+    expect(editor.state.doc.nodes[cards.id]).toMatchObject({
+      kind: 'frame', width: 450, height: 102,
+      layout: { mode: 'horizontal', gap: 36, padding: [0, 36, 12, 0] },
+    })
+    expect(editor.state.doc.nodes[cards.id].sizing?.width ?? 'fixed').toBe('fixed')
+    expect(editor.state.doc.nodes[cards.id].sizing?.height ?? 'fixed').toBe('fixed')
+    editor.undo(); expect(editor.state.doc).toEqual(before)
+  } finally { editor.dispose() }
 })

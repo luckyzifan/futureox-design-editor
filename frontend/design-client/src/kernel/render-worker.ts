@@ -72,7 +72,7 @@ import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresente
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
 import { expandBitmapRotationPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
 import { capturePoseOrigins, residentPoseShift } from './gpu/resident-pose-origin'
-import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible } from './motion-affine-preview'
+import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
 import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities } from './filter-tile-order'
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
@@ -477,10 +477,11 @@ function takeClippedPhases(session: PoseSession, driver: Driver, id: string) {
   recent.phase.bindSession(session.controller.signal)
   return recent.phase
 }
-/** Motion-time affine content preview (default on; set VITE_DESIGN_MOTION_AFFINE_PREVIEW=0
- * to disable). During a rotate/scale gesture the cached native pose texture is
- * reprojection-transformed on the GPU instead of re-rasterized per pointer sample;
- * a quiet window then renders the exact frame, and terminal/release always renders exact. */
+/** Motion-time content preview (default on; set VITE_DESIGN_MOTION_AFFINE_PREVIEW=0
+ * to disable). During a rotate/scale gesture, or a pure translation of an isolated
+ * full-viewport capture, the cached native pose texture is reprojection-transformed
+ * on the GPU instead of re-rasterized per pointer sample. A quiet window then
+ * renders the exact frame, and terminal/release always renders exact. */
 const MOTION_AFFINE_PREVIEW = import.meta.env.VITE_DESIGN_MOTION_AFFINE_PREVIEW !== '0'
 const MOTION_AFFINE_QUIET_MS = 64
 const affinePreviewQuiet = new MotionAffineQuietWindow<PoseSession, ResidentPose>(MOTION_AFFINE_QUIET_MS,
@@ -495,9 +496,45 @@ const affinePreviewQuiet = new MotionAffineQuietWindow<PoseSession, ResidentPose
     }
     schedulePose()
   })
-function affinePreviewEligible(session: PoseSession, pose: ResidentPose, coversDisplay: boolean) {
-  return motionAffineEligible({ enabled: MOTION_AFFINE_PREVIEW, terminal: pose.terminal, forceExact: pose.forceExact,
-    coversDisplay, transforms: pose.transforms, session, scene: session.scene })
+/** Coverage of the texture that is already on the slot. A window grown for a
+ * pose that has not been rasterized is not part of this proof. */
+function captureCoversDisplay(session: PoseSession) {
+  const frame = displayFrame
+  if (!frame || !(frame.view.zoom > 0)) return false
+  const scale = session.scene.view.zoom, base = session.window, view = frame.view, camera = session.scene.view
+  const left = -view.x / view.zoom * scale + camera.x, top = -view.y / view.zoom * scale + camera.y
+  const displayRight = left + frame.width / view.zoom * scale, displayBottom = top + frame.height / view.zoom * scale
+  const epsilon = 1e-7
+  return scale === view.zoom * frame.dpr &&
+    base.x <= left + epsilon && base.y <= top + epsilon &&
+    base.x + base.w >= displayRight - epsilon && base.y + base.h >= displayBottom - epsilon
+}
+function pureContentTranslation(session: PoseSession, pose: ResidentPose) {
+  const ids = Object.keys(pose.transforms)
+  if (ids.length !== 1 || ids[0] !== session.affineContentRoot) return false
+  const base = session.baseDocument.nodes[ids[0]]?.transform, next = pose.transforms[ids[0]]
+  return !!base && base.length === 6 && next.length === 6 &&
+    next.slice(0, 4).every((value, index) => Object.is(value, base[index]))
+}
+function contentMotionEligible(session: PoseSession, pose: ResidentPose, compileInFlight = false) {
+  const coversDisplay = captureCoversDisplay(session)
+  const admission = { enabled: MOTION_AFFINE_PREVIEW, terminal: pose.terminal, forceExact: pose.forceExact,
+    coversDisplay, compileInFlight, transforms: pose.transforms, session, scene: session.scene }
+  if (session.affine) return motionAffineEligible(admission)
+  return motionTranslationEligible({ ...admission, pureTranslation: pureContentTranslation(session, pose) })
+}
+function offerMotionPreview(session: PoseSession, pose: ResidentPose, compileInFlight = false) {
+  if (session.stopped || session.slot !== pose.slot || pose.terminal || pose.forceExact) return false
+  if (!contentMotionEligible(session, pose, compileInFlight)) return false
+  if (!presentAffinePreview(session, pose)) return false
+  affinePreviewQuiet.arm(session, pose)
+  return true
+}
+function restoreNewerMotionPreview(session: PoseSession) {
+  const pending = pendingPose
+  if (!pending || pending.slot !== session.slot || pending.terminal || pending.forceExact) return
+  if ((pending.input?.sequence ?? 0) <= (session.input?.sequence ?? 0)) return
+  offerMotionPreview(session, pending, true)
 }
 type BitmapCommit = {
   id: number; transforms: Record<string, Matrix>; view: KernelOptions['view']; width: number; height: number
@@ -647,6 +684,10 @@ function presentSampledPose(session:PoseSession,pose:ResidentPose,bounds:{x:numb
       if (!obsoleteBitmapFrame(displayFrame)) driver?.presentFrame?.(displayFrame)
     }
   }
+  // The raster that just landed can be older than the pointer. Put the cached
+  // texture back on the latest pose before the browser samples this turn.
+  // A held terminal bitmap is the release handoff; leave that frame in place.
+  if (heldBitmapViewport?.session !== session) restoreNewerMotionPreview(session)
 }
 /** Independent resident copies can display a newer hit while a miss prepares
  * its native graph. The compiled scene and ordered native mutations stay in
@@ -779,7 +820,8 @@ function presentAffinePreview(session: PoseSession, pose: ResidentPose) {
   heldBitmapViewport = undefined
   if (!obsoleteBitmapFrame(displayFrame)) driver.presentFrame(displayFrame)
   reportPoseSample(session, { residentSample: { slot: session.slot, ...pose.input, bounds: session.bounds,
-    total: 0, nativePose: true, affinePreview: true, compileMs: 0, graphMs: 0, finishMs: 0, posePrepareMs: 0,
+    total: 0, nativePose: true, affinePreview: true, translationPreview: session.affine !== true,
+    compileMs: 0, graphMs: 0, finishMs: 0, posePrepareMs: 0,
     translationMs: 0, sceneUpdateBytes: 0, geometryUploadBytes: 0, fieldUploadBytes: 0,
     signature: residentFrameSignature(displayFrame) } })
   return true
@@ -947,15 +989,9 @@ function schedulePose(){
           right=Math.min(right,displayRight);bottom=Math.min(bottom,displayBottom)
         }
         if(right<=x||bottom<=y){rebasePose(pose);break}
-        // Motion-time affine content preview: reproject the cached native pose
-        // on the GPU instead of recompiling/re-rasterizing per pointer sample.
-        // The quiet window and the terminal/release pose still render exact.
-        if (affine && affinePreviewEligible(session, pose, coversDisplay)) {
-          if (presentAffinePreview(session, pose)) {
-            affinePreviewQuiet.arm(session, pose)
-            continue
-          }
-        }
+        // Move the cached capture with this pointer sample. The quiet window
+        // and the terminal/release pose still render exact.
+        if (offerMotionPreview(session, pose)) continue
         // An exact native render (terminal, quiet-window, or ineligible pose)
         // supersedes any armed preview quiet window for this session.
         if (affinePreviewQuiet.session === session) affinePreviewQuiet.cancel()
@@ -1650,7 +1686,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       if(pendingPose!.terminal){
         prioritizeTerminalPose?.(pendingPose!)
         checkPreparedPoseDisplay?.()
-      }
+      } else offerMotionPreview(session, pendingPose!, true)
       schedulePose()
     }
     else rebasePose(request)
@@ -3391,7 +3427,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   renderOptions.rasterProfile === 'analytic' && interactionNative === true &&
                   !interactionAffine && !interactionLocalFootprint && interactionSelection?.length === 1
                 poseSession={pageId:renderOptions.pageId,canvasOwner,controller:new AbortController(),slot,document:laneState.interactionDocument,baseDocument:laneState.interactionDocument,origins,clippedBoard,
-                affineContentRoot: MOTION_AFFINE_PREVIEW && interactionNative && interactionAffine
+                affineContentRoot: MOTION_AFFINE_PREVIEW && interactionNative
                   ? affineContentRoot(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? []) : undefined,
                 retainedBoardStandby:interactionRetainedBoardStandby === true,
                 baseFill:interactionBaseFill,softEffectPreview,scene:scene!,native:interactionNative===true,affine:interactionAffine===true,window:interactionWindow,fixedWindow:interactionWindowFixed===true,options,terminalOptions,stopped:false,
