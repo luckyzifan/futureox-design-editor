@@ -145,3 +145,51 @@ fn gradient_border_export_still_rejects_hdr_without_implicit_tone_mapping() {
         .to_string()
         .contains("cannot preserve HDR"));
 }
+
+#[test]
+fn p3_vector_border_retains_curves_and_independent_alpha() {
+    use futureox_design_kernel::{
+        color::{ColorSettings, ColorSpace},
+        export::{display_p3_icc_profile, pdf_icc_based_object},
+        pdf_export::encode_pdf_vector,
+        scene::GradientInterpolation,
+    };
+    let (mut doc, _) = fixture(0);
+    doc.schema_version = 38;
+    doc.color_management = Some(ColorSettings {
+        document_space: ColorSpace::DisplayP3,
+        compositing_space: Some(ColorSpace::DisplayP3),
+        ..Default::default()
+    });
+    let node = doc.nodes.get_mut("n").unwrap();
+    node.opacity = 1.;
+    node.radii = [6.; 4];
+    let stroke = &mut node.strokes[0];
+    stroke.join = "miter".into();
+    stroke.paint.color_interpolation = Some(GradientInterpolation::Oklch);
+    stroke.paint.stops[0].color = "color(display-p3 1 0 0)".into();
+    stroke.paint.stops[1].color = "color(display-p3 0 0.8 1 / 0.25)".into();
+    let export = |d: &Document| encode_pdf_vector(d, &d.pages[0].id, 64., 48., None);
+    let icc = pdf_icc_based_object(&display_p3_icc_profile().unwrap()).unwrap();
+    for align in ["inside", "center", "outside"] {
+        doc.nodes.get_mut("n").unwrap().strokes[0].align = align.into();
+        let bytes = export(&doc).unwrap();
+        assert_eq!(bytes.windows(icc.len()).filter(|part| *part == icc).count(), 1);
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("/FunctionType 4") && body.contains("/SMask"));
+        assert!(body.contains(" c ") && body.contains("W* n") && !body.contains("/Subtype /Image"));
+    }
+    let mut dashed = doc.clone();
+    dashed.nodes.get_mut("n").unwrap().strokes[0].dash = "3 4".into();
+    assert!(export(&dashed).unwrap_err().contains("gradient stroke"));
+    let mut translucent = doc.clone();
+    translucent.nodes.get_mut("n").unwrap().opacity = 0.4;
+    assert!(export(&translucent).unwrap_err().contains("gradient stroke"));
+    let mut stacked = doc.clone();
+    let node = stacked.nodes.get_mut("n").unwrap();
+    node.strokes.push(node.strokes[0].clone());
+    assert!(export(&stacked).unwrap_err().contains("gradient stroke"));
+    doc.nodes.get_mut("n").unwrap().strokes[0].paint.stops[0].color =
+        "color(display-p3 1.01 0 0)".into();
+    assert!(export(&doc).unwrap_err().contains("HDR"));
+}

@@ -5,6 +5,19 @@ export function individualStrokeWeights(n: DesignNode, s: Stroke) {
   return supportsIndividualStrokes(n) ? s.sideWeights ?? n.strokeWeights : undefined
 }
 
+// Shared starting point for the SVG and PDF admissions. Only PDF can
+// clip its shading to the inner and outer curves of all three alignments.
+export function rectangularGradientBorder(n: DesignNode, s: Stroke) {
+  return n.kind==='rectangle' && n.width>0 && n.height>0 && !n.children.length &&
+    !n.network && !n.vectorGeometry && !n.vectorBrush && !n.pathOffset && !n.booleanOperation &&
+    !n.cornerStyle && !n.cornerStyles && !n.smoothing && n.radii.every(r=>r===n.radii[0]) &&
+    n.strokes.filter(edge=>edge.visible).length===1 && !n.mask &&
+    s.paint.visible && (s.paint.kind==='linear' || s.paint.kind==='radial') &&
+    s.width>0 && s.join==='miter' && (s.miterLimit??4)>=Math.SQRT2 &&
+    !n.strokeWeights && !s.sideWeights && !s.widthProfile?.length && !s.dash && !s.dashOffset &&
+    (!s.startMarker || s.startMarker==='none') && (!s.endMarker || s.endMarker==='none')
+}
+
 export function profileTopology(n: DesignNode) {
   if (!n.network) return { branched: false, closed: n.kind !== 'line' }
   const degree = new Map<string, number>()

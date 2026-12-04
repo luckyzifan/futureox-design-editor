@@ -1,13 +1,43 @@
 //! PDF 1.7 §3.9.4 calculator functions for Sketch's straight perceptual
 //! ramps. Every segment is evaluated in Oklab or Oklch at the reader's
 //! resolution. Alpha is an independent luminosity shading in pdf_fade.
-use super::{ColorSettings, Paint, Pdf, fade::segmented};
+use super::{ColorSettings, Node, Paint, Path, Pdf, Stroke, fade::segmented};
 use crate::{
     color::ColorSpace,
     gradient_color::{Ramp, cones_to_rgb, lab_to_cones},
     scene::GradientInterpolation,
 };
 use std::fmt::Write;
+
+/// A rectangular Sketch border uses the layer's gradient coordinates even
+/// where its ink extends outside that rectangle. Clip the existing shading
+/// to the kernel's two vector contours, without flattening or rebasing it.
+pub(super) fn border_path(node: &Node, s: &Stroke) -> Option<Path> {
+    let paint = &s.paint;
+    if node.kind != "rectangle" || node.width <= 0. || node.height <= 0.
+        || !node.children.is_empty() || node.mask || node.network.is_some()
+        || node.derived_path.is_some() || node.vector_geometry.is_some()
+        || node.vector_brush.is_some() || node.path_offset != 0. || node.boolean_operation.is_some()
+        || node.corner_style.is_some() || node.corner_styles.is_some() || node.smoothing != 0.
+        || node.radii != [node.radii[0];4]
+        || node.effects.iter().any(|e| e.visible) || node.blend != "normal"
+        || node.fills.iter().any(|p| p.visible && (p.kind != "solid" || p.blend != "normal"))
+        || node.strokes.iter().filter(|s| s.visible).count() != 1
+        || node.stroke_weights.is_some() || s.side_weights.is_some()
+        || !s.width_profile.is_empty() || !s.dash.is_empty() || s.dash_offset != 0.
+        || !crate::stroke::Marker::is_none(&s.start_marker) || !crate::stroke::Marker::is_none(&s.end_marker)
+        || s.width <= 0. || s.join != "miter" || s.miter_limit < std::f64::consts::SQRT_2
+        || !matches!(s.align.as_str(), "inside" | "outside" | "center")
+        || !matches!(paint.kind.as_str(), "linear" | "radial")
+        || paint.color_interpolation.is_none() || paint.blend != "normal"
+        || !(2..=64).contains(&paint.stops.len())
+    {
+        return None;
+    }
+    Some(crate::individual_stroke::band_path(
+        node.width, node.height, node.radii, 0., [s.width;4], &s.align, &s.join, 0.,
+    ))
+}
 
 // Transform three stack operands by a linear map. Evaluating the basis
 // vectors uses the same matrix coefficients as the canonical sampler.
