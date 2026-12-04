@@ -672,6 +672,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       wasActive = nowActive
     })
   }, [editor])
+  useEffect(() => editor.subscribeEdits(event => {
+    if ((event.kind === 'undo' || event.kind === 'redo') &&
+        event.session === editor.sessionGeneration && gestureFollow.current?.leaf) {
+      dropGestureFollow()
+    }
+  }), [editor])
   useEffect(() => {
     if (!import.meta.env.DEV || !host.current) return
     const element = host.current
@@ -3396,7 +3402,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const mounted = mountGestureFollow(host.current, {
         box: fitted, view:d.view, corners:selectionCorners,
         hole:d.followPlan.source.pages.find(page=>page.id===state.page)!.background,
-        holdMs: followHoldMs,
         drawSelection: true, selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null

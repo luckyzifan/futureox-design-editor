@@ -248,6 +248,7 @@ export function gestureHoleColor(document: DesignDocument, pageId: string, paren
 }
 
 export type GestureFollowLayer = {
+  readonly leaf?: boolean
   holding: boolean
   waiting?: DesignDocument
   place(worldDelta: Matrix, screen: Point, degrees?: number): void
@@ -365,6 +366,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const layer: GestureFollowLayer = {
+    leaf: options.leaf === true,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(host) { if (!destroyed) concealCanvasFeedback(host, options.ids, hidden) },
