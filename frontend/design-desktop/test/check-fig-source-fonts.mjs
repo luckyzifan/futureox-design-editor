@@ -263,6 +263,14 @@ await withGhentWindow(async ({ app, page, expect, scratch, inspector, canvas, pr
     const saved=await download('DesktopControl.fig',false)
     const p=parts(saved)
     const message=p.codec.decodeMessage(inflateSync(p.data)), rows=message.nodeChanges
+    if (!baseline) {
+      const canvases = rows.filter(row => row.type === 'CANVAS')
+      assert.deepEqual(canvases.filter(row => !row.internalOnly).map(row => row.name), ['Page 1'])
+      assert.deepEqual(canvases.filter(row => row.internalOnly).map(row => [row.name, row.visible]), [
+        ['Internal Only Canvas', false],
+      ])
+      console.log('PASS downloaded FIG retains the internal canvas without exposing it')
+    }
     const named=name=>rows.find(r=>r.type==='TEXT'&&r.name===name)
     const labels={ ASCII:'ABCDE', BMP:'ABe\u0301Z', UTF16:'A🙂e\u0301Z' }
     for (const [name,text] of Object.entries(labels)) {
