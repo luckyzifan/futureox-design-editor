@@ -88,7 +88,7 @@ test('a native FIG perspective and fixed-order pose stay editable through an FD 
       const pose = document.nodes[shape.id].spatial?.pose
       if (pose) pose.depth = 48
     })
-    const reopened = decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument))
+    const reopened = validateDocument(decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)))
     expect(reopened.nodes[frame.id].spatial?.perspective).toEqual({ distance: 720, visible: true })
     expect(reopened.nodes[shape.id].spatial?.pose?.depth).toBe(48)
     expect(reopened.nodes[shape.id].spatial?.pose?.rotateY).toBe(29)
