@@ -8,6 +8,12 @@ await withGhentWindow(async ({ page, expect, row, tree, press, shot }) => {
         rows.map(row => row.getAttribute('aria-label')).sort()),
     ).toEqual(names.sort())
   }
+  async function openContainers() {
+    for (const n of [2, 5, 6]) {
+      if (await row(n).getAttribute('aria-expanded') === 'false') await row(n).press('ArrowRight')
+    }
+  }
+  await openContainers()
   const select = async (first, second) => {
     await row(first).click()
     await row(second).click({ modifiers: ['Meta'] })
@@ -38,6 +44,7 @@ await withGhentWindow(async ({ page, expect, row, tree, press, shot }) => {
 
   await press('Meta+Alt+Shift+f')
   await expect(page.locator('[data-ui-mode=figma]').first()).toBeVisible()
+  await openContainers()
   await select(4, 7)
   await press('Meta+a')
   await selected('Art', 'Stack', 'Wash')
