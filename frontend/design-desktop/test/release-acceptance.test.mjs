@@ -1105,7 +1105,7 @@ test('component inventory lists bundle JS and WASM without calling them a closed
   }
 })
 
-test('byte inventory and release audit admit renderer/index.html and reject accidental verification HTML, fidelity pages, or retired pet files', async () => {
+test('byte inventory and release audit admit both production renderer entries and reject accidental verification HTML, fidelity pages, or retired pet files', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'fx-html-hygiene-'))
   try {
     const repoRoot = path.resolve(import.meta.dirname, '../../..')
@@ -1129,12 +1129,15 @@ test('byte inventory and release audit admit renderer/index.html and reject acci
 
     const clean = await inspectAsar([
       { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html><title>Futureox</title>\n') },
+      { path: 'renderer/prototype.html', bytes: Buffer.from('<!doctype html><title>Preview</title>\n') },
       { path: 'src/main.mjs', bytes: Buffer.from('export default 1\n') },
     ])
     assert.deepEqual(clean.census.unclassified, [])
     assert.equal(clean.gaps.some(item => item.gap === 'verification-page' || item.gap === 'fidelity'), false)
 
+    const lookalikes = ['assets/prototype.html', 'fonts/prototype.html', 'Prototype.html', 'prototype.htm']
     const leaked = await inspectAsar([
+      ...lookalikes.map(name => ({ path: 'renderer/' + name, bytes: Buffer.from('<html></html>') })),
       { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html><title>Futureox</title>\n') },
       { path: 'renderer/fidelity/mcp-2026-10-06/compare.html', bytes: Buffer.from('<html>fidelity</html>\n') },
       { path: 'renderer/gpu-benchmark.html', bytes: Buffer.from('<html>bench</html>\n') },
@@ -1144,7 +1147,7 @@ test('byte inventory and release audit admit renderer/index.html and reject acci
       { path: 'src/pet/controller.mjs', bytes: Buffer.from('export const retired = true\n') },
     ])
     assert.equal(leaked.gaps.some(item => item.gap === 'excluded-asset' && item.id.endsWith('fidelity/mcp-2026-10-06/compare.html')), true)
-    for (const page of ['gpu-benchmark.html', 'profile-render.html', 'zoom-test-guide.html']) {
+    for (const page of [...lookalikes, 'gpu-benchmark.html', 'profile-render.html', 'zoom-test-guide.html']) {
       assert.equal(leaked.gaps.some(item => item.gap === 'verification-page' && item.id.endsWith(page)), true, page)
     }
     assert.equal(leaked.census.unclassified.some(item => item.path.endsWith('src/stray.html')), true)

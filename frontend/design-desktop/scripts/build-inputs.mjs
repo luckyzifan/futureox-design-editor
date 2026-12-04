@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { expectedNativeInstallPaths } from './release-package-resources.mjs'
 
 export const BUILD_DIRECTORIES = [
@@ -31,13 +32,13 @@ export const BUILD_FILES = [
   'frontend/design-client/scripts/production-public.mjs',
   'THIRD_PARTY_NOTICES.md',
   'frontend/design-client/tsconfig.json',
-  'frontend/design-client/index.html',
-  'frontend/design-client/prototype.html',
+  ...RENDERER_DOCUMENTS.map(file => 'frontend/design-client/' + file),
   'frontend/design-desktop/package.json',
   'docs/ELECTRON_LOCAL_MCP.zh-CN.md',
   'design-studio/Cargo.toml',
   'design-studio/Cargo.lock',
   'design-studio/crates/design-kernel/Cargo.toml',
+  'design-studio/crates/design-kernel/build.rs',
   'design-studio/crates/design-kernel/native/sketch_font_outline.swift',
   'design-studio/crates/splash-glyph/Cargo.toml',
   'design-studio/crates/design-desktop-backend/Cargo.toml',
@@ -123,8 +124,7 @@ export async function buildInputs(core) {
 // a separate step; optional FFmpeg can be absent on an unvendored host.
 export function desktopRuntimeFiles(platform = process.platform) {
   return [
-    'renderer/index.html',
-    'renderer/prototype.html',
+    ...RENDERER_DOCUMENTS.map(file => 'renderer/' + file),
     'renderer/kernel/design_kernel_bg.wasm',
     'renderer/fonts/NotoSansSC.ttf',
     'fonts/NotoSansSC.ttf',

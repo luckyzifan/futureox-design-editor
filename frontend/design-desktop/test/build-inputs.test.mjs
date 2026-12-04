@@ -116,10 +116,15 @@ test('desktop preflight requires a current manifest, both renderer entries and n
     }
     await writeFile(receipt, JSON.stringify(manifest))
     const prototype = path.join(root, 'frontend/design-client/prototype.html')
-    await writeFile(prototype, 'changed entry')
-    await assert.rejects(check(), /stale/)
-    await writeFile(prototype, 'source')
-    assert.deepEqual(await check(), manifest)
+    const recipe = path.join(root, 'design-studio/crates/design-kernel/build.rs')
+    for (const file of [prototype, recipe]) {
+      await writeFile(file, 'changed source')
+      await assert.rejects(check(), /stale/)
+      await rm(file)
+      await assert.rejects(check(), { code: 'ENOENT' })
+      await writeFile(file, 'source')
+      assert.deepEqual(await check(), manifest)
+    }
 
     const target = path.join(output, 'renderer/prototype.html')
     await rm(target)
