@@ -9752,6 +9752,13 @@ fn export_prepared_layer(
                     entry
                 }).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));
+                // A rectangle is a closed contour. Sketch's rectangle carries
+                // isClosed, and Sketch 2026 writes true when it re-saves.
+                // Readers that treat a missing flag as false keep four
+                // vertices and only three segments, so the edge back to the
+                // first point — and the two corners on that edge — disappear.
+                // Open shapePaths still write their own isClosed below.
+                layer.insert("isClosed".into(), json!(true));
                 layer.insert("needsConversion".into(), json!(false));
                 if n.smoothing > 0. {
                     layer.insert("pointRadiusBehaviour".into(), json!(2));
@@ -15782,6 +15789,10 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "interop/source_edit_tests.rs"]
 mod source_edit_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "interop/rectangle_closed_tests.rs"]
+mod rectangle_closed_tests;
 
 #[cfg(all(test,unix))]
 mod converter_isolation_tests {
