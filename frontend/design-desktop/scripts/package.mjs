@@ -1,3 +1,4 @@
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
 import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises'
@@ -19,6 +20,10 @@ const local = process.argv.includes('--local')
 if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select only one package variant')
 const packageName = exact ? 'futureox-desgin Exact' : preview ? 'futureox-desgin Preview' : 'futureox-desgin'
 const bundleId = local ? 'com.futureox.desgin.local' : exact ? 'com.futureox.desgin.exact' : preview ? 'com.futureox.desgin.preview' : 'com.futureox.desgin'
+// Fail before touching the staging directory or prior package.
+await assertCurrentDesktopBuild(root)
+if (!existsSync(path.join(root, 'third-party-notices/cargo')))
+  throw new Error('Missing cargo third-party-notices directory for desktop packaging')
 const staging = path.join(root, 'dist/package-app')
 await rm(staging, { recursive: true, force: true })
 await mkdir(staging, { recursive: true })
@@ -28,12 +33,11 @@ if (existsSync(path.join(root, 'dist/renderer/fidelity'))) throw new Error('Refe
 for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html']) {
   if (existsSync(path.join(root, 'dist/renderer', name))) throw new Error(`Verification page ${name} found in renderer output; rebuild before packaging`)
 }
-const hasBuildManifest = existsSync(path.join(root, 'dist/build-manifest.json'))
 await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
   recursive: true,
   filter: packageRendererFilter(path.join(root, 'dist/renderer')),
 })
-assertCleanRendererStaging(staging, { requireIndexHtml: hasBuildManifest })
+assertCleanRendererStaging(staging)
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const electronArchive = `electron-v${metadata.devDependencies.electron}-${process.platform}-${process.arch}.zip`
 async function readExpectedElectronSha(strict) {
@@ -124,16 +128,6 @@ await mkdir(projectLicense, { recursive: true })
 await cp(repoLicensePath, path.join(projectLicense, 'LICENSE'))
 if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadonlyFile(repoLicensePath).sha256) {
   throw new Error('Staged project LICENSE does not match repository LICENSE')
-}
-if (hasBuildManifest) {
-  if (!existsSync(path.join(root, 'third-party-notices/cargo'))) {
-    throw new Error('Missing cargo third-party-notices directory for desktop packaging')
-  }
-  for (const fontAsset of ['NotoSansSC.ttf', 'OFL.txt', 'source.json']) {
-    if (!existsSync(path.join(root, 'dist/fonts', fontAsset))) {
-      throw new Error(`Missing staged font asset ${fontAsset}; run build.mjs before packaging`)
-    }
-  }
 }
 const outputs = await packager({
   dir: staging,

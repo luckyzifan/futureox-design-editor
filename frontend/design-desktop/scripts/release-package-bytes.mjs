@@ -7,6 +7,7 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, rea
 import path from 'node:path'
 import { ELECTRON_ATTRIBUTION_FILES, MAC_ELECTRON_NOTICES, hashPackageIdentity, hashReadonlyFile } from './release-package-resources.mjs'
 import { FFMPEG_PACKAGE_NOTICES, requiresBundledFfmpeg } from './ffmpeg-bundle.mjs'
+import { RENDERER_DOCUMENTS } from './package-source.mjs'
 import { verifyWasmIdentity } from './wasm-identity.mjs'
 import { bundleAttribution } from './release-source-maps.mjs'
 
@@ -240,6 +241,11 @@ function classifyApp(relative) {
   if (/(?:^|[-_.])(?:verify|check|benchmark|guide)\.html?$/i.test(base) || base.toLowerCase() === 'profile-render.html') {
     return { kind: 'unlicensed', role: 'verification-page' }
   }
+  if (/\.html?$/i.test(base) && lower.startsWith('renderer/') && !lower.startsWith('renderer/licenses/')) {
+    return RENDERER_DOCUMENTS.some(file => relative === 'renderer/' + file)
+      ? { kind: 'javascript', role: 'document' }
+      : { kind: 'unlicensed', role: 'verification-page' }
+  }
   if (lower.endsWith('.wasm')) return { kind: 'wasm', role: 'wasm' }
   if (lower.includes('/fonts/') || lower.startsWith('fonts/')) return fontKind(relative)
   if (lower.includes('branding/') || lower.includes('/icons/')) return { kind: 'icon', role: 'icon' }
@@ -248,8 +254,6 @@ function classifyApp(relative) {
   }
   if (/\.(js|mjs|cjs|css|map)$/i.test(base)) return { kind: 'javascript', role: base.endsWith('.map') ? 'sourcemap' : base.endsWith('.css') ? 'stylesheet' : 'bundle' }
   if (/\.html?$/i.test(base)) {
-    if (relative === 'renderer/index.html') return { kind: 'javascript', role: 'document' }
-    if (lower.startsWith('renderer/')) return { kind: 'unlicensed', role: 'verification-page' }
     return { kind: 'unclassified', role: 'unexpected-html' }
   }
   if (/\.(ttf|otf|woff2?)$/i.test(base)) return fontKind(relative)
