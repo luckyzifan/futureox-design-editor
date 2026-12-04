@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { apply, boxPoints, inverse, multiply, rotate, translate, pointInContours } from './geometry'
-import { formatAngleDegrees, normalizeDegrees, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { formatAngleDegrees, lineSelectionBody, normalizeDegrees, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
 import { clockwiseDegrees, localClockwiseAfter, resizeInBasis, rotateNode, selectionLocalBounds, snapLocalClockwise } from './canvas-view'
 import type { Matrix } from './model'
 import {blank,node} from './model'
@@ -126,4 +126,12 @@ test('group selection and property rotation use live child geometry in its local
   rotateNode(g,-73,b)
   const next=apply(g.transform,{x:90,y:50});expect(next.x).toBeCloseTo(center.x,10);expect(next.y).toBeCloseTo(center.y,10)
   a.transform[4]+=25;expect(selectionLocalBounds(d,g.id).x).toBe(55)
+})
+test('a rotated zero-width selection reserves its endpoints and admits its stroke body', () => {
+  const transform = [0, 1, -1, 0, 70, 32] as const
+  const corners = boxPoints({x:0,y:0,width:0,height:14}).map(point => apply([...transform],point))
+  expect(lineSelectionBody(corners,14,apply([...transform],{x:.75,y:7}))).toBe(true)
+  expect(lineSelectionBody(corners,14,corners[0])).toBe(false)
+  expect(lineSelectionBody(corners,14,corners[3])).toBe(false)
+  expect(lineSelectionBody(boxPoints({x:0,y:0,width:1,height:14}),14,{x:.5,y:7})).toBe(false)
 })

@@ -51,7 +51,7 @@ import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
 import {cancelToolActivation} from './tool-activation'
-import {formatAngleDegrees, selectionHandles, selectionRotation, smallSelectionInterior} from './selection-handles'
+import {formatAngleDegrees, lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior} from './selection-handles'
 import { figmaRotationDegrees, formatFigmaAngle } from './rotation-field'
 import {selectionScaleFrame} from './selection-scale'
 import {CanvasLayoutHandles} from './CanvasLayoutHandles'
@@ -2741,6 +2741,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const screen = screenPoint(e),
       p = screenToWorld(capturedView, screen),
       s = editor.state
+    if (!navigation && uiMode === 'sketch' && s.tool === 'select' && e.button === 0 &&
+        !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !selectionFeedback.readOnly &&
+        (!kind || kind === 'resize' || kind === 'rotate') && s.selection.length === 1 && displayedSnapshot) {
+      const id = s.selection[0], document = displayedSnapshot.document
+      const node = document.nodes[id], entry = displayedScene?.entry(id)
+      if (entry && node && ['line', 'arrow', 'vector'].includes(node.kind) &&
+          node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) {
+        const corners = selectionMemberCorners(document, id, entry.matrix)
+        if (corners && lineSelectionBody(corners, capturedView.zoom, p) &&
+            kernelHitWorld(node, p, entry.matrix, capturedView.zoom, 0)) kind = 'move'
+      }
+    }
     if (navigation) {
       // Navigation needs no selection bounds, hierarchy walk or editable
       // snapshot. Keep it responsive while geometry/refinement is pending.
