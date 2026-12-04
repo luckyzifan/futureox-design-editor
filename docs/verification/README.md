@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 组与多图层拖拽预览](GROUP_DRAG_PREVIEW_20261204.zh-CN.md)
 - [2026-12-04 FIG 透视与 3D 变换导入](FIG_SPATIAL_IMPORT_1772_20261204.zh-CN.md)
 - [2026-12-04 组件文本属性实例文案的 FIG / Sketch 导出](COMPONENT_PROPERTY_TEXT_EXPORT_20261204.zh-CN.md)
 - [2026-12-04 Sketch 矩形导出闭合标记](SKETCH_RECTANGLE_CLOSED_1777.zh-CN.md)

@@ -1,0 +1,417 @@
+import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
+import { intersects, unionBounds } from './geometry'
+import { apply } from './commands/affine'
+import { retainedCaptureGeometry } from './retained-board-capture'
+import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
+import {
+  elementMatrix, followCamera, screenWarp, visibleFollowBox,
+  type FollowCamera, type GestureFollowLayer,
+} from './gesture-follow'
+import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
+
+/** A scene row the drag already published. Bounds stay in world space. */
+export type GroupDragEntry = {
+  id: string
+  parent: string
+  bounds: Bounds
+  hitBounds?: Bounds
+  ancestors: readonly string[]
+  matrix: Matrix
+}
+
+export type GroupDragSprite = { box: Bounds; clip: Bounds | null }
+export type GroupDragPreviewPlan = { sprites: readonly GroupDragSprite[] }
+
+const MAX_ROOTS = 32
+const MAX_LATER_SIBLINGS = 160
+
+function finiteBox(box: Bounds): boolean {
+  return [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0
+}
+
+function axisAligned(matrix: Matrix): boolean {
+  return matrix.length === 6 && matrix.every(Number.isFinite) &&
+    Math.abs(matrix[1]) < 1e-6 && Math.abs(matrix[2]) < 1e-6 && matrix[0] > 1e-6 && matrix[3] > 1e-6
+}
+
+function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  if (!(right > x) || !(bottom > y)) return null
+  return { x, y, width: right - x, height: bottom - y }
+}
+
+function flows(node: DesignNode | undefined): boolean {
+  return !!node?.layout && node.layout.mode !== 'none'
+}
+
+function paintPad(node: DesignNode, matrix: Matrix): number {
+  const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  if (!(scale > 0) || !Number.isFinite(scale)) return Number.NaN
+  let pad = 0
+  for (const stroke of node.strokes) {
+    if (!stroke.visible) continue
+    const width = stroke.sideWeights ? Math.max(...stroke.sideWeights) : stroke.width
+    if (width * 4 > pad) pad = width * 4
+  }
+  for (const effect of node.effects) {
+    if (!effect.visible) continue
+    const extent = Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0)
+    if (extent > pad) pad = extent
+  }
+  const extra = pad * scale
+  return Number.isFinite(extra) && extra <= 4096 ? extra : Number.NaN
+}
+
+function paddedEntry(entry: GroupDragEntry, node: DesignNode | undefined): Bounds | null {
+  const base = entry.hitBounds ?? entry.bounds
+  if (!finiteBox(base) && !(base.width === 0 || base.height === 0)) return null
+  if (!node) return finiteBox(base) ? base : null
+  const extra = paintPad(node, entry.matrix)
+  if (!Number.isFinite(extra)) return null
+  const box = extra > 0
+    ? { x: base.x - extra, y: base.y - extra, width: base.width + extra * 2, height: base.height + extra * 2 }
+    : base
+  return finiteBox(box) ? box : null
+}
+
+/**
+ * World boxes for a group (or any container) and for a multi-layer selection
+ * during a pure move. A single childless layer is left to its own path.
+ * A later sibling that already overlaps a lifted box cannot be separated from
+ * the composited pixels, so that drag keeps the exact renderer.
+ */
+export function groupDragPreviewPlan(
+  document: DesignDocument,
+  pageId: string,
+  ids: readonly string[],
+  entries: readonly GroupDragEntry[],
+): GroupDragPreviewPlan | null {
+  const page = document.pages.find(item => item.id === pageId)
+  if (!page || ids.length < 1 || ids.length > MAX_ROOTS || new Set(ids).size !== ids.length) return null
+  const byId = new Map(entries.map(entry => [entry.id, entry]))
+  const selected = new Set(ids)
+  if (ids.some(id => !byId.has(id))) return null
+  const roots = ids.filter(id => !byId.get(id)!.ancestors.some(ancestor => selected.has(ancestor)))
+  if (!roots.length) return null
+  if (roots.length === 1 && (document.nodes[roots[0]]?.children.length ?? 0) === 0) return null
+
+  const subtree = new Map<string, Bounds>()
+  const add = (id: string, box: Bounds) => {
+    const previous = subtree.get(id)
+    subtree.set(id, previous ? unionBounds([previous, box]) : box)
+  }
+  for (const entry of entries) {
+    const node = document.nodes[entry.id]
+    const box = paddedEntry(entry, node)
+    if (!box) continue
+    add(entry.id, box)
+    for (const ancestor of entry.ancestors) add(ancestor, box)
+  }
+
+  const rootSet = new Set(roots)
+  const moving = (id: string) => {
+    if (rootSet.has(id)) return true
+    const entry = byId.get(id)
+    return !!entry && entry.ancestors.some(ancestor => rootSet.has(ancestor))
+  }
+
+  const sprites: GroupDragSprite[] = []
+  for (const id of roots) {
+    const node = document.nodes[id]
+    const entry = byId.get(id)
+    if (!node?.visible || !entry || node.mask || node.fixedToViewport || node.connector || node.opacity !== 1 ||
+        !['normal', 'pass-through'].includes(node.blend) || flows(document.nodes[entry.parent])) return null
+    let box = subtree.get(id)
+    if (!box || !finiteBox(box)) return null
+    let clip: Bounds | null = null
+    for (const ancestorId of [...entry.ancestors].reverse()) {
+      const ancestor = document.nodes[ancestorId]
+      const ancestorEntry = byId.get(ancestorId)
+      if (!ancestor || !ancestorEntry) return null
+      if (flows(ancestor)) return null
+      if (!ancestor.clip) continue
+      if (!axisAligned(ancestorEntry.matrix)) return null
+      const next = intersectBounds(clip ?? ancestorEntry.bounds, ancestorEntry.bounds)
+      if (!next) return null
+      clip = next
+    }
+    if (node.clip) {
+      if (!axisAligned(entry.matrix)) return null
+      const next = intersectBounds(clip ?? entry.bounds, entry.bounds)
+      if (!next) return null
+      clip = next
+    }
+    if (clip) {
+      const fitted = intersectBounds(box, clip)
+      if (!fitted) return null
+      box = fitted
+    }
+    sprites.push({ box, clip })
+  }
+  for (let i = 0; i < sprites.length; i++) {
+    for (let j = i + 1; j < sprites.length; j++) {
+      if (intersects(sprites[i].box, sprites[j].box)) return null
+    }
+  }
+
+  const seenLater = new Set<string>()
+  for (const rootId of roots) {
+    let cursor = rootId
+    let parentId: string | undefined = byId.get(cursor)?.parent
+    const guard = new Set<string>()
+    while (parentId && !guard.has(cursor)) {
+      guard.add(cursor)
+      const siblings = parentId === pageId ? page.children : document.nodes[parentId]?.children
+      if (!siblings) return null
+      const index = siblings.indexOf(cursor)
+      if (index < 0) return null
+      for (const siblingId of siblings.slice(index + 1)) {
+        if (moving(siblingId)) continue
+        const sibling = document.nodes[siblingId]
+        if (!sibling?.visible) continue
+        const bounds = subtree.get(siblingId)
+        if (!bounds || !finiteBox(bounds)) return null
+        if (sprites.some(sprite => intersects(sprite.box, bounds))) return null
+        if (seenLater.has(siblingId)) continue
+        seenLater.add(siblingId)
+        if (seenLater.size > MAX_LATER_SIBLINGS) return null
+      }
+      if (parentId === pageId) break
+      cursor = parentId
+      parentId = byId.get(cursor)?.parent
+    }
+  }
+  return sprites.length ? { sprites } : null
+}
+
+/** Copy the nearest pixel just outside every cleared rectangle. Samples come
+ * from the picture before any hole is written, and a sample that lands in
+ * another hole is skipped. */
+export function fillHolesFromBorder(pixels: Uint8ClampedArray, width: number, height: number,
+  holes: readonly { x: number; y: number; width: number; height: number }[]): void {
+  if (pixels.length < width * height * 4) return
+  const rects = holes.map(hole => ({
+    x0: Math.max(0, Math.floor(hole.x)),
+    y0: Math.max(0, Math.floor(hole.y)),
+    x1: Math.min(width, Math.ceil(hole.x + hole.width)),
+    y1: Math.min(height, Math.ceil(hole.y + hole.height)),
+  })).filter(rect => rect.x1 > rect.x0 && rect.y1 > rect.y0)
+  if (!rects.length) return
+  const inside = (x: number, y: number) => rects.some(rect => x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1)
+  const source = pixels.slice()
+  for (const rect of rects) {
+    for (let y = rect.y0; y < rect.y1; y++) {
+      for (let x = rect.x0; x < rect.x1; x++) {
+        const candidates: Array<[number, number, number]> = [
+          [rect.x0 - 1, y, x - (rect.x0 - 1)],
+          [rect.x1, y, rect.x1 - x],
+          [x, rect.y0 - 1, y - (rect.y0 - 1)],
+          [x, rect.y1, rect.y1 - y],
+        ]
+        let sample: [number, number] | null = null
+        let distance = Infinity
+        for (const [sx, sy, span] of candidates) {
+          if (sx < 0 || sy < 0 || sx >= width || sy >= height || span >= distance || inside(sx, sy)) continue
+          distance = span
+          sample = [sx, sy]
+        }
+        if (!sample) continue
+        const from = (sample[1] * width + sample[0]) * 4
+        const to = (y * width + x) * 4
+        pixels[to] = source[from]
+        pixels[to + 1] = source[from + 1]
+        pixels[to + 2] = source[from + 2]
+        pixels[to + 3] = source[from + 3]
+      }
+    }
+  }
+}
+
+export type GroupDragLayer = GestureFollowLayer & { readonly group: true }
+
+export function isGroupDragLayer(layer: GestureFollowLayer): layer is GroupDragLayer {
+  return (layer as GroupDragLayer).group === true
+}
+
+function snapshotPresentation(host: HTMLElement): { canvas: HTMLCanvasElement; width: number; height: number; pixelRatio: number } | null {
+  const presentation = host.querySelector('.kernel-presentation[data-presentation-ready="true"]')
+  if (!presentation) { host.dataset.boardCapture = 'not-ready'; return null }
+  const hostBox = host.getBoundingClientRect()
+  const pixelRatio = window.devicePixelRatio || 1
+  if (!(pixelRatio > 0) || !(hostBox.width > 0) || !(hostBox.height > 0)) return null
+  const pixelWidth = Math.ceil(hostBox.width * pixelRatio)
+  const pixelHeight = Math.ceil(hostBox.height * pixelRatio)
+  if (pixelWidth * pixelHeight > 8_388_608) { host.dataset.boardCapture = 'clipped-or-over-budget'; return null }
+  const canvas = document.createElement('canvas')
+  canvas.width = pixelWidth
+  canvas.height = pixelHeight
+  const context = canvas.getContext('2d')
+  if (!context) return null
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+  const sources = Array.from(presentation.querySelectorAll('canvas')).filter(source => {
+    const style = getComputedStyle(source)
+    return source.width > 0 && source.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && source.getAttribute('aria-hidden') !== 'true'
+  }).sort((a, b) => (Number(getComputedStyle(a).zIndex) || 0) - (Number(getComputedStyle(b).zIndex) || 0))
+  if (!sources.length) { host.dataset.boardCapture = 'empty'; return null }
+  for (const source of sources) {
+    const rect = source.getBoundingClientRect()
+    context.drawImage(source, rect.x - hostBox.x, rect.y - hostBox.y, rect.width, rect.height)
+  }
+  host.dataset.boardCapture = 'captured'
+  return { canvas, width: pixelWidth / pixelRatio, height: pixelHeight / pixelRatio, pixelRatio }
+}
+
+function screenRect(box: Bounds, view: FollowCamera) {
+  const origin = apply(followCamera(view), { x: box.x, y: box.y })
+  const far = apply(followCamera(view), { x: box.x + box.width, y: box.y + box.height })
+  if (![origin.x, origin.y, far.x, far.y].every(Number.isFinite) || !(far.x > origin.x) || !(far.y > origin.y)) return null
+  return { x: origin.x, y: origin.y, width: far.x - origin.x, height: far.y - origin.y }
+}
+
+/** Lift the already presented pixels of a group or a multi-layer selection
+ * and move those sprites with the pointer. The exact renderer replaces them
+ * on release. A failed snapshot leaves the existing path. */
+export function mountGroupDragPreview(host: HTMLElement, options: {
+  plan: GroupDragPreviewPlan
+  view: FollowCamera
+  corners: readonly Point[]
+  drawSelection: boolean
+  selectionColor?: string
+  ids: readonly string[]
+  onDestroy?: () => void
+}): GroupDragLayer | null {
+  let shot: ReturnType<typeof snapshotPresentation>
+  try { shot = snapshotPresentation(host) } catch { return null }
+  if (!shot) return null
+  const { canvas: background, width, height, pixelRatio } = shot
+  const context = background.getContext('2d')
+  if (!context) return null
+  let image: ImageData
+  try { image = context.getImageData(0, 0, background.width, background.height) }
+  catch { return null }
+  const placed: { sprite: HTMLElement; crop: { x: number; y: number } }[] = []
+  const layers: HTMLElement[] = []
+  const holes: { x: number; y: number; width: number; height: number }[] = []
+  for (const sprite of options.plan.sprites) {
+    let box = sprite.box
+    if (sprite.clip) {
+      const fitted = intersectBounds(box, sprite.clip)
+      if (!fitted) return null
+      box = fitted
+    }
+    const visible = visibleFollowBox(box, options.view, width, height)
+    const geometry = visible && retainedCaptureGeometry(width, height, visible, options.view, pixelRatio)
+    if (!visible || !geometry) return null
+    const foreground = document.createElement('canvas')
+    foreground.width = geometry.pixelCrop.width
+    foreground.height = geometry.pixelCrop.height
+    const foregroundContext = foreground.getContext('2d')
+    if (!foregroundContext) return null
+    foregroundContext.drawImage(background, geometry.pixelCrop.x, geometry.pixelCrop.y, geometry.pixelCrop.width, geometry.pixelCrop.height,
+      0, 0, geometry.pixelCrop.width, geometry.pixelCrop.height)
+    foreground.style.cssText = `position:absolute;left:${geometry.crop.x}px;top:${geometry.crop.y}px;width:${geometry.crop.width}px;height:${geometry.crop.height}px;will-change:transform;transform-origin:0 0`
+    holes.push(geometry.pixelCrop)
+    let layer: HTMLElement = foreground
+    if (sprite.clip) {
+      const clip = screenRect(sprite.clip, options.view)
+      if (!clip) return null
+      const frame = document.createElement('div')
+      Object.assign(frame.style, {
+        position: 'absolute', overflow: 'hidden', pointerEvents: 'none',
+        left: `${clip.x}px`, top: `${clip.y}px`, width: `${clip.width}px`, height: `${clip.height}px`,
+      })
+      foreground.style.left = `${geometry.crop.x - clip.x}px`
+      foreground.style.top = `${geometry.crop.y - clip.y}px`
+      frame.append(foreground)
+      layer = frame
+    }
+    layers.push(layer)
+    placed.push({ sprite: foreground, crop: geometry.crop })
+  }
+  if (!placed.length) return null
+  try {
+    fillHolesFromBorder(image.data, background.width, background.height, holes)
+    context.setTransform(1, 0, 0, 1, 0, 0)
+    context.putImageData(image, 0, 0)
+  } catch { return null }
+  const root = document.createElement('div')
+  root.dataset.testid = 'group-drag-preview'
+  root.dataset.groupFollow = 'true'
+  root.dataset.spriteCount = String(placed.length)
+  root.setAttribute('aria-hidden', 'true')
+  Object.assign(root.style, {
+    position: 'absolute', inset: '0', zIndex: '2', pointerEvents: 'none', overflow: 'hidden',
+  })
+  background.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px`
+  root.append(background, ...layers)
+  const hidden = new Map<SVGElement, string>()
+  concealCanvasFeedback(host, options.ids, hidden)
+  let polygon: SVGPolygonElement | undefined
+  if (options.drawSelection && options.corners.length >= 3) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('width', String(width))
+    svg.setAttribute('height', String(height))
+    Object.assign(svg.style, { position: 'absolute', inset: '0', overflow: 'visible' })
+    polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon')
+    polygon.setAttribute('fill', 'none')
+    polygon.setAttribute('stroke', options.selectionColor ?? SELECTION_BLUE)
+    polygon.setAttribute('stroke-width', String(SELECTION_UNION_STROKE_PX))
+    svg.append(polygon)
+    root.append(svg)
+  }
+  host.append(root)
+  let destroyed = false
+  let holding = false
+  let waiting: DesignDocument | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const layer: GroupDragLayer = {
+    group: true,
+    get holding() { return holding },
+    get waiting() { return waiting },
+    reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
+    place(worldDelta, _screen) {
+      if (destroyed) return
+      const started = performance.now()
+      const warp = screenWarp(options.view, worldDelta)
+      if (!warp) return
+      for (const item of placed) {
+        const matrix = elementMatrix(warp, item.crop)
+        item.sprite.style.transform = `matrix(${matrix.join(',')})`
+      }
+      if (polygon) {
+        const camera = followCamera(options.view)
+        polygon.setAttribute('points', options.corners.map(corner => {
+          const at = apply(camera, apply(worldDelta, corner))
+          return `${at.x},${at.y}`
+        }).join(' '))
+      }
+      const samples = root.dataset.placeSamples ? JSON.parse(root.dataset.placeSamples) as number[] : []
+      samples.push(performance.now() - started)
+      root.dataset.placeSamples = JSON.stringify(samples.slice(-120))
+    },
+    holdForCommit() { holding = true },
+    waitFor(next) {
+      holding = true
+      waiting = next
+      clearTimeout(timer)
+      timer = setTimeout(() => layer.destroy(), 4000)
+    },
+    releaseIfPresented(frame) {
+      if (frame && waiting && frame.document === waiting && !frame.preview) layer.destroy()
+    },
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      holding = false
+      waiting = undefined
+      clearTimeout(timer)
+      restoreCanvasFeedbackVisibility(hidden)
+      root.remove()
+      options.onDestroy?.()
+    },
+  }
+  return layer
+}
