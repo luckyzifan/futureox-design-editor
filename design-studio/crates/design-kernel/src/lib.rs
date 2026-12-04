@@ -41,6 +41,7 @@ pub mod noise_fill;
 pub mod export;
 pub mod export_formats;
 mod gradient_color;
+pub mod svg_gradient;
 pub mod sketch_fade;
 pub mod heic_export;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2805,6 +2806,15 @@ mod wasm {
     #[wasm_bindgen]
     pub fn zoom_refine_admit(flags: u32) -> u32 {
         zoom_refine_schedule::admit_packed(flags)
+    }
+
+    /// Offline sRGB SVG approximation, requested explicitly by the caller.
+    #[wasm_bindgen]
+    pub fn svg_perceptual_stops_json(paint: &str) -> Result<String, JsValue> {
+        if paint.len()>65536 { return Err(JsValue::from_str("Oversized SVG ramp")); }
+        let paint:scene::Paint=serde_json::from_str(paint).map_err(|e|JsValue::from_str(&e.to_string()))?;
+        let stops=crate::svg_gradient::stops(&paint).map_err(|e|JsValue::from_str(&e))?;
+        serde_json::to_string(&stops).map_err(|e|JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen]
