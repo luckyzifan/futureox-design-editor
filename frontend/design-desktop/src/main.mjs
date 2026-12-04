@@ -1776,7 +1776,8 @@ async function buildWindow() {
         { type: 'separator' },
         { label: 'Cut', accelerator: 'CmdOrCtrl+X', click: () => sendCommand('cut') },
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
-        { label: 'Copy as PNG', accelerator: 'CmdOrCtrl+Shift+C', click: () => sendCommand('copy-as-png') },
+        { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
+          registerAccelerator: false, click: () => sendCommand('copy-as-png') },
         { label: 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
         { label: 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
         ...(sketchMenu ? [
