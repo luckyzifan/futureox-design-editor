@@ -43,7 +43,9 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await row(10).click()
   await press('Meta+Alt+Shift+f')
   await mode('figma')
+  await expect.poll(async () => (await placement()).min).toBe(1000)
   await resize(1120, 1000)
+  await expect(shell).toHaveAttribute('data-density', 'desk')
   const figmaWidths = await panelWidths()
   await selected()
   await press('Meta+Alt+s')
@@ -51,6 +53,8 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await size(1280, 800)
   for (const width of [1280, 1000, 900, 840, 800]) {
     await resize(width, 800)
+    if (width <= 900) await expect(shell).toHaveAttribute('data-docked-sketch-compact', 'true')
+    else await expect(shell).not.toHaveAttribute('data-docked-sketch-compact', 'true')
     const [left, middle, right] = await Promise.all([sidebar.boundingBox(), canvas.boundingBox(), inspector.boundingBox()])
     assert.ok(left && middle && right, 'The layer list, canvas and inspector stay visible')
     assert.ok(Math.abs(left.x + left.width - middle.x) <= 2, 'Layer list must dock before the canvas')
@@ -79,7 +83,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await selected()
 
   await press('Meta+Alt+2')
-  await expect(inspector).toHaveCount(0)
+  await expect(inspector).toBeHidden()
   const switchButton = shell.locator('.sketch-workspace-switch').getByRole('button', { name: 'Figma', exact: true })
   await hittable(switchButton)
   await switchButton.click()
@@ -91,7 +95,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await mode('sketch')
   await size(800, 800)
   await selected()
-  await expect(inspector).toHaveCount(0)
+  await expect(inspector).toBeHidden()
   await press('Meta+Alt+2')
   await expect(inspector).toBeVisible()
 
