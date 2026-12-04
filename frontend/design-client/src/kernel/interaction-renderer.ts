@@ -546,8 +546,9 @@ export class InteractionRenderer {
           this.changed();return
         }
         const contentRelease = this.props?.active && this.props.gestureKind === 'resize'
+        const sketchTranslationRelease = this.props?.figmaBoardPreview === false && this.endedMove && !!offsets && !r.affine
         if (this.sharedClient && r.live && (r.active || contentRelease) &&
-            (contentRelease || r.containedForeground || interruptedBitmapMove || offsets && !r.workerPoses || affine) &&
+            (contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || offsets && !r.workerPoses || affine) &&
             this.viewport && this.props && this.sessionEpoch !== undefined && this.props.epoch === this.sessionEpoch &&
             document.id === r.plan.document.id && this.props.document.id === document.id &&
             this.sameIds(this.props.selection) && document.pages.some(page => page.id === r.plan.pageId) &&
@@ -571,7 +572,7 @@ export class InteractionRenderer {
           // r.active describes visible preview ownership, not permission to
           // enqueue more work. Hiding it here would jump back to old page pixels.
           r.active = !contentRelease || r.tiles.length > 0
-          if (contentRelease || r.containedForeground || interruptedBitmapMove || (affine && this.liveRunning)) {
+          if (contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || (affine && this.liveRunning)) {
             // Keep the completed preview visible while ordinary page tiles
             // repair the released document, without queuing another preview.
             if (r.tiles[0]?.gpuTile) this.sharedClient.stopResidentInteraction(r.tiles[0].gpuTile)

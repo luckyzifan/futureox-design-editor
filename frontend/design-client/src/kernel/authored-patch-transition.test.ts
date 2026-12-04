@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { blank, node } from '../model'
+import { authoredPageDocument, paperDocument } from '../sketch-appearance'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsAcknowledgedPropertyPatch } from './authored-patch-transition'
 function fixture() {
   const before = blank(), shape = node('rectangle', 1, 2, 20, 30)
@@ -15,6 +16,24 @@ test('complete immutable property transitions certify edits and undo without cha
   expect(prepareAuthoredPatchTransition(after, before).canAcknowledge).toBe(true)
   expect((after.nodes[shape.id] as any).extension).toBe((shape as any).extension)
   expect(Object.is((after.nodes[shape.id] as any).extension.values[0], -0)).toBe(true)
+})
+test('Sketch paper keeps node-only edit and undo patches incremental', () => {
+  const { before, after, shape } = fixture()
+  const page = before.pages[0]
+  const base = paperDocument(before, page.id, '#121212')
+  const moved = paperDocument(after, page.id, '#121212')
+  const transition = prepareAuthoredPatchTransition(base, moved)
+  expect(base.pages[0].background).toBe('#121212')
+  expect(base.pages).toBe(moved.pages)
+  expect(transition.canAcknowledge).toBe(true)
+  expect(transition.patch.fields).toEqual({})
+  expect(transition.patch.nodes[shape.id]).toBe(after.nodes[shape.id])
+  expect(prepareAuthoredPatchTransition(moved, base).canAcknowledge).toBe(true)
+  expect(authoredPageDocument(moved)).toBe(after)
+  expect(after.pages[0]).toBe(page)
+  const light = paperDocument(after, page.id, '#f5f5f5')
+  expect(light.pages[0].background).toBe('#f5f5f5')
+  expect(prepareAuthoredPatchTransition(moved, light).canAcknowledge).toBe(false)
 })
 test('unknown roots, field absence/null, topology, resources, animation and node insertion/deletion stay unsupported', () => {
   const { before, after, shape } = fixture()

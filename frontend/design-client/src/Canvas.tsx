@@ -481,6 +481,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const overviewAnchor=useRef<Point|undefined>(undefined)
   const sourceWheel = useRef<{token:string; view:CanvasCamera} | undefined>(undefined)
   const gpuMove = useRef<GpuMoveControl | null>(null)
+  const interactionDocument = paperDocument(state.doc, state.page, paper)
+  const endGpuMove = useCallback(() => {
+    gpuMove.current?.end(paperDocument(editor.state.doc, editor.state.page, paper))
+  }, [editor, paper])
   const drag = useRef<Drag | null>(null)
   const gestureFollow = useRef<GestureFollowLayer | null>(null)
   const sourceRotation = useRef(false)
@@ -554,9 +558,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     syncFallbackMove()
   }
   const recordPresentation = useCallback((frame: PresentedFrame | null) => {
-    if (frame && authoredPageDocument(frame.document) !== frame.document) {
-      frame = { ...frame, document: authoredPageDocument(frame.document),
-        ...(frame.interactionDocument ? { interactionDocument: authoredPageDocument(frame.interactionDocument) } : {}) }
+    if (frame) {
+      const document = authoredPageDocument(frame.document)
+      const interaction = frame.interactionDocument && authoredPageDocument(frame.interactionDocument)
+      if (document !== frame.document || interaction !== frame.interactionDocument)
+        frame = { ...frame, document, interactionDocument: interaction }
     }
     editor.observeCanvasPresentation(frame)
     presentedSignal.set(frame)
@@ -575,23 +581,20 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
-  const screenPaper = useMemo(() => paperDocument(state.doc, state.page, paper) !== state.doc,
-    [state.doc, state.page, paper])
-  // An authored transform capture cannot take ownership of a differently
-  // colored display document. In that case, and when editing paint or points,
-  // let the native renderer refine the actual visible scene through release.
-  const canvasFilterEdit = zoomFocusCanvas || progressiveBlurCanvas || screenPaper ||
+  const screenPaper = interactionDocument !== state.doc
+  // Editing paint or points needs the native renderer through release.
+  const canvasFilterEdit = zoomFocusCanvas || progressiveBlurCanvas ||
     (uiMode === 'sketch' && (!!state.sketchFadeEdit || state.tool === 'vector'))
   // Filter parameters change paint. The canvas planner supplies their native
   // footprint and avoids a concurrent transform capture of the same page.
-  const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(state.doc, state.selection, state.view)
+  const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(interactionDocument, state.selection, state.view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: state.doc, pageId: state.page,
-    supported: !canvasFilterEdit && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(state.doc, state.page) }),
-    [state.doc, state.page, gpuPreviewAvailable, canvasFilterEdit, exactRotation])
+    supported: !canvasFilterEdit && !screenPaper && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(state.doc, state.page) }),
+    [state.doc, state.page, gpuPreviewAvailable, canvasFilterEdit, screenPaper, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
   const editPreviewSupported = !canvasFilterEdit &&
-    (gpuPreviewAvailable || vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view))
+    (gpuPreviewAvailable || !screenPaper && (vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view)))
   const editPreviewVisible = presentationScopeMatches &&
     (gpuPreviewAvailable && !!gpuMove.current?.isActive() || editPreviewSupported && presented.document !== state.doc)
   const editInputAt = useRef(0)
@@ -663,7 +666,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           fallbackMove.current.document = editor.state.doc
           syncFallbackMove()
         } else clearFallbackMove()
-        retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc)
+        retainedMove.current?.restore(); endGpuMove()
         if (!heldGpuRelease.current) restoreGpuOverlays()
         else syncHeldGpuRelease()
         pendingBoardMove.current = null
@@ -671,7 +674,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       wasActive = nowActive
     })
-  }, [editor])
+  }, [editor, endGpuMove])
   useEffect(() => editor.subscribeEdits(event => {
     if ((event.kind === 'undo' || event.kind === 'redo') &&
         event.session === editor.sessionGeneration && gestureFollow.current?.leaf) {
@@ -1296,39 +1299,43 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const interactionScene = useMemo(() => snapshots.borrowCurrentScene(state.doc, state.page, editor.sessionGeneration),
     [snapshots, currentScene, state.doc, state.page, editor, editor.sessionGeneration, geometryReady])
   useLayoutEffect(() => editor.bindPublishedScene(interactionScene), [editor, interactionScene])
-  const gpuInteraction = useMemo<InteractionProps>(() => ({ document: state.doc, selection: state.selection,
+  // The paper projection changes only the displayed page color. The render
+  // lane uses that same snapshot while history retains the authored document.
+  const gpuInteraction = useMemo<InteractionProps>(() => ({ document: interactionDocument, selection: state.selection,
     figmaBoardPreview: uiMode === 'figma',
     readinessRevision:gpuReadyRevision,
     active: editor.interactionActive, gestureKind: drag.current?.kind, epoch: editor.sessionGeneration, control: gpuMove, onReady: interactionReady,
     onPreviewFailed: failure => {
-      recoverInteractionPreview(failure, { editor, pending: () => pendingBoardMove.current,
+      recoverInteractionPreview({ ...failure, document: authoredPageDocument(failure.document) }, { editor, pending: () => pendingBoardMove.current,
         gesture: () => drag.current as { kind: string; ids: string[]; duplicating?: boolean } | null,
         sequence: () => gpuMove.current?.inputSequence?.() || 0,
         clearPending: () => { pendingBoardMove.current = null },
-        restoreRetained: () => retainedMove.current?.restore(), end: () => gpuMove.current?.end(editor.state.doc),
+        restoreRetained: () => retainedMove.current?.restore(), end: endGpuMove,
         restoreOverlays: restoreGpuOverlays })
     },
     onPosePresented: pose => {
       const gesture = drag.current
       if (!pendingBoardMove.current || !gesture || !['move', 'rotate', 'scale'].includes(gesture.kind) ||
-          pose.epoch !== editor.sessionGeneration || pose.document !== editor.state.doc ||
+          pose.epoch !== editor.sessionGeneration || authoredPageDocument(pose.document) !== editor.state.doc ||
           pose.control && pose.control !== gpuMove.current) return
       if (!gestureFollow.current && host.current) {
         const shownDoc = shownPixelDocumentRef.current
-        if (!shownDoc || shownDoc === pose.document) {
-          gpuMovedBaseDoc.current = pose.document
+        if (!shownDoc || shownDoc === editor.state.doc) {
+          gpuMovedBaseDoc.current = editor.state.doc
           moveCanvasFeedback(host.current, gesture.ids, pose.offset, gpuMovedOverlays.current)
         } else if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0) {
           restoreGpuOverlays()
         }
       }
       const guides = guidePoses.current.get(pose.sequence)
-      showMoveGuides(guides?.drag === gesture && guides.document === pose.document && guides.control === gpuMove.current ? guides.guides : {})
+      showMoveGuides(guides?.drag === gesture && guides.document === editor.state.doc && guides.control === gpuMove.current ? guides.guides : {})
       for (const sequence of guidePoses.current.keys()) if (sequence <= pose.sequence) guidePoses.current.delete(sequence)
       if (gesture.actionToken) actionTrace.sample(gesture.actionToken, { posePresentedSequence: pose.sequence, poseLatencyMs: Math.round(pose.latencyMs) })
     },
-    scene: interactionScene }),
-    [state.doc, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision])
+    scene: screenPaper && interactionScene ? {
+      entriesFor: (document, pageId, epoch) => interactionScene.entriesFor(authoredPageDocument(document), pageId, epoch),
+    } : interactionScene }),
+    [interactionDocument, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision, screenPaper, endGpuMove])
   const sliceEntries = useMemo(() => entries.filter(entry => state.doc.nodes[entry.id].kind === 'slice'),
     [entries, state.doc])
   const lastOpenedSession = useRef(editor.sessionGeneration)
@@ -1662,12 +1669,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }), [entries, state.doc, selection, uiMode])
   const activeGesture = !!ownedDrag
   const overlay = useMemo(() => canvasOverlayCommands({
-    document:state.doc,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
+    document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
     directMeasurement, zoom, uiMode, activeGesture,
-  }), [state.doc,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
+  }), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
     measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
@@ -3851,7 +3858,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         pendingBoardMove.current = [patches, placement]
         return
       }
-      const offset = gpuMove.current?.apply(editor.state.doc, movePreview?.patches||patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
+      const offset = gpuMove.current?.apply(paperDocument(editor.state.doc, editor.state.page, paper), movePreview?.patches||patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
         [moveGuides.x,moveGuides.y].filter((guide):guide is SmartGuideSegment=>!!guide), d.kind === 'rotate' ? transform : undefined)
       if (offset) {
         clearFallbackMove(); retainedMove.current?.restore()
@@ -3877,7 +3884,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     if (!d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
       retainedMove.current?.apply(editor.state.doc, d.ids[0], (movePreview?.patches||patches)[d.ids[0]].transform!)) {
-      gpuMove.current?.end(editor.state.doc); restoreGpuOverlays()
+      endGpuMove(); restoreGpuOverlays()
       clearFallbackMove()
       guidePoses.current.clear(); showMoveGuides(moveGuides)
       if(d.actionToken)actionTrace.sample(d.actionToken,{renderRouteCode:4})
@@ -3887,7 +3894,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // A document preview is still the same gesture. Its renderer adopts the
     // new topology while holding the last complete picture. Ending here would
     // briefly expose the old page, then start a second capture on the next move.
-    if (d.kind === 'move' && gpuMove.current?.previewFailure?.()) gpuMove.current.end(editor.state.doc)
+    if (d.kind === 'move' && gpuMove.current?.previewFailure?.()) endGpuMove()
     if (!d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.leafFollow) {
       clearFallbackMove()
       guidePoses.current.clear()
@@ -4216,7 +4223,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (d.kind === 'move' && d.duplicating && d.ids.every(id => editor.state.doc.nodes[id]))
         editor.rememberDuplication(commitResult, d.ids, new Map(d.ids.map(id => [id, d.matrices[id]])))
     }
-    gpuMove.current?.end(editor.state.doc)
+    endGpuMove()
     if (heldGpuRelease.current && !['pan', 'zoom', 'pivot', 'marquee', 'crop', 'create'].includes(d.kind) && !(d.kind === 'move' && !d.moved))
       syncHeldGpuRelease()
     else

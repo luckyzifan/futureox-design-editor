@@ -6,6 +6,21 @@ import { pageBackdropPadding, planInteractionLayers } from './interaction-layers
 import { allowsReducedSampling } from './render-quality'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 
+test('an ordinary outlined leaf can use a short movement reserve without shrinking its paint bounds', () => {
+  const { document, leaf } = fixture()
+  leaf.kind = 'vector'
+  leaf.network = contoursToNetwork([[{ x: 1, y: 1 }, { x: 18, y: 2 }, { x: 14, y: 15 }]])
+  leaf.fills = []
+  leaf.strokes = [stroke('#123456', 3)]
+  const pageId = document.pages[0].id
+  const scope = () => buildInteractionDependencyScope(document, pageId, scene(document, pageId),
+    [leaf.id], { zoom: .48, dpr: 2, allowFixedBackdrop: false })
+  expect(scope().shortTravelBounds.has(leaf.id)).toBe(true)
+  expect(scope().rootBounds.get(leaf.id)).toEqual(reference(document, [leaf.id], .48, 2, false).rootBounds.get(leaf.id))
+  leaf.effects = [effect('blur')]
+  expect(scope().shortTravelBounds.has(leaf.id)).toBe(false)
+})
+
 test('a stationary Sketch shape mask bounds the rotation of its bitmap sibling', () => {
   const document = blank(), page = document.pages[0]
   const group = node('group', 60, 90, 120, 80)

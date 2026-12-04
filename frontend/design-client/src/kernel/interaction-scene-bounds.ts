@@ -290,9 +290,12 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
     }
     scope.rootBounds.set(id, bounds)
     scope.localizedBounds.add(id)
-    if (!selected.children.length && ['text', 'rectangle', 'ellipse'].includes(selected.kind) &&
-        !selected.repeat && !selected.textPath && !selected.network && !selected.vectorGeometry &&
-        !selected.effects.some(effect => effect.visible) && !selected.strokes.some(stroke => stroke.visible) &&
+    const simpleLeaf = ['text', 'rectangle', 'ellipse'].includes(selected.kind) &&
+      !selected.network && !selected.vectorGeometry && !selected.strokes.some(stroke => stroke.visible)
+    const outlinedVector = selected.kind === 'vector' && selected.strokes.length > 0 &&
+      selected.strokes.every(stroke => !stroke.visible || stroke.paint.kind === 'solid' && stroke.paint.blend === 'normal')
+    if (!selected.children.length && (simpleLeaf || outlinedVector) &&
+        !selected.repeat && !selected.textPath && !selected.effects.some(effect => effect.visible) &&
         selected.fills.every(paint => !paint.visible || paint.kind === 'solid')) scope.shortTravelBounds.add(id)
   }
   // A nested edit cannot escape a fixed, clipped page root. Capture
