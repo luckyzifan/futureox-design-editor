@@ -23,9 +23,11 @@ mod export;
 mod text_indices;
 mod properties;
 mod singular;
+mod spatial;
 pub(crate) mod weight;
 pub(crate) mod face;
 pub use export::{export_fig, export_fig_page};
+pub use spatial::fig_spatial_from_json;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use export::export_fig_owned;
 #[cfg(target_arch = "wasm32")]
@@ -2489,6 +2491,21 @@ impl FigImporter {
         }
         Self::import_dynamic_stroke(&mut node, change, untranslated);
         Self::import_variable_width_points(&mut node, change, untranslated);
+        if change.get("scene3d").is_some() || change.get("transform3d").is_some() || change.get("transformOrigin").is_some() {
+            let decision = spatial::decide_fig_spatial(&spatial::FigSpatialInput {
+                kind: &node.kind,
+                graphic: node.graphic,
+                width: node.width,
+                height: node.height,
+                scene3d: change.get("scene3d"),
+                transform3d: change.get("transform3d"),
+                transform_origin: change.get("transformOrigin"),
+            });
+            if let Some(effects) = decision.spatial {
+                node.spatial = Some(Box::new(effects));
+            }
+            untranslated.extend(decision.notes);
+        }
         Ok(node)
     }
 

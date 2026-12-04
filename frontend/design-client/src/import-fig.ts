@@ -1,4 +1,4 @@
-import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json, fig_singular_container_json } from './generated/design-kernel/design_kernel'
+import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate } from './import-fig-archive'
@@ -1270,6 +1270,17 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (unresolvedTransform) figNote(receipts, n.id, 'transform=NaN')
     sourceGeom.set(n.id, { width, height, transform: sourceTransform })
     n.transform = sourceTransform
+    if (r.scene3d || r.transform3d || r.transformOrigin) {
+      const decision = JSON.parse(fig_spatial_json(JSON.stringify({
+        kind: n.kind, graphic: n.graphic === true, width: n.width, height: n.height,
+        scene3d: r.scene3d ?? null, transform3d: r.transform3d ?? null, transformOrigin: r.transformOrigin ?? null,
+      }))) as { spatial?: DesignNode['spatial']; notes?: string[] }
+      if (decision.spatial) n.spatial = decision.spatial
+      for (const note of decision.notes ?? []) {
+        figNote(receipts, n.id, note)
+        warnings.add(note)
+      }
+    }
     n.visible = r.visible !== false
     n.locked = !!r.locked
     n.opacity = r.opacity ?? 1
@@ -1805,6 +1816,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
   if (doc.prototype?.flows?.length) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_FLOW_SCHEMA) as typeof doc.schemaVersion
   if (hasExtendedPrototypeTriggers(doc)) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_TRIGGER_SCHEMA) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.spatial)) {
+    const shared = nodeList.some(n => n.spatial?.preserve3d)
+    doc.schemaVersion = Math.max(shared ? 25 : 24, doc.schemaVersion) as typeof doc.schemaVersion
+  }
   retainFigTextBoxes(doc)
   return { document: doc, backend: 'typescript-fig', instanceTextLayouts, ...warnings.result() }
 }
