@@ -1,0 +1,22 @@
+.sketch-send-notice {
+  position: absolute;
+  z-index: 32;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 13px;
+  box-shadow: 0 4px 18px #0002;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  border-radius: 10px;
+  font-size: 12px;
+  max-width: min(440px, 76%);
+}
+.sketch-send-notice span { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.sketch-send-notice button { color: var(--workspace-accent); white-space: nowrap; }
+.sketch-send-dialog input, .sketch-send-dialog select {
+  display: block; width: 100%; margin: 10px 0; padding: 6px; font: inherit;
+}

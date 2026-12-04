@@ -4,6 +4,7 @@ import { importFig, retainFigTextBoxes } from './import-fig'
 import { finalizeFigWarnings } from './import-warnings'
 import { abeezeeLineBreakDiagnostic, fontDigestDiagnostic, fontDownloadFor, matchBundledImportFonts, retainedFontWarnings } from './bundled-import-fonts'
 import { initializeKernelModule, validateKernelDocument } from './kernel/module'
+import { readKernelAsset } from './kernel/initialization'
 import type { DocumentPreparationRuntime } from './document-preparation-identity'
 import type { PreparedImportFormat, PreparedImportResult } from './import-file-worker'
 import type { ImportedDesign } from './import-svg'
@@ -67,7 +68,19 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
     if (event.data.format === 'fig-export') {
       await initializeKernelModule()
       const { export_fig_json } = await import('./generated/design-kernel/design_kernel')
-      const bytes = new Uint8Array(export_fig_json(JSON.stringify(event.data.document), event.data.pageId)).buffer
+      const doc = event.data.document
+      const source = JSON.stringify(doc)
+      const limit = 32 * 1024 * 1024
+      let font: Uint8Array | undefined
+      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
+          (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
+        // A thumbnail may use the same local fallback as the editor.
+        // No preview resource is required for the actual FIG document.
+        font = Object.values(doc.nodes).some(n => n.kind === 'text')
+          ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
+          : new Uint8Array()
+      }
+      const bytes = new Uint8Array(export_fig_json(source, event.data.pageId, font)).buffer
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }

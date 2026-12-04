@@ -232,7 +232,7 @@ fn visit_node(
         let mut mask = crate::facet::sample_node("mask", "rectangle");
         let defaults;
         let metrics = if let Some(fonts) = fonts { fonts } else { defaults = Fonts::default(); &defaults };
-        f.apply_to_mask(doc,node,&mut mask,metrics)?;
+        f.apply_to_mask(doc,node,&mut mask,metrics,false)?;
         return fade::write(pdf,settings,fonts,doc,node,layer_opacity,&mask,node);
     }
     if pdf.in_mask && layer_opacity < 1.

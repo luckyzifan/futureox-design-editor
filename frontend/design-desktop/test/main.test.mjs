@@ -2025,3 +2025,28 @@ test('TIFF Blob exports reach the owned native save dialog while FD and ZIP stay
     for (const filename of ['drawing.fd', 'drawing.zip']) assert.equal(downloadProbe(state, filename).blocked, 1)
   } finally { await state.dispose() }
 })
+
+test('macOS restores each layout width and keeps fullscreen switches deferred', async () => {
+  const state = await host({ savedWindow: {
+    version: 1, bounds: { x: 20, y: 48, width: 840, height: 660 },
+    layout: 'sketch', layoutWidths: { sketch: 840, figma: 1120 },
+  } })
+  try {
+    const window = state.window
+    assert.equal(window.getNormalBounds().width, 840)
+    assert.equal(window.getMinimumSize()[0], 800)
+    await state.invoke('set-interface-mode', 'figma')
+    assert.equal(window.getNormalBounds().width, 1120)
+    assert.equal(window.getMinimumSize()[0], 1000)
+    window.setBounds({ ...window.getNormalBounds(), width: 1200 })
+    await state.invoke('set-interface-mode', 'sketch')
+    assert.equal(window.getNormalBounds().width, 840)
+    window.fullscreen = true
+    await state.invoke('set-interface-mode', 'figma')
+    assert.equal(window.getNormalBounds().width, 840)
+    window.fullscreen = false
+    window.emit('leave-full-screen')
+    assert.equal(window.getNormalBounds().width, 1200)
+    assert.equal(window.getMinimumSize()[0], 1000)
+  } finally { await state.dispose() }
+})

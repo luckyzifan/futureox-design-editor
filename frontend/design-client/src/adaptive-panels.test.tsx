@@ -143,14 +143,14 @@ test('left resize handle is outside the clipped layers content', () => {
   expect(css).toContain('width: var(--workspace-layers-width, 240px)')
   expect(css).toContain('.editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .adaptive-layers-shell { width: var(--workspace-layers-width, 230px); }')
   expect(css).not.toContain('248px')
-  expect(css).toContain('.editor-shell .panel-resize-handle { display: none; }')
+  expect(css).toContain('.editor-shell:where(:not([data-docked-sketch-compact])) .panel-resize-handle { display: none; }')
   expect(css).toContain('height: calc((100% - 8px) / 2); min-height: 0; overflow: auto;')
 })
 test('compact simultaneous panels have separate vertical slots without hiding either descendant', () => {
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
-  expect(css).toContain('.editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell')
+  expect(css).toContain('.editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .adaptive-layers-shell')
   expect(css).toContain('height: calc((100% - 8px) / 2)')
-  expect(css).toContain('.editor-shell:not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace')
+  expect(css).toContain('.editor-shell:where(:not([data-docked-sketch-compact])):not(.chrome-hide-layers):not(.chrome-hide-inspector) .properties-workspace')
 })
 
 test('official inspector widths are reachable and each layout keeps its own width', async () => {

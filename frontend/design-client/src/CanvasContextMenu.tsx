@@ -6,6 +6,8 @@ import { Check, ChevronRight, Lock } from 'lucide-react'
 import type { Editor } from './engine'
 import type { Point } from './model'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { sendSelection, sendTargets } from './sketch-send'
+import { componentsPage } from './sketch-symbol'
 import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageIndex, pluginsMenuIndex, type ContextMenuOrigin } from './canvas-menu-model'
 import { useShortcutProfile } from './shortcut-preference'
 import { shortcutPlatform } from './shortcut-profiles'
@@ -94,12 +96,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
   const plugins = branch?.name === 'plugins'
+  const send = !figma && !empty && !layerPickerOnly ? sendSelection(editor) : undefined
   const labels: Record<MenuBranch, string> = {
     copy: locale === 'en' ? 'Copy' : '拷贝', paste: locale === 'en' ? 'Paste' : '粘贴',
     group: locale === 'en' ? 'Group' : '编组', move: locale === 'en' ? 'Move' : '移动',
     align: locale === 'en' ? 'Align' : '对齐', transform: locale === 'en' ? 'Transform' : '变换',
     more: locale === 'en' ? 'More' : '更多',
-    layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
+    layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
   }
   const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge() }, uiMode, origin)
   const parents = editor.parentMap(state.doc), locked = !layerPickerOnly && !!lockedSelectionIds(editor).length
@@ -238,7 +241,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     {branchButton('layers')}
   </>
   const pluginPicker = branchButton('plugins', state.busy || editor.interactionActive)
-  const pagePicker = (disabled: boolean) => branchButton('pages', disabled)
+  const pagePicker = (disabled: boolean) => branchButton('pages', !send && disabled)
   function menuCommand(item: (typeof items)[number]) {
     return <button type="button" role="menuitem" key={item.command} data-menu-command={item.command} aria-label={item.label} disabled={item.disabled}
       className={item.danger ? 'context-danger' : undefined}
@@ -269,7 +272,17 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         onClick={() => { restoreFocus.current = true; editor.select([candidate.id]); close.current() }}>
         {!figma && <Check aria-hidden size={13} style={{ visibility: state.selection.includes(candidate.id) ? 'visible' : 'hidden' }}/>}
         <span className="context-label">{candidate.name}</span>{candidate.locked && <Lock size={12} aria-hidden="true" />}
-      </button>) : name === 'pages' ? userPages(state.doc).map(page =>
+      </button>) : name === 'pages' && send ? <>
+        {sendTargets(editor, send).map(t => <button type="button" role="menuitem" key={t.id}
+          data-send-target={t.id} disabled={t.current} style={{ paddingLeft: 8 + Math.min(8, t.depth) * 14 }}
+          onClick={() => action('sketch-send-to', t.id)}><span className="context-label">{t.name}</span></button>)}
+        <div role="separator" />
+        {send.components && !componentsPage(state.doc) &&
+          <button role="menuitem" type="button" onClick={() => action('sketch-send-components')}>
+            {locale === 'en' ? 'New “Components” Page' : '新建“组件”页面'}</button>}
+        <button type="button" role="menuitem" onClick={() => action('sketch-send-new-page')}>
+          {locale === 'en' ? 'New Page…' : '新建页面…'}</button>
+      </> : name === 'pages' ? userPages(state.doc).map(page =>
         <button type="button" role="menuitem" key={page.id} disabled={page.id === state.page} onClick={() => action('move-to-page', page.id)}>{page.name}</button>) :
         name === 'plugins' ? <>
           <button type="button" role="menuitem" onClick={() => openPlugins()}>{text.openPlugins}</button>

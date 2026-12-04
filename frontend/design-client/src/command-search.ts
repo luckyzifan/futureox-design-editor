@@ -17,6 +17,7 @@ import { canMakeSketchGrid } from './sketch-make-grid'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { container } from './model'
 import { componentSourceId, containingSymbolId } from './component-navigation'
+import { sendSelection } from './sketch-send'
 import { pageMoveRoots } from './layer-drop'
 import { navigateSelection } from './selection-hierarchy'
 import { commandRecentRank, recordCommandSearchUse } from './command-recent'
@@ -130,6 +131,9 @@ const catalog: readonly Spec[] = [
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
   { command: 'send-to-back', zh: '置于底层', en: 'Send to back', group: 'order' },
+  { command: 'sketch-send-to', layout: 'sketch', zh: '发送至页面或分区…', en: 'Send to Page or Section…', group: 'order' },
+  { command: 'sketch-send-new-page', layout: 'sketch', zh: '发送至新建页面…', en: 'Send to New Page…', group: 'order' },
+  { command: 'sketch-send-components', layout: 'sketch', zh: '发送至“组件”页面', en: 'Send to “Components” Page', group: 'order', aliases: ['Send to Symbols Page'] },
   { command: 'sketch-move-to-frame', layout: 'sketch', zh: '移到画框', en: 'Move to Frame', group: 'order' },
   { command: 'sketch-move-up', layout: 'sketch', zh: '上移', en: 'Move Up', group: 'order', aliases: ['move up', '上移一级'] },
   { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至顶部', en: 'Move to Top', group: 'order', aliases: ['move to top'] },
@@ -357,6 +361,10 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return navigateSelection(doc, editor.state.page, editor.state.selection, 'parent', editor.parentMap(), context.uiMode === 'sketch')
       ? undefined : phrase(locale, '所选图层没有父容器', 'The selected layers have no parent container')
   }
+  if (command === 'sketch-send-components') return sendSelection(editor)?.components ? undefined :
+    phrase(locale, '请选择组件源', 'Select component sources')
+  if (command === 'sketch-send-to' || command === 'sketch-send-new-page') return sendSelection(editor) ? undefined :
+    phrase(locale, '请选择顶层画框、图形、组件源或分区', 'Select top-level frames, graphics, component sources or sections')
   if (command === 'sketch-move-to-frame') return mutable() ??
     phrase(locale, '请选择顶层画框内可自由移动的嵌套图层', 'Select nested layers that can be freely positioned in their top-level frame')
   if (command === 'sketch-move-up' || command === 'sketch-move-to-top') {

@@ -268,6 +268,8 @@ let detachedOpenDialog = false
 let sessionConfigured = false
 let windowStateTimer
 let windowStateWrites = Promise.resolve()
+let windowLayoutWidths = {}
+let restoreLayoutWidth = false
 let windowCleanup = Promise.resolve()
 const pendingFiles = []
 const pendingCommands = []
@@ -335,8 +337,24 @@ function reportPendingOverflow() {
 // this queue; the renderer cannot submit paths or consume one before accepting it.
 app.on('open-file', (event, filePath) => { event.preventDefault(); enqueueNativeFile(filePath) })
 function reportWindowError(error) { console.error('Could not open desktop window:', error.message) }
+const desktopWindowLayout = () => process.platform === 'darwin' ? interfaceMode : undefined
+
+function constrainEditorWindow(target, { fitBounds = true } = {}) {
+  const layout = desktopWindowLayout()
+  const placement = constrainWindowToDisplays(target, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
+    fitBounds, layout, preferredWidth: restoreLayoutWidth ? windowLayoutWidths[layout] : undefined,
+  })
+  if (placement && fitBounds && !placement.maximized && !placement.fullscreen) restoreLayoutWidth = false
+}
+
 function currentWindowState(target) {
-  return { version: 1, bounds: target.getNormalBounds(), maximized: target.isMaximized(), fullscreen: target.isFullScreen() }
+  const state = { version: 1, bounds: target.getNormalBounds(), maximized: target.isMaximized(), fullscreen: target.isFullScreen() }
+  const layout = desktopWindowLayout()
+  if (!layout) return state
+  // During a fullscreen/maximized layout switch the OS still reports the
+  // outgoing normal bounds. Keep the incoming preference until restore.
+  if (!restoreLayoutWidth) windowLayoutWidths[layout] = state.bounds.width
+  return { ...state, layout, layoutWidths: { ...windowLayoutWidths } }
 }
 function saveWindowState(target) {
   clearTimeout(windowStateTimer)
@@ -469,7 +487,17 @@ register('prototype-close', value => {
 register('set-interface-mode', value => {
   if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
   if (value !== interfaceMode) {
+    const layout = desktopWindowLayout()
+    const constrain = layout && window && !window.isDestroyed()
+    if (constrain) {
+      if (!restoreLayoutWidth) windowLayoutWidths[layout] = window.getNormalBounds().width
+      restoreLayoutWidth = true
+    }
     interfaceMode = value
+    if (constrain) {
+      constrainEditorWindow(window)
+      void saveWindowState(window)
+    }
     if (value !== 'sketch') prototypeWindow.close()
     rebuildApplicationMenu()
   }
@@ -1355,7 +1383,15 @@ async function buildWindow() {
   let saved
   try { saved = await readWindowState(path.join(app.getPath('userData'), 'window-state-v1.json')) }
   catch (error) { console.warn('Could not restore window preferences:', error.message) }
-  const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay())
+  if (desktopWindowLayout() && saved?.layout) {
+    interfaceMode = saved.layout
+    windowLayoutWidths = saved.layoutWidths
+  }
+  restoreLayoutWidth = false
+  const layout = desktopWindowLayout()
+  const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
+    layout, preferredWidth: windowLayoutWidths[layout],
+  })
   permitClose = !!renderCheck; closePending = false; closeRequestId = undefined; dirty = !renderCheck; rendererReady = false
   const isolated = session.fromPartition('persist:forma-desktop')
   if (!sessionConfigured) {
@@ -1530,9 +1566,9 @@ async function buildWindow() {
   })
   const ownedWindow = window
   // Moving across displays must not clamp the in-progress drag back to its origin.
-  ownedWindow.on('move', () => constrainWindowToDisplays(ownedWindow, screen.getAllDisplays(), screen.getPrimaryDisplay(), { fitBounds: false }))
+  ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
-    ownedWindow.on(event, () => constrainWindowToDisplays(ownedWindow, screen.getAllDisplays(), screen.getPrimaryDisplay()))
+    ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
   petHost?.attachEditor(ownedWindow)
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     window.on(event, () => { clearTimeout(windowStateTimer); windowStateTimer = setTimeout(() => void saveWindowState(ownedWindow), 200) })
@@ -1857,6 +1893,7 @@ async function buildWindow() {
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Component', submenu: [
+            { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
             { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
             { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
           ] },
@@ -1943,6 +1980,10 @@ async function buildWindow() {
           { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
           { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
           { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
+          { label: 'Send To', submenu: [
+            { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
+            { id: 'sketch-send-new-page', label: 'New Page…', click: () => sendCommand('sketch-send-new-page') },
+          ] },
           { id: 'sketch-move-to-frame', label: 'Move to Frame', click: () => sendCommand('sketch-move-to-frame') },
           { label: 'Move to Top', click: () => sendCommand('sketch-move-to-top') },
           { type: 'separator' },
@@ -2177,7 +2218,7 @@ else {
           throw new Error('Backend protocol mismatch')
       }).then(() => null, error => error)
       hostReady = true
-      const constrainWindow = () => constrainWindowToDisplays(window, screen.getAllDisplays(), screen.getPrimaryDisplay())
+      const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
       await createWindow()

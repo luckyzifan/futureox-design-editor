@@ -10,6 +10,7 @@ import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialo
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
 import { SketchSmartLayoutDialog } from './SketchSmartLayoutDialog'
+import { SketchSendControls } from './SketchSendControls'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
 import { ShortcutReference } from './ShortcutReference'
 import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen, subscribeShortcutReference } from './shortcut-reference-session'
@@ -326,7 +327,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
-  const adaptivePanels = useAdaptivePanels()
+  const [desktop] = useState(desktopBridge)
+  const insetWindowControls = !!desktop && /Mac OS X/.test(navigator.userAgent)
+  const adaptivePanels = useAdaptivePanels(insetWindowControls)
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
   const panelText = interfaceText[adaptivePanels.preferences.locale]
@@ -349,7 +352,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const [desktop] = useState(desktopBridge)
   const [editor] = useState(() => source?.editor || new Editor(blank()))
   useLayoutEffect(() => {
     if (!showShapeBuilder) return
@@ -2066,8 +2068,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }}
       style={adaptivePanels.style}
       data-host={desktop ? 'electron' : 'web'}
-      data-window-controls={desktop && /Mac OS X/.test(navigator.userAgent) ? 'inset' : undefined}
+      data-window-controls={insetWindowControls ? 'inset' : undefined}
       data-density={adaptivePanels.density}
+      data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-ui-mode={uiMode}
       data-document-chooser={documentChooserActive || undefined}
       className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockOpen ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
@@ -2641,6 +2644,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
+      {uiMode === 'sketch' && !showHome && !source && !sketchComponentsVisible &&
+        <SketchSendControls editor={editor} canOpen={canUseSketchSelectionCommand} />}
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       <CommandSearch editor={editor} />
       {uiMode === 'figma' && !showHome && <ShortcutReference />}

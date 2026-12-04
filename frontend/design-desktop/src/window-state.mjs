@@ -6,16 +6,28 @@ const rect = value => value && [value.x, value.y, value.width, value.height].eve
 const overlap = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
   Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
 
+function layoutPreferences({ layout, layoutWidths }) {
+  if (layout !== 'sketch' && layout !== 'figma') return {}
+  const widths = {}
+  for (const mode of ['figma', 'sketch']) {
+    const width = layoutWidths?.[mode]
+    if (finite(width) && width > 0) widths[mode] = width
+  }
+  return { layout, layoutWidths: widths }
+}
+
 /** Fit a saved normal rectangle to a currently connected display in CSS pixels. */
-export function fitWindowState(saved, displays, primary) {
+export function fitWindowState(saved, displays, primary, { layout, preferredWidth } = {}) {
   const areas = displays.map(display => display.workArea).filter(rect)
   const fallback = rect(primary?.workArea) ? primary.workArea : areas[0] || { x: 0, y: 0, width: 1440, height: 940 }
   const valid = saved?.version === 1 && rect(saved.bounds)
   const wanted = valid ? saved.bounds : { x: fallback.x, y: fallback.y, width: 1440, height: 940 }
   const match = areas.reduce((best, area) => overlap(wanted, area) > overlap(wanted, best) ? area : best, fallback)
   const area = overlap(wanted, match) > 0 ? match : fallback
-  const minWidth = Math.min(1000, Math.floor(area.width)), minHeight = Math.min(640, Math.floor(area.height))
-  const width = Math.max(minWidth, Math.min(Math.round(wanted.width), Math.floor(area.width)))
+  const minWidth = Math.min(layout === 'sketch' ? 800 : 1000, Math.floor(area.width))
+  const minHeight = Math.min(640, Math.floor(area.height))
+  const wantedWidth = finite(preferredWidth) && preferredWidth > 0 ? preferredWidth : wanted.width
+  const width = Math.max(minWidth, Math.min(Math.round(wantedWidth), Math.floor(area.width)))
   const height = Math.max(minHeight, Math.min(Math.round(wanted.height), Math.floor(area.height)))
   const x = valid ? Math.round(Math.min(Math.max(wanted.x, area.x), area.x + area.width - width)) : Math.round(area.x + (area.width - width) / 2)
   const y = valid ? Math.round(Math.min(Math.max(wanted.y, area.y), area.y + area.height - height)) : Math.round(area.y + (area.height - height) / 2)
@@ -25,10 +37,11 @@ export function fitWindowState(saved, displays, primary) {
 
 /** Apply live display/DPI constraints without overwriting maximized/fullscreen
  * normal bounds. Call again on restore, when changing bounds is safe. */
-export function constrainWindowToDisplays(window, displays, primary, { fitBounds = true } = {}) {
+export function constrainWindowToDisplays(window, displays, primary, { fitBounds = true, layout, preferredWidth } = {}) {
   if (!window || window.isDestroyed()) return
   const maximized = window.isMaximized(), fullscreen = window.isFullScreen()
-  const fitted = fitWindowState({ version: 1, bounds: window.getNormalBounds(), maximized, fullscreen }, displays, primary)
+  const fitted = fitWindowState({ version: 1, bounds: window.getNormalBounds(), maximized, fullscreen },
+    displays, primary, { layout, preferredWidth })
   const [width, height] = window.getMinimumSize()
   // Lower old minimums before fitting to a smaller DIP work area.
   if (width !== fitted.minWidth || height !== fitted.minHeight) window.setMinimumSize(fitted.minWidth, fitted.minHeight)
@@ -47,7 +60,8 @@ export async function readWindowState(filename) {
     if (bytesRead > 4096) throw new Error('Window preferences grew beyond their supported size')
     const value = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'))
     if (value?.version !== 1 || !rect(value.bounds)) throw new Error('Window preferences are invalid')
-    return value
+    const { layout, layoutWidths, ...state } = value
+    return { ...state, ...layoutPreferences({ layout, layoutWidths }) }
   } catch (error) {
     if (error.code === 'ENOENT') return null
     throw error
@@ -60,7 +74,10 @@ export async function writeWindowState(filename, state) {
   let file, created = false
   try {
     file = await open(temporary, 'wx', 0o600); created = true
-    await file.writeFile(JSON.stringify({ version: 1, bounds: state.bounds, maximized: !!state.maximized, fullscreen: !!state.fullscreen }))
+    await file.writeFile(JSON.stringify({
+      version: 1, bounds: state.bounds, maximized: !!state.maximized, fullscreen: !!state.fullscreen,
+      ...layoutPreferences(state),
+    }))
     await file.sync(); await file.close(); file = undefined
     await rename(temporary, filename)
   } finally {

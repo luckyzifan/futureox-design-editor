@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
 mod shared_corners;
+mod text_features;
 mod extended_fills;
 mod foreign_sets;
 mod swatches;
@@ -1783,6 +1784,7 @@ struct Importer<'a> {
     source_bitmaps: &'a SourceBitmapRefs,
     image_sources: std::cell::RefCell<std::collections::HashMap<&'a str,std::sync::Arc<str>>>,
     available_fonts: std::collections::BTreeSet<String>,
+    opentype_receipt_bytes: usize,
     color_space: ColorSpace,
     files: &'a BTreeMap<String, Vec<u8>>,
     shared_paint_sources: BTreeMap<&'a str, &'a Value>,
@@ -2971,6 +2973,8 @@ impl<'a> Importer<'a> {
                 let raw_spacing_behaviour =
                     layer.get("lineSpacingBehaviour").and_then(Value::as_i64);
                 if let Some(runs) = attr.get("attributes").and_then(Value::as_array) {
+                    text_features::import(layer, runs, &mut node, &mut style, &mut import_lossy,
+                        &mut self.opentype_receipt_bytes);
                     for run in runs {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
@@ -3284,8 +3288,14 @@ impl<'a> Importer<'a> {
                 restore_legacy_sketch_line_box(&mut node, None);
                 if let Some(native) = native_style_font_descriptor(layer) {
                     let style = node.text_style.as_deref();
+                    // Numeric selectors already live in the editable model
+                    // or the bounded range receipt. Do not duplicate them.
+                    let mut native = native.clone();
+                    if let Some(attrs) = native["attributes"].as_object_mut() {
+                        attrs.remove("featureSettings");
+                    }
                     let source = SketchStyleFontReceipt {
-                        native: native.clone(),
+                        native,
                         face: style.map_or("default", |style| style.font_id.as_str()).into(),
                         size: node.font_size,
                         weight: style.map_or(400., |style| style.weight),
@@ -4829,6 +4839,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         source_bitmaps,
         image_sources: Default::default(),
         available_fonts: doc.fonts.keys().cloned().collect(),
+        opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
         color_space: if document.get("colorSpace").and_then(Value::as_i64) == Some(2) {
             ColorSpace::DisplayP3
         } else {
@@ -5668,6 +5679,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         source_bitmaps: &bitmaps,
         image_sources: Default::default(),
         available_fonts: Default::default(),
+        opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
         color_space,
         files: &files,
         shared_paint_sources: BTreeMap::new(),
@@ -8435,10 +8447,15 @@ struct SketchStyleFontReceipt {
 fn is_plain_style_font_descriptor(value: &Value) -> bool {
     let Some(descriptor) = value.as_object() else { return false };
     let Some(attributes) = value.get("attributes").and_then(Value::as_object) else { return false };
+    let feature_count = match attributes.get("featureSettings") {
+        None => 0,
+        Some(settings) if text_features::valid(settings) => 1,
+        Some(_) => return false,
+    };
     let valid_variation = match attributes.get("variation") {
-        None => attributes.len() == 2,
+        None => attributes.len() == 2 + feature_count,
         Some(Value::Object(axes)) => {
-            attributes.len() == 3
+            attributes.len() == 3 + feature_count
                 && axes.len() <= 16
                 && axes.iter().all(|(tag, axis)| {
                     !tag.is_empty()
@@ -10346,6 +10363,7 @@ fn export_prepared_layer(
                         }
                         text_style["encodedAttributes"] = json!({"MSAttributedStringFontAttribute":descriptor});
                     }
+                    text_features::export(n, &mut attributes, &mut text_style, &mut lossy);
                     native_style.insert("textStyle".into(), text_style);
                 }
                 if let Some(name) = requested_default {

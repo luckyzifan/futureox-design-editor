@@ -25,8 +25,13 @@ export function shellDensityFromWindow(win: Pick<Window, 'innerWidth' | 'matchMe
   }
   return shellDensity(win?.innerWidth || 0)
 }
+
+function measurePanelViewport() {
+  return { density: shellDensityFromWindow(window), canDockSketch: window.innerWidth >= 800 }
+}
+
 /** Document-independent shell preferences: never change editor history or input drafts. */
-export function useAdaptivePanels() {
+export function useAdaptivePanels(macDesktop = false) {
   const preferences = useInterfacePreferences()
   const { dark } = useSketchAppearance()
   useLayoutEffect(() => {
@@ -34,10 +39,15 @@ export function useAdaptivePanels() {
     if (dark) root.setAttribute('data-sketch-appearance', 'dark')
     return () => { root.removeAttribute('data-sketch-appearance') }
   }, [dark])
-  const [density, setDensity] = useState<ShellDensity>(() => shellDensityFromWindow(window))
-  const narrow = density === 'narrow'
+  const [viewport, setViewport] = useState(measurePanelViewport)
+  const { density, canDockSketch } = viewport
+  const dockedSketch = density === 'narrow' && macDesktop && canDockSketch && preferences.uiMode === 'sketch'
+  const narrow = density === 'narrow' && !dockedSketch
   useEffect(() => {
-    const apply = () => setDensity(shellDensityFromWindow(window))
+    const apply = () => {
+      const next = measurePanelViewport()
+      setViewport(current => current.density === next.density && current.canDockSketch === next.canDockSketch ? current : next)
+    }
     apply()
     window.addEventListener('resize', apply)
     const queries = typeof window.matchMedia === 'function' ? [SHELL_NARROW_QUERY, SHELL_DESK_QUERY, SHELL_WIDE_QUERY].map(query => window.matchMedia(query)) : []
@@ -67,7 +77,7 @@ export function useAdaptivePanels() {
     if (narrow) setCompact(old => ({ ...old, [mode]: { ...old[mode], [side]: next } }))
     else interfacePreference.set(side === 'left' ? { leftOpen: next } : { rightOpen: next })
   }
-  return { preferences, density, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),
+  return { preferences, density, dockedSketch, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),
     style: { '--workspace-layers-width': `min(${preferences.leftWidths[preferences.uiMode]}px, var(--workspace-panel-cap, max(260px, 26vw)))`, '--workspace-inspector-width': `min(${preferences.rightWidth}px, var(--workspace-panel-cap, max(260px, 26vw)))` } as CSSProperties }
 }
 export function PanelResizeHandle({ side, blocked = false, canResize = () => true }: { side: 'left' | 'right'; blocked?: boolean; canResize?: () => boolean }) {
