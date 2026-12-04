@@ -20,6 +20,8 @@ test.each([4,5,8,9])('case %s has an opt-in portable vector representation with 
   expect((svg.match(/<stop /g)??[]).length).toBeGreaterThan(3)
   const restored=validateDocument(importSvg(svg).document)
   const paint=Object.values(restored.nodes).flatMap(n=>n.fills).find(p=>!!p.colorInterpolation)!
+  const layer=Object.values(restored.nodes).find(n=>n.fills.includes(paint))!
+  expect([layer.width,layer.height]).toEqual([128,32])
   expect(restored.schemaVersion).toBe(38)
   expect(restored.designSystem!.sketchContainers!.sketchDocumentColorSpace).toBe(1)
   expect(paint).toMatchObject({kind:source.kind,colorInterpolation:source.colorInterpolation,stops:source.stops})

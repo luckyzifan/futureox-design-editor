@@ -16,7 +16,7 @@ import {
   type Paint,
 } from './model'
 import { multiply, translate, rotate } from './geometry'
-import { kernelBounds } from './kernel/picking'
+import { geometry_bounds_json } from './generated/design-kernel/design_kernel'
 import { svgPaintValue, svgPresentation, svgRootPresentation } from './svg-presentation'
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
 import { pathNetwork } from './path-network'
@@ -329,7 +329,12 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       else if (tag !== 'path') throw new Error(`SVG ${tag} 尚不支持`)
       n.network = pathNetwork(data)
       n.network.fillRule = style['fill-rule'] === 'evenodd' ? 'evenodd' : 'nonzero'
-      const b = kernelBounds(n)
+      // The import worker initializes WASM before loading layout fonts.
+      // Its picking context may not exist yet. Query the same exact path
+      // extrema directly, before normalizing vertices and paint coordinates.
+      const b = JSON.parse(geometry_bounds_json(JSON.stringify({
+        id:n.id,kind:n.kind,width:n.width,height:n.height,network:n.network,
+      }), '[1,0,0,1,0,0]')) as {x:number;y:number;width:number;height:number}|null
       if (b) {
         box.x = b.x
         box.y = b.y
