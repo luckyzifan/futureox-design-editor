@@ -1,0 +1,171 @@
+//! Only the positions of explicit variable weights are preserved. Values
+//! come from the editable styles. A named Bold face alone is not an axis.
+use crate::{
+    design_system::FontSource,
+    scene::{Document, Node},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub(crate) const KEY: &str = "sourceWeightAxes";
+type Span = (usize, usize, String, bool);
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WeightSlots {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<usize>,
+    pub ranges: Vec<[usize; 3]>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bound {
+    slots: WeightSlots,
+    face: [u8; 32],
+    spans: [u8; 32],
+}
+
+fn fingerprints(text: &str, base: &str, runs: impl Iterator<Item = Span>) -> ([u8; 32], [u8; 32]) {
+    let face: [u8; 32] = Sha256::digest(base.as_bytes()).into();
+    let mut hash = Sha256::new();
+    hash.update(face);
+    hash.update((text.len() as u64).to_be_bytes());
+    hash.update(text.as_bytes());
+    for (start, end, font, explicit) in runs {
+        hash.update((start as u64).to_be_bytes());
+        hash.update((end as u64).to_be_bytes());
+        hash.update((font.len() as u64).to_be_bytes());
+        hash.update(font.as_bytes());
+        hash.update([u8::from(explicit)]);
+    }
+    (face, hash.finalize().into())
+}
+
+impl WeightSlots {
+    fn bind(self, (face, spans): ([u8; 32], [u8; 32])) -> String {
+        serde_json::to_string(&Bound {
+            slots: self,
+            face,
+            spans,
+        })
+        .expect("weight positions")
+    }
+
+    // The browser FIG adapter and native readers share the exact hash.
+    #[cfg(target_arch = "wasm32")]
+    pub fn bind_json(input: &str) -> Result<String, String> {
+        if input.len() > 4 * 1024 * 1024 {
+            return Err("Oversized variable font source".into());
+        }
+        let (slots, text, base, runs): (Self, String, String, Vec<Span>) =
+            serde_json::from_str(input).map_err(|_| "Invalid variable font source")?;
+        if !slots.valid() || runs.len() > 4096 || text.len() > 400_000 {
+            return Err("Invalid variable weight ranges".into());
+        }
+        Ok(slots.bind(fingerprints(&text, &base, runs.into_iter())))
+    }
+
+    pub fn store(self, node: &mut Node) {
+        if self.layer.is_none() && self.ranges.is_empty() {
+            return;
+        }
+        let base = node
+            .text_style
+            .as_ref()
+            .map_or("default", |s| s.font_id.as_str());
+        let runs = node.text_runs.iter().map(|r| {
+            (
+                r.start,
+                r.end,
+                r.font_id.as_deref().unwrap_or(base).to_owned(),
+                r.variations.is_some(),
+            )
+        });
+        let raw = self.bind(fingerprints(&node.text, base, runs));
+        node.bindings.insert(KEY.into(), raw);
+    }
+
+    fn valid(&self) -> bool {
+        self.layer.is_none_or(|index| index <= 16)
+            && self.ranges.len() <= 4096
+            && self
+                .ranges
+                .iter()
+                .all(|&[start, end, slot]| start < end && end <= 100_000 && slot <= 16)
+            && self.ranges.windows(2).all(|pair| pair[0][1] <= pair[1][0])
+    }
+
+    pub fn read(doc: &Document, node: &Node) -> Self {
+        let Some(Bound {
+            mut slots,
+            face,
+            spans,
+        }) = crate::interop::sketch_binding(doc, node, KEY)
+            .filter(|raw| raw.len() <= 96 * 1024)
+            .and_then(|raw| serde_json::from_str::<Bound>(raw).ok())
+            .filter(|bound| bound.slots.valid())
+        else {
+            return Self::default();
+        };
+        let retained = crate::interop::sketch_binding(doc, node, "sketchSourceFonts")
+            .and_then(|s| serde_json::from_str::<FontSource>(s).ok());
+        let source = doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.font_sources.get(&node.id))
+            .or(retained.as_ref());
+        // A fallback keeps the source face until the user replaces it.
+        // When a resource has been matched, compare its PostScript name.
+        let current = |id: &str, original: Option<&str>| {
+            let original = original.filter(|n| source.is_none_or(|s| !s.resolved.contains(*n)));
+            if id == "default" {
+                return original.unwrap_or(id).to_owned();
+            }
+            let matched = doc
+                .fonts
+                .get(id)
+                .and_then(|f| f.postscript.as_deref())
+                .unwrap_or(id);
+            // Figma sometimes writes a family and style without a
+            // PostScript name. A matching resource may join them with '-'.
+            if let Some(name) = original
+                && (matched == name || name.replace(' ', "-") == matched)
+            {
+                return name.to_owned();
+            }
+            matched.to_owned()
+        };
+        let base_id = node
+            .text_style
+            .as_ref()
+            .map_or("default", |s| s.font_id.as_str());
+        let base = current(base_id, source.and_then(|s| s.style.as_deref()));
+        let runs = node.text_runs.iter().enumerate().map(|(idx, r)| {
+            let original = source
+                .and_then(|s| s.runs.get(&idx.to_string()))
+                .map(String::as_str);
+            let name = match r.font_id.as_deref() {
+                None if original.is_none() => base.clone(),
+                id => current(id.unwrap_or("default"), original),
+            };
+            (r.start, r.end, name, r.variations.is_some())
+        });
+        let (now, ranges) = fingerprints(&node.text, &base, runs);
+        if now != face {
+            slots.layer = None;
+        }
+        if ranges != spans {
+            slots.ranges.clear();
+        }
+        slots
+    }
+
+    pub fn position(&self, run: &crate::font::TextRun) -> Option<usize> {
+        let i = self
+            .ranges
+            .binary_search_by_key(&run.start, |r| r[0])
+            .ok()?;
+        (run.end == self.ranges[i][1]).then_some(self.ranges[i][2])
+    }
+}

@@ -3222,7 +3222,18 @@ impl<'a> Importer<'a> {
                 }) {
                     style.line_box_baseline = sketch_fixed_line_baseline(raw_spacing_behaviour).into();
                 }
+                // Sketch weight coordinates are explicit; a fixed face
+                // name never marks the range as a variable font.
+                let mut weight_slots = crate::fig::weight::WeightSlots::default();
+                let base = layer.pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes/variation/2003265652");
+                if base.and_then(Value::as_f64).is_some_and(|w| w as f32 == style.weight) {
+                    weight_slots.layer = Some(0);
+                }
+                for run in node.text_runs.iter().filter(|r| r.weight.is_some()) {
+                    weight_slots.ranges.push([run.start, run.end, 0]);
+                }
                 node.text_style = Some((style).into());
+                weight_slots.store(&mut node);
                 let parsed_style_font = node.text_style.as_ref().map(|style| style.font_id.clone());
                 if let Some(receipt) = user_ns.get("textModel")
                     && receipt.get("native") == Some(&native_text_projection(layer)) {
@@ -7336,7 +7347,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     for node in document.nodes.values_mut() {
         let mut bindings = BTreeMap::new();
         node.bindings.retain(|key, value| {
-            if key.starts_with("sketch")
+            if key.starts_with("sketch") || key == crate::fig::weight::KEY
                 || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
             {
                 bindings.insert(key.clone(), value.clone());
@@ -10095,6 +10106,7 @@ fn export_prepared_layer(
                     None
                 };
                 let default_weight = style.map(|s| s.weight).unwrap_or(400.);
+                let weight_slots = crate::fig::weight::WeightSlots::read(doc, n);
                 let default_color = n
                     .fills
                     .iter()
@@ -10137,7 +10149,11 @@ fn export_prepared_layer(
                     // Installed, unembedded faces have no document fvar
                     // table. A named source with an authored weight still
                     // needs its coordinate in the native descriptor.
-                    if requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
+                    let explicit = match run.filter(|r| r.weight.is_some()) {
+                        Some(r) => weight_slots.position(r).is_some(),
+                        None => weight_slots.layer.is_some(),
+                    };
+                    if explicit || requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
                         let number = weight.to_string().parse::<f64>().unwrap_or(f64::from(weight));
                         attrs_font["variation"]["2003265652"] = json!(number);
                     }

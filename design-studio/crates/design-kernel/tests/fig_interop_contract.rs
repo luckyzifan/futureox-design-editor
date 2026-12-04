@@ -612,6 +612,91 @@ fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
     }
 }
 
+#[test]
+fn fig_weight_axis_beats_named_weight_and_does_not_swallow_other_axes() {
+    let axis = |tag: &str, value:f64| json!({ "axisTag":u32::from_be_bytes(tag.as_bytes().try_into().unwrap()),
+        "axisName":tag, "value":value });
+    let base = json!([axis("wght",510.25),axis("wdth",97.25)]);
+    let custom = json!([axis("GRAD",0.25),axis("wght",675.5)]);
+    let bold = json!({"family":"Example","style":"Bold","postscript":"Example-Bold"});
+    let mut doc = import(json!({"type":"TEXT", "fontSize":20,"fontVariations":base,
+        "fontName":{"family":"Example","style":"Regular","postscript":"Example-Regular"},
+        "textData":{"characters":"A🙂e\u{301}BCD","characterStyleIDs":[0,1,1,2,2,3,4,5],
+            "styleOverrideTable":[
+                {"styleID":1,"fontName":bold,"fontVariations":custom},
+                {"styleID":2,"fontVariations":[]},
+                {"styleID":3,"fontSize":18},
+                {"styleID":4,"fontName":bold},
+                {"styleID":5,"fontVariations":[axis("wght",700.)]}
+            ]}}));
+    let text=&doc.nodes["fig-1-3"];
+    let style=text.text_style.as_ref().unwrap();
+    assert_eq!(style.weight,510.25);
+    assert_eq!(style.variations.len(),1);
+    assert_eq!(text.text_runs.iter().map(|r| (r.start,r.end,r.weight)).collect::<Vec<_>>(),
+        [(1,3,Some(675.5)),(3,5,Some(400.)),(5,6,None),(6,7,Some(700.)),(7,8,Some(700.))]);
+    let download=|doc:&Document| {
+        let bytes=fig::export_fig(doc).unwrap();
+        let reopened=fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(reopened.nodes["fig-1-3"].text_runs,doc.nodes["fig-1-3"].text_runs);
+        let (data,_,_)=fig::read_fig(&bytes).unwrap();
+        data["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap().clone()
+    };
+    let row=download(&doc);
+    assert_eq!(row["fontVariations"],base);
+    let list=&row["textData"]["styleOverrideTable"];
+    assert_eq!(list[0]["fontVariations"],custom);
+    assert_eq!(list[1]["fontVariations"],json!([]));
+    assert!(list[2].get("fontVariations").is_none());
+    assert!(list[3].get("fontVariations").is_none()); // Fixed Bold.
+    assert_eq!(list[4]["fontVariations"],json!([axis("wght",700.)]));
+    doc.nodes.get_mut("fig-1-3").unwrap().text_runs[0].weight=Some(435.25);
+    assert_eq!(download(&doc)["textData"]["styleOverrideTable"][0]["fontVariations"][1],axis("wght",435.25));
+
+    // A different string with identical offsets must not borrow an old
+    // numeric marker. The layer weight is independent of text content.
+    let raw = |doc:&Document| {
+        let (data,_,_)=fig::read_fig(&fig::export_fig(doc).unwrap()).unwrap();
+        data["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap().clone()
+    };
+    let mut replaced=doc.clone();
+    replaced.nodes.get_mut("fig-1-3").unwrap().text="X🙂e\u{301}BCD".into();
+    let changed=raw(&replaced);
+    assert_eq!(changed["fontVariations"],base);
+    assert_eq!(changed["textData"]["styleOverrideTable"][4]["fontVariations"],json!([]));
+
+    let mut moved=doc.clone();
+    moved.nodes.get_mut("fig-1-3").unwrap().text_runs[0].start=0;
+    assert_eq!(raw(&moved)["textData"]["styleOverrideTable"][0]["fontVariations"],json!([axis("GRAD",0.25)]));
+
+    // Replacing the source face with a fixed font invalidates the marker.
+    let sources=&mut doc.design_system.as_mut().unwrap().font_sources;
+    sources.entry("fig-1-3".to_owned()).or_default().style=Some("Times-Roman".into());
+    assert_eq!(raw(&doc)["fontVariations"],json!([axis("wdth",97.25)]));
+}
+
+#[test]
+fn variable_weight_from_a_fig_range_shapes_with_the_actual_bundled_font() {
+    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+    let face = ttf_parser::Face::parse(&data,0).unwrap();
+    let wght = face.variation_axes().into_iter()
+        .find(|axis|axis.tag == ttf_parser::Tag::from_bytes(b"wght")).unwrap();
+    assert!(wght.min_value <= 510.25 && wght.max_value >= 675.5);
+    let mut fonts = futureox_design_kernel::font::Fonts::new();
+    fonts.load(&data).unwrap();
+    let shape = |weight:f32| {
+        let doc=import(json!({"type":"TEXT","fontSize":20,"textData":{
+            "characters":"W","characterStyleIDs":[1],"styleOverrideTable":[
+                {"styleID":1,"fontName":{"style":"Bold"},
+                 "fontVariations":[{"axisTag":0x77676874u32,"value":weight}]}
+            ]}}));
+        fonts.node_path(&doc.nodes["fig-1-3"]).unwrap().svg_data()
+    };
+    assert_ne!(shape(510.25),shape(675.5));
+    assert_ne!(shape(675.5),shape(700.));
+}
+
 
 #[test]
 fn resized_group_frames_preserve_overflow_pixels_and_do_not_become_auto_layout_frames() {

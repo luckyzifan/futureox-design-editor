@@ -21,13 +21,18 @@ const FIG_KIWI_VERSION: u32 = 106;
 
 // Layer defaults and TextData.styleOverrideTable entries are both
 // NodeChange messages, with the same FontVariation[] field.
-fn font_variations(axes: &[crate::font::TextVariation]) -> Result<Value, Error> {
+fn font_variations(axes: &[crate::font::TextVariation], weight: Option<(usize, f32)>) -> Result<Value, Error> {
     let mut values = Vec::with_capacity(axes.len());
     for axis in axes {
         let bytes = axis.tag.as_bytes().try_into()
             .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
         values.push(json!({"axisTag": u32::from_be_bytes(bytes),
                            "axisName": axis.tag, "value": axis.value}));
+    }
+    if let Some((slot, value)) = weight {
+        values.insert(slot.min(values.len()), json!({
+            "axisTag": u32::from_be_bytes(*b"wght"), "axisName":"wght", "value":value
+        }));
     }
     Ok(Value::Array(values))
 }
@@ -1576,8 +1581,10 @@ impl<'a> FigExporter<'a> {
             m.insert("listSpacing".into(), json!(spacing));
         }
         encode_open_type(&style.features, m);
-        if !style.variations.is_empty() {
-            m.insert("fontVariations".into(), font_variations(&style.variations)?);
+        let weights = super::weight::WeightSlots::read(self.doc,n);
+        let weight = weights.layer.filter(|_|n.text_style.is_some()).map(|i|(i,style.weight));
+        if weight.is_some() || !style.variations.is_empty() {
+            m.insert("fontVariations".into(), font_variations(&style.variations, weight)?);
         }
 
         let mut td = Map::new();
@@ -1598,8 +1605,10 @@ impl<'a> FigExporter<'a> {
                 }
                 let mut entry = Map::new();
                 entry.insert("styleID".into(), json!(style_id));
-                if let Some(axes) = &run.variations {
-                    entry.insert("fontVariations".into(), font_variations(axes)?);
+                let weight = weights.position(run).zip(run.weight);
+                if weight.is_some() || run.variations.is_some() {
+                    let axes = run.variations.as_deref().unwrap_or(&style.variations);
+                    entry.insert("fontVariations".into(), font_variations(axes, weight)?);
                 }
                 if let Some(sz) = run.font_size {
                     entry.insert("fontSize".into(), json!(sz));

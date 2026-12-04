@@ -123,14 +123,22 @@ function figFontDigests(record: any) {
   return byKey
 }
 
+// Only the positions of explicit wght entries are needed on export. The
+// numbers always come from the current editable weight, never this record.
+export type WeightSlots = {layer?: number; ranges: [number, number, number][]}
+
 /** Embedded-schema UTF-16 style IDs, indexed once rather than searching the
  * style table per character. Original text stays editable and unmodified. */
-export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb') {
+export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb',
+  slots?: WeightSlots) {
   const styles = new Map<number, any>((record.textData?.styleOverrideTable || []).map((s: any)=>[s.styleID,s]))
   const ids = record.textData?.characterStyleIDs || []
   const runs: TextRun[] = [], fonts: Record<string,string> = {}, runDigests: Record<string, string> = {}
   const digests = figFontDigests(record)
-  if (node.textStyle) node.textStyle.weight = weight(record.fontName?.style)
+  const named = weight(record.fontName?.style)
+  const layer = rangeAxes(record.fontVariations)
+  if (node.textStyle) node.textStyle.weight = layer?.weight ?? named
+  if (slots && layer?.slot !== undefined) slots.layer = layer.slot
   let previous: unknown
   if (ids.length && styles.size && node.text) {
     for (const segment of graphemeSegmenter.segment(node.text)) {
@@ -138,11 +146,6 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (id === 0 || !style) { previous=undefined; continue }
       if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; continue }
       const run: TextRun = {start,end}
-      if (style.fontVariations !== undefined) {
-        const axes = rangeAxes(style.fontVariations)
-        if (axes) run.variations = axes
-        else warnings.add('无法应用此 FIG 文字区段的字体轴。请保留原始 .fig 文件。')
-      }
       if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
       if (style.fontName) run.weight=weight(style.fontName.style)
       const caseValue=figTextCase(style.textCase)
@@ -176,12 +179,25 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   }
   // Do not promote a partial surrogate pair or combining sequence to a
   // whole-grapheme variation. Other typography retains its existing path.
-  for (const run of runs) if (run.variations !== undefined) {
-    for (let i=run.start+1;i<run.end;i++) if (ids[i] !== ids[run.start]) {
-      delete run.variations
+  for (const run of runs) {
+    const values = styles.get(ids[run.start])?.fontVariations
+    if (values === undefined) continue
+    let i = run.start + 1
+    while (i < run.end && ids[i] === ids[run.start]) i++
+    if (i < run.end) {
       warnings.add('FIG 文字区段的字体轴在字符内部发生变化。请保留原始 .fig 文件。')
-      break
+      continue
     }
+    const settings = rangeAxes(values)
+    if (!settings) {
+      warnings.add('无法应用此 FIG 文字区段的字体轴。请保留原始 .fig 文件。')
+      continue
+    }
+    run.variations = settings.axes
+    if (settings.slot !== undefined) {
+      run.weight = settings.weight
+      slots?.ranges.push([run.start, run.end, settings.slot])
+    } else if (layer?.weight !== undefined) run.weight ??= named
   }
   if (runs.length && (record.textDecoration === 'UNDERLINE' || record.textDecoration === 'STRIKETHROUGH')) {
     const baseFlags = record.textDecoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }
@@ -238,10 +254,14 @@ function axisTag(variation: any, strict = false): string | undefined {
 
 // Missing NodeChange.fontVariations inherits the layer. An empty vector
 // explicitly resets all its axes. Never turn an invalid list into a reset.
-function rangeAxes(values: unknown): TextRun['variations'] {
-  if (!Array.isArray(values) || values.length > 16) return
+function rangeAxes(values: unknown) {
+  if (!Array.isArray(values) || values.length > 17) return
   const axes = values.map(axis => ({ tag: axisTag(axis,true) ?? '', value: axis?.value }))
-  return validRangeAxes(axes) ? axes : undefined
+  const slot = axes.findIndex(a => a.tag === 'wght')
+  if (slot < 0) return validRangeAxes(axes) ? {axes} : undefined
+  const [{value}] = axes.splice(slot, 1)
+  if (!finite(value) || value < 1 || value > 1000 || !validRangeAxes(axes)) return
+  return {axes, weight:value, slot}
 }
 
 /** Node-level OpenType toggles, variation axes, vertical alignment and decoration.
@@ -278,6 +298,10 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
     }
     if (axes.length > 16) throw new Error('FIG 字体变体轴超过 16 项；原文件未修改')
     if (axes.length) style.variations = axes
+    const resolved = rangeAxes(record.fontVariations)
+    if (resolved?.weight !== undefined) style.weight = resolved.weight
+    else if (record.fontVariations.some((axis: unknown) => axisTag(axis,true) === 'wght'))
+      warnings.add('无法应用 FIG 图层的可变字重。请保留原始 .fig 文件。')
   }
   const vertical = record.textAlignVertical
   if (vertical !== undefined && vertical !== 'TOP') {

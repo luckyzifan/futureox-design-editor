@@ -1077,6 +1077,38 @@ test('FIG range axes round-trip in the native NodeChange dictionary without repl
   }
 })
 
+test('FIG separates an explicit numeric wght from named Bold and stores no duplicate editable axis', () => {
+  const axis = (tag:string, value:number) => ({axisTag:Buffer.from(tag).readUInt32BE(),axisName:tag,value})
+  const base = [axis('wght',510.25),axis('wdth',97.25)]
+  const custom = [axis('GRAD',.25),axis('wght',675.5)]
+  const explicit = [axis('wght',700)]
+  const bold = {family:'Kefa III',style:'Bold',postscript:'KefaIII-Regular'}
+  const ids = [0,1,1,2,2,3,4,5]
+  const fig = encoded({type:'TEXT',fontSize:22,fontVariations:base,fontName:{...bold,style:'Regular'},
+    textData:{characters:'A🙂e\u0301BCD',characterStyleIDs:ids,styleOverrideTable:[
+      {styleID:1,fontName:bold,fontVariations:custom}, {styleID:2,fontVariations:[]},
+      {styleID:3,fontSize:18}, {styleID:4,fontName:bold}, {styleID:5,fontVariations:explicit},
+    ]},
+  })
+  const doc = validateDocument(importFig(fig).document)
+  const n = Object.values(doc.nodes).find(n=>n.kind==='text')!
+  expect(n.textStyle).toMatchObject({weight:510.25,variations:[{tag:'wdth',value:97.25}]})
+  expect(n.textRuns?.map(r=>[r.weight,r.variations])).toEqual([
+    [675.5,[{tag:'GRAD',value:.25}]],[400,[]],[undefined,undefined],[700,undefined],[700,[]],
+  ])
+  const exported = () => decodeFig(geometryKernel.export_fig_json(JSON.stringify(doc)))
+    .data.nodeChanges.find((n:{type:string})=>n.type==='TEXT')
+  const row = exported()
+  expect(row.textData.characterStyleIDs).toEqual(ids)
+  expect(row.fontVariations).toEqual(base)
+  expect(row.textData.styleOverrideTable.map((r:{fontVariations?:unknown}) => r.fontVariations))
+    .toEqual([custom,[],undefined,undefined,explicit])
+  n.textRuns![0].weight = 521.25
+  expect(exported().textData.styleOverrideTable[0].fontVariations[1]).toEqual(axis('wght',521.25))
+  n.text = 'X🙂e\u0301BCD'
+  expect(exported().textData.styleOverrideTable[4].fontVariations).toEqual([])
+})
+
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
   const original = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
   const document = JSON.parse(import_sketch_json(original)).document

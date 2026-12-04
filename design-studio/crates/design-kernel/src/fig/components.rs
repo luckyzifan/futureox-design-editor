@@ -1491,6 +1491,7 @@ fn apply_text(
                 font_size,
                 str_of(ov, "textDecoration"),
                 &mut notes,
+                &mut super::weight::WeightSlots::default(),
             );
             for note in notes {
                 unsupported.insert(note);
