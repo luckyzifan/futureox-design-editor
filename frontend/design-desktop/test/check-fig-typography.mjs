@@ -15,6 +15,8 @@ const native = fileURLToPath(new URL('../../../testing/fixtures/design/figma-mat
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const tool = process.env.SKETCHTOOL
 const sketchToggles = process.argv.includes('--sketch-toggles')
+const rangeAxes = process.argv.includes('--range-axes')
+if (rangeAxes) assert.ok(tool, 'Supply SKETCHTOOL for the native Sketch range reader')
 if (sketchToggles) assert.ok(tool, 'Supply SKETCHTOOL for the native Sketch selector round trip')
 if (tool) assert.match(execFileSync(tool, ['--version'], {encoding: 'utf8'}), /2026\.4\.1 \(238420\)/)
 await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspector, press }) => {
@@ -179,6 +181,56 @@ await withGhentWindow(async ({ client, page, app, expect, scratch, canvas, inspe
   await open(edited.out, 'Phrase')
   await expectFeatures('Phrase', 'ss01,-liga,-ss02')
   console.log('PASS 117 strings, native OpenType schema, Sketch edit, undo, redo and FIG reimport')
+  if (rangeAxes) {
+    const axis = (tag, value) => ({axisTag:Buffer.from(tag).readUInt32BE(),axisName:tag,value})
+    const defaults = [axis('wdth',97.25)]
+    const override = [axis('GRAD',.25),axis('slnt',-7.125)]
+    const characters = 'A🙂e\u0301Z'
+    const characterStyleIDs = [0,1,1,2,2,3]
+    const block = deflateSync(codec.encodeMessage({blobs:[],nodeChanges:[
+      {guid:guid(1), type:'DOCUMENT',name:'Example',documentColorProfile:'SRGB'},
+      {guid:guid(2), type:'CANVAS', name:'Page',parentIndex:{guid:guid(1),position:'a'}},
+      {guid:guid(3), type:'TEXT', name:'Axes',parentIndex:{guid:guid(2),position:'a'},
+        size:{x:160,y:56},fontSize:16,fontVariations:defaults,
+        fillPaints:[{type:'SOLID',color:{r:0,g:0,b:0,a:1}}],
+        textData:{characters,characterStyleIDs,styleOverrideTable:[
+          {styleID:1,fontVariations:override},{styleID:2,fontVariations:[]},{styleID:3,fontSize:20},
+        ]}},
+    ]}))
+    const size = Buffer.alloc(4)
+    size.writeUInt32LE(block.length)
+    const input = path.join(scratch.root,'Ranges.fig')
+    const fixture = zipSync({'canvas.fig':Buffer.concat([header,size,block])})
+    await writeFile(input,fixture)
+    await open(input,'Axes')
+    await page.getByRole('treeitem',{name:'Axes',exact:true}).click()
+    const field = inspector.getByLabel('变体轴数值 1',{exact:true})
+    await expect(field).toHaveValue('97.25')
+    await field.fill('75')
+    await field.press('Enter')
+    await press('Meta+z')
+    await expect(field).toHaveValue('97.25')
+    const out = await download('Ranges')
+    const [text] = out.layers
+    assert.deepEqual(text.fontVariations,defaults)
+    assert.equal(text.textData.characters,characters)
+    assert.deepEqual(text.textData.characterStyleIDs,characterStyleIDs)
+    const table = text.textData.styleOverrideTable
+    assert.deepEqual(table.map(r=>r.fontVariations),[override,[],undefined])
+    await open(caption.out,'Caption')
+    await open(out.out,'Axes')
+    const restored = (await download('Ranges','.sketch')).layers[0].attributedString
+    assert.equal(restored.string,characters)
+    const spans = restored.attributes.map(r => {
+      const axes = {...r.attributes.MSAttributedStringFontAttribute.attributes.variation}
+      delete axes[0x77676874] // wght is a separate font-weight control.
+      return [r.location,r.length,axes]
+    })
+    const coords = list => Object.fromEntries(list.map(a=>[a.axisTag,a.value]))
+    assert.deepEqual(spans,[[0,1,coords(defaults)],[1,2,coords(override)],[3,2,{}],[5,1,coords(defaults)]])
+    assert.deepEqual(await readFile(input),Buffer.from(fixture))
+    console.log('PASS FIG range axes, default inheritance, reset, UTF-16, edit/undo and native Sketch descriptors')
+  }
   if (tool) {
     const restored = await converted(real)
     assert.equal(restored.layers.length, 752)

@@ -19,6 +19,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const FIG_KIWI_VERSION: u32 = 106;
 
+// Layer defaults and TextData.styleOverrideTable entries are both
+// NodeChange messages, with the same FontVariation[] field.
+fn font_variations(axes: &[crate::font::TextVariation]) -> Result<Value, Error> {
+    let mut values = Vec::with_capacity(axes.len());
+    for axis in axes {
+        let bytes = axis.tag.as_bytes().try_into()
+            .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
+        values.push(json!({"axisTag": u32::from_be_bytes(bytes),
+                           "axisName": axis.tag, "value": axis.value}));
+    }
+    Ok(Value::Array(values))
+}
+
 // In Kiwi these are numeric enum values, not strings or OpenType tag bytes.
 // Array positions are the ordinals in figma-materials-native-2026-10-08.fig.
 const OPEN_TYPE_FEATURES: [&str; 229] = [
@@ -1564,14 +1577,7 @@ impl<'a> FigExporter<'a> {
         }
         encode_open_type(&style.features, m);
         if !style.variations.is_empty() {
-            let mut axes = Vec::with_capacity(style.variations.len());
-            for axis in &style.variations {
-                let bytes = axis.tag.as_bytes().try_into()
-                    .map_err(|_| Error::Malformed("invalid OpenType axis tag".into()))?;
-                axes.push(json!({"axisTag": u32::from_be_bytes(bytes),
-                                 "axisName": axis.tag, "value": axis.value}));
-            }
-            m.insert("fontVariations".into(), Value::Array(axes));
+            m.insert("fontVariations".into(), font_variations(&style.variations)?);
         }
 
         let mut td = Map::new();
@@ -1592,6 +1598,9 @@ impl<'a> FigExporter<'a> {
                 }
                 let mut entry = Map::new();
                 entry.insert("styleID".into(), json!(style_id));
+                if let Some(axes) = &run.variations {
+                    entry.insert("fontVariations".into(), font_variations(axes)?);
+                }
                 if let Some(sz) = run.font_size {
                     entry.insert("fontSize".into(), json!(sz));
                 }
@@ -3208,7 +3217,9 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     exporter.build_variable_changes(&mut node_changes, &mut root_pos)?;
 
     let extended_text = node_changes.iter().any(|n|
-        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some());
+        n.get("fontVariations").is_some() || n.get("listSpacing").is_some() || n.get("textWrapStyle").is_some()
+            || n["textData"]["styleOverrideTable"].as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some())));
     let open_type = node_changes.iter().any(|n|
         n.get("toggledOnOTFeatures").is_some() || n.get("toggledOffOTFeatures").is_some());
     let types = build_export_schema(extended_text, open_type);

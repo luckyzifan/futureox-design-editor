@@ -1266,7 +1266,7 @@ fn read_run_variations<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Opt
     Ok(Some(axes))
 }
 
-fn valid_run_variations(axes: &[TextVariation]) -> bool {
+pub(crate) fn valid_run_variations(axes: &[TextVariation]) -> bool {
     axes.len() <= 16 && axes.iter().enumerate().all(|(i, v)| {
         v.tag.len() == 4 && v.tag.bytes().all(|b| b.is_ascii_alphanumeric()) && v.tag != "wght"
             && v.value.is_finite() && v.value.abs() <= 10_000.

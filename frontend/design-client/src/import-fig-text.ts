@@ -1,5 +1,6 @@
 import type { ImportWarningSink } from './import-warnings'
 import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
+import { validRangeAxes } from './model'
 
 export type FigInstanceTextLayout = {
   owner: string
@@ -137,6 +138,11 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (id === 0 || !style) { previous=undefined; continue }
       if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; continue }
       const run: TextRun = {start,end}
+      if (style.fontVariations !== undefined) {
+        const axes = rangeAxes(style.fontVariations)
+        if (axes) run.variations = axes
+        else warnings.add('无法应用此 FIG 文字区段的字体轴。请保留原始 .fig 文件。')
+      }
       if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
       if (style.fontName) run.weight=weight(style.fontName.style)
       const caseValue=figTextCase(style.textCase)
@@ -166,6 +172,15 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       }
       if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
       runs.push(run); previous=id
+    }
+  }
+  // Do not promote a partial surrogate pair or combining sequence to a
+  // whole-grapheme variation. Other typography retains its existing path.
+  for (const run of runs) if (run.variations !== undefined) {
+    for (let i=run.start+1;i<run.end;i++) if (ids[i] !== ids[run.start]) {
+      delete run.variations
+      warnings.add('FIG 文字区段的字体轴在字符内部发生变化。请保留原始 .fig 文件。')
+      break
     }
   }
   if (runs.length && (record.textDecoration === 'UNDERLINE' || record.textDecoration === 'STRIKETHROUGH')) {
@@ -208,17 +223,25 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
 }
 
 const featureTag = /^-?[a-z0-9]{4}$/
-function axisTag(variation: any): string | undefined {
+function axisTag(variation: any, strict = false): string | undefined {
   const bits = variation?.axisTag
   if (typeof bits === 'number' && Number.isInteger(bits) && bits >= 0 && bits <= 0xffffffff) {
     const bytes = [(bits >>> 24) & 255, (bits >>> 16) & 255, (bits >>> 8) & 255, bits & 255]
     const tag = String.fromCharCode(...bytes)
-    if (/^[A-Za-z0-9]{4}$/.test(tag)) return tag.toLowerCase()
+    if (/^[A-Za-z0-9]{4}$/.test(tag)) return tag
   }
-  if (typeof variation?.axisName === 'string' && /^[A-Za-z0-9]{4}$/.test(variation.axisName)) {
-    return variation.axisName.toLowerCase()
+  if ((!strict || bits === undefined) && typeof variation?.axisName === 'string' && /^[A-Za-z0-9]{4}$/.test(variation.axisName)) {
+    return variation.axisName
   }
   return undefined
+}
+
+// Missing NodeChange.fontVariations inherits the layer. An empty vector
+// explicitly resets all its axes. Never turn an invalid list into a reset.
+function rangeAxes(values: unknown): TextRun['variations'] {
+  if (!Array.isArray(values) || values.length > 16) return
+  const axes = values.map(axis => ({ tag: axisTag(axis,true) ?? '', value: axis?.value }))
+  return validRangeAxes(axes) ? axes : undefined
 }
 
 /** Node-level OpenType toggles, variation axes, vertical alignment and decoration.
@@ -248,7 +271,7 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
       const tag = axisTag(variation)
       if (tag === 'wght') continue
-      if (!tag || !/^[a-z0-9]{4}$/.test(tag) || Math.abs(value) > 10000) {
+      if (!tag || Math.abs(value) > 10000) {
         throw new Error(`FIG 字体变体轴 ${tag || variation?.axisTag || variation?.axisName || ''} 无效；原文件未修改`)
       }
       axes.push({ tag, value })

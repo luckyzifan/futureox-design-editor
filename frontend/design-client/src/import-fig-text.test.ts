@@ -39,6 +39,30 @@ test('per-run Figma line height and letter spacing become schema 21 metrics', ()
   expect(n.textRuns?.[0]).toMatchObject({start:0,end:1,fontSize:10,lineHeight:2,letterSpacing:1})
   expect(warnings.size).toBe(0)
 })
+test('uncertain range axes do not become an explicit reset or block other attributes', () => {
+  const axis = { axisName: 'wdth', value: 80 }
+  for (const values of [[axis,axis], [{ ...axis, axisTag:0 }], [{axisName:'wght', value:600}],
+    [{ ...axis, value:10001 }], [{ axisName:'wdth' }]]) {
+    const text = node('text')
+    text.text = 'x'
+    const warnings = new Set<string>()
+    importFigTextRuns(text, { textData: { characterStyleIDs:[1],
+      styleOverrideTable: [{ styleID:1, fontSize:20, fontVariations:values }],
+    } }, warnings)
+    expect(text.textRuns?.[0].variations).toBeUndefined()
+    expect(text.textRuns?.[0].fontSize).toBe(20)
+    expect([...warnings]).toContainEqual(expect.stringContaining('字体轴'))
+  }
+  const text = node('text')
+  text.text = '🙂'
+  const warnings = new Set<string>()
+  importFigTextRuns(text, { textData: { characterStyleIDs:[1,0],
+    styleOverrideTable:[{ styleID:1, fontVariations:[axis] }],
+  } }, warnings)
+  expect(text.textRuns?.[0].variations).toBeUndefined()
+  expect([...warnings]).toContainEqual(expect.stringContaining('字符内部'))
+})
+
 test('node-level OpenType toggles, variation axes, vertical alignment and decoration are kept', () => {
   const n = node('text')
   n.text = 'fi'

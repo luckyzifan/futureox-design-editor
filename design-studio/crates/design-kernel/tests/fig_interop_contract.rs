@@ -571,6 +571,47 @@ fn native_arc_data_preserves_sweep_and_donut_hole_in_actual_pixels() {
     assert_eq!(alpha(20,12),0);assert_eq!(alpha(30,18),255);assert_eq!(alpha(20,2),0);
 }
 
+#[test]
+fn fig_text_override_axes_keep_utf16_ranges_inheritance_and_explicit_clear() {
+    let tag = |name: &str, value: f64| json!({
+        "axisTag": u32::from_be_bytes(name.as_bytes().try_into().unwrap()),
+        "axisName": name, "value": value,
+    });
+    // The emoji and the combining sequence each occupy two UTF-16 slots.
+    let ids = json!([0, 1, 1, 2, 2, 3]);
+    let axes = json!([tag("slnt",-7.25),tag("GRAD",0.5)]);
+    for base in [None, Some(vec![tag("wdth",92.5)])] {
+        let mut layer = json!({"type":"TEXT","fontSize":16,"textData":{
+            "characters":"A🙂e\u{301}Z", "characterStyleIDs": ids,
+            "styleOverrideTable":[
+                {"styleID":1,"fontVariations":axes},
+                {"styleID":2,"fontVariations":[]},
+                {"styleID":3,"fontSize":20}
+            ]
+        }});
+        if let Some(base) = &base { layer["fontVariations"] = json!(base); }
+        let doc = import(layer);
+        assert_eq!(doc.schema_version, 38);
+        let original = &doc.nodes["fig-1-3"];
+        let runs = &original.text_runs;
+        assert_eq!(runs.iter().map(|r|(r.start,r.end)).collect::<Vec<_>>(), [(1,3),(3,5),(5,6)]);
+        assert_eq!(runs[0].variations.as_ref().unwrap()[1].tag, "GRAD");
+        assert_eq!(runs[1].variations, Some(vec![]));
+        assert!(runs[2].variations.is_none());
+        let bytes = fig::export_fig(&doc).unwrap();
+        let (raw, _, _) = fig::read_fig(&bytes).unwrap();
+        let text = raw["nodeChanges"].as_array().unwrap().iter().find(|n|n["type"]=="TEXT").unwrap();
+        assert_eq!(text["fontVariations"],json!(base));
+        assert_eq!(text["textData"]["characterStyleIDs"], ids);
+        let table = &text["textData"]["styleOverrideTable"];
+        assert_eq!(table[0]["fontVariations"],axes);
+        assert_eq!(table[1]["fontVariations"],json!([]));
+        assert!(table[2].get("fontVariations").is_none());
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(reopened.nodes["fig-1-3"].text_runs,original.text_runs);
+    }
+}
+
 
 #[test]
 fn resized_group_frames_preserve_overflow_pixels_and_do_not_become_auto_layout_frames() {

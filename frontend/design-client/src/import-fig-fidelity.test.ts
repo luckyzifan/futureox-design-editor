@@ -1040,6 +1040,43 @@ test('FIG re-export keeps the native layer typography fields and message types',
     variations: [{ tag: 'wdth', value: 90 }, { tag: 'slnt', value: -8 }] })
 })
 
+test('FIG range axes round-trip in the native NodeChange dictionary without replacing inherited defaults', () => {
+  const axis = (tag: string, value: number) => ({ axisTag: Buffer.from(tag).readUInt32BE(), axisName: tag, value })
+  const axes = [axis('GRAD', .25), axis('slnt', Math.fround(-7.1))]
+  const characters = 'A🙂e\u0301Z'
+  const ids = [0, 1, 1, 2, 2, 3]
+  const overrides = [
+    { styleID: 1, fontVariations: axes },
+    { styleID: 2, fontVariations: [] },
+    { styleID: 3, fontSize: 20 },
+  ]
+  for (const base of [undefined, [axis('wdth', 97.25)]]) {
+    const payload = { type: 'TEXT', fontSize: 16, fontVariations: base,
+      textData: { characters, characterStyleIDs: ids, styleOverrideTable: overrides } }
+    const doc = validateDocument(importFig(encoded(payload)).document)
+    const layer = Object.values(doc.nodes).find(n => n.kind === 'text')!
+    expect(doc.schemaVersion).toBe(38)
+    expect(layer.textRuns?.map(r => [r.start, r.end, r.variations])).toEqual([
+      [1, 3, axes.map(a => ({tag:a.axisName, value:a.value}))],
+      [3, 5, []], [5, 6, undefined],
+    ])
+    const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
+    const row = decodeFig(bytes).data.nodeChanges.find((n: {type:string}) => n.type==='TEXT')
+    expect(row.fontVariations).toEqual(base)
+    expect(row.textData.characterStyleIDs).toEqual(ids)
+    expect(row.textData.styleOverrideTable).toMatchObject(overrides)
+    expect(row.textData.styleOverrideTable[2].fontVariations).toBeUndefined()
+    // Independently encode the actual output with the original file's schema.
+    const restored = importFig(encoded({ ...payload, textData:row.textData })).document
+    expect(Object.values(restored.nodes).find(n=>n.kind==='text')?.textRuns).toEqual(layer.textRuns)
+    // Arbitrary FD decimals remain exportable at the target Kiwi float precision.
+    layer.textRuns![0].variations![0].value = .123456789
+    const changed = importFig(geometryKernel.export_fig_json(JSON.stringify(doc))).document
+    expect(Object.values(changed.nodes).find(n=>n.kind==='text')?.textRuns?.[0].variations?.[0].value)
+      .toBe(Math.fround(.123456789))
+  }
+})
+
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
   const original = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
   const document = JSON.parse(import_sketch_json(original)).document
