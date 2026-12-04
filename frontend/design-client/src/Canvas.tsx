@@ -1759,6 +1759,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   },[state.doc,state.page,drawingPreview,utility.preview,textEdit,textPreview,previewFonts])
   const exactOverlayMatches = editPreviewVisible || (presentationScopeMatches && presented.document === renderedDocument)
   const [refineDocument, setRefineDocument] = useState(renderedDocument)
+  useEffect(() => editor.subscribeEdits(event => {
+    // Undo/redo replaces the revision the surface is rastering. Waiting out
+    // the forward-edit coalesce would keep presenting the pose that history
+    // just left, including a leaf that was dragged and then undone.
+    if ((event.kind === 'undo' || event.kind === 'redo') && event.session === editor.sessionGeneration)
+      setRefineDocument(editor.state.doc)
+  }), [editor])
   const filterGesture = progressiveBlurCanvas && editor.interactionActive &&
     (ownedDrag?.parameter === 'blurEndpoint' || ownedDrag?.parameter === 'blurStop')
   const refineScope = refineDocument.id === renderedDocument.id && refineDocument.pages.some(page => page.id === state.page)
