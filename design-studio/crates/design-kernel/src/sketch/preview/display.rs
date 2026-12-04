@@ -625,10 +625,16 @@ impl Projection<'_> {
         }
         if class == "artboard" {
             if yes(&v, "hasBackgroundColor", false) {
-                n.fills.insert(
-                    0,
-                    solid(format!("{id}:background"), color(&v["backgroundColor"])?),
-                );
+                let carried = !n.fills.is_empty()
+                    && n.fills[0].visible
+                    && n.fills[0].kind == "solid"
+                    && crate::interop::sketch_frame_background_already_in_style(&v);
+                if !carried {
+                    n.fills.insert(
+                        0,
+                        solid(format!("{id}:background"), color(&v["backgroundColor"])?),
+                    );
+                }
             } else if crate::sketch::implicit_white_artboard_background(
                 &v, inside_artboard, self.source.uses_legacy_transparent_artboards(),
             ) {

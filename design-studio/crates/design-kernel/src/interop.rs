@@ -650,6 +650,56 @@ fn sketch_layout_value<'a>(layer: &'a Value, field: &str) -> Option<&'a Value> {
 /// Sketch draws it from `backgroundColor`, and instances include it only when
 /// `includeBackgroundColorInInstance` is set.
 pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
+
+/// Figma Desktop paints a Sketch artboard from `hasBackgroundColor` and
+/// `backgroundColor`, and does not take the frame fill from `style.fills`.
+/// Official Sketch does paint `style.fills`. Copying the first visible normal
+/// solid into the background fields keeps both readers on the same color.
+/// The marker records that the background is that copy, so a matching style
+/// fill is not inserted again when this archive is opened here.
+const SKETCH_FRAME_BACKGROUND_MIRROR: &str = "sketchFrameBackgroundMirrored";
+
+fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<Value> {
+    let fill = fill?;
+    if fill.get("image").is_some()
+        || fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0
+        || !bool_at(fill, "isEnabled")
+    {
+        return None;
+    }
+    let blend = fill
+        .pointer("/contextSettings/blendMode")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if blend != 0 {
+        return None;
+    }
+    let opacity = fill
+        .pointer("/contextSettings/opacity")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.);
+    if !opacity.is_finite() || (opacity - 1.).abs() > 1e-9 {
+        return None;
+    }
+    fill.get("color").filter(|color| color.is_object()).cloned()
+}
+
+pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
+    let pointer = format!("/userInfo/com.futureox.design-kernel/{SKETCH_FRAME_BACKGROUND_MIRROR}");
+    if layer.pointer(&pointer).and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(background) = layer.get("backgroundColor").filter(|color| color.is_object()) else {
+        return false;
+    };
+    let Some(fill) = layer.pointer("/style/fills/0") else {
+        return false;
+    };
+    bool_at(fill, "isEnabled")
+        && fill.get("image").is_none()
+        && fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) == 0
+        && fill.get("color") == Some(background)
+}
 pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
 pub(crate) const SKETCH_MASTER_STYLE_FILL: &str = "sketch-master-style-fill";
 
@@ -3534,7 +3584,15 @@ impl<'a> Importer<'a> {
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")
                 {
-                    node.fills.insert(0, solid_paint(bg, 1., "normal", self.color_space));
+                    // A Futureox export mirrors style.fills[0] into backgroundColor
+                    // for Figma. The style fill is already the editable paint.
+                    let carried = !node.fills.is_empty()
+                        && node.fills[0].visible
+                        && node.fills[0].kind == "solid"
+                        && sketch_frame_background_already_in_style(layer);
+                    if !carried {
+                        node.fills.insert(0, solid_paint(bg, 1., "normal", self.color_space));
+                    }
                 } else if class == "artboard"
                     && crate::sketch::implicit_white_artboard_background(
                         layer, inside_artboard, self.legacy_transparent_artboards,
@@ -10982,6 +11040,23 @@ fn export_prepared_layer(
         adaptable_apply_layer(&mut layer, n);
         swatches::link_layer(doc, n, &mut layer);
         apply_sketch_layer_flags(&mut layer, n);
+        // After swatches and adaptable colors, style.fills[0] is final.
+        // Figma Desktop reads the artboard background fields, not this fill.
+        if class == "artboard"
+            && let Some(color) = layer
+                .get("style")
+                .and_then(|style| sketch_artboard_style_background(style.pointer("/fills/0")))
+        {
+            layer.insert("hasBackgroundColor".into(), json!(true));
+            layer.insert("backgroundColor".into(), color);
+            if let Some(info) = layer
+                .get_mut("userInfo")
+                .and_then(|info| info.get_mut("com.futureox.design-kernel"))
+                .and_then(Value::as_object_mut)
+            {
+                info.insert(SKETCH_FRAME_BACKGROUND_MIRROR.into(), json!(true));
+            }
+        }
         if images.archive_version >= 196 && class == "artboard" {
             layer.insert("groupBehavior".into(), json!(1));
         }
