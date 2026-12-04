@@ -1,8 +1,11 @@
 // Capture build provenance without claiming byte-reproducibility. Generated bindings,
 // WASM and renderer output are artifact hashes, not compiler source inputs.
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { RENDERER_DOCUMENTS } from './package-source.mjs'
+import { expectedNativeInstallPaths } from './release-package-resources.mjs'
 
 export const BUILD_DIRECTORIES = [
   'frontend/design-desktop/src',
@@ -29,13 +32,13 @@ export const BUILD_FILES = [
   'frontend/design-client/scripts/production-public.mjs',
   'THIRD_PARTY_NOTICES.md',
   'frontend/design-client/tsconfig.json',
-  'frontend/design-client/index.html',
-  'frontend/design-client/prototype.html',
+  ...RENDERER_DOCUMENTS.map(file => 'frontend/design-client/' + file),
   'frontend/design-desktop/package.json',
   'docs/ELECTRON_LOCAL_MCP.zh-CN.md',
   'design-studio/Cargo.toml',
   'design-studio/Cargo.lock',
   'design-studio/crates/design-kernel/Cargo.toml',
+  'design-studio/crates/design-kernel/build.rs',
   'design-studio/crates/design-kernel/native/sketch_font_outline.swift',
   'design-studio/crates/splash-glyph/Cargo.toml',
   'design-studio/crates/design-desktop-backend/Cargo.toml',
@@ -114,4 +117,55 @@ export async function buildInputs(core) {
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
   for (const name of BUILD_FILES) await add(name)
   return result
+}
+
+// Read-only preflight for a local desktop build. This checks its compiler
+// inputs and mandatory runtime files. Package signature/byte verification is
+// a separate step; optional FFmpeg can be absent on an unvendored host.
+export function desktopRuntimeFiles(platform = process.platform) {
+  return [
+    ...RENDERER_DOCUMENTS.map(file => 'renderer/' + file),
+    'renderer/kernel/design_kernel_bg.wasm',
+    'renderer/fonts/NotoSansSC.ttf',
+    'fonts/NotoSansSC.ttf',
+    'fonts/OFL.txt',
+    'fonts/source.json',
+    ...expectedNativeInstallPaths(platform).filter(p => !p.startsWith('bin/ffmpeg')),
+  ]
+}
+
+export async function assertCurrentDesktopBuild(
+  desktop,
+  { core = path.resolve(desktop, '../..'), output = path.join(desktop, 'dist'), expectedProfile } = {},
+) {
+  const reject = reason => { throw new Error(`${reason} in ${output}. Rebuild the desktop app first.`) }
+  const directories = new Set()
+  async function check(relative) {
+    let directory = output
+    for (const part of ['', ...relative.split('/').slice(0, -1)]) {
+      directory = path.join(directory, part)
+      if (directories.has(directory)) continue
+      const info = await lstat(directory).catch(error => {
+        if (error.code === 'ENOENT') reject(`Missing desktop ${relative}`)
+        throw error
+      })
+      if (!info.isDirectory()) reject(`Expected a regular directory for ${relative}`)
+      directories.add(directory)
+    }
+    const info = await lstat(path.join(output, relative)).catch(error => {
+      if (error.code === 'ENOENT') reject(`Missing desktop ${relative}`)
+      throw error
+    })
+    if (!info.isFile() || !info.size) reject(`Expected a non-empty regular file for ${relative}`)
+  }
+  await check('build-manifest.json')
+  const manifest = JSON.parse(await readFile(path.join(output, 'build-manifest.json'), 'utf8'))
+  if (manifest?.format !== 1) reject('Unsupported desktop build manifest')
+  if (manifest.platform !== process.platform || manifest.arch !== process.arch)
+    reject('Desktop build platform or architecture mismatch')
+  if (!['debug', 'desktop-dev', 'release'].includes(manifest.profile) ||
+      (expectedProfile !== undefined && manifest.profile !== expectedProfile)) reject('Desktop build profile mismatch')
+  for (const file of desktopRuntimeFiles()) await check(file)
+  if (!isDeepStrictEqual(manifest.sources, await buildInputs(core))) reject('Desktop build is stale relative to source')
+  return manifest
 }

@@ -1,13 +1,12 @@
 /** Toolbar placement and live clicks against the real Electron host (--electron) or shared Chromium renderer. */
 import { _electron as electron, chromium, expect, type Browser, type ElectronApplication, type Page } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildInputs } from '../../design-desktop/scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild } from '../../design-desktop/scripts/build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import assert from 'node:assert/strict'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const desktopRoot = resolve(root, '../design-desktop')
@@ -78,8 +77,7 @@ try {
   const errors: string[] = []
   report.pageErrors = errors
   if (useElectron) {
-    const manifest = JSON.parse(await readFile(join(desktopRoot, 'dist/build-manifest.json'), 'utf8'))
-    assert.deepEqual(manifest.sources, await buildInputs(resolve(desktopRoot, '../..')), 'Rebuild Electron first')
+    const manifest = await assertCurrentDesktopBuild(desktopRoot)
     report.buildProfile = manifest.profile
     const requireDesktop = createRequire(new URL('../../design-desktop/package.json', import.meta.url))
     const executablePath: string = requireDesktop('electron')

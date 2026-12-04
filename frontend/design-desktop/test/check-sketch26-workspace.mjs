@@ -1,16 +1,15 @@
 // Ghent desktop checks. All input is synthetic and uses a throwaway local profile.
 import assert from 'node:assert/strict'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { buildInputs } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
 assert.equal(process.platform, 'darwin', 'The reference shortcuts use the Mac keyboard')
 const desktop = fileURLToPath(new URL('..', import.meta.url))
-const manifest = JSON.parse(await readFile(path.join(desktop, 'dist/build-manifest.json'), 'utf8'))
-assert.deepEqual(manifest.sources, await buildInputs(path.resolve(desktop, '../..')), 'Rebuild the desktop host')
+await assertCurrentDesktopBuild(desktop)
 const { _electron, expect: assertions } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
 const expect = assertions.configure({ timeout: 10000 })
 const scratch = await createTestScratch('sketch26-workspace-')

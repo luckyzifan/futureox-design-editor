@@ -6,6 +6,10 @@ import path from 'node:path'
 const retired = [path.join('pet', 'renderer'), path.join('pet', 'controller.mjs'), path.join('pet', 'preload.cjs')]
 const retiredPosix = ['pet/renderer', 'pet/controller.mjs', 'pet/preload.cjs']
 
+// Production documents under renderer/. Match the full relative path
+// and case consistently during staging, preflight and ASAR inventory.
+export const RENDERER_DOCUMENTS = Object.freeze(['index.html', 'prototype.html'])
+
 export const WITHHELD_RENDERER_HTML = Object.freeze([
   'figma-blur-verify.html',
   'canvas-chrome-verify.html',
@@ -24,7 +28,7 @@ export function isExcludedRendererPath(relativePath) {
   const base = segments.at(-1) ?? ''
   if (WITHHELD_RENDERER_HTML.includes(base.toLowerCase())) return true
   if (/^licenses(?:\/|$)/i.test(normalized)) return false
-  if (/\.html?$/i.test(base) && normalized !== 'index.html' && normalized !== 'prototype.html') return true
+  if (/\.html?$/i.test(base) && !RENDERER_DOCUMENTS.includes(normalized)) return true
   return false
 }
 
