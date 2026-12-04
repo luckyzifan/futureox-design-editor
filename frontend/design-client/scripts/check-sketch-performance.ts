@@ -194,9 +194,37 @@ try {
     server = await createServer({ root: client, configFile: path.join(client, 'vite.config.ts'),
       server: { host: '127.0.0.1', port: 0, strictPort: true } })
     await server.listen()
-    browser = await chromium.launch({ headless: true, chromiumSandbox: true,
-      args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] })
+    browser = await chromium.launch({
+      headless: true,
+      channel: process.env.DESIGN_CHROME_CHANNEL || undefined,
+      chromiumSandbox: process.env.DESIGN_CHROME_NO_SANDBOX === '1' ? false : true,
+      args: [
+        ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
+        ...(process.env.DESIGN_CHROME_WEBGPU === '1'
+          ? ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-features=Vulkan', '--disable-dev-shm-usage']
+          : []),
+      ],
+    })
     page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 2 })
+    if (process.env.DESIGN_WEB_DESKTOP_STUB === '1') {
+      await page.addInitScript(() => {
+        const ok = () => Promise.resolve({ status: 'ok', documents: [], plugins: [] })
+        const deny = new Set(['documentCapacity', 'largeDocument', 'nativeRender', 'renderDiagnostics', 'renderDiagnosticsDetail'])
+        const node = (name: string): unknown => {
+          const call = name.startsWith('on') ? () => () => {} : ok
+          return new Proxy(call, {
+            get(_target, prop) {
+              if (prop === 'then' || typeof prop === 'symbol') return undefined
+              if (name === 'core' && prop === 'version') return 1
+              if (name === 'core' && prop === 'renderPolicy') return { cpuOnly: false }
+              if (name === 'core' && deny.has(String(prop))) return undefined
+              return node(String(prop))
+            },
+          })
+        }
+        Object.defineProperty(window, 'coreDesktop', { configurable: true, value: node('core') })
+      })
+    }
     await page.addInitScript(installProbe); await page.goto(server.resolvedUrls!.local[0])
   }
   const current = page!

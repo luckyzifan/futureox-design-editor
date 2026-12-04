@@ -1,0 +1,231 @@
+<!doctype html>
+<meta charset="utf-8" />
+<pre id="result">running</pre>
+<script type="module">
+import { ResidentPresenter } from '/src/kernel/gpu/resident-presenter.ts'
+
+const result = document.querySelector('#result')
+const width = 320
+const height = 240
+const tile = 64
+
+function pattern(seed) {
+  const canvas = new OffscreenCanvas(tile, tile)
+  const ctx = canvas.getContext('2d')
+  const image = ctx.createImageData(tile, tile)
+  for (let y = 0; y < tile; y++) for (let x = 0; x < tile; x++) {
+    const i = (y * tile + x) * 4
+    image.data[i] = (seed * 37 + x * 13) & 255
+    image.data[i + 1] = (seed * 17 + y * 9) & 255
+    image.data[i + 2] = (seed * 3 + x + y * 2) & 255
+    image.data[i + 3] = 255
+  }
+  ctx.putImageData(image, 0, 0)
+  return canvas.transferToImageBitmap()
+}
+
+function origins(dpr) {
+  const cells = []
+  for (let y = -tile; y < Math.ceil(height * dpr); y += tile)
+    for (let x = -tile; x < Math.ceil(width * dpr); x += tile) cells.push([x, y])
+  return cells
+}
+
+function grid(ids, zoom, x, y, dpr) {
+  const items = origins(dpr).map(([originX, originY], index) => ({
+    active: true, layer: 1, gutter: 0,
+    tile: {
+      key: `p${index}`, serial: index + 1, gpuTile: ids[index], x: originX, y: originY,
+      width: tile, height: tile, zoom: zoom * dpr,
+    },
+  }))
+  return { view: { x, y, zoom }, width, height, dpr, items }
+}
+
+async function pixels(presenter, dpr) {
+  const w = Math.ceil(width * dpr)
+  const h = Math.ceil(height * dpr)
+  const out = []
+  for (let y = 16; y < h; y += 32) for (let x = 16; x < w; x += 32) {
+    const sample = await presenter.readContentPixel((x + 0.5) / w, (y + 0.5) / h)
+    out.push(sample.contentPixel.join(','))
+  }
+  return out
+}
+
+function diff(a, b) {
+  let samples = 0
+  let max = 0
+  if (a.length !== b.length) return { differentSamples: a.length + b.length, maxChannelDelta: 255, lengthEqual: false }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue
+    samples++
+    const left = a[i].split(',').map(Number)
+    const right = b[i].split(',').map(Number)
+    for (let c = 0; c < 4; c++) max = Math.max(max, Math.abs(left[c] - right[c]))
+  }
+  return { differentSamples: samples, maxChannelDelta: max, lengthEqual: true, samples: a.length }
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+const reports = []
+async function presenter(device, format, dpr) {
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil(width * dpr)
+  canvas.height = Math.ceil(height * dpr)
+  document.body.append(canvas)
+  return new ResidentPresenter(device, canvas, format, value => reports.push(value))
+}
+
+async function load(target, dpr) {
+  const ids = []
+  for (let i = 0; i < origins(dpr).length; i++) ids.push(target.import(pattern(i + 1)))
+  return ids
+}
+
+let step = 'start'
+const gpuErrors = []
+const mark = (name) => { step = name; result.textContent = name }
+try {
+  mark('adapter')
+  if (!navigator.gpu) throw Error('NO_GPU')
+  const adapter = await navigator.gpu.requestAdapter()
+  if (!adapter) throw Error('NO_ADAPTER')
+  const device = await adapter.requestDevice()
+  device.addEventListener('uncapturederror', event => gpuErrors.push(String(event.error)))
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  const info = adapter.info || {}
+  mark('mini')
+  {
+    const tex = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 1] }] })
+    pass.end()
+    const buffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    encoder.copyTextureToBuffer({ texture: tex }, { buffer, bytesPerRow: 256 }, [1, 1])
+    device.queue.submit([encoder.finish()])
+    const lost = new Promise((_, reject) => device.lost.then(info => reject(Error('mini lost ' + info.reason + ' ' + info.message))))
+    await Promise.race([buffer.mapAsync(GPUMapMode.READ), lost])
+    const bytes = new Uint8Array(buffer.getMappedRange().slice(0, 4))
+    buffer.unmap()
+    if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0) throw Error('mini clear was empty ' + bytes)
+  }
+  const swap = new Map()
+  const originalGet = GPUCanvasContext.prototype.getCurrentTexture
+  GPUCanvasContext.prototype.getCurrentTexture = function () {
+    const w = this.canvas.width || 1
+    const h = this.canvas.height || 1
+    const key = w + 'x' + h
+    let texture = swap.get(key)
+    if (!texture) {
+      texture = device.createTexture({
+        size: [w, h], format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      swap.set(key, texture)
+    }
+    return texture
+  }
+  void originalGet
+  const cases = []
+  mark('cases')
+  for (const dpr of [1, 2]) {
+    for (const [name, x, y] of [['pan-x', 12, 0], ['pan-diagonal', 8, -6]]) {
+      mark(`setup-${name}-dpr${dpr}`)
+      const incremental = await presenter(device, format, dpr)
+      mark(`load-${name}-dpr${dpr}`)
+      const incIds = await load(incremental, dpr)
+      mark(`copied-${name}-dpr${dpr}`)
+      await device.queue.onSubmittedWorkDone()
+      mark(`draw-${name}-dpr${dpr}`)
+      const lost = new Promise((_, reject) => device.lost.then(info => reject(Error('lost ' + info.reason + ' ' + info.message + ' reports ' + JSON.stringify(reports.at(-1)) + ' gpu ' + gpuErrors.join('|')))))
+      incremental.draw(grid(incIds, 1, 0, 0, dpr))
+      await Promise.race([device.queue.onSubmittedWorkDone(), lost])
+      incremental.draw(grid(incIds, 1, x / dpr, y / dpr, dpr))
+      await Promise.race([device.queue.onSubmittedWorkDone(), lost])
+      const full = await presenter(device, format, dpr)
+      const fullIds = await load(full, dpr)
+      await device.queue.onSubmittedWorkDone()
+      full.draw(grid(fullIds, 1, x / dpr, y / dpr, dpr))
+      await device.queue.onSubmittedWorkDone()
+      mark(`read-${name}-dpr${dpr}`)
+      const delta = diff(await pixels(incremental, dpr), await pixels(full, dpr))
+      cases.push({
+        name: `${name}-dpr${dpr}`, ...delta, dirtyTilePresents: incremental.dirtyTilePresents,
+      })
+      incremental.dispose()
+      full.dispose()
+    }
+  }
+  const before = await presenter(device, format, 1)
+  const cold = await presenter(device, format, 1)
+  const beforeIds = await load(before, 1)
+  const coldIds = await load(cold, 1)
+  coldIds[8] = cold.import(pattern(90))
+  before.draw(grid(beforeIds, 1, 0, 0, 1))
+  const localSwap = beforeIds.slice()
+  localSwap[8] = before.import(pattern(90))
+  before.draw(grid(localSwap, 1, 0, 0, 1))
+  cold.draw(grid(coldIds, 1, 0, 0, 1))
+  const replaced = diff(await pixels(before, 1), await pixels(cold, 1))
+  cases.push({
+    name: 'replace-one-tile', ...replaced, dirtyTilePresents: before.dirtyTilePresents,
+  })
+  before.dispose(); cold.dispose()
+
+  async function time(zoom) {
+    const W = 1280, H = 720, side = 128
+    const cells = []
+    for (let y = -side; y < H; y += side) for (let x = -side; x < W; x += side) cells.push([x, y])
+    const canvas = document.createElement('canvas')
+    canvas.width = W
+    canvas.height = H
+    document.body.append(canvas)
+    const target = new ResidentPresenter(device, canvas, format, () => {})
+    const ids = []
+    for (let i = 0; i < cells.length; i++) {
+      const bitmap = pattern(i + 1)
+      ids.push(target.import(bitmap))
+    }
+    const frame = (x) => ({
+      view: { x, y: 0, zoom }, width: W, height: H, dpr: 1,
+      items: cells.map(([originX, originY], index) => ({
+        active: true, layer: 1, gutter: 0,
+        tile: { key: `L${index}`, serial: index + 1, gpuTile: ids[index], x: originX, y: originY, width: side, height: side, zoom },
+      })),
+    })
+    target.draw(frame(0))
+    await target.readContentPixel(0.5, 0.5)
+    const samples = []
+    const steps = []
+    let seen = target.dirtyTilePresents
+    for (let step = 1; step <= 12; step++) {
+      const started = performance.now()
+      target.draw(frame(step * 16))
+      await target.readContentPixel(0.5, 0.5)
+      const ms = performance.now() - started
+      samples.push(ms)
+      steps.push({ step, ms, incremental: target.dirtyTilePresents > seen, skip: target.dirtyTileSkip })
+      seen = target.dirtyTilePresents
+    }
+    const row = { zoom, dirtyTilePresents: target.dirtyTilePresents, medianMs: median(samples),
+      maxMs: Math.max(...samples), minMs: Math.min(...samples), steps }
+    target.dispose()
+    return row
+  }
+  const fullPath = await time(8)
+  const dirtyPath = await time(1)
+  result.textContent = JSON.stringify({
+    adapter: { vendor: info.vendor, architecture: info.architecture, description: info.description, isFallbackAdapter: adapter.isFallbackAdapter },
+    cases, timing: { fullPath, dirtyPath,
+      medianRatio: fullPath.medianMs / dirtyPath.medianMs },
+  }, null, 2)
+} catch (error) {
+  result.textContent = 'FAIL at ' + step + '\n' + (error && (error.stack || error.message) || error) + '\n' + gpuErrors.join('\n')
+}
+</script>

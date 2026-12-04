@@ -19,6 +19,7 @@ import { PresenterAlphaTrace } from './presenter-alpha-trace'
 import { cameraPreviewCoverage, cameraPreviewShader, type CameraPreview } from './camera-preview'
 import { retainedPreviewUnderlay } from '../zoom-underlay'
 import { paintDamageIntersects, paintDamageRects, viewportDamage, type PaintDamage, type PaintRect } from '../paint-damage'
+import { deviceClearBox, deviceShift, ordinaryZoom, planDirtyTilePresent, scissorIntersection, type PresentFragment } from './dirty-tile-present'
 
 const QUEUED_FRAME_WAIT_MS = 150
 /** Dynamic-offset slots for the transient motion-preview affine uniforms. The
@@ -155,6 +156,16 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
  return V(vec4(n.x*2.-1.,1.-n.y*2.,0.,1.),u.uv.xy+q*u.uv.zw);
 }
 @fragment fn fragment(v:V)->@location(0) vec4<f32>{return textureSample(pixels,filtering,v.uv);}`
+/** Replace exposed device pixels with the same clear the full pass would have stored.
+ * The color lives in the second vec4 so it shares the resident uniform slot size. */
+const clearSource = `struct U { box:vec4<f32>, color:vec4<f32>, viewport:vec2<f32>, sample:f32, pad:f32 }
+@group(0) @binding(0) var<uniform> u:U;
+@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
+ let corners=array<vec2<f32>,6>(vec2(0,0),vec2(1,0),vec2(0,1),vec2(0,1),vec2(1,0),vec2(1,1));
+ let q=corners[i];let p=(u.box.xy+q*u.box.zw)/u.viewport;
+ return vec4(p.x*2.-1.,1.-p.y*2.,0.,1.);
+}
+@fragment fn fragment()->@location(0) vec4<f32> { return u.color; }`
 
 /** The raster device also owns display textures and the final canvas. Frames
  * contain handles and transforms only; no ImageBitmap or pixel readback. */
@@ -264,6 +275,26 @@ export class ResidentPresenter {
   private translatedProof?:{frame:ResidentFrame;source:PageBackgroundProof;offset:{x:number;y:number}}
   private translatedProofChecks=0
   private backbuffer?: { texture: GPUTexture; width: number; height: number; payload: PayloadToken }
+  /** Exact device fragments last stored in the backbuffer. Not a preview. */
+  private presentLattice?: {
+    zoom: number
+    x: number
+    y: number
+    dpr: number
+    width: number
+    height: number
+    w: number
+    h: number
+    fragments: PresentFragment[]
+  }
+  private textureSerials?: WeakMap<GPUTexture, number>
+  private nextTextureSerial = 1
+  private clearPipeline?: GPURenderPipeline
+  private clearBind?: GPUBindGroup
+  /** Successful ordinary-zoom presents that shaded only dirty device rectangles. */
+  dirtyTilePresents = 0
+  /** Why the latest frame kept the full clear. Zero means the incremental path ran or was not considered. */
+  dirtyTileSkip = 0
   /** The picture a zoom-in is allowed to resample. Later frames sample this
    * texture, not the already enlarged result, so the hold is not stretched twice. */
   private zoomBasis?: ZoomBasis
@@ -431,6 +462,7 @@ export class ResidentPresenter {
 
   import(bitmap: ImageBitmap) {
     let capture: ReturnType<ResidentPresenter['capture']> | undefined
+    let queued = false
     try {
       capture = this.capture(bitmap.width, bitmap.height)
       this.device.queue.copyExternalImageToTexture(
@@ -438,14 +470,22 @@ export class ResidentPresenter {
         { texture: capture.texture, premultipliedAlpha: true },
         [bitmap.width, bitmap.height],
       )
+      queued = true
       this.imports++
       return capture.id
     } catch (error) {
       if (capture) this.release([capture.id])
       throw error
     } finally {
-      // Ownership arrives here even when resident admission rejects the copy.
-      bitmap.close()
+      // The queue snapshots the bitmap asynchronously. Closing it before that
+      // copy runs drops the Chrome external image. Callers that have no
+      // completion hook still release the bitmap before this returns.
+      const finish = this.device.queue?.onSubmittedWorkDone
+      if (!queued || typeof finish !== 'function') bitmap.close()
+      else {
+        const owned = bitmap
+        void finish.call(this.device.queue).then(() => owned.close(), () => owned.close())
+      }
     }
   }
 
@@ -1319,6 +1359,114 @@ export class ResidentPresenter {
     if (rr <= x || bb <= y) return undefined
     return { x, y, width: rr - x, height: bb - y }
   }
+  private serialOf(texture: GPUTexture) {
+    this.textureSerials ??= new WeakMap()
+    let serial = this.textureSerials.get(texture)
+    if (serial === undefined) {
+      this.nextTextureSerial ||= 1
+      serial = this.nextTextureSerial++
+      this.textureSerials.set(texture, serial)
+    }
+    return serial
+  }
+  private presentFragments(rows: DisplayRow[]): PresentFragment[] {
+    return rows.map(row => ({
+      id: this.serialOf(row.entry.texture),
+      blend: row.item.blend === true,
+      constant: row.constant === true,
+      x: row.raster.x, y: row.raster.y, width: row.raster.width, height: row.raster.height,
+      uv: [row.raster.uv[0], row.raster.uv[1], row.raster.uv[2], row.raster.uv[3]] as const,
+    }))
+  }
+  /** Ordinary-zoom reuse of the backbuffer. Undefined keeps the full clear. */
+  private planPresentReuse(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number) {
+    if (import.meta.env.VITE_DESIGN_DIRTY_TILE_PRESENT === '0' || !ordinaryZoom(frame.view.zoom) ||
+      frame.affinePreview || frame.linearBlend || rows.some(row => row.item.affine || row.entry.linear || row.entry.samples === 4)) {
+      this.dirtyTileSkip = 1
+      return
+    }
+    const lattice = this.presentLattice
+    if (!lattice || lattice.zoom !== frame.view.zoom || lattice.dpr !== frame.dpr ||
+      lattice.width !== frame.width || lattice.height !== frame.height || lattice.w !== w || lattice.h !== h) {
+      this.dirtyTileSkip = 2
+      return
+    }
+    const dx = deviceShift(lattice.x, frame.view.x, frame.dpr)
+    const dy = deviceShift(lattice.y, frame.view.y, frame.dpr)
+    if (dx === undefined || dy === undefined) {
+      this.dirtyTileSkip = 3
+      return
+    }
+    const plan = planDirtyTilePresent(lattice.fragments, this.presentFragments(rows), dx, dy, w, h)
+    if (!plan) {
+      this.dirtyTileSkip = 4
+      return
+    }
+    let draws = plan.exposed.length
+    for (const row of rows) for (const rect of plan.exposed) if (scissorIntersection(row.raster, rect)) draws++
+    if (draws > 4096 || rows.length + plan.exposed.length > 4096) {
+      this.dirtyTileSkip = 5
+      return
+    }
+    this.dirtyTileSkip = 0
+    return plan
+  }
+  private ensureClearPipeline() {
+    if (this.clearPipeline && this.clearBind) return true
+    try {
+      const layout = this.device.createBindGroupLayout({ entries: [{
+        binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 48 },
+      }] })
+      const module = this.device.createShaderModule({ code: clearSource })
+      this.clearPipeline = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vertex' },
+        fragment: { module, entryPoint: 'fragment', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list' },
+      })
+      this.clearBind = this.device.createBindGroup({ layout, entries: [
+        { binding: 0, resource: { buffer: this.uniforms, size: 48 } },
+      ] })
+      return true
+    } catch {
+      this.clearPipeline = undefined
+      this.clearBind = undefined
+      return false
+    }
+  }
+  /** The other full-frame texture. A pan copies the overlap once into it. */
+  private scrollTarget?: { texture: GPUTexture; width: number; height: number; payload: PayloadToken }
+  private ensureScrollTarget(w: number, h: number) {
+    const current = this.scrollTarget
+    if (current && current.width === w && current.height === h) return current
+    const payload = this.payload.reserve(w * h * 4)
+    let texture: GPUTexture | undefined
+    try {
+      texture = this.device.createTexture({
+        size: [w, h], format: this.format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST |
+          (this.traceAlpha ? GPUTextureUsage.TEXTURE_BINDING : 0),
+      })
+      this.payload.commit(payload)
+    } catch (error) {
+      try { texture?.destroy() } finally { this.payload.cancel(payload) }
+      throw error
+    }
+    if (current) { this.payload.retire(current.payload); current.texture.destroy() }
+    this.scrollTarget = { texture, width: w, height: h, payload }
+    return this.scrollTarget
+  }
+  private rememberPresent(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number, exact: boolean) {
+    if (!exact) {
+      this.presentLattice = undefined
+      return
+    }
+    this.presentLattice = {
+      zoom: frame.view.zoom, x: frame.view.x, y: frame.view.y, dpr: frame.dpr,
+      width: frame.width, height: frame.height, w, h, fragments: this.presentFragments(rows),
+    }
+  }
   private submitRows(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number,
     preview: ReturnType<typeof cameraPreviewCoverage>, freshZoomBasis: ZoomBasis | undefined, capture?: GPUTexture) {
     const { view, width, height, dpr } = frame
@@ -1382,6 +1530,7 @@ export class ResidentPresenter {
     if (nextBack) this.payload.commit(nextBack.payload)
     if (nextLinear) this.payload.commit(nextLinear.payload)
     if (nextBack) this.backbuffer = nextBack
+    if (replaceBack) this.presentLattice = undefined
     if (nextLinear) this.linearTarget = nextLinear
     if (nextBack && oldBack) { this.payload.retire(oldBack.payload); oldBack.texture.destroy() }
     if (nextLinear && oldLinear) { this.payload.retire(oldLinear.payload); oldLinear.texture.destroy() }
@@ -1393,14 +1542,37 @@ export class ResidentPresenter {
     this.payload.assertOpen()
     if (!capture && this.canvas.width !== w) this.canvas.width = w
     if (!capture && this.canvas.height !== h) this.canvas.height = h
+    let dirty = !retainedViewport && !replaceBack && !capture && !linear && !preview && !freshZoomBasis
+      ? this.planPresentReuse(rows, frame, w, h) : undefined
+    if (dirty?.exposed.length && !this.ensureClearPipeline()) dirty = undefined
+    let scrollTarget = dirty && (dirty.dx !== 0 || dirty.dy !== 0) ? undefined as ReturnType<ResidentPresenter['ensureScrollTarget']> | undefined : undefined
+    if (dirty && (dirty.dx !== 0 || dirty.dy !== 0)) {
+      try { scrollTarget = this.ensureScrollTarget(w, h) }
+      catch (error) {
+        if (!isDisplayBudgetError(error) && !(error instanceof Error)) throw error
+        this.dirtyTileSkip = 6
+        dirty = undefined
+      }
+    }
+    const byteClear = !linear && frame.allowEmpty ? opaqueByteClear(frame.pageBackground) ?? [0, 0, 0, 0] : [0, 0, 0, 0]
+    const shadeDirty = !!dirty && dirty.exposed.length > 0
+    let shadedDraws = drawCount
+    if (dirty) {
+      shadedDraws = dirty.exposed.length
+      for (const row of rows) for (const rect of dirty.exposed) if (scissorIntersection(row.raster, rect)) shadedDraws++
+    }
     let uploadBytes = 0
-    if (!retainedViewport) {
+    if (!retainedViewport && !(dirty && !shadeDirty)) {
       this.transformData.begin()
       for(let phase=0;phase<samples;phase++)rows.forEach((row,i)=>this.transformData.set(phase*rows.length+i,[...row.raster.box,...row.raster.uv,width,height,phase,0]))
+      if (shadeDirty) dirty!.exposed.forEach((rect, index) => this.transformData.set(rows.length + index, [
+        ...deviceClearBox(rect, width, height, w, h), ...byteClear, width, height, 0, 0,
+      ]))
       if(linear)this.transformData.set(drawCount,[0,0,width,height,0,0,1,1,width,height,0,0])
       const update=this.transformData.changed()
+      const uniformSlots = shadeDirty ? rows.length + dirty!.exposed.length : drawCount + (linear ? 1 : 0)
       const upload=import.meta.env.VITE_DESIGN_RESIDENT_TRANSFORMS==='0'
-        ?{offset:0,data:this.transformData.data.subarray(0,(drawCount+(linear?1:0))*64)}:update
+        ?{offset:0,data:this.transformData.data.subarray(0,uniformSlots*64)}:update
       if(upload?.data.length)this.device.queue.writeBuffer(this.uniforms,upload.offset,upload.data)
       uploadBytes = upload?.data.byteLength || 0
     }
@@ -1422,10 +1594,6 @@ export class ResidentPresenter {
       }
     }
     const background = frame.backgroundLinear || [1, 1, 1, 1]
-    // Retained interaction layers are transparent outside their objects. A
-    // transparent clear lets the workspace backdrop show through every gap.
-    // An opaque 8-bit page fill is the plate those layers composite over.
-    const byteClear = !linear && frame.allowEmpty ? opaqueByteClear(frame.pageBackground) ?? [0, 0, 0, 0] : [0, 0, 0, 0]
     const encoder = this.device.createCommandEncoder()
     if (freshZoomBasis && this.backbuffer) {
       encoder.copyTextureToTexture({ texture: this.backbuffer.texture }, { texture: freshZoomBasis.texture }, [freshZoomBasis.width, freshZoomBasis.height])
@@ -1433,15 +1601,23 @@ export class ResidentPresenter {
     if (retainedViewport) {
       encoder.copyTextureToTexture({ texture: retainedViewport }, { texture: this.backbuffer!.texture }, [w, h])
     }
-    for(let phase=0;phase<drawSamples;phase++){
+    const scrolling = !!(dirty && scrollTarget && (dirty.dx !== 0 || dirty.dy !== 0))
+    if (scrolling) {
+      encoder.copyTextureToTexture(
+        { texture: this.backbuffer!.texture, origin: [dirty!.sourceX, dirty!.sourceY, 0] },
+        { texture: scrollTarget!.texture, origin: [dirty!.destX, dirty!.destY, 0] },
+        [dirty!.overlapW, dirty!.overlapH])
+    }
+    const passes = dirty && !shadeDirty ? 0 : drawSamples
+    for(let phase=0;phase<passes;phase++){
     const pass = encoder.beginRenderPass({
         colorAttachments: [
           {
             view: (linear
               ? this.linearTarget!.texture
-              : capture ?? this.backbuffer!.texture
+              : capture ?? (scrolling ? scrollTarget!.texture : this.backbuffer!.texture)
             ).createView({dimension:'2d',baseArrayLayer:phase,arrayLayerCount:1}),
-            loadOp: 'clear',
+            loadOp: dirty ? 'load' : 'clear',
             storeOp: 'store',
             clearValue: linear
               ? [
@@ -1454,6 +1630,14 @@ export class ResidentPresenter {
           },
         ],
       })
+    if (shadeDirty) {
+      dirty!.exposed.forEach((rect, index) => {
+        pass.setScissorRect(rect.x, rect.y, rect.w, rect.h)
+        pass.setPipeline(this.clearPipeline!)
+        pass.setBindGroup(0, this.clearBind!, [(rows.length + index) * 256])
+        pass.draw(6)
+      })
+    }
     if (preview) {
       pass.setPipeline(this.previewPipeline!)
       for (const gap of preview.gaps) {
@@ -1473,7 +1657,13 @@ export class ResidentPresenter {
         pass.draw(6)
         return
       }
-      pass.setScissorRect(r.x, r.y, r.width, r.height)
+      const regions = shadeDirty
+        ? dirty!.exposed.flatMap(rect => {
+          const scissor = scissorIntersection(r, rect)
+          return scissor ? [scissor] : []
+        })
+        : [{ x: r.x, y: r.y, width: r.width, height: r.height }]
+      if (!regions.length) return
       pass.setPipeline(
         linear
           ? row.entry.samples===4
@@ -1487,8 +1677,11 @@ export class ResidentPresenter {
             ? this.blendPipeline
             : this.pipeline,
       )
-      pass.setBindGroup(0, row.entry.bind, [(phase*rows.length+i) * 256])
-      pass.draw(6)
+      for (const scissor of regions) {
+        pass.setScissorRect(scissor.x, scissor.y, scissor.width, scissor.height)
+        pass.setBindGroup(0, row.entry.bind, [(phase*rows.length+i) * 256])
+        pass.draw(6)
+      }
     })
     pass.end()
     }
@@ -1511,7 +1704,8 @@ export class ResidentPresenter {
     let alpha: ReturnType<PresenterAlphaTrace['encode']> | undefined
     if (!capture) {
       const output = this.context.getCurrentTexture()
-      encoder.copyTextureToTexture({ texture: this.backbuffer!.texture }, { texture: output }, [w, h])
+      const shown = scrolling ? scrollTarget!.texture : this.backbuffer!.texture
+      encoder.copyTextureToTexture({ texture: shown }, { texture: output }, [w, h])
       this.drawOverlay(encoder, output, frame)
       if (this.traceAlpha) this.alphaTrace ??= new PresenterAlphaTrace(this.device, this.payload, fields => this.report(fields))
       alpha = this.alphaTrace?.encode(encoder, this.backbuffer!.texture, {
@@ -1521,7 +1715,14 @@ export class ResidentPresenter {
     try { this.device.queue.submit([encoder.finish()]) }
     catch (error) { alpha?.cancel(); throw error }
     alpha?.submitted()
-    return { drawCount, uploadBytes, linear, bitmapPayload }
+    if (dirty) this.dirtyTilePresents++
+    if (scrolling && scrollTarget && this.backbuffer) {
+      const previous = this.backbuffer
+      this.backbuffer = scrollTarget
+      this.scrollTarget = previous
+    }
+    if (!capture) this.rememberPresent(rows, frame, w, h, !preview && !linear && !frame.affinePreview && !frame.linearBlend)
+    return { drawCount: dirty ? shadedDraws : drawCount, uploadBytes, linear, bitmapPayload }
   }
   private drawOverlay(encoder: GPUCommandEncoder, output: GPUTexture, frame: ResidentFrame) {
     const guides = frame.gestureGuides ? frame.input?.guides : undefined
@@ -1563,6 +1764,7 @@ export class ResidentPresenter {
     this.release([...this.textures.keys()])
     if (this.linearTarget) { this.payload.retire(this.linearTarget.payload); this.linearTarget.texture.destroy(); this.linearTarget = undefined }
     if (this.zoomBasis) { this.payload.retire(this.zoomBasis.payload); this.zoomBasis.texture.destroy(); this.zoomBasis = undefined }
+    if (this.scrollTarget) { this.payload.retire(this.scrollTarget.payload); this.scrollTarget.texture.destroy(); this.scrollTarget = undefined }
     if (this.backbuffer) { this.payload.retire(this.backbuffer.payload); this.backbuffer.texture.destroy(); this.backbuffer = undefined }
     this.uniforms.destroy()
     this.affineUniforms?.destroy()
