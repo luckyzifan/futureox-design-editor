@@ -513,12 +513,18 @@ test('only proven final foreground uses the short reserve while complete swept c
     expect(owner.error).toBe('')
   } finally { shared.dispose() }
 })
-test('ordinary no-backdrop localization retains its original 256-pixel travel reserve', () => {
-  const { shared } = finalForegroundCapture(false)
+test('ordinary no-backdrop siblings composite as ordered intervals on the first pointer sample', async () => {
+  const { selected, shared } = finalForegroundCapture(false)
   try {
-    expect(worker.jobs[0].options.width).toBe(1628)
-    expect(worker.jobs[0].options.height).toBe(1388)
-    expect(worker.jobs[0].options.tileViewport).toHaveLength(12)
+    const below = worker.jobs[0].options
+    expect(below.gpuSiblingInterval).toMatchObject({ start: 0, end: 1, paintParent: true, clipChildren: true })
+    expect(below.gpuRoots).toBeUndefined()
+    worker.jobs[0].resolve({ gpuTile: 41, bytes: new Uint8Array() })
+    await vi.waitFor(() => expect(worker.jobs).toHaveLength(2))
+    const moving = worker.jobs[1].options
+    expect(moving.gpuSiblingInterval).toMatchObject({ start: 1, end: 2, paintParent: false, clipChildren: false })
+    expect(moving.width * moving.height).toBeLessThan(800 * 800)
+    expect(worker.jobs[1].document.nodes[selected.id]).toBe(selected)
   } finally { shared.dispose() }
 })
 

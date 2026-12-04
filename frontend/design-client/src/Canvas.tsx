@@ -1074,8 +1074,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const drawingPreview = pencilPreview || shapePreview
   useEffect(() => {
-    if (heldCreation && !state.doc.nodes[heldCreation.id]) setHeldCreation(null)
-  }, [heldCreation, state.doc])
+    if (!heldCreation) return
+    // The seed only covers the gap before the committed shape is presented.
+    // A later move preview uses another document object; that must not paint
+    // the creation fill back over a sibling that already has its own pixels.
+    if (!state.doc.nodes[heldCreation.id] || presented?.document === state.doc) setHeldCreation(null)
+  }, [heldCreation, state.doc, presented])
   function cancelPencil(recordCancellation = true) {
     if (pencil.current?.actionToken && recordCancellation) actionTrace.finish(pencil.current.actionToken, ActionOutcome.cancelled, ActionReason.unobserved)
     if (pencil.current) editor.cancel()

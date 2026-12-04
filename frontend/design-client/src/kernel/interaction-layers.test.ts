@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { blank, node, effect } from '../model'
-import { InteractionLayerPlanner, interactionOffsets, interactionTransformsOnly, interactionPatchedDocument, interactionPatchedOffsets, planInteractionLayers, pageBackdropPadding } from './interaction-layers'
+import { InteractionLayerPlanner, interactionOffsets, interactionTransformsOnly, interactionPatchedDocument, interactionPatchedOffsets, planInteractionLayers, pageBackdropPadding, siblingIntervalClip, siblingIntervalOrder, siblingIntervalShift } from './interaction-layers'
 import { CanvasSceneSnapshots } from '../canvas-scene-snapshots'
 import { produceDocumentDraft } from '../document-patch'
 import {scene} from '../geometry'
@@ -9,14 +9,21 @@ test('an opted-in sole empty normal group splits into ordered independent subtre
  const doc=blank(),group=node('group',100,80,400,300),a=node('rectangle',10,10,80,80),b=node('rectangle',40,30,80,80),c=node('rectangle',70,60,80,80)
  group.blend='normal';group.children=[a.id,b.id,c.id];group.fills=[];group.strokes=[];group.effects=[];group.clip=false
  doc.nodes=Object.fromEntries([group,a,b,c].map(n=>[n.id,n]));doc.pages[0].children=[group.id]
- expect(planInteractionLayers(doc,doc.pages[0].id,[b.id])).toBeNull()
+ const stacked=planInteractionLayers(doc,doc.pages[0].id,[b.id])!
+ expect(stacked.layers.map(layer=>layer.moving??layer.roots[0])).toEqual([a.id,b.id,c.id])
+ expect(stacked.layers[1].interval).toMatchObject({parent:group.id,start:1,end:2,paintParent:false,clipChildren:false})
  const plan=planInteractionLayers(doc,doc.pages[0].id,[b.id],undefined,{neutralPageGroup:true})!
  expect(plan.layers.map(l=>l.roots)).toEqual([[a.id],[b.id],[c.id]])
  expect(plan.layers.map(l=>l.moving)).toEqual([undefined,b.id,undefined])
  expect(plan.layers.every(l=>l.document===doc)).toBe(true)
- for(const mutate of [()=>{group.opacity=.5},()=>{group.clip=true},()=>{group.fills=a.fills},()=>{group.effects=[effect('blur')]},()=>{a.mask=true},()=>{a.effects=[effect('background-blur')]},()=>{doc.pages[0].children.push(c.id)}]){
+ for(const mutate of [()=>{group.opacity=.5},()=>{group.effects=[effect('blur')]},()=>{a.mask=true},()=>{a.effects=[effect('background-blur')]}]){
   const before=structuredClone(doc);mutate()
   expect(planInteractionLayers(doc,doc.pages[0].id,[b.id],undefined,{neutralPageGroup:true})).toBeNull()
+  Object.assign(group,before.nodes[group.id]);Object.assign(a,before.nodes[a.id]);doc.pages=before.pages
+ }
+ for(const mutate of [()=>{group.clip=true},()=>{group.fills=a.fills},()=>{doc.pages[0].children.push(c.id)}]){
+  const before=structuredClone(doc);mutate()
+  expect(planInteractionLayers(doc,doc.pages[0].id,[b.id])?.layers.some(layer=>layer.interval&&layer.moving===b.id)).toBe(true)
   Object.assign(group,before.nodes[group.id]);Object.assign(a,before.nodes[a.id]);doc.pages=before.pages
  }
 })
@@ -197,10 +204,10 @@ test('structural cache separates selections, neutral policy, publications and mu
   const pageId = doc.pages[0].id, store = new CanvasSceneSnapshots(), owner = {}, planner = new InteractionLayerPlanner()
   store.begin(owner, 1, pageId, true); store.currentScene(doc, pageId)
   const options = { scene: store.borrowCurrentScene(doc, pageId, 1)!, epoch: 1 }
-  expect(planner.plan(doc, pageId, [a.id], undefined, options)).toBeNull()
+  expect(planner.plan(doc, pageId, [a.id], undefined, options)?.layers.find(layer => layer.moving === a.id)?.interval?.parent).toBe(group.id)
   expect(planner.plan(doc, pageId, [a.id], undefined, { ...options, neutralPageGroup: true })?.layers[0].moving).toBe(a.id)
   expect(planner.plan(doc, pageId, [b.id], undefined, { ...options, neutralPageGroup: true })?.layers[1].moving).toBe(b.id)
-  expect(planner.plan(doc, pageId, [a.id], undefined, options)).toBeNull()
+  expect(planner.plan(doc, pageId, [a.id], undefined, options)?.layers.find(layer => layer.moving === a.id)?.interval?.parent).toBe(group.id)
   expect(planner.plan(doc, pageId, [group.id], undefined, options)).not.toBeNull()
   const changed = { ...doc, nodes: { ...doc.nodes, [group.id]: { ...group, mask: true } } }
   expect(planner.plan(changed, pageId, [group.id], undefined, options)).toBeNull()
@@ -209,4 +216,37 @@ test('structural cache separates selections, neutral policy, publications and mu
   group.mask = true
   expect(planner.plan(doc, pageId, [group.id])).toBeNull()
   planner.clear()
+})
+
+test('a dragged child of a page frame is composited between its siblings and clipped to the frame', () => {
+  const doc = blank(), frame = node('frame', 10, 20, 200, 150)
+  frame.strokes = []
+  const back = node('rectangle', 10, 10, 80, 80)
+  const mid = node('rectangle', 40, 30, 80, 80)
+  const front = node('rectangle', 70, 20, 80, 80)
+  const other = node('rectangle', 300, 40, 40, 40)
+  frame.children = [back.id, mid.id, front.id]
+  for (const item of [frame, back, mid, front, other]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id, other.id]
+  const plan = planInteractionLayers(doc, doc.pages[0].id, [mid.id])!
+  expect(plan.layers.map(layer => layer.moving ?? layer.roots[0])).toEqual([back.id, mid.id, front.id, other.id])
+  expect(plan.layers[1].interval).toEqual({ parent: frame.id, start: 1, end: 2, paintParent: false, clipChildren: false })
+  expect(plan.layers[0].interval).toMatchObject({ start: 0, end: 1, paintParent: true, clipChildren: true })
+  expect(plan.layers[2].interval).toMatchObject({ start: 2, end: 3, paintParent: false, clipChildren: true })
+  expect(plan.layers[1].clip).toEqual({ x: 10, y: 20, width: 200, height: 150 })
+  expect(plan.layers[3].interval).toBeUndefined()
+  expect(plan.parentLinear?.get(mid.id)).toEqual([1, 0, 0, 1])
+  const moved = produceDocumentDraft(doc, draft => { draft.nodes[mid.id].transform[4] = 90 })
+  expect(siblingIntervalShift(plan, moved)?.get(mid.id)).toEqual({ x: 50, y: 0 })
+  expect(siblingIntervalOrder(plan, moved)).toBeUndefined()
+  expect(siblingIntervalClip(doc, doc.pages[0].id, mid.id)).toEqual(plan.layers[1].clip)
+  const reparented = produceDocumentDraft(doc, draft => {
+    draft.nodes[frame.id].children = [back.id, front.id]
+    draft.pages[0].children = [frame.id, other.id, mid.id]
+    draft.nodes[mid.id].transform = [1, 0, 0, 1, 320, 40]
+  })
+  expect(siblingIntervalOrder(plan, reparented)).toEqual([0, 4, 2, 3])
+  expect(siblingIntervalClip(reparented, doc.pages[0].id, mid.id)).toBeNull()
+  frame.effects = [effect('blur')]
+  expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])).toBeNull()
 })
