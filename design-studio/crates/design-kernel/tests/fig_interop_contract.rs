@@ -16,6 +16,37 @@ fn import(layer: Value) -> Document {
 }
 
 #[test]
+fn exported_fig_uses_a_node_changes_snapshot_and_retains_layer_guids() {
+    let doc = import(json!({}));
+    let archive = fig::export_fig(&doc).unwrap();
+    let files = futureox_design_kernel::interop::read_zip_public(&archive).unwrap();
+    let canvas = &files["canvas.fig"];
+    let schema_len = u32::from_le_bytes(canvas[12..16].try_into().unwrap()) as usize;
+    let mut body = miniz_oxide::inflate::decompress_to_vec(&canvas[20 + schema_len..]).unwrap();
+    // The file uses message type #1 = NODE_CHANGES, session #2 = 0,
+    // ack #3 = 0. Check the wire independently of the embedded schema.
+    assert_eq!(&body[..6], &[1, 1, 2, 0, 3, 0]);
+    let tree = fig::decode_canvas(canvas).unwrap();
+    assert_eq!(tree["type"], "NODE_CHANGES");
+    assert_eq!(tree["sessionID"], 0);
+    let layer = tree["nodeChanges"].as_array().unwrap().iter()
+        .find(|n| n["type"] == "RECTANGLE").unwrap();
+    assert_eq!(layer["guid"], json!({"sessionID":1,"localID":3}));
+    assert_eq!(fig::import_fig_native(&archive).unwrap().nodes["fig-1-3"].name, "Subject");
+
+    // A previous local export with the same schema and JOIN_START header
+    // must still decode without changing a single layer.
+    body[..4].copy_from_slice(&[1, 0, 2, 1]);
+    let packed = miniz_oxide::deflate::compress_to_vec(&body, 6);
+    let mut old = canvas[..16 + schema_len].to_vec();
+    old.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+    old.extend_from_slice(&packed);
+    let legacy = fig::decode_canvas(&old).unwrap();
+    assert_eq!(legacy["type"], "JOIN_START");
+    assert_eq!(legacy["nodeChanges"], tree["nodeChanges"]);
+}
+
+#[test]
 fn fig_export_keeps_only_representable_whole_layer_opentype_toggles() {
     let mut doc = import(json!({"type":"TEXT","fontSize":16,"textData":{"characters":"office"}}));
     let style = doc.nodes.get_mut("fig-1-3").unwrap().text_style.as_mut().unwrap();

@@ -3067,8 +3067,10 @@ fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]
             continue;
         }
         let value = match field.name.as_str() {
-            "type" => &Value::String("JOIN_START".into()),
-            "sessionID" => &Value::from(1),
+            // A saved FIG is a node snapshot. Figma Desktop rejects the
+            // live-session JOIN_START message here. Layer GUIDs stay intact.
+            "type" => &Value::String("NODE_CHANGES".into()),
+            "sessionID" => &Value::from(0),
             "ackID" => &Value::from(0),
             "nodeChanges" => &nodes,
             other => return Err(Error::Unsupported(format!("unexpected FIG message field {other}"))),
