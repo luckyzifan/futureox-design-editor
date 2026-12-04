@@ -21,8 +21,14 @@ const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
   ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot'] : []
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
+const windows = process.platform === 'win32'
+// npm-installed CLIs like bun are .cmd shims on Windows; Node cannot spawn
+// those without a shell.
+const quoteArg = (value) => (windows && /\s/.test(value) ? `"${value}"` : value)
 function run(command, args, cwd) {
-  const child = spawnSync(command, args, { cwd, stdio: 'inherit', shell: false })
+  const child = windows
+    ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', [command, ...args].map(quoteArg).join(' ')], { cwd, stdio: 'inherit' })
+    : spawnSync(command, args, { cwd, stdio: 'inherit' })
   if (child.error) throw child.error
   if (child.status !== 0) throw new Error(`${command} failed (${child.status ?? child.signal})`)
 }
