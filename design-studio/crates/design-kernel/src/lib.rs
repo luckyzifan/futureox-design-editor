@@ -144,6 +144,8 @@ pub mod preview;
 pub mod preparation;
 #[cfg(not(target_arch="wasm32"))]
 pub mod navigation_image;
+#[cfg(target_arch="wasm32")]
+mod navigation_image;
 pub mod render_cancellation;
 pub mod prototype;
 pub mod prototype_logic;

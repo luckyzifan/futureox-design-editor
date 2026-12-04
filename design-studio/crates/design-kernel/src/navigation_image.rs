@@ -86,6 +86,7 @@ fn image_lod(paint: &mut Paint, images: &mut HashMap<Arc<str>, Arc<str>>, side:u
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn render(document: Document, page_id: String, bounds: [f64; 4], font: &[u8]) -> Result<NavigationImage, String> {
     let mut engine=Engine::new();
     engine.load_font(font)?;
@@ -105,11 +106,13 @@ pub fn render_fit(
 
 /// A disposable multi-material viewport preview. Its world bounds and density
 /// accompany the pixels. The original scene still supplies the precise frame.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn render_overview_window(engine:&mut Engine,document:Document,page_id:String,bounds:[f64;4])->Result<NavigationImage,String>{
     render_bounded(engine,document,page_id,bounds,1024,262_144,true)
 }
 
 /// One of the visible artboards while the full source index is being verified.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn render_opening_material(engine:&mut Engine,document:Document,page_id:String,bounds:[f64;4])->Result<NavigationImage,String>{
     render_bounded(engine,document,page_id,bounds,768,384*384,true)
 }
@@ -142,11 +145,22 @@ fn render_bounded(engine:&mut Engine,mut document:Document,page_id:String,bounds
         "view":{"x":-bounds[0]*scale,"y":-bounds[1]*scale,"zoom":scale},
         "grid":false,"transparent":false,"rasterProfile":if managed {RasterProfile::FigmaSubpixel}else{RasterProfile::Analytic}
     })).map_err(|e|e.to_string())?;
+    #[cfg(not(target_arch = "wasm32"))]
     let mut rgba = crate::capacity::with_source_storage_scope(true, || {
         engine.load_source_document(document)?;
         crate::render_cancellation::checkpoint()?;
         engine.render(&options)
     })?;
+    // The portable FIG preview has no native source authority. Keep the
+    // normal editor admission, including its serialized-size check.
+    #[cfg(target_arch = "wasm32")]
+    let mut rgba = {
+        let json = serde_json::to_string(&document).map_err(|e| e.to_string())?;
+        drop(document);
+        engine.load_document(&json)?;
+        crate::render_cancellation::checkpoint()?;
+        engine.render(&options)?
+    };
     crate::render_cancellation::checkpoint()?;
     loop {
         let mut png=Vec::new();
