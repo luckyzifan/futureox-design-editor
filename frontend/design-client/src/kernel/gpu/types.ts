@@ -452,6 +452,8 @@ export interface Driver {
     vertexBufferBytes: number
     curveBufferBytes: number
     geometryUploadBytes?: number
+    uniformUploadBytes?: number
+    solidUploadBytes?: number
     residentProgramHits?: number
     residentProgramHitBytes?: number
     geometryMirrorBytes?: number
