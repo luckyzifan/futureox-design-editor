@@ -85,10 +85,10 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     // The same chord after a layout change used to reach Sketch as a native
     // Copy as PNG command. Menu choice remains available in the Sketch layout.
     await press('Meta+Alt+s')
-    await checkMode('sketch')
     const routes = await nativeCopies()
-    await nativeChord()
+    assert.equal(await nativeChord(), false, 'Clipboard chord stays in the renderer during a layout switch')
     assert.equal(await nativeCopies(), routes, 'Sketch shortcut must not forward Figma Copy as PNG')
+    await checkMode('sketch')
     await press('Meta+Shift+c')
     assert.deepEqual(await pngCopies(), [[560, 336]])
     await native('复制为 PNG')
@@ -96,7 +96,16 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     await expect.poll(widths).toEqual(sketchWidths)
     await selected()
     await press('Control+2')
-    await expect(shell.locator('.sketch-components-view')).toBeVisible()
+    const assets = shell.locator('.sketch-components-view')
+    await expect(assets).toBeVisible()
+    await shell.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true }).click()
+    await checkMode('figma')
+    await expect(assets).toHaveCount(0)
+    await expect(canvas).toBeVisible()
+    await selected()
+    await press('Meta+Alt+s')
+    await checkMode('sketch')
+    await expect(assets).toBeVisible()
     await page.keyboard.press('Control+1')
     await expect(canvas).toBeVisible()
     await press('Meta+f')
@@ -135,6 +144,7 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     }
     await press('Meta+a')
     await selectCount(3)
+    console.log(JSON.stringify({ sketchWidths, figmaWidths, clipboardImageSizes: await pngCopies() }))
     console.log('PASS repeated layout switches, separate panel sizes, native menus, clipboard formats and selection')
   } finally {
     await app.evaluate(() => globalThis.restoreLayoutClipboard())
