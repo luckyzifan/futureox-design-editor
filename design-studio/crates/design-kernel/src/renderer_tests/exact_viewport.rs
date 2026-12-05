@@ -144,7 +144,9 @@ fn cancelled_exact_cache_hits_keep_the_last_valid_viewport() {
     use std::{cell::Cell, rc::Rc};
 
     let mut engine = viewport_engine();
-    let camera = analytic(0., 64, 64);
+    // A fractional phase keeps this camera on the certified viewport path:
+    // an integer analytic camera assembles from tile residency first.
+    let camera = analytic(0.5, 64, 64);
     let expected = engine.render(&camera).unwrap();
     assert_eq!(expected.len(), 64 * 64 * 4);
     assert_eq!(engine.exact_viewports.len(), 1);
@@ -186,9 +188,11 @@ fn cancelling_a_cold_exact_viewport_does_not_publish_or_evict() {
     // integer pan reuses the previous exact frame, so its checkpoint count is
     // the pan path, not a cold unretained raster. Cancelling any of those
     // checkpoints must not publish the new camera or evict a live one.
-    let first = analytic(0., 64, 64);
-    let second = analytic(-4., 64, 64);
-    let cold = analytic(-8., 64, 64);
+    // A fractional phase keeps every camera on the certified viewport path;
+    // integer analytic cameras assemble from tile residency.
+    let first = analytic(0.5, 64, 64);
+    let second = analytic(-3.5, 64, 64);
+    let cold = analytic(-7.5, 64, 64);
     let mut oracle = viewport_engine();
     let first_pixels = oracle.render(&first).unwrap();
     let second_pixels = oracle.render(&second).unwrap();
@@ -254,7 +258,9 @@ fn cancellable_exact_cache_staging_respects_the_existing_byte_budget() {
     let large_camera = analytic(0., 8192, 1024);
     let large_frame = vec![42; EXACT_VIEWPORT_BYTES];
     engine.remember_exact_viewport(&large_camera, &large_frame).unwrap();
-    let camera = analytic(-4., 64, 64);
+    // Fractional phase: an integer analytic camera would assemble from tile
+    // residency and never reach this staging budget.
+    let camera = analytic(-3.5, 64, 64);
     let expected = viewport_engine().render_unretained(&camera).unwrap();
 
     let observed = with_probe(|| false, || engine.render(&camera)).unwrap();

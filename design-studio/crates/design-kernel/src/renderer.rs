@@ -3030,16 +3030,26 @@ impl Engine {
     /// Byte display. An integer analytic camera used to rebuild world tiles
     /// even when a pan missed most of them. On real 117.sketch that cold batch
     /// disagreed with the exact viewport by one channel, so the exact frame is
-    /// the certified display. Recent cameras stay cached within one shared
-    /// byte budget, so a repeat or a reversal copies them. A later analytic
-    /// camera with the same sample phase and an integer device-pixel
-    /// translation reuses that frame and rasters only the exposed band plus
-    /// effect support. Figma subpixel keeps the tiled batch. Export profiles
-    /// and screen-anchored checkerboards keep their own sampling. Analytic
-    /// pressure falls through to that batch.
+    /// the certified display. Integer analytic cameras at an exact bucket zoom
+    /// now assemble from that same world-tile residency; any tile admission
+    /// refusal returns to the certified viewport below. Recent cameras stay
+    /// cached within one shared byte budget, so a repeat or a reversal copies
+    /// them. A later analytic camera with the same sample phase and an integer
+    /// device-pixel translation reuses that frame and rasters only the exposed
+    /// band plus effect support. Figma subpixel keeps the tiled batch. Export
+    /// profiles and screen-anchored checkerboards keep their own sampling.
+    /// Analytic pressure falls through to that batch.
     pub(crate) fn render_exact(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         if self.analytic_exact_display(options) {
             crate::render_cancellation::checkpoint()?;
+            // World-tile residency can supply this exact device lattice. An
+            // integer pan then rasterises only newly exposed tiles instead of
+            // rebuilding the exposed band. The native CPU frame host already
+            // presents analytic pans this way; anything the tile route refuses
+            // keeps the certified viewport path below.
+            if let Some(bytes) = self.tiled_exact_display(options)? {
+                return Ok(bytes);
+            }
             if let Some(bytes) = self.recall_exact_viewport(options) {
                 crate::render_cancellation::checkpoint()?;
                 // Replaying RGBA bytes does no painter work for this frame.
@@ -3077,6 +3087,54 @@ impl Engine {
             }
         }
         self.render_unretained(options)
+    }
+    /// Assemble one exact device frame from world-tile residency.
+    ///
+    /// Admission is the same fail-closed gate the non-analytic profiles use:
+    /// an integer camera at an exact bucket zoom, no checkerboard, animation,
+    /// pixel preview, interactive effect tier or degraded display, within the
+    /// frame-size caps, and no file-backed image rows. Unmanaged pages only:
+    /// the linear managed pipeline keeps its certified viewport. A page with a
+    /// backdrop reader samples the viewport boundary and keeps the exact
+    /// viewport too. Every refusal — a tile or halo budget, an unsupported
+    /// tile mode, a cancelled batch — returns `None` so the caller falls back
+    /// to the certified viewport path. Cancellation is reported, never
+    /// swallowed. Wasm keeps its single-threaded viewport frame contract.
+    fn tiled_exact_display(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
+        if cfg!(target_arch = "wasm32")
+            || self.color_settings().is_some()
+            || !self.integer_bucket_residency(options)
+            || self.analytic_backdrop_requires_viewport(options)?
+        {
+            return Ok(None);
+        }
+        match self.assemble_tiled_frame(options, None, TiledAssembly::Exact) {
+            Ok(frame) => {
+                if frame.exact_viewport {
+                    return Ok(None);
+                }
+                // Completeness: a level that cannot hold every visible
+                // address would assemble transparent holes. Compare the
+                // composed tile count with the addresses this viewport needs
+                // and keep the certified viewport when they disagree.
+                let expected = self.render_instruction_for(options).ok().and_then(|instruction| {
+                    self.tiled_renderer()
+                        .and_then(|renderer| {
+                            renderer
+                                .level(crate::tiled_renderer::level_index_for_scale(instruction.level_scale))
+                        })
+                        .and_then(|level| level.addresses_for_world(instruction.viewport).ok())
+                        .map(|addresses| addresses.len())
+                });
+                if expected.is_some_and(|expected| expected != frame.visible_tiles) {
+                    return Ok(None);
+                }
+                crate::render_cancellation::checkpoint()?;
+                Ok(Some(frame.rgba))
+            }
+            Err(error) if error == "PREVIEW_CANCELLED" => Err(error),
+            Err(_) => Ok(None),
+        }
     }
     fn recall_exact_viewport(&self, options: &RenderOptions) -> Option<Vec<u8>> {
         let key = ExactViewportKey::from_options(self.content_revision(), options)?;

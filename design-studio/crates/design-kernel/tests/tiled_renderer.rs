@@ -1214,7 +1214,7 @@ fn continuous_zoom_stage_costs_keep_parallel_pixels() {
 /// residency. A repeated camera, including a reversal, copies that frame. The
 /// unretained renderer is the oracle, including after a fill edit.
 #[test]
-fn integer_analytic_display_matches_the_exact_oracle_and_reuses_recent_cameras() {
+fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     use futureox_design_kernel::editing::DocumentPatch;
     use futureox_design_kernel::fidelity::RasterProfile;
     use futureox_design_kernel::scene::Document;
@@ -1232,8 +1232,8 @@ fn integer_analytic_display_matches_the_exact_oracle_and_reuses_recent_cameras()
     let shown = retained.render(&first).unwrap();
     assert_eq!(shown, oracle.render_unretained(&first).unwrap(), "pan 0");
     assert!(
-        retained.tiled_renderer().is_none(),
-        "an integer analytic display must not open tile residency"
+        retained.tiled_renderer().is_some(),
+        "an integer analytic display assembles from tile residency"
     );
     assert_eq!(retained.render(&first).unwrap(), shown, "the same camera is the retained frame");
     for (index, view) in views.into_iter().enumerate().skip(1) {
@@ -1417,10 +1417,10 @@ fn clipped_frame_translation_matches_fresh_pixels() {
     }
 }
 
-/// An integer analytic pan paints the exact viewport and the recent cameras
-/// are reused. Figma subpixel keeps its tiled batch.
+/// An integer analytic pan assembles from tile residency and stays byte-exact
+/// against the unretained oracle. Figma subpixel keeps its tiled batch.
 #[test]
-fn integer_pan_uses_the_exact_viewport_and_keeps_the_two_recent_cameras() {
+fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     let doc = json!({
         "schemaVersion": 1, "id": "d", "name": "pan",
         "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a", "b"]}],
@@ -1445,8 +1445,8 @@ fn integer_pan_uses_the_exact_viewport_and_keeps_the_two_recent_cameras() {
     let shown = engine.render(&first).unwrap();
     assert_eq!(shown, oracle.render_unretained(&first).unwrap());
     assert!(
-        engine.tiled_renderer().is_none(),
-        "the exact viewport must not open tile residency"
+        engine.tiled_renderer().is_some(),
+        "an integer analytic pan assembles from tile residency"
     );
     assert_eq!(engine.render(&first).unwrap(), shown);
     let panned = frame(-96.);
