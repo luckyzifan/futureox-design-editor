@@ -219,21 +219,18 @@ pub fn assemble_tiles<'a>(
 ) -> Vec<u8> {
     let width = options.width as i64;
     let height = options.height as i64;
-    let mut output = vec![0u8; (width * height * 4) as usize];
     let zoom = options.view.zoom;
     let snapped = (zoom - level).abs() <= f64::EPSILON * 4. * zoom.max(1.);
-    let side = TILE_SIZE as usize;
-    for (world, bytes) in tiles {
-        // Engine camera contract: device = world * zoom + view.xy. The tile's
-        // device span under the frame zoom (not the level scale) decides
-        // which destination pixels it owns.
-        let dx0 = world[0] * zoom + options.view.x;
-        let dy0 = world[1] * zoom + options.view.y;
-        let dx1 = (world[0] + world[2]) * zoom + options.view.x;
-        let dy1 = (world[1] + world[3]) * zoom + options.view.y;
-        if snapped {
-            let dx = dx0.round() as i64;
-            let dy = dy0.round() as i64;
+    if snapped {
+        // Integer cameras only blit: collect the destination span of every
+        // tile once, then write the frame in a single left-to-right pass.
+        let mut spans: Vec<SnappedSpan<'_>> = Vec::new();
+        for (world, bytes) in tiles {
+            // Engine camera contract: device = world * zoom + view.xy. The
+            // tile's device span under the frame zoom (not the level scale)
+            // decides which destination pixels it owns.
+            let dx = (world[0] * zoom + options.view.x).round() as i64;
+            let dy = (world[1] * zoom + options.view.y).round() as i64;
             let side64 = TILE_SIZE as i64;
             if dx >= width || dy >= height || dx + side64 <= 0 || dy + side64 <= 0 {
                 continue;
@@ -245,57 +242,167 @@ pub fn assemble_tiles<'a>(
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
-            for row in y0..y1 {
-                // The tile is clipped at the viewport edge, so the first
-                // blitted destination column maps to source column
-                // `x0 - dx` — historically this offset was missing and every
-                // mid-tile pan (view not a tile multiple) shifted content.
-                let src = (((row - dy) as usize * side) + (x0 - dx) as usize) * 4;
-                let dst = (row as usize * width as usize + x0 as usize) * 4;
-                let span = (x1 - x0) as usize * 4;
-                output[dst..dst + span].copy_from_slice(&bytes[src..src + span]);
-            }
-        } else {
-            // Destination pixel p covers [p, p+1); it belongs to this tile
-            // while its centre (p + 0.5) lies inside the tile's device span.
-            // Shared world edges round to a shared destination edge, so
-            // neighbouring tiles neither gap nor overlap.
-            let x0 = ((dx0 - 0.5).ceil() as i64).max(0);
-            let y0 = ((dy0 - 0.5).ceil() as i64).max(0);
-            let x1 = ((dx1 - 0.5).ceil() as i64).min(width);
-            let y1 = ((dy1 - 0.5).ceil() as i64).min(height);
-            if x0 >= x1 || y0 >= y1 {
-                continue;
-            }
-            let origin_x = world[0] * level;
-            let origin_y = world[1] * level;
-            let ratio = level / zoom;
-            // Tap geometry is separable: resolve every column once per tile
-            // instead of once per pixel, so the inner loop stays f32.
-            let columns: Vec<(usize, usize, f32)> = (x0..x1)
-                .map(|px| {
-                    let lx = (px as f64 + 0.5 - options.view.x) * ratio - origin_x;
-                    let cx = (lx - 0.5).clamp(0., side as f64 - 1.);
-                    (cx as usize, (cx as usize + 1).min(side - 1), (cx - cx.floor()) as f32)
-                })
-                .collect();
-            for py in y0..y1 {
-                let ly = (py as f64 + 0.5 - options.view.y) * ratio - origin_y;
-                let cy = (ly - 0.5).clamp(0., side as f64 - 1.);
-                let iy = cy as usize;
-                let jy = (iy + 1).min(side - 1);
-                let fy = (cy - cy.floor()) as f32;
-                let row_y = iy * side;
-                let row_j = jy * side;
-                let dst_row = (py as usize * width as usize + x0 as usize) * 4;
-                for (column, (ix, jx, fx)) in columns.iter().enumerate() {
-                    let dst = dst_row + column * 4;
-                    let rgba = bilinear_premul_at(bytes, *ix, *jx, row_y, row_j, *fx, fy);
-                    output[dst..dst + 4].copy_from_slice(&rgba);
-                }
+            spans.push(SnappedSpan { dx, dy, x0, x1, y0, y1, bytes });
+        }
+        if spans_overlap(&spans) {
+            // An address rendered twice must keep the later paint on top, so
+            // overlapping input falls back to the in-order blit.
+            return blit_snapped(&spans, width, height);
+        }
+        return fill_snapped(&spans, width, height);
+    }
+    let mut output = vec![0u8; (width * height * 4) as usize];
+    let side = TILE_SIZE as usize;
+    for (world, bytes) in tiles {
+        let dx0 = world[0] * zoom + options.view.x;
+        let dy0 = world[1] * zoom + options.view.y;
+        let dx1 = (world[0] + world[2]) * zoom + options.view.x;
+        let dy1 = (world[1] + world[3]) * zoom + options.view.y;
+        // Destination pixel p covers [p, p+1); it belongs to this tile
+        // while its centre (p + 0.5) lies inside the tile's device span.
+        // Shared world edges round to a shared destination edge, so
+        // neighbouring tiles neither gap nor overlap.
+        let x0 = ((dx0 - 0.5).ceil() as i64).max(0);
+        let y0 = ((dy0 - 0.5).ceil() as i64).max(0);
+        let x1 = ((dx1 - 0.5).ceil() as i64).min(width);
+        let y1 = ((dy1 - 0.5).ceil() as i64).min(height);
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let origin_x = world[0] * level;
+        let origin_y = world[1] * level;
+        let ratio = level / zoom;
+        // Tap geometry is separable: resolve every column once per tile
+        // instead of once per pixel, so the inner loop stays f32.
+        let columns: Vec<(usize, usize, f32)> = (x0..x1)
+            .map(|px| {
+                let lx = (px as f64 + 0.5 - options.view.x) * ratio - origin_x;
+                let cx = (lx - 0.5).clamp(0., side as f64 - 1.);
+                (cx as usize, (cx as usize + 1).min(side - 1), (cx - cx.floor()) as f32)
+            })
+            .collect();
+        for py in y0..y1 {
+            let ly = (py as f64 + 0.5 - options.view.y) * ratio - origin_y;
+            let cy = (ly - 0.5).clamp(0., side as f64 - 1.);
+            let iy = cy as usize;
+            let jy = (iy + 1).min(side - 1);
+            let fy = (cy - cy.floor()) as f32;
+            let row_y = iy * side;
+            let row_j = jy * side;
+            let dst_row = (py as usize * width as usize + x0 as usize) * 4;
+            for (column, (ix, jx, fx)) in columns.iter().enumerate() {
+                let dst = dst_row + column * 4;
+                let rgba = bilinear_premul_at(bytes, *ix, *jx, row_y, row_j, *fx, fy);
+                output[dst..dst + 4].copy_from_slice(&rgba);
             }
         }
     }
+    output
+}
+
+/// One tile's destination rectangle at a snapped camera: the integer device
+/// origin of the tile plus its viewport-clipped extent.
+struct SnappedSpan<'a> {
+    dx: i64,
+    dy: i64,
+    x0: i64,
+    x1: i64,
+    y0: i64,
+    y1: i64,
+    bytes: &'a [u8],
+}
+
+/// True when two spans paint the same destination pixel, which makes the
+/// composite order visible.
+fn spans_overlap(spans: &[SnappedSpan<'_>]) -> bool {
+    for (index, a) in spans.iter().enumerate() {
+        for b in &spans[index + 1..] {
+            if a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// In-order blit into a zeroed frame: the composite for inputs whose spans
+/// overlap, where a later tile must paint over an earlier one.
+fn blit_snapped(spans: &[SnappedSpan<'_>], width: i64, height: i64) -> Vec<u8> {
+    let side = TILE_SIZE as usize;
+    let mut output = vec![0u8; (width * height * 4) as usize];
+    for span in spans {
+        for row in span.y0..span.y1 {
+            // The tile is clipped at the viewport edge, so the first
+            // blitted destination column maps to source column
+            // `x0 - dx` — historically this offset was missing and every
+            // mid-tile pan (view not a tile multiple) shifted content.
+            let src = (((row - span.dy) as usize * side) + (span.x0 - span.dx) as usize) * 4;
+            let dst = (row as usize * width as usize + span.x0 as usize) * 4;
+            let len = (span.x1 - span.x0) as usize * 4;
+            output[dst..dst + len].copy_from_slice(&span.bytes[src..src + len]);
+        }
+    }
+    output
+}
+
+/// One left-to-right pass per row: each destination byte is written once, in
+/// order, so no separate clear of the frame is needed. Disjoint spans make
+/// the result identical to the in-order blit.
+fn fill_snapped(spans: &[SnappedSpan<'_>], width: i64, height: i64) -> Vec<u8> {
+    let row_bytes = (width * 4) as usize;
+    let side = TILE_SIZE as usize;
+    if spans.is_empty() {
+        return vec![0u8; row_bytes * height as usize];
+    }
+    let mut output: Vec<u8> = Vec::with_capacity(row_bytes * height as usize);
+    // Rows covered by the same set of spans share one ordered layout, so the
+    // sort runs once per band instead of once per row.
+    let mut cuts: Vec<i64> = Vec::with_capacity(spans.len() * 2 + 2);
+    cuts.push(0);
+    cuts.push(height);
+    for span in spans {
+        cuts.push(span.y0);
+        cuts.push(span.y1);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut band: Vec<usize> = Vec::with_capacity(spans.len());
+    for pair in cuts.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
+        }
+        band.clear();
+        band.extend(
+            spans
+                .iter()
+                .enumerate()
+                .filter(|(_, span)| span.y0 <= start && start < span.y1)
+                .map(|(index, _)| index),
+        );
+        if band.is_empty() {
+            output.resize(output.len() + row_bytes * (end - start) as usize, 0);
+            continue;
+        }
+        band.sort_unstable_by_key(|index| spans[*index].x0);
+        for row in start..end {
+            let mut cursor = 0i64;
+            for &index in &band {
+                let span = &spans[index];
+                if span.x0 > cursor {
+                    output.resize(output.len() + ((span.x0 - cursor) * 4) as usize, 0);
+                }
+                let src = ((row - span.dy) as usize * side + (span.x0 - span.dx) as usize) * 4;
+                let len = ((span.x1 - span.x0) * 4) as usize;
+                output.extend_from_slice(&span.bytes[src..src + len]);
+                cursor = span.x1;
+            }
+            if cursor < width {
+                output.resize(output.len() + ((width - cursor) * 4) as usize, 0);
+            }
+        }
+    }
+    debug_assert_eq!(output.len(), row_bytes * height as usize);
     output
 }
 
@@ -1480,6 +1587,143 @@ mod damage_clip_tests {
         assert_eq!(
             damage_clip([0., 0., 256., 256.], 2., &[[1.25, 2.5, 3.5, 1.25]]),
             Some((2, 5, 8, 3))
+        );
+    }
+}
+
+#[cfg(test)]
+mod assemble_tiles_tests {
+    use super::{assemble_tiles, blit_snapped, fill_snapped, spans_overlap, SnappedSpan, TILE_SIZE};
+    use crate::renderer::{RenderOptions, View};
+    use crate::fidelity::RasterProfile;
+
+    fn options(width: u32, height: u32, view: View) -> RenderOptions {
+        RenderOptions {
+            page_id: "p".into(),
+            width,
+            height,
+            view,
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        }
+    }
+
+    /// Deterministic tile bytes: every pixel carries its own tile address and
+    /// local coordinates, so a misplaced copy or a stale pixel is visible.
+    fn tile_bytes(address: [i32; 2]) -> Vec<u8> {
+        let side = TILE_SIZE as usize;
+        let mut bytes = vec![0u8; side * side * 4];
+        for row in 0..side {
+            for column in 0..side {
+                let at = (row * side + column) * 4;
+                bytes[at] = address[0] as u8;
+                bytes[at + 1] = address[1] as u8;
+                bytes[at + 2] = column as u8;
+                bytes[at + 3] = row as u8;
+            }
+        }
+        bytes
+    }
+
+    fn world(address: [i32; 2], scale: f64) -> [f64; 4] {
+        let side = f64::from(TILE_SIZE) / scale;
+        [address[0] as f64 * side, address[1] as f64 * side, side, side]
+    }
+
+    /// The one-pass fill must equal the in-order blit byte for byte whenever
+    /// the tile spans are disjoint — that is every real residency set.
+    #[test]
+    fn single_pass_fill_matches_the_in_order_blit() {
+        let owned: Vec<([i32; 2], Vec<u8>)> = [[0, 0], [1, 0], [0, 1], [1, 1], [2, 1], [-1, 0]]
+            .into_iter()
+            .map(|address| (address, tile_bytes(address)))
+            .collect();
+        for (width, height, view_x, view_y) in [
+            (960u32, 540u32, 0., 0.),
+            (960, 540, -520., -12.),
+            (700, 300, -48., -20.),
+            (1300, 900, -24., -12.),
+        ] {
+            let options = options(width, height, View { x: view_x, y: view_y, zoom: 1. });
+            let tiles = owned
+                .iter()
+                .map(|(address, bytes)| (world(*address, 1.), bytes.as_slice()));
+            let produced = assemble_tiles(tiles, 1., &options);
+            let spans: Vec<SnappedSpan<'_>> = owned
+                .iter()
+                .filter_map(|(address, bytes)| {
+                    let dx = (world(*address, 1.)[0] + view_x).round() as i64;
+                    let dy = (world(*address, 1.)[1] + view_y).round() as i64;
+                    let (w, h) = (i64::from(width), i64::from(height));
+                    let side = i64::from(TILE_SIZE);
+                    if dx >= w || dy >= h || dx + side <= 0 || dy + side <= 0 {
+                        return None;
+                    }
+                    let (x0, y0) = (dx.max(0), dy.max(0));
+                    let (x1, y1) = ((dx + side).min(w), (dy + side).min(h));
+                    (x0 < x1 && y0 < y1).then_some(SnappedSpan {
+                        dx,
+                        dy,
+                        x0,
+                        x1,
+                        y0,
+                        y1,
+                        bytes: bytes.as_slice(),
+                    })
+                })
+                .collect();
+            assert!(!spans_overlap(&spans), "{width}x{height} spans must be disjoint");
+            let reference = blit_snapped(&spans, i64::from(width), i64::from(height));
+            assert_eq!(produced.len(), reference.len(), "{width}x{height} frame size");
+            assert!(produced == reference, "{width}x{height} must match the blit bytes");
+            assert!(produced == fill_snapped(&spans, i64::from(width), i64::from(height)));
+        }
+    }
+
+    /// A viewport the tiles do not cover keeps its transparent gap.
+    #[test]
+    fn uncovered_columns_stay_zero() {
+        let bytes = tile_bytes([0, 0]);
+        let options = options(600, 600, View { x: 0., y: 0., zoom: 1. });
+        let produced = assemble_tiles(std::iter::once(([0., 0., 512., 512.], bytes.as_slice())), 1., &options);
+        assert_eq!(produced.len(), 600 * 600 * 4);
+        // Columns 512..600 of every row are outside the tile.
+        for row in 0..600usize {
+            let at = (row * 600 + 512) * 4;
+            assert_eq!(&produced[at..at + 4], &[0u8, 0, 0, 0], "row {row}");
+        }
+        // The tile's own span is intact.
+        assert_eq!(&produced[0..4], &[0u8, 0, 0, 0]);
+        assert_eq!(&produced[(511 * 600 + 511) * 4..][..4], &[0, 0, 255u8, 255u8]);
+    }
+
+    /// Overlapping inputs keep the later tile on top, as the in-order blit
+    /// always did.
+    #[test]
+    fn overlapping_spans_keep_the_later_paint() {
+        let first = tile_bytes([1, 1]);
+        let second = tile_bytes([2, 2]);
+        let options = options(512, 512, View { x: 0., y: 0., zoom: 1. });
+        let produced = assemble_tiles(
+            [
+                ([0., 0., 512., 512.], first.as_slice()),
+                ([100., 100., 512., 512.], second.as_slice()),
+            ]
+            .into_iter(),
+            1.,
+            &options,
+        );
+        assert_eq!(&produced[0..4], &[1u8, 1, 0, 0], "the first tile still paints");
+        let at = (300 * 512 + 300) * 4;
+        assert_eq!(
+            &produced[at..at + 4],
+            &[2, 2, 200u8, 200u8],
+            "the second tile wins inside the overlap"
         );
     }
 }
