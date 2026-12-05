@@ -174,9 +174,14 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
   const rowHeight = uiMode === 'sketch' ? 25 : 32
-  const setLayerExpanded = (id: string, expanded: boolean) => setDisclosure(old => ({
-    ...old, [uiMode]: new Map(old[uiMode]).set(id, expanded),
-  }))
+  const setLayerExpanded = (id: string, expanded: boolean, includeDescendants = false) => {
+    const ids = includeDescendants ? visibleLayerBranch(s.doc, id) : [id]
+    setDisclosure(old => {
+      const overrides = new Map(old[uiMode])
+      for (const target of ids) overrides.set(target, expanded)
+      return { ...old, [uiMode]: overrides }
+    })
+  }
   const list = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null)
   const renaming = s.renamingLayer, setRenaming = (id: string | null) => editor.set({ renamingLayer: id })
   const [context, setContext] = useState<{ x: number; y: number; id: string } | null>(null)
@@ -738,15 +743,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   tabIndex={-1}
                   onClick={(e) => {
                     e.stopPropagation()
-                    if (uiMode === 'sketch' && e.altKey) {
-                      const branch = visibleLayerBranch(s.doc, id)
-                      setDisclosure(old => {
-                        if (branch.every(key => old.sketch.get(key) === true)) return old
-                        const overrides = new Map(old.sketch)
-                        for (const key of branch) overrides.set(key, true)
-                        return { ...old, sketch: overrides }
-                      })
-                    } else setLayerExpanded(id, !expanded)
+                    setLayerExpanded(id, !expanded, e.altKey)
                   }}
                 >
                   {n.children.length ? (
