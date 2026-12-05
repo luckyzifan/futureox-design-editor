@@ -2578,6 +2578,11 @@ impl Engine {
             self.layout_dirty = false;
             self.layout_noop_verified = false;
         }
+        // Sampling and restoring the authored page replace the resolved
+        // scene without changing its geometry revision.
+        self.scene_features = None;
+        self.plain_root_cache = None;
+        self.analytic_backdrop_page = None;
         Ok(())
     }
     fn note_pose_ids(&mut self, ids: &[String]) {
@@ -3084,7 +3089,7 @@ impl Engine {
     /// a dirty layout never publishes the scan, because resolving it can
     /// still change the authored graph without a revision bump.
     fn scene_features(&mut self) -> SceneFeatures {
-        if let Some((revision, features)) = self.scene_features
+        if !self.layout_dirty && let Some((revision, features)) = self.scene_features
             && revision == self.geo_revision
         {
             return features;
@@ -3097,7 +3102,7 @@ impl Engine {
     }
     fn cached_scene_features(&self) -> Option<SceneFeatures> {
         self.scene_features
-            .filter(|(revision, _)| *revision == self.geo_revision)
+            .filter(|(revision, _)| !self.layout_dirty && *revision == self.geo_revision)
             .map(|(_, features)| features)
     }
     /// Root cull classification depends on node transforms and sizes only,
@@ -3107,7 +3112,7 @@ impl Engine {
         &mut self,
         page_id: &str,
     ) -> Option<std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>> {
-        if let Some((revision, page, roots)) = &self.plain_root_cache
+        if !self.layout_dirty && let Some((revision, page, roots)) = &self.plain_root_cache
             && *revision == self.geo_revision
             && page == page_id
         {
@@ -3126,7 +3131,7 @@ impl Engine {
     /// proves `export::visit_backdrops` emits nothing and every backdrop
     /// padding term is zero for this page.
     fn page_has_backdrop_effects(&mut self, page_id: &str) -> Result<bool, String> {
-        if let Some((revision, page, backdrop)) = &self.analytic_backdrop_page
+        if !self.layout_dirty && let Some((revision, page, backdrop)) = &self.analytic_backdrop_page
             && *revision == self.geo_revision
             && page == page_id
         {
@@ -3148,7 +3153,9 @@ impl Engine {
             }
             pending.extend(node.render_children().iter().map(String::as_str));
         }
-        self.analytic_backdrop_page = Some((self.geo_revision, page_id.to_owned(), backdrop));
+        if !self.layout_dirty {
+            self.analytic_backdrop_page = Some((self.geo_revision, page_id.to_owned(), backdrop));
+        }
         Ok(backdrop)
     }
     fn analytic_backdrop_requires_viewport(&mut self, options: &RenderOptions) -> Result<bool, String> {
@@ -3458,13 +3465,12 @@ impl Engine {
         if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
             return Ok(None);
         }
-        // Take the retained frame instead of copying it: the shifted pixels
-        // live in the same allocation, and only the final returned frame is
-        // materialised. A failure below drops the slot, never publishes it.
+        // Shift one working copy in place. Keep the source slot live until
+        // the replacement commits, including when strip work is cancelled.
         let mut shifted = if kind == 0 {
-            self.exact_viewports.remove(index).bytes
+            self.exact_viewports[index].bytes.clone()
         } else {
-            self.pan_tiles.remove(index).bytes
+            self.pan_tiles[index].bytes.clone()
         };
         if !shift_viewport_bytes_in_place(&mut shifted, options.width, options.height, dx, dy) {
             return Ok(None);
