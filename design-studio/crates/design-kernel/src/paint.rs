@@ -1769,9 +1769,63 @@ fn partition_rotated(coords: &ImageCoordinates, bounds: Rect, row_bytes: usize) 
     }
     Some(windows)
 }
+/// Gradient or solid sampling that does not touch a streamed image cache.
+/// Scanline workers can share it. Image rows and mesh fills stay on the
+/// calling thread.
+pub(crate) enum SharedPaint<'a> {
+    Solid(Pixel),
+    Gradient {
+        opacity: f32,
+        base: Pixel,
+        coordinates: &'a GradientCoordinates,
+        stops: &'a [(f64, Pixel)],
+        ramp: Option<&'a crate::gradient_color::Ramp>,
+    },
+}
+
+impl SharedPaint<'_> {
+    pub(crate) fn at(&self, device: crate::math::Point) -> Pixel {
+        match self {
+            Self::Solid(pixel) => *pixel,
+            Self::Gradient { opacity, base, coordinates, stops, ramp } => {
+                let color = match coordinates.locate(device) {
+                    None => *base,
+                    Some((left, right, k)) => {
+                        if left == right {
+                            stops[left].1
+                        } else if let Some(ramp) = ramp {
+                            ramp.sample(left, right, k)
+                        } else {
+                            let a = stops[left].1;
+                            let b = stops[right].1;
+                            Pixel(std::array::from_fn(|c| a.0[c] + (b.0[c] - a.0[c]) * k))
+                        }
+                    }
+                };
+                color.opacity(*opacity)
+            }
+        }
+    }
+}
+
 impl Sampler {
     pub fn solid(&self) -> Option<Pixel> {
         (self.kind == "solid").then(|| self.base.opacity(self.opacity))
+    }
+    pub(crate) fn shared_paint(&self) -> Option<SharedPaint<'_>> {
+        if self.image.is_some() || self.mesh_sampler.is_some() {
+            return None;
+        }
+        if let Some(coordinates) = &self.gradient_coordinates {
+            return Some(SharedPaint::Gradient {
+                opacity: self.opacity,
+                base: self.base,
+                coordinates,
+                stops: &self.stops,
+                ramp: self.color_ramp.as_deref(),
+            });
+        }
+        Some(SharedPaint::Solid(self.base.opacity(self.opacity)))
     }
     /// Apply authored image adjustments to a sampled premultiplied texel:
     /// unpremultiply (the shader adjusts straight RGB), run the ported math in
