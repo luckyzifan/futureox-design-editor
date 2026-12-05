@@ -698,7 +698,7 @@ impl NativeGpu {
         let mut resident = self.resident_curves.borrow_mut();
         let replace = resident.as_ref().is_none_or(|entry| entry.capacity < logical);
         if replace {
-            let capacity = logical.max(16).next_power_of_two();
+            let capacity = logical.max(16);
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Monotone analytic segments"),
                 size: capacity as u64,
@@ -712,7 +712,7 @@ impl NativeGpu {
                 capacity,
                 words: words.iter().map(|word| word.to_bits()).collect(),
             });
-            return (buffer, logical, logical);
+            return (buffer, capacity, logical);
         }
         let entry = resident.as_mut().unwrap();
         if full_buffer_upload() {
@@ -720,7 +720,7 @@ impl NativeGpu {
             self.queue.write_buffer(&entry.buffer, 0, &bytes);
             entry.words.clear();
             entry.words.extend(words.iter().map(|word| word.to_bits()));
-            return (entry.buffer.clone(), logical, logical);
+            return (entry.buffer.clone(), entry.capacity, logical);
         }
         let mut first = 0;
         let shared = entry.words.len().min(words.len());
@@ -729,7 +729,7 @@ impl NativeGpu {
         }
         let unchanged_prefix = first == shared && words.len() <= entry.words.len();
         if unchanged_prefix {
-            return (entry.buffer.clone(), logical, 0);
+            return (entry.buffer.clone(), entry.capacity, 0);
         }
         let end = if words.len() > entry.words.len() {
             words.len()
@@ -749,7 +749,7 @@ impl NativeGpu {
         for (slot, word) in entry.words[first..end].iter_mut().zip(&words[first..end]) {
             *slot = word.to_bits();
         }
-        (entry.buffer.clone(), logical, (end - first) * 4)
+        (entry.buffer.clone(), entry.capacity, (end - first) * 4)
     }
 
     /// Synchronous, bounded native render. Invoke from a bounded blocking worker
@@ -1092,7 +1092,7 @@ impl<'a> Frame<'a> {
         floating: bool,
         software_raster: bool,
     ) -> Self {
-        let (curves, curve_bytes_len, curve_upload) = gpu.sync_curves(curves);
+        let (curves, curve_capacity, curve_upload) = gpu.sync_curves(curves);
         gpu.curve_upload_bytes
             .set(gpu.curve_upload_bytes.get() + curve_upload);
         let (uniform, instances, mut uniforms) = match gpu.pooled_frame_buffers.borrow_mut().take()
@@ -1126,8 +1126,8 @@ impl<'a> Frame<'a> {
         let ledger = gpu.ledger.clone();
         ledger.alloc(GpuMemoryCategory::Buffer, UNIFORM_BYTES);
         ledger.alloc(GpuMemoryCategory::FixedArray, (MAX_INSTANCES * 4) as u64);
-        ledger.alloc(GpuMemoryCategory::FixedArray, curve_bytes_len as u64);
-        let ledger_curves_bytes = curve_bytes_len as u64;
+        ledger.alloc(GpuMemoryCategory::FixedArray, curve_capacity as u64);
+        let ledger_curves_bytes = curve_capacity as u64;
         let mut frame = Self {
             gpu,
             color,
