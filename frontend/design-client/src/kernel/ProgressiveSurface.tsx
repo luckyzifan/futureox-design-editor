@@ -3618,7 +3618,8 @@ focus?: SurfaceProps['overview'],
           const CompositeSurface = residentDisplay && rasterClient ? ResidentCompositeSurface : TileCompositeSurface
           return <CompositeSurface key={residentDisplay && rasterClient ? 'resident' : 'bitmap'} client={rasterClient!}
             ariaLabel={english ? 'GPU compositing canvas' : 'GPU 合成画布'}
-navigationInputOwner={props.navigationInputOwner}
+          navigationInputOwner={props.navigationInputOwner}
+          subscribeHistoryChanges={props.subscribeHistoryChanges}
           {...(residentDisplay ? { reuseSequence: previewReuseSequence.current, overviewPresentation,
             progressiveBlurDragActive: props.progressiveBlurDragActive,
             panGestureActive: props.panGestureActive, livePanCamera: props.livePanCamera } : {})}

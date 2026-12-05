@@ -85,6 +85,7 @@ export function ResidentCompositeSurface(props: {
    * This is not a GPU completion or a rendered-pixel quality certificate. */
   onCompositeItems?: (items: readonly CompositeItem[]) => void
   onTranslatedCoverage?: (source:DesignDocument,offset:{x:number;y:number},sequence:number,failed:()=>void,region?:Bounds)=>boolean
+  subscribeHistoryChanges?: SurfaceProps['subscribeHistoryChanges']
   /** Editor camera publication. Coalesced pan samples project through it
    * without waiting for the next committed render. */
   navigationInputOwner?: object
@@ -717,6 +718,11 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       if (canvas.current === el) canvas.current = null
     }
   }, [props.client, props.livePanCamera])
+  useLayoutEffect(() => props.subscribeHistoryChanges?.(() => {
+    if (!atomicCanvas.current) return
+    presentation.current.retirePendingBitmaps()
+    lastFrameSignature.current = ''
+  }), [props.subscribeHistoryChanges])
   useLayoutEffect(() => {
     canvas.current?.setAttribute('aria-label', props.ariaLabel ?? 'GPU 合成画布')
   }, [props.ariaLabel, props.client, props.livePanCamera])

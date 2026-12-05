@@ -46,6 +46,13 @@ export class ResidentPresentation {
   private acknowledged = 0
   private current?: { id: string; frame: PresentedFrame }
   private pending = new Map<string, { serial: number; frame: PresentedFrame }>()
+  /** A history edit can supersede queued bitmaps before another display ACK.
+   * Preserve the old receipts for snapshot reads of the accepted canvas. */
+  retirePendingBitmaps() {
+    this.acknowledged = this.serial + 1
+    this.current = undefined
+  }
+
   stage(frame: PresentedFrame | null): string | undefined {
     if (!frame) return undefined
     const previous = this.current
