@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
 
 const fail = (error, code = error?.code || 'AGENT') => ({
   status: 'error',
@@ -37,7 +38,7 @@ function classifyExit(info, stderr, port) {
   return Object.assign(new Error(`设计助手已退出。${why}`), { code: 'AGENT_EXIT' })
 }
 
-export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = process.env, readyTimeoutMs = 8000, pollMs = 40 } = {}) {
+export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = windowsDocumentChildEnvironment(process.env), readyTimeoutMs = 8000, pollMs = 40 } = {}) {
   let child = null
   let base = ''
   let starting = null

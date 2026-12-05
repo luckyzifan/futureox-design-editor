@@ -1,5 +1,6 @@
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
+import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
 
 /** Outside ASAR so both Electron and external stdio clients can run these exact files. */
 export function desktopMcpPaths(resourcesPath) {
@@ -44,6 +45,8 @@ export function desktopMcpClientConfig(connection, {
     command: executable, args: [figma ? paths.figmaCli : paths.cli],
     env: {
       ...packagedElectronLaunchEnv(env, platform),
+      // Windows has no standalone native-memory probe.
+      ...windowsDocumentChildEnvironment({}, platform),
       FUTUREOX_DESIGN_SOCKET: connection.endpoint,
       FUTUREOX_DESIGN_SESSION: connection.sessionId,
       FUTUREOX_DESIGN_BRIDGE_TOKEN: connection.token,

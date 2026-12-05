@@ -10,6 +10,7 @@ import { NativeRenderFrame } from './native-render-frame.mjs'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
+import { documentChildEnvironment } from './document-capacity.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
@@ -51,7 +52,16 @@ export class NativeRenderProcess {
     const args = ['--serve', '--backend', this.backend]
     if (this.protocol === 'frb1') args.push('--serve-protocol', 'frb1')
     if (this.fontPath) args.push('--font', this.fontPath)
-    this.proc = this.spawn(this.binaryPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    // The renderer expands component documents under the same trusted startup
+    // budget as the backend/preparation children. Without this, a Windows host
+    // has no runtime reading and the kernel falls back to 512 MiB.
+    this.proc = this.spawn(this.binaryPath, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(process.platform === 'win32' ? {
+        windowsHide: true,
+        env: documentChildEnvironment(process.env),
+      } : {}),
+    })
     const fail = error => { void this.stop(error) }
     this.proc.stdout.on('data', chunk => this.consume(chunk))
     this.proc.stdout.on('error', fail)
