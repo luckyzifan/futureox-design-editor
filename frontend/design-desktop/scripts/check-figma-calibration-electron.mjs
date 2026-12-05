@@ -11,7 +11,7 @@ import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-c
 import { forma_decode_json, forma_encode_json, GraphApi, initSync, VectorEngine } from '../../design-client/src/generated/design-kernel/design_kernel.js'
 
 const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
-const application = option('application') ?? fileURLToPath(new URL('..', import.meta.url))
+const application = option('application') ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const requestedOutput = option('output')
 assert.ok(path.isAbsolute(application) && (!requestedOutput || path.isAbsolute(requestedOutput)))
 

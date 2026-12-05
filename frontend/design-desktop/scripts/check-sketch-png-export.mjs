@@ -9,7 +9,7 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 
 const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture')
-const application = option('application') ?? fileURLToPath(new URL('..', import.meta.url))
+const application = option('application') ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const requestedOutput = option('output')
 assert.ok(fixture && path.isAbsolute(fixture), 'Supply the original fixture with --fixture=/absolute/117.sketch')
 assert.ok(path.isAbsolute(application) && (!requestedOutput || path.isAbsolute(requestedOutput)))
