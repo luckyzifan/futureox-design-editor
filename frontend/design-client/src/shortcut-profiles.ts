@@ -80,7 +80,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     .map(binding => ({ ...binding }))
   if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') {
     for (const command of ['set-tool-brush', 'set-tool-annotate']) tools.delete(command)
-  } else bindings.push(...figmaBindings)
+  } else bindings.push(...figmaBindings, {
+    command: 'go-to-main-component',
+    combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
+    physicalCode: 'KeyK',
+  })
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
   if (profile === 'figma-like' && uiMode !== 'sketch' && !figmaDraw) {

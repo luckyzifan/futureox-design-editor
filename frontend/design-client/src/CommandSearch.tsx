@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, filterCommandSearch, quickInsertEntries, runCommandSearch, type CommandSearchEntry } from './command-search'
+import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, filterCommandSearch, quickInsertEntries, quickInsertSwapTarget, runCommandSearch, type CommandSearchEntry } from './command-search'
 import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
@@ -68,18 +68,23 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const chooseGroup = (next: string | null) => {
     setGroup(next); setActive(0); setQuery(''); closeFilter()
   }
-  const activate = async (entry: CommandSearchEntry | undefined) => {
+  const activate = async (entry: CommandSearchEntry | undefined, swap = false) => {
     if (!entry || entry.disabled || running.current) return
+    const swapTarget = swap ? quickInsertSwapTarget(editor) : undefined
+    if (swap && !swapTarget) return
     running.current = true
     const before = editor.state.doc
     const pending = hasPendingEdits(editor)
     const reopen = commandSearchReturnTarget()
     // Drop the modal before dispatch. The shared command path refuses work while a dialog owns the keyboard.
     flushSync(() => closeCommandSearch())
-    try { await runCommandSearch(editor, entry, context) }
+    try { await runCommandSearch(editor, entry, context, swapTarget) }
     finally { running.current = false }
     if (pending && hasPendingEdits(editor) && editor.state.doc === before) requestCommandSearch(reopen, scope)
   }
+  const swapModifier = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) =>
+    inserting && uiMode === 'figma' && !event.metaKey && !event.shiftKey &&
+    (context.platform === 'mac' ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey)
   return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeCommandSearch() } }}>
     <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
       role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`}
@@ -144,7 +149,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         }
         if (event.key === 'Enter' && event.target === input.current) {
           event.preventDefault()
-          if (!event.repeat) void activate(selected)
+          if (!event.repeat) void activate(selected, swapModifier(event))
         }
       }}>
       <header>
@@ -177,7 +182,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         {filtered.map((entry, entryIndex) => <button type="button" key={entry.id} id={`${listId}-${entry.id}`} role="option"
           className="command-search-option" data-command={entry.id} aria-selected={entryIndex === index}
           aria-disabled={entry.disabled || undefined} onMouseMove={() => setActive(entryIndex)}
-          onClick={() => void activate(entry)}>
+          onClick={event => void activate(entry, swapModifier(event))}>
           <b>{entry.label}</b>
           {entry.shortcut ? <kbd>{entry.shortcut}</kbd> : <span />}
           {entry.reason || entry.detail ? <span className="command-search-reason">{entry.reason || entry.detail}</span> : null}
