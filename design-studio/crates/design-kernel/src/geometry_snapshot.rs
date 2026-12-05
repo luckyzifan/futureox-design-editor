@@ -79,13 +79,25 @@ pub(crate) fn prepare_node_geometry(
 ) -> Result<Rect, String> {
     prepare_node_geometry_impl(id,parent,context,paths,local_strokes,prepared,segments,true)
 }
+pub(crate) fn prepare_node_geometry_with_lines(
+    id: &str,
+    parent: Transform,
+    context: (&Document, &Fonts, Rect, bool),
+    paths: &mut HashMap<String, crate::path::SharedPaths>,
+    local_strokes: &mut crate::resident_strokes::ResidentStrokes,
+    prepared: &mut HashMap<String, Prepared>,
+    segments: &mut usize,
+    lines: Option<&mut crate::pose_geometry::LineBasisCache>,
+) -> Result<Rect, String> {
+    prepare_node_geometry_supported::<false>(id, parent, context, paths, local_strokes, prepared, segments, true, None, None, None, None, lines)
+}
 fn prepare_node_geometry_impl(
     id: &str, parent: Transform, context: (&Document, &Fonts, Rect, bool),
     paths: &mut HashMap<String, crate::path::SharedPaths>,
     local_strokes: &mut crate::resident_strokes::ResidentStrokes,
     prepared: &mut HashMap<String, Prepared>, segments: &mut usize, early: bool,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false>(id,parent,context,paths,local_strokes,prepared,segments,early,None,None,None,None)
+    prepare_node_geometry_supported::<false>(id,parent,context,paths,local_strokes,prepared,segments,early,None,None,None,None,None)
 }
 /// Leaves whose conservative device box lies inside `guard` already have the
 /// contours a tighter flatten would produce: chord replacement runs only
@@ -113,15 +125,17 @@ pub(crate) fn prepare_node_geometry_indexed(
     paths:&mut HashMap<String,crate::path::SharedPaths>,local_strokes:&mut crate::resident_strokes::ResidentStrokes,
     prepared:&mut HashMap<String,Prepared>,segments:&mut usize,support:Option<&crate::world_support::WorldSupport>,
     enclosing_geometry: Option<&HashMap<String, Prepared>>,
+    lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect,String>{
-    prepare_node_geometry_supported::<false>(id,parent,context,paths,local_strokes,prepared,segments,true,support.map(|index|(index,parent)),None,None,enclosing_geometry)
+    prepare_node_geometry_supported::<false>(id,parent,context,paths,local_strokes,prepared,segments,true,support.map(|index|(index,parent)),None,None,enclosing_geometry,lines)
 }
 pub(crate) fn prepare_cpu_frame_geometry(
     id: &str, camera: Transform, context: (&Document, &Fonts, Rect, bool),
     paths: &mut HashMap<String, crate::path::SharedPaths>, strokes: &mut crate::resident_strokes::ResidentStrokes,
     prepared: &mut HashMap<String, Prepared>, segments: &mut usize, reuse: &mut crate::cpu_frame_plan::FrameGeometry,
+    lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<true>(id, camera, context, paths, strokes, prepared, segments, true, None, Some(reuse), None, None)
+    prepare_node_geometry_supported::<true>(id, camera, context, paths, strokes, prepared, segments, true, None, Some(reuse), None, None, lines)
 }
 fn prepare_node_geometry_supported<const FRAME: bool>(
     id:&str,parent:Transform,context:(&Document,&Fonts,Rect,bool),
@@ -131,6 +145,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     mut reuse:Option<&mut crate::cpu_frame_plan::FrameGeometry>,
     _span_source: Option<&Node>,
     enclosing_geometry: Option<&HashMap<String, Prepared>>,
+    mut lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect,String>{
     crate::render_cancellation::checkpoint()?;
     if let Some(cached) = prepared.get(id) {
@@ -375,20 +390,28 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         );
         return Ok(Rect::default());
     }
-    let mut fill = {
+    let flatten_fill = |path: &crate::path::Path| -> Result<Vec<crate::path::Contour>, String> {
         let _span = crate::drag_profile::Span::fill_flatten();
-        fill_path.flatten_for_fill(
+        let fill = path.flatten_for_fill(
             matrix,
-            if compatible {
-                0.0001220703125
-            } else {
-                0.015625
-            },
+            if compatible { 0.0001220703125 } else { 0.015625 },
             guard,
             compatible,
-        )?
+        )?;
+        crate::drag_profile::add_fill_points(fill.iter().map(|contour| contour.points.len()).sum());
+        Ok(fill)
     };
-    crate::drag_profile::add_fill_points(fill.iter().map(|contour| contour.points.len()).sum());
+    let mut fill = if let Some(lines) = lines.as_deref_mut() {
+        if let Some(projected) = lines.project(id, &paths[id], matrix) {
+            projected
+        } else {
+            let fill = flatten_fill(fill_path)?;
+            lines.observe(id, &paths[id], matrix, &fill);
+            fill
+        }
+    } else {
+        flatten_fill(fill_path)?
+    };
     // Analytic Sketch text uses a FreeType mask. Figma profiles keep the
     // outlines; WASM has no FreeType and also keeps them.
     if !compatible {
@@ -453,7 +476,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let span_source = None;
     for child in n.render_children() {
         child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME>(
-            child, matrix, context, paths, local_strokes, prepared, segments, early,support,reuse.as_deref_mut(),span_source,enclosing_geometry,
+            child, matrix, context, paths, local_strokes, prepared, segments, early,support,reuse.as_deref_mut(),span_source,enclosing_geometry,lines.as_deref_mut(),
         )?);
     }
     if n.clip && !own.empty() {

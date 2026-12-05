@@ -1769,9 +1769,63 @@ fn partition_rotated(coords: &ImageCoordinates, bounds: Rect, row_bytes: usize) 
     }
     Some(windows)
 }
+/// Gradient or solid sampling that does not touch a streamed image cache.
+/// Scanline workers can share it. Image rows and mesh fills stay on the
+/// calling thread.
+pub(crate) enum SharedPaint<'a> {
+    Solid(Pixel),
+    Gradient {
+        opacity: f32,
+        base: Pixel,
+        coordinates: &'a GradientCoordinates,
+        stops: &'a [(f64, Pixel)],
+        ramp: Option<&'a crate::gradient_color::Ramp>,
+    },
+}
+
+impl SharedPaint<'_> {
+    pub(crate) fn at(&self, device: crate::math::Point) -> Pixel {
+        match self {
+            Self::Solid(pixel) => *pixel,
+            Self::Gradient { opacity, base, coordinates, stops, ramp } => {
+                let color = match coordinates.locate(device) {
+                    None => *base,
+                    Some((left, right, k)) => {
+                        if left == right {
+                            stops[left].1
+                        } else if let Some(ramp) = ramp {
+                            ramp.sample(left, right, k)
+                        } else {
+                            let a = stops[left].1;
+                            let b = stops[right].1;
+                            Pixel(std::array::from_fn(|c| a.0[c] + (b.0[c] - a.0[c]) * k))
+                        }
+                    }
+                };
+                color.opacity(*opacity)
+            }
+        }
+    }
+}
+
 impl Sampler {
     pub fn solid(&self) -> Option<Pixel> {
         (self.kind == "solid").then(|| self.base.opacity(self.opacity))
+    }
+    pub(crate) fn shared_paint(&self) -> Option<SharedPaint<'_>> {
+        if self.image.is_some() || self.mesh_sampler.is_some() {
+            return None;
+        }
+        if let Some(coordinates) = &self.gradient_coordinates {
+            return Some(SharedPaint::Gradient {
+                opacity: self.opacity,
+                base: self.base,
+                coordinates,
+                stops: &self.stops,
+                ramp: self.color_ramp.as_deref(),
+            });
+        }
+        Some(SharedPaint::Solid(self.base.opacity(self.opacity)))
     }
     /// Apply authored image adjustments to a sampled premultiplied texel:
     /// unpremultiply (the shader adjusts straight RGB), run the ported math in
@@ -2283,8 +2337,270 @@ impl Sampler {
         };
         color.opacity(self.opacity)
     }
+
+    /// Axis-aligned image whose analytic sample is ordinary bilinear.
+    /// Half-scale footprints, patterns, projections and sketch mip filters stay
+    /// on [`Self::at`]. The returned value does not borrow this sampler.
+    pub(crate) fn plain_linear_image(&self) -> Option<PlainLinearImage> {
+        if self.adjust.is_some() || self.sketch_png_footprint {
+            return None;
+        }
+        let coords = self.image_coordinates.as_ref()?;
+        if coords.projection.is_some()
+            || coords.pattern.is_some()
+            || coords.paint_inverse.is_some()
+            || coords.sketch_motion_phase.is_some()
+            || !matches!(coords.fit.as_str(), "stretch" | "cover" | "contain")
+        {
+            return None;
+        }
+        let inverse = coords.inverse.0;
+        if inverse[1] != 0. || inverse[2] != 0. {
+            return None;
+        }
+        let SampleImage::Surface(image) = self.image.as_ref()? else {
+            return None;
+        };
+        if image.rect.w == 0
+            || image.rect.h == 0
+            || image.rect.w as f64 != coords.image[0]
+            || image.rect.h as f64 != coords.image[1]
+            || coords
+                .size
+                .iter()
+                .any(|value| !value.is_finite() || *value <= 0.)
+        {
+            return None;
+        }
+        let axis = |m: f64,
+                    b: f64,
+                    size: f64,
+                    extent: f64,
+                    placement: Option<(f64, f64)>|
+         -> Option<PlainAxis> {
+            let (ratio, inset, use_ratio) = match placement {
+                Some((ratio, inset)) if ratio.is_finite() && ratio > 0. && inset.is_finite() => {
+                    (ratio, inset, true)
+                }
+                Some(_) => return None,
+                None => (1., 0., false),
+            };
+            (m.is_finite()
+                && b.is_finite()
+                && size.is_finite()
+                && extent.is_finite()
+                && extent > 0.)
+                .then_some(PlainAxis {
+                    m,
+                    b,
+                    size,
+                    image: extent,
+                    ratio,
+                    inset,
+                    use_ratio,
+                })
+        };
+        let placement = coords.linear_placement;
+        let x = axis(
+            inverse[0],
+            inverse[4],
+            coords.size[0],
+            coords.image[0],
+            placement.map(|(ratio, inset)| (ratio, inset[0])),
+        )?;
+        let y = axis(
+            inverse[3],
+            inverse[5],
+            coords.size[1],
+            coords.image[1],
+            placement.map(|(ratio, inset)| (ratio, inset[1])),
+        )?;
+        let stride = |axis: PlainAxis| (axis.q(1.) - axis.q(0.)).abs();
+        let sx = stride(x);
+        let sy = stride(y);
+        if !sx.is_finite() || !sy.is_finite() {
+            return None;
+        }
+        // Stay off the half-scale footprint, including a small margin so a
+        // one-ulp difference between this derivative and a pixel-local
+        // difference cannot select bilinear where the footprint filter runs.
+        let minimum = if self.sketch_cover_fill_footprint {
+            1.3
+        } else {
+            1.5
+        };
+        let near_band = |stride: f64| stride >= minimum - 1e-4 && stride < 2.5 + 1e-4;
+        if near_band(sx) && near_band(sy) {
+            return None;
+        }
+        Some(PlainLinearImage {
+            image: Arc::clone(image),
+            x,
+            y,
+            contain: coords.fit == "contain",
+            integer_mag: coords.sketch_integer_magnification,
+            linear: self.linear_sampling,
+            opacity: self.opacity,
+            cleared: Pixel::default().opacity(self.opacity),
+        })
+    }
 }
 
+
+#[derive(Clone, Copy)]
+struct PlainAxis {
+    m: f64,
+    b: f64,
+    size: f64,
+    image: f64,
+    ratio: f64,
+    inset: f64,
+    use_ratio: bool,
+}
+
+impl PlainAxis {
+    fn q(self, device: f64) -> f64 {
+        let local = self.m * device + self.b;
+        if self.use_ratio {
+            (local - self.inset) / self.ratio
+        } else {
+            local / self.size * self.image
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PlainSample {
+    pub empty: bool,
+    pub center: f64,
+    pub ix: i32,
+    pub frac: f32,
+    pub q_bits: u64,
+}
+
+/// Decoded bitmap plus the separable placement used to shade it.
+/// `color` matches [`Sampler::at`] for every placement [`Sampler::plain_linear_image`] returns.
+pub(crate) struct PlainLinearImage {
+    image: Arc<Surface>,
+    x: PlainAxis,
+    y: PlainAxis,
+    contain: bool,
+    integer_mag: bool,
+    linear: bool,
+    opacity: f32,
+    cleared: Pixel,
+}
+
+impl PlainLinearImage {
+    pub(crate) fn surface(&self) -> &Arc<Surface> {
+        &self.image
+    }
+
+    pub(crate) fn plane_key(&self, fract_x: u64, fract_y: u64) -> crate::image_plane::PlaneKey {
+        crate::image_plane::PlaneKey {
+            fract_x,
+            fract_y,
+            opacity: self.opacity.to_bits(),
+            contain: self.contain,
+            integer_mag: self.integer_mag,
+            linear: self.linear,
+            x_ratio_mode: self.x.use_ratio,
+            y_ratio_mode: self.y.use_ratio,
+            x_m: self.x.m.to_bits(),
+            x_size: self.x.size.to_bits(),
+            x_image: self.x.image.to_bits(),
+            x_ratio: self.x.ratio.to_bits(),
+            x_inset: self.x.inset.to_bits(),
+            y_m: self.y.m.to_bits(),
+            y_size: self.y.size.to_bits(),
+            y_image: self.y.image.to_bits(),
+            y_ratio: self.y.ratio.to_bits(),
+            y_inset: self.y.inset.to_bits(),
+        }
+    }
+
+    pub(crate) fn x_sample(&self, device: f64) -> PlainSample {
+        self.sample_axis(self.x, device)
+    }
+
+    pub(crate) fn y_sample(&self, device: f64) -> PlainSample {
+        self.sample_axis(self.y, device)
+    }
+
+    fn sample_axis(&self, axis: PlainAxis, device: f64) -> PlainSample {
+        let q = axis.q(device);
+        let q_bits = q.to_bits();
+        if !q.is_finite() || (self.contain && (q < 0. || q >= axis.image)) {
+            return PlainSample {
+                empty: true,
+                center: 0.,
+                ix: 0,
+                frac: 0.,
+                q_bits,
+            };
+        }
+        let mut center = q.clamp(0.5, axis.image - 0.5);
+        if self.integer_mag {
+            center = center.floor() + 0.5;
+        }
+        let shifted = center - 0.5;
+        PlainSample {
+            empty: false,
+            center,
+            ix: shifted.floor() as i32,
+            frac: (shifted - shifted.floor()) as f32,
+            q_bits,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn pixel(&self, x: &PlainSample, y: &PlainSample) -> Pixel {
+        if x.empty || y.empty {
+            return self.cleared;
+        }
+        if self.linear {
+            self.sample_linear(x, y)
+        } else {
+            crate::blend::sample_from(x.center, y.center, |sx, sy| self.texel(sx, sy))
+                .opacity(self.opacity)
+        }
+    }
+
+    pub(crate) fn color(&self, x: f64, y: f64) -> Pixel {
+        self.pixel(&self.x_sample(x), &self.y_sample(y))
+    }
+
+    #[inline(always)]
+    fn sample_linear(&self, x: &PlainSample, y: &PlainSample) -> Pixel {
+        let p = [
+            self.texel(x.ix, y.ix),
+            self.texel(x.ix + 1, y.ix),
+            self.texel(x.ix, y.ix + 1),
+            self.texel(x.ix + 1, y.ix + 1),
+        ];
+        Pixel(std::array::from_fn(|channel| {
+            crate::sampling::bilinear_finite(
+                [
+                    p[0].0[channel],
+                    p[1].0[channel],
+                    p[2].0[channel],
+                    p[3].0[channel],
+                ],
+                x.frac,
+                y.frac,
+            )
+        }))
+        .opacity(self.opacity)
+    }
+
+    #[inline(always)]
+    fn texel(&self, x: i32, y: i32) -> Pixel {
+        self.image
+            .rect
+            .index(x, y)
+            .map_or(Pixel::default(), |index| self.image.pixels[index])
+    }
+}
 pub fn solid_rgba8(color: &str, opacity: f32) -> Result<Pixel, String> {
     Ok(premultiply_byte_color(Pixel::hex(color, 1.)?, opacity))
 }
@@ -2599,5 +2915,123 @@ mod tests {
         assert_eq!((surface.rect.w, surface.rect.h, count), (2, 1, 2));
         assert!(surface.pixels[1].0[0] > surface.pixels[0].0[0], "adjacent 16-bit samples must not collapse to RGBA8");
         assert_eq!(surface.pixels[0].0[3], 1.);
+    }
+
+    fn bits(pixel: Pixel) -> [u32; 4] {
+        pixel.0.map(f32::to_bits)
+    }
+
+    fn plain_matches_at(fit: &str, zoom: f64, tx: f64, ty: f64, opacity: f32, offset: (f64, f64)) {
+        let uri = png_uri(12, 9);
+        let node: crate::scene::Node = serde_json::from_value(serde_json::json!({
+            "id": "n", "kind": "rectangle", "width": 20.0, "height": 14.0,
+            "fills": [{ "kind": "image", "color": "#000000", "image": uri, "fit": fit, "opacity": opacity }]
+        })).unwrap();
+        let paint = node.fills[0].clone();
+        let mut images = Images::default();
+        let matrix = Transform([zoom, 0., 0., zoom, tx, ty]);
+        let rect = Rect::new(-3, -2, 28, 20);
+        let mut sampler = Sampler::new(&paint, &node, matrix, rect, &mut images).unwrap();
+        sampler.prepare_sampled(&paint, rect, true).unwrap();
+        let plain = sampler.plain_linear_image().expect("separable bitmap");
+        for y in -4..24 {
+            for x in -4..30 {
+                let point = Point::new(x as f64 + offset.0, y as f64 + offset.1);
+                assert_eq!(
+                    bits(sampler.at(point)),
+                    bits(plain.color(point.x, point.y)),
+                    "{fit} zoom={zoom} at {point:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn separable_bitmap_shading_matches_the_analytic_sampler() {
+        for fit in ["stretch", "cover", "contain"] {
+            for zoom in [0.5, 1.0, 2.0] {
+                for (tx, ty) in [(0., 0.), (3.25, -1.5), (-4., 2.75)] {
+                    for opacity in [1.0, 0.35] {
+                        for offset in [
+                            (0.5, 0.5),
+                            (0.375, 0.125),
+                            (0.875, 0.375),
+                            (0.125, 0.625),
+                            (0.625, 0.875),
+                        ] {
+                            plain_matches_at(fit, zoom, tx, ty, opacity, offset);
+                        }
+                    }
+                }
+            }
+        }
+        let uri = png_uri(16, 16);
+        let node: crate::scene::Node = serde_json::from_value(serde_json::json!({
+            "id": "n", "kind": "rectangle", "width": 8.0, "height": 8.0,
+            "fills": [{ "kind": "image", "color": "#000000", "image": uri, "fit": "stretch" }]
+        }))
+        .unwrap();
+        let paint = &node.fills[0];
+        let mut images = Images::default();
+        let matrix = Transform([1., 0., 0., 1., 0., 0.]);
+        let mut sampler =
+            Sampler::new(paint, &node, matrix, Rect::new(0, 0, 8, 8), &mut images).unwrap();
+        sampler
+            .prepare_sampled(paint, Rect::new(0, 0, 8, 8), true)
+            .unwrap();
+        assert!(
+            sampler.plain_linear_image().is_none(),
+            "2× minification stays on the footprint filter"
+        );
+        let rotated = Transform([0.6, 0.8, -0.8, 0.6, 1., 2.]);
+        let mut sampler =
+            Sampler::new(paint, &node, rotated, Rect::new(0, 0, 8, 8), &mut images).unwrap();
+        sampler
+            .prepare_sampled(paint, Rect::new(0, 0, 8, 8), true)
+            .unwrap();
+        assert!(
+            sampler.plain_linear_image().is_none(),
+            "rotated bitmaps keep the general sampler"
+        );
+    }
+
+    #[test]
+    fn reused_bitmap_plane_matches_a_fresh_engine_for_pan_and_zoom() {
+        let uri = png_uri(48, 36);
+        let document = serde_json::json!({
+            "schemaVersion": 5, "id": "bitmap", "name": "bitmap",
+            "pages": [{ "id": "p", "name": "p", "children": ["a"], "background": "#ffffff" }],
+            "nodes": { "a": {
+                "id": "a", "kind": "rectangle", "width": 96.0, "height": 72.0,
+                "fills": [{ "kind": "image", "color": "#000000", "image": uri, "fit": "cover", "opacity": 1 }]
+            } }
+        }).to_string();
+        let views = [
+            (0., 0., 1.),
+            (-0.25, -0.125, 1.),
+            (-1., 0., 1.),
+            (-1.5, -0.5, 0.5),
+            (-2.125, 0.375, 2.),
+        ];
+        let render = |engine: &mut crate::Engine, view: (f64, f64, f64)| {
+            let options = serde_json::from_value(serde_json::json!({
+                "pageId": "p", "width": 96, "height": 72,
+                "view": { "x": view.0, "y": view.1, "zoom": view.2 },
+                "transparent": false, "grid": false, "rasterProfile": "analytic"
+            }))
+            .unwrap();
+            engine.render_unretained(&options).unwrap()
+        };
+        let mut warm = crate::Engine::new();
+        warm.load_document(&document).unwrap();
+        let mut frames = Vec::new();
+        for view in views {
+            frames.push(render(&mut warm, view));
+        }
+        for (view, warm_frame) in views.into_iter().zip(frames) {
+            let mut fresh = crate::Engine::new();
+            fresh.load_document(&document).unwrap();
+            assert_eq!(render(&mut fresh, view), warm_frame, "view {view:?}");
+        }
     }
 }
