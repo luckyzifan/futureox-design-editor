@@ -18,6 +18,7 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
+import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -153,6 +154,9 @@ export function canWarmDesktopCanvas(): boolean {
   return !!desktopHost?.preparation && typeof Worker !== 'undefined' &&
     backendPreference() === 'webgpu' && allowsResidentSdr(renderExecutionPolicy)
 }
+// Pinned once per page load from the immutable bridge. It only bounds how long
+// a preview waits for its first GPU programs; it never selects a renderer.
+const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -597,6 +601,8 @@ export class KernelClient {
       preview: boolean
       rasterProgress?: number
       workProgress?: number
+      /** Set while the worker is constructing this preview's GPU programs. */
+      gpuBuild?: number
       channel: 'canvas' | 'interaction'
     }
   >()
@@ -719,10 +725,22 @@ export class KernelClient {
         e.data.tileBitmap?.close()
         return
       }
+      if (e.data.gpuBuild !== undefined) {
+        // The worker is about to construct this preview's GPU programs. A cold
+        // program cache can take minutes on Windows, so a host launch budget
+        // bounds that wait; it ends at the first proof below that the programs exist.
+        const sequence=e.data.gpuBuild
+        if(p.preview&&!p.sourceWork&&gpuColdStartFallbackMs!==undefined&&Number.isSafeInteger(sequence)&&sequence>(p.gpuBuild??0)){
+          p.gpuBuild=sequence
+          this.renewPreviewWatchdogs()
+        }
+        return
+      }
       if (e.data.rasterProgress !== undefined) {
         const sequence=e.data.rasterProgress
         if(p.preview && Number.isSafeInteger(sequence) && sequence>(p.rasterProgress||0) && sequence<=524288){
           p.rasterProgress=sequence
+          p.gpuBuild=undefined
           this.renewPreviewWatchdogs()
         }
         return // Internal completed regions are not publishable viewport tiles.
@@ -731,7 +749,7 @@ export class KernelClient {
         const sequence=e.data.workProgress,stage=e.data.workStage,draws=e.data.drawCalls
         if(p.preview&&Number.isSafeInteger(sequence)&&sequence>(p.workProgress??0)&&
           (stage===1||stage===2&&Number.isSafeInteger(draws)&&draws>0)){
-          p.workProgress=sequence;this.renewPreviewWatchdogs()
+          p.workProgress=sequence;p.gpuBuild=undefined;this.renewPreviewWatchdogs()
         }
         return // Compiler completion / submitted work is liveness, not pixels.
       }
@@ -741,6 +759,7 @@ export class KernelClient {
       if (e.data.tile) {
         this.terminalDiagnostics.record('tile',{...sanitizeRecordFields(e.data.tile),requestId:e.data.id})
         recordRenderProfile(e.data.tile.prefetch ? '预取瓦片' : '可见瓦片', e.data.tile)
+        p.gpuBuild=undefined
         this.renewPreviewWatchdogs()
         try {
           p.progress?.({
@@ -833,9 +852,12 @@ export class KernelClient {
     // destroy its device merely because queue wait exceeded one idle timeout.
     // Silence still has the same 30-second bound. Duplicate/stale subregion
     // messages never renew it, and only complete tiles reach the UI callback.
+    // A preview still constructing its GPU programs waits only for the launch
+    // cold-start budget, when the host supplied one.
     for(const pending of this.pending.values())if(pending.preview&&!pending.sourceWork){
       clearTimeout(pending.timer)
-      pending.timer=setTimeout(()=>this.reset(new Error('画布瓦片预览超时，请重试'), 1),30000)
+      const silenceMs=previewSilenceMs(pending,gpuColdStartFallbackMs)
+      pending.timer=setTimeout(()=>this.reset(new Error(silenceMs===PREVIEW_SILENCE_MS?'画布瓦片预览超时，请重试':'GPU 画布程序准备超时，请重试'), 1),silenceMs)
     }
   }
   /** Acquire the page GPU slot, or return a promise that resolves once a

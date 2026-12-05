@@ -289,6 +289,29 @@ test('render policy is captured from trusted preload argv and deeply frozen', ()
   assert.equal(load(['?cpuOnly=true']).api.renderPolicy.cpuOnly, false)
 })
 
+test('GPU cold-start budget is an optional immutable launch argument, outside the execution policy', () => {
+  assert.equal(Object.hasOwn(load().api, 'gpuColdStartFallbackMs'), false)
+  assert.equal(Object.hasOwn(load(['--core-cpu-only']).api, 'gpuColdStartFallbackMs'), false)
+  for (const value of [1000, 8000, 29000]) {
+    const argv = [`--core-gpu-cold-start-fallback-ms=${value}`]
+    const { api } = load(argv)
+    assert.equal(api.gpuColdStartFallbackMs, value)
+    argv.length = 0
+    assert.equal(api.gpuColdStartFallbackMs, value)
+    assert.deepEqual(Object.keys(api).filter(key => key === 'gpuColdStartFallbackMs'), ['gpuColdStartFallbackMs'])
+    assert.equal(Object.hasOwn(api.renderPolicy, 'gpuColdStartFallbackMs'), false)
+  }
+})
+
+test('malformed or duplicate GPU cold-start arguments reject before exposing a bridge', () => {
+  for (const argv of [
+    ['--core-gpu-cold-start-fallback-ms='], ['--core-gpu-cold-start-fallback-ms=999'], ['--core-gpu-cold-start-fallback-ms=0'],
+    ['--core-gpu-cold-start-fallback-ms=29001'], ['--core-gpu-cold-start-fallback-ms=08000'], ['--core-gpu-cold-start-fallback-ms=+8000'],
+    ['--core-gpu-cold-start-fallback-ms=8000.0'], ['--core-gpu-cold-start-fallback-ms=8000 '],
+    ['--core-gpu-cold-start-fallback-ms=8000', '--core-gpu-cold-start-fallback-ms=9000'],
+  ]) assert.throws(() => load(argv), /--core-gpu-cold-start-fallback-ms/, argv.join(' '))
+})
+
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
   assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)

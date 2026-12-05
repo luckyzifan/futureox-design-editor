@@ -437,6 +437,9 @@ export interface DesktopBridge {
   readonly plugins?: PluginBridge
   readonly documentCapacity?: Readonly<{ memoryBytes: number }>
   readonly renderPolicy: Readonly<{ cpuOnly: boolean; gpuWorkingBudgetMiB?: number }>
+  /** Launch budget for the first GPU program set of a canvas. Absent keeps the
+   * ordinary preview silence bound. It is not part of the execution policy. */
+  readonly gpuColdStartFallbackMs?: number
   readonly nativeRender?: NativeRenderBridgeApi
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge
