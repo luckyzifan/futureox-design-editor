@@ -176,8 +176,8 @@ test('passes the selected FIG page to the owned export worker', async () => {
   const result = exportFigInWorker(document, undefined, pageId)
   const worker = ImportWorker.instances[0]
   expect(worker.postMessage.mock.calls[0][0]).toMatchObject({ format: 'fig-export', pageId })
-  worker.reply({ bytes: new Uint8Array([80, 75, 3, 4]).buffer })
-  expect(await result).toHaveLength(4)
+  worker.reply({ bytes: new Uint8Array([80, 75, 3, 4]).buffer, omittedPresetFormats: ['WEBP'] })
+  expect(await result).toEqual({ bytes: new Uint8Array([80, 75, 3, 4]), omittedPresetFormats: ['WEBP'] })
 })
 
 test.each(['cancel', 'timeout'] as const)('late FIG response after %s is not decoded', async reason => {

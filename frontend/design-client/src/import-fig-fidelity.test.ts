@@ -1122,10 +1122,12 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
-  // Keep a known canvas payload with the standalone NODE_CHANGES envelope.
+  // Pin the established main-branch payload, including the offline import envelope.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('fbcb451e7aa7b68701fec5f269d462207b461f42f42e75b6f9ed020337bbbe4e')
-  const output = decodeFig(bytes).data.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
+    .toBe('b49fd0bb2b011f43f99f9b255fc0fb01051138531ac24e2cec6ce4a83de76d60')
+  const message = decodeFig(bytes).data
+  expect(message.type).toBe('NODE_CHANGES')
+  const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
 }, 30000)
 

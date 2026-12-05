@@ -1,3 +1,9 @@
+export function figPresetOmissionMessage(formats: readonly string[], locale: string): string {
+  return locale === 'en'
+    ? `FIG exported with ${formats.join(', ')} export presets omitted.`
+    : `已导出 FIG。FIG 文件省略了 ${formats.join('、')} 导出预设。`
+}
+
 /** File-menu and header chrome. Chinese strings match the previous labels so existing flows stay addressable. */
 const phrases = {
   moreActions: ['更多工作区操作', 'More workspace actions'],

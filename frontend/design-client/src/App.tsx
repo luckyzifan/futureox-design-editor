@@ -113,7 +113,7 @@ import { ImportNotice } from './ImportNotice'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
-import { fileMenuText } from './file-menu-messages'
+import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
@@ -504,12 +504,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     try {
       editor.notify(locale === 'en' ? 'Generating native .fig archive…' : '正在生成原生 .fig 文件…')
-      const bytes = await exportFigInWorker(request.document, request.signal)
+      const { bytes, omittedPresetFormats } = await exportFigInWorker(request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       download(`${request.document.name || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
-      editor.notify(locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
+      editor.notify(omittedPresetFormats.length
+        ? figPresetOmissionMessage(omittedPresetFormats, locale)
+        : locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
     finally { exports.finish(request) }
     } finally { trace.finish() }

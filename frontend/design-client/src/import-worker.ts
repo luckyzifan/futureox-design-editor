@@ -67,7 +67,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
     }
     if (event.data.format === 'fig-export') {
       await initializeKernelModule()
-      const { export_fig_json } = await import('./generated/design-kernel/design_kernel')
+      const { export_fig_report_json } = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
       const source = JSON.stringify(doc)
       const limit = 32 * 1024 * 1024
@@ -80,8 +80,9 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
           ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
           : new Uint8Array()
       }
-      const bytes = new Uint8Array(export_fig_json(source, event.data.pageId, font)).buffer
-      self.postMessage({ bytes }, { transfer: [bytes] })
+      const [archive, omittedPresetFormats] = export_fig_report_json(source, event.data.pageId, font)
+      const bytes = archive.buffer
+      self.postMessage({ bytes, omittedPresetFormats }, { transfer: [bytes] })
       return
     }
     let source: ArrayBuffer

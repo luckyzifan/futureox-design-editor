@@ -43,7 +43,7 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
 })
 
 
-test('editable FIG page export downloads only the active page', async () => {
+test('editable FIG page export downloads only the active page and reports its omitted presets', async () => {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -53,11 +53,22 @@ test('editable FIG page export downloads only the active page', async () => {
     import('./import-file-worker'), import('./persistence'), import('./generated/design-kernel/design_kernel'), import('./kernel/picking'),
   ])
   await picking.initializePicking()
-  vi.spyOn(worker, 'exportFigInWorker').mockImplementation(async (doc, _signal, page) =>
-    kernel.export_fig_json(JSON.stringify(doc), page))
+  vi.spyOn(worker, 'exportFigInWorker').mockImplementation(async (doc, _signal, page) => {
+    const [bytes, omittedPresetFormats] = kernel.export_fig_report_json(JSON.stringify(doc), page)
+    return { bytes, omittedPresetFormats }
+  })
   const download = vi.spyOn(persistence, 'download').mockImplementation(() => {})
   const doc = blank('Two pages')
+  doc.schemaVersion = 10
+  const other = node('rectangle', 0, 0, 10, 10)
+  other.exportSettings = [{ id: 'heic', format: 'heic', scale: 1, suffix: '' }]
+  doc.nodes[other.id] = other
+  doc.pages[0].children = [other.id]
   const rectangle = node('rectangle', 0, 0, 50, 40)
+  rectangle.exportSettings = [
+    { id: 'png', format: 'png', scale: 2, suffix: '@2x' },
+    { id: 'webp', format: 'webp', scale: 1, suffix: '' },
+  ]
   doc.nodes[rectangle.id] = rectangle
   doc.pages.push({ id: 'second', name: 'Other page', children: [rectangle.id], background: '#ffffff' })
   const editor = new Editor(doc)
@@ -77,6 +88,11 @@ test('editable FIG page export downloads only the active page', async () => {
     const { importFig } = await import('./import-fig')
     const reopened = importFig(new Uint8Array(await blob.arrayBuffer()), 'Reopened')
     expect(reopened.document.pages.map(page => page.name)).toEqual(['Other page'])
+    const exported = Object.values(reopened.document.nodes).find(layer => layer.kind === 'rectangle')
+    expect(exported?.exportSettings).toEqual([{ id: 'fig-export-0', format: 'png', scale: 2, suffix: '@2x' }])
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('省略了 WEBP 导出预设')
+    expect(document.querySelector('[role="status"]')?.textContent).not.toContain('HEIC')
+    expect(editor.state.doc.nodes[rectangle.id].exportSettings).toHaveLength(2)
   } finally {
     await act(async () => root.unmount())
     editor.dispose()
