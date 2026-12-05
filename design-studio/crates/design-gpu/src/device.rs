@@ -10,7 +10,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use wgpu::util::DeviceExt;
 
 const UNIFORM_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_COMMANDS: usize = 262_144;
@@ -99,6 +98,22 @@ pub struct NativeGpu {
     /// can render the same scene with the widened batch disabled.
     instanced_area_batch: std::cell::Cell<bool>,
     pooled_frame_buffers: std::cell::RefCell<Option<(wgpu::Buffer, wgpu::Buffer, Vec<u8>)>>,
+    /// Analytic segments kept across composes. Pan and drag reuse the same
+    /// storage allocation; only words whose IEEE bits changed are written.
+    resident_curves: std::cell::RefCell<Option<ResidentWords>>,
+    /// Last bytes visible to subsequent draws in the pooled uniform and
+    /// instance buffers. A later submission writes the differing span.
+    uniform_mirror: std::cell::RefCell<Vec<u8>>,
+    instance_mirror: std::cell::RefCell<Vec<u32>>,
+    curve_upload_bytes: std::cell::Cell<usize>,
+    uniform_upload_bytes: std::cell::Cell<usize>,
+    instance_upload_bytes: std::cell::Cell<usize>,
+}
+
+struct ResidentWords {
+    buffer: wgpu::Buffer,
+    capacity: usize,
+    words: Vec<u32>,
 }
 
 enum FloatPaintPipelines {
@@ -548,6 +563,12 @@ impl NativeGpu {
             last_passes: std::cell::Cell::new(0),
             instanced_area_batch: std::cell::Cell::new(true),
             pooled_frame_buffers: std::cell::RefCell::new(None),
+            resident_curves: std::cell::RefCell::new(None),
+            uniform_mirror: std::cell::RefCell::new(Vec::new()),
+            instance_mirror: std::cell::RefCell::new(Vec::new()),
+            curve_upload_bytes: std::cell::Cell::new(0),
+            uniform_upload_bytes: std::cell::Cell::new(0),
+            instance_upload_bytes: std::cell::Cell::new(0),
         })
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
@@ -668,12 +689,78 @@ impl NativeGpu {
             Err(std::mem::take(&mut *errors).join("\n"))
         }
     }
+    /// Keep one storage buffer for analytic segments. Identical pan/drag words
+    /// skip the upload; a moved subtree writes only the differing span.
+    fn sync_curves(&self, values: &[f32]) -> (wgpu::Buffer, usize, usize) {
+        let empty = [0.; 4];
+        let words = if values.is_empty() { &empty[..] } else { values };
+        let logical = words.len() * 4;
+        let mut resident = self.resident_curves.borrow_mut();
+        let replace = resident.as_ref().is_none_or(|entry| entry.capacity < logical);
+        if replace {
+            let capacity = logical.max(16);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Monotone analytic segments"),
+                size: capacity as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bytes = floats(words);
+            self.queue.write_buffer(&buffer, 0, &bytes);
+            *resident = Some(ResidentWords {
+                buffer: buffer.clone(),
+                capacity,
+                words: words.iter().map(|word| word.to_bits()).collect(),
+            });
+            return (buffer, capacity, logical);
+        }
+        let entry = resident.as_mut().unwrap();
+        if full_buffer_upload() {
+            let bytes = floats(words);
+            self.queue.write_buffer(&entry.buffer, 0, &bytes);
+            entry.words.clear();
+            entry.words.extend(words.iter().map(|word| word.to_bits()));
+            return (entry.buffer.clone(), entry.capacity, logical);
+        }
+        let mut first = 0;
+        let shared = entry.words.len().min(words.len());
+        while first < shared && entry.words[first] == words[first].to_bits() {
+            first += 1;
+        }
+        let unchanged_prefix = first == shared && words.len() <= entry.words.len();
+        if unchanged_prefix {
+            return (entry.buffer.clone(), entry.capacity, 0);
+        }
+        let end = if words.len() > entry.words.len() {
+            words.len()
+        } else {
+            let mut end = words.len();
+            while end > first && entry.words[end - 1] == words[end - 1].to_bits() {
+                end -= 1;
+            }
+            end
+        };
+        let bytes = floats(&words[first..end]);
+        self.queue
+            .write_buffer(&entry.buffer, (first * 4) as u64, &bytes);
+        if entry.words.len() < end {
+            entry.words.resize(end, 0);
+        }
+        for (slot, word) in entry.words[first..end].iter_mut().zip(&words[first..end]) {
+            *slot = word.to_bits();
+        }
+        (entry.buffer.clone(), entry.capacity, (end - first) * 4)
+    }
+
     /// Synchronous, bounded native render. Invoke from a bounded blocking worker
     /// in an async host; the CLI and integration tests use one worker at a time.
     /// No CPU rasterization or silent fallback occurs in this function.
     pub fn render(&mut self, scene: &GpuScene) -> Result<RenderedFrame, String> {
         self.check_errors()?;
         let started = Instant::now();
+        self.curve_upload_bytes.set(0);
+        self.uniform_upload_bytes.set(0);
+        self.instance_upload_bytes.set(0);
         if scene.version != 7 {
             return Err("Unsupported GPU command version".into());
         }
@@ -694,6 +781,17 @@ impl NativeGpu {
         result.encode_ms = encode_ms;
         result.readback_ms = wait_started.elapsed().as_secs_f64() * 1000.;
         self.last_passes.set(passes);
+        if std::env::var_os("DESIGN_GPU_UPLOAD_TRACE").is_some() {
+            eprintln!(
+                "gpu_upload curve_bytes={} uniform_bytes={} instance_bytes={} encode_ms={encode_ms:.3} readback_ms={:.3} submissions={} draws={}",
+                self.curve_upload_bytes.get(),
+                self.uniform_upload_bytes.get(),
+                self.instance_upload_bytes.get(),
+                result.readback_ms,
+                result.submissions,
+                result.draw_calls,
+            );
+        }
         Ok(result)
     }
 
@@ -851,6 +949,116 @@ pub(crate) fn floats(data: &[f32]) -> Vec<u8> {
     extend_floats(&mut out, data);
     out
 }
+
+/// Bytes that must be copied so the device image of `gpu` matches `next` on
+/// `0..next.len()`. A matching prefix or suffix stays where it is. Lengths are
+/// multiples of 4; the returned range is too. `None` means every index the
+/// next submission reads is already on the device.
+pub(crate) fn resident_upload_span(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+    let shared = gpu.len().min(next.len());
+    let mut first = 0;
+    while first < shared && gpu[first] == next[first] {
+        first += 1;
+    }
+    if first == shared && next.len() <= gpu.len() {
+        return None;
+    }
+    let end = if next.len() > gpu.len() {
+        next.len()
+    } else {
+        let mut end = next.len();
+        while end > first && gpu[end - 1] == next[end - 1] {
+            end -= 1;
+        }
+        end
+    };
+    let first = first & !3;
+    let mut end = if end % 4 == 0 { end } else { (end + 3) & !3 };
+    if end > next.len() {
+        end = next.len();
+    }
+    (first < end).then_some((first, end))
+}
+
+fn full_buffer_upload() -> bool {
+    std::env::var_os("DESIGN_GPU_FULL_UPLOAD").is_some()
+}
+
+fn remember_upload(mirror: &mut Vec<u8>, next: &[u8], span: (usize, usize)) {
+    if mirror.len() < span.1 {
+        mirror.resize(span.1, 0);
+    }
+    mirror[span.0..span.1].copy_from_slice(&next[span.0..span.1]);
+}
+
+/// Queue-ordered write of the changed span. The mirror keeps the device tail
+/// when `next` is a shorter matching prefix, because those bytes are still there.
+fn upload_bytes(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    mirror: &mut Vec<u8>,
+    next: &[u8],
+) -> usize {
+    if next.is_empty() {
+        return 0;
+    }
+    if full_buffer_upload() {
+        queue.write_buffer(buffer, 0, next);
+        mirror.clear();
+        mirror.extend_from_slice(next);
+        return next.len();
+    }
+    let Some(span) = resident_upload_span(mirror, next) else {
+        return 0;
+    };
+    queue.write_buffer(buffer, span.0 as u64, &next[span.0..span.1]);
+    remember_upload(mirror, next, span);
+    span.1 - span.0
+}
+
+fn upload_f32(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    mirror: &mut Vec<u32>,
+    next: &[f32],
+) -> usize {
+    if next.is_empty() {
+        return 0;
+    }
+    if full_buffer_upload() {
+        let bytes = floats(next);
+        queue.write_buffer(buffer, 0, &bytes);
+        mirror.clear();
+        mirror.extend(next.iter().map(|word| word.to_bits()));
+        return bytes.len();
+    }
+    let shared = mirror.len().min(next.len());
+    let mut first = 0;
+    while first < shared && mirror[first] == next[first].to_bits() {
+        first += 1;
+    }
+    if first == shared && next.len() <= mirror.len() {
+        return 0;
+    }
+    let end = if next.len() > mirror.len() {
+        next.len()
+    } else {
+        let mut end = next.len();
+        while end > first && mirror[end - 1] == next[end - 1].to_bits() {
+            end -= 1;
+        }
+        end
+    };
+    let bytes = floats(&next[first..end]);
+    queue.write_buffer(buffer, (first * 4) as u64, &bytes);
+    if mirror.len() < end {
+        mirror.resize(end, 0);
+    }
+    for (slot, word) in mirror[first..end].iter_mut().zip(&next[first..end]) {
+        *slot = word.to_bits();
+    }
+    (end - first) * 4
+}
 /// Attachment for one coherent sample plane: preserve the destination content
 /// around the batch exactly like the four single-target passes did.
 fn planes_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
@@ -884,18 +1092,9 @@ impl<'a> Frame<'a> {
         floating: bool,
         software_raster: bool,
     ) -> Self {
-        let curve_bytes = if curves.is_empty() {
-            vec![0; 16]
-        } else {
-            floats(curves)
-        };
-        let curves = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Monotone analytic segments"),
-                contents: &curve_bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+        let (curves, curve_capacity, curve_upload) = gpu.sync_curves(curves);
+        gpu.curve_upload_bytes
+            .set(gpu.curve_upload_bytes.get() + curve_upload);
         let (uniform, instances, mut uniforms) = match gpu.pooled_frame_buffers.borrow_mut().take()
         {
             Some((u, inst, mut cpu_u)) => {
@@ -927,8 +1126,8 @@ impl<'a> Frame<'a> {
         let ledger = gpu.ledger.clone();
         ledger.alloc(GpuMemoryCategory::Buffer, UNIFORM_BYTES);
         ledger.alloc(GpuMemoryCategory::FixedArray, (MAX_INSTANCES * 4) as u64);
-        ledger.alloc(GpuMemoryCategory::FixedArray, curve_bytes.len() as u64);
-        let ledger_curves_bytes = curve_bytes.len() as u64;
+        ledger.alloc(GpuMemoryCategory::FixedArray, curve_capacity as u64);
+        let ledger_curves_bytes = curve_capacity as u64;
         let mut frame = Self {
             gpu,
             color,
@@ -1498,17 +1697,30 @@ impl<'a> Frame<'a> {
     fn submit(&mut self) {
         self.flush_pending_draws();
         if !self.uniforms.is_empty() {
+            let uploaded = upload_bytes(
+                &self.gpu.queue,
+                self.uniform.as_ref().unwrap(),
+                &mut self.gpu.uniform_mirror.borrow_mut(),
+                &self.uniforms,
+            );
             self.gpu
-                .queue
-                .write_buffer(self.uniform.as_ref().unwrap(), 0, &self.uniforms);
+                .uniform_upload_bytes
+                .set(self.gpu.uniform_upload_bytes.get() + uploaded);
         }
         if self.instance_data.len() > self.instance_uploaded {
-            self.gpu.queue.write_buffer(
+            // Earlier draws in this frame already published [0, instance_uploaded).
+            // Rewrite only words that differ from the device, including a tail
+            // appended after the previous submission.
+            let uploaded = upload_f32(
+                &self.gpu.queue,
                 self.instances.as_ref().unwrap(),
-                (self.instance_uploaded * 4) as u64,
-                &floats(&self.instance_data[self.instance_uploaded..]),
+                &mut self.gpu.instance_mirror.borrow_mut(),
+                &self.instance_data,
             );
             self.instance_uploaded = self.instance_data.len();
+            self.gpu
+                .instance_upload_bytes
+                .set(self.gpu.instance_upload_bytes.get() + uploaded);
         }
         self.gpu
             .queue
@@ -2091,5 +2303,22 @@ mod tests {
         for raw in [-1., 2.5, 99., f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
             assert!(float_paint_mode(raw).is_err());
         }
+    }
+
+    #[test]
+    fn resident_uploads_skip_an_unchanged_prefix_and_suffix() {
+        let gpu = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        assert_eq!(resident_upload_span(&gpu, &gpu), None);
+        assert_eq!(resident_upload_span(&gpu, &gpu[..8]), None);
+        let mut moved = gpu;
+        moved[4] = 40;
+        moved[5] = 41;
+        assert_eq!(resident_upload_span(&gpu, &moved), Some((4, 8)));
+        let mut longer = gpu.to_vec();
+        longer.extend_from_slice(&[13, 14, 15, 16]);
+        assert_eq!(resident_upload_span(&gpu, &longer), Some((12, 16)));
+        let mut head = gpu;
+        head[0] = 9;
+        assert_eq!(resident_upload_span(&gpu, &head), Some((0, 4)));
     }
 }
