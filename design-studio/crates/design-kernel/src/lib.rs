@@ -2883,14 +2883,31 @@ mod wasm {
     /// Native `.fig` archive export from an authored Futureox document.
     #[wasm_bindgen]
     pub fn export_fig_json(json: &str, page_id: Option<String>, preview_font: Option<Vec<u8>>) -> Result<Vec<u8>, JsValue> {
+        encode_fig_json(json, page_id.as_deref(), preview_font.as_deref()).map(|(bytes, _)| bytes)
+    }
+
+    /// Pair the archive with the export-preset formats omitted by its encoder.
+    #[wasm_bindgen]
+    pub fn export_fig_report_json(json: &str, page_id: Option<String>, preview_font: Option<Vec<u8>>) -> Result<js_sys::Array, JsValue> {
+        let (bytes, omitted) = encode_fig_json(json, page_id.as_deref(), preview_font.as_deref())?;
+        let formats: js_sys::Array = omitted.iter().map(|format| JsValue::from_str(format)).collect();
+        let bytes = js_sys::Uint8Array::from(bytes.as_slice());
+        Ok(js_sys::Array::of2(bytes.as_ref(), formats.as_ref()))
+    }
+
+    fn encode_fig_json(
+        json: &str,
+        page_id: Option<&str>,
+        preview_font: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, std::collections::BTreeSet<String>), JsValue> {
         capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
         let document: scene::Document = serde_json::from_str(json)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         // The archive can contain a small navigation preview. Its budget
         // is separate from the existing limits on the actual document.
         let limit = 32 * 1024 * 1024;
-        let font = preview_font.as_deref().filter(|font| json.len() <= limit && font.len() <= limit);
-        fig::export_fig_owned(document, page_id.as_deref(), font)
+        let font = preview_font.filter(|font| json.len() <= limit && font.len() <= limit);
+        fig::export_fig_owned(document, page_id, font)
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 

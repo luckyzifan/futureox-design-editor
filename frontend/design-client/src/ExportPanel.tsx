@@ -12,6 +12,7 @@ import { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
+import { figPresetOmissionMessage } from './file-menu-messages'
 import { desktopBridge } from './desktop'
 import { KernelClient } from './kernel/client'
 import {
@@ -175,11 +176,13 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           label = page.name
           exportDoc=typeof snapshotExportDocument==='function'?snapshotExportDocument(committed.doc):structuredClone(committed.doc)
         }
-        const bytes=await exportFigInWorker(exportDoc,controller.signal,kind === 'page' ? committed.page : undefined)
+        const { bytes, omittedPresetFormats } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
         if(controller.signal.aborted||request.current!==controller)return
         const name=filename(label)+'.fig'
         download(name,new Blob([new Uint8Array(bytes).buffer],{type:'application/zip'}))
-        setStatus(tx(`已导出 ${name}`,`Exported ${name}`))
+        setStatus(omittedPresetFormats.length
+          ? figPresetOmissionMessage(omittedPresetFormats, locale)
+          : tx(`已导出 ${name}`, `Exported ${name}`))
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
         return

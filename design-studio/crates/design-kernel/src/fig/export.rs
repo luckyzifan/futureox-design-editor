@@ -15,7 +15,7 @@ use crate::scene::{Document, Effect, Network, Node, Paint};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const FIG_KIWI_VERSION: u32 = 106;
 
@@ -579,6 +579,7 @@ struct FigExporter<'a> {
     font_names: HashMap<String, Option<super::face::Name>>,
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
+    omitted_preset_formats: BTreeSet<String>,
 }
 
 impl<'a> FigExporter<'a> {
@@ -596,6 +597,7 @@ impl<'a> FigExporter<'a> {
             font_names: HashMap::new(),
             images: BTreeMap::new(),
             blobs: Vec::new(),
+            omitted_preset_formats: BTreeSet::new(),
         };
         let mut sorted_ids: Vec<&String> = doc.nodes.keys().collect();
         sorted_ids.sort();
@@ -1360,7 +1362,10 @@ impl<'a> FigExporter<'a> {
                         "jpg" | "jpeg" => "JPG",
                         "svg" => "SVG",
                         "pdf" => "PDF",
-                        _ => return None,
+                        _ => {
+                            self.omitted_preset_formats.insert(es.format.to_ascii_uppercase());
+                            return None;
+                        }
                     };
                     Some(json!({
                         "suffix": es.suffix,
@@ -3140,7 +3145,7 @@ fn encode_export_message(types: &[TypeDef], nodes: Vec<Value>, blobs: &[Vec<u8>]
 /// Export one page from an owned worker snapshot. Keep authored references:
 /// if a dependency lives on another page, validate the scope and report it.
 pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
-    export_fig_owned(doc, Some(page_id), None)
+    export_fig_owned(doc, Some(page_id), None).map(|(archive, _)| archive)
 }
 
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
@@ -3181,19 +3186,21 @@ pub(crate) fn export_fig_owned(
     doc: Document,
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, BTreeSet<String>), Error> {
     let scoped = if let Some(id) = page_id { scope_page(doc, id)? } else { doc };
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
-    let data = encode_canvas(&scoped)?;
+    let mut data = encode_canvas(&scoped)?;
+    let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
-    archive_fig(data, thumbnail.as_deref())
+    Ok((archive_fig(data, thumbnail.as_deref())?, omitted_preset_formats))
 }
 
 struct FigFiles {
     canvas: Vec<u8>,
     images: BTreeMap<String, Vec<u8>>,
     name: String,
+    omitted_preset_formats: BTreeSet<String>,
 }
 
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
@@ -3371,7 +3378,10 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     } else {
         doc.name.trim()
     };
-    Ok(FigFiles { canvas: canvas_fig, images: exporter.images, name: file_name.to_string() })
+    Ok(FigFiles {
+        canvas: canvas_fig, images: exporter.images, name: file_name.to_string(),
+        omitted_preset_formats: exporter.omitted_preset_formats,
+    })
 }
 
 fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
