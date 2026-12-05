@@ -48,6 +48,23 @@ test('native completion is a distinct acknowledgement from a reprojected preview
   expect(tracker.resolve(acknowledgement(exact, frame.view))?.preview).toBe(false)
 })
 
+test('a committed history edit retires already queued bitmaps before the next acknowledgement', () => {
+  const tracker = new ResidentPresentation()
+  const original = source()
+  const originalId = tracker.stage(original)!
+  tracker.resolve(acknowledgement(originalId))
+  const moved = { ...original, document: blank(), preview: true }
+  const movedId = tracker.stage(moved)!
+  tracker.retirePendingBitmaps()
+
+  expect(tracker.rejectsAcknowledgement({ ...acknowledgement(movedId), interaction: true })).toBe(true)
+  expect(tracker.resolve(acknowledgement(movedId))).toBeUndefined()
+  expect(tracker.snapshotResolver()(acknowledgement(originalId))?.document).toBe(original.document)
+  const restoredId = tracker.stage(original)!
+  expect(restoredId).not.toBe(originalId)
+  expect(tracker.resolve(acknowledgement(restoredId, original.view))?.document).toBe(original.document)
+})
+
 test('content contract matching preserves document, epoch, viewport and sampling guards', () => {
   const frame = source()
   for (const patch of [{ document: blank() }, { epoch: 2 }, { pageId: 'other' }, { width: 999 }, { pixelRatio: 1 }, { checkerboard: true }])

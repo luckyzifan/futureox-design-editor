@@ -66,6 +66,8 @@ export type PresentedFrame = ExactPresentation & {
 export type SurfaceProps = {
   /** Opaque Canvas identity for opt-in numeric input diagnostics only. */
   navigationInputOwner?: object
+  /** Committed undo/redo invalidates any bitmap queued for the previous state. */
+  subscribeHistoryChanges?: (listener: () => void) => () => void
   /** An explicit zoom or Fit command already supplies the final target. */
   commandCamera?: boolean
   /** Explicit hand/space/middle-button pan ownership; never object editing. */

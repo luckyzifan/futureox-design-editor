@@ -686,6 +686,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       dropGestureFollow()
     }
   }), [editor])
+  const subscribeHistoryChanges = useCallback((listener: () => void) => editor.subscribeEdits(event => {
+    if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
+  }), [editor])
   useEffect(() => {
     if (!import.meta.env.DEV || !host.current) return
     const element = host.current
@@ -4864,6 +4867,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if(complete||nativeSource?.materialKeys&&frame.ids.length&&(!frame.preview||frame.previewGaps))onSourcePresented?.(frame.view)
       }}/>:<KernelSurface
         navigationInputOwner={editor}
+        subscribeHistoryChanges={subscribeHistoryChanges}
         commandCamera={editor.isCommandView(state.view)}
         panGestureActive={panning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
