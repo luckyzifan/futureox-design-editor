@@ -166,6 +166,7 @@ import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
+import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
 import { mountRotationSource, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection } from './selection-hierarchy'
@@ -298,6 +299,8 @@ type Drag = {
   /** Nested leaf bitmap. Null means this drag already proved it cannot use one. */
   leafFollow?: Exclude<ReturnType<typeof cpuLeafTranslationPlan>, null> | null
   rotationDegrees?: number
+  /** Group or multi-layer bitmap. Null means this drag cannot use one. */
+  groupFollow?: GroupDragPreviewPlan | null
   /** This gesture's own-paint image failed to load. Do not mount it again. */
   rotationSourceRejected?: boolean
   renderRotationRaster?: boolean
@@ -496,6 +499,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const dropGestureFollow = () => {
     const layer = gestureFollow.current
+    if (layer && isGroupDragLayer(layer) && drag.current?.groupFollow) drag.current.groupFollow = null
+    if (host.current?.dataset.groupDragPreview) delete host.current.dataset.groupDragPreview
     if (layer) {
       gestureFollow.current = null
       layer.destroy()
@@ -961,6 +966,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       editor.setLiveBlur(null)
     }
   }), [editor])
+  useEffect(() => editor.subscribeEdits(event => {
+    if ((event.kind === 'undo' || event.kind === 'redo') && gestureFollow.current && isGroupDragLayer(gestureFollow.current))
+      dropGestureFollow()
+  }), [editor])
   useLayoutEffect(() => {
     const previous = drag.current
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
@@ -1004,6 +1013,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const at = screenToWorld(active.view, screen)
         const visual = gestureVisualMatrix(active, event, at, screen)
         if (visual) placeGestureFollow(active, visual.matrix, screen, visual.degrees)
+      } catch { /* Follow is a preview. The gesture itself still runs below. */ }
+    }
+    if (active && !event.altKey && !active.duplicating && active.kind === 'move' && active.groupFollow) {
+      try {
+        const screen = screenPoint(event)
+        const at = screenToWorld(active.view, screen)
+        const visual = gestureVisualMatrix(active, event, at, screen)
+        if (visual) placeGroupDrag(active, visual.matrix, screen)
       } catch { /* Follow is a preview. The gesture itself still runs below. */ }
     }
     const session = editor.sessionGeneration, page = editor.state.page
@@ -3357,6 +3374,60 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     layer.place(matrix, screen, degrees)
   }
+  function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
+    if (!host.current || d.groupFollow === null || d.followPlan) return false
+    if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
+    const dpr = window.devicePixelRatio || 1
+    if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
+      dropGestureFollow()
+      d.groupFollow = null
+      return false
+    }
+    const margin = 2 / (d.view.zoom * dpr)
+    if (d.groupFollow === undefined) {
+      const frame = presentedSignal.getSnapshot().frame
+      const source = d.sourceDocument || state.doc
+      const listed = d.sourceEntries || entries
+      const ready = frame?.computeBackend === 'cpu' && !frame.preview && !frame.gpuOverlay &&
+        !frame.interactionDocument && frame.document === source && source === state.doc &&
+        frame.pageId === state.page && frame.epoch === d.session &&
+        frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom &&
+        !source.colorManagement && !state.grid && !state.checkerboard && !state.pixelPreview
+      const plan = ready ? groupDragPreviewPlan(source, state.page, d.ids, listed) : null
+      if (!ready || !plan || !groupDragFits(plan, matrix, margin) || !host.current) {
+        d.groupFollow = null
+        if (host.current) host.current.dataset.groupDragReject = !ready ? 'frame' : 'plan'
+        return false
+      }
+      const mounted = mountGroupDragPreview(host.current, {
+        plan, view: d.view, corners: selectionCorners, drawSelection: true, selectionColor, ids: d.ids,
+        onDestroy: () => {
+          if (gestureFollow.current === mounted) gestureFollow.current = null
+          restoreGpuOverlays()
+        },
+      })
+      if (!mounted) {
+        d.groupFollow = null
+        if (host.current) host.current.dataset.groupDragReject = host.current.dataset.boardCapture || 'capture'
+        return false
+      }
+      d.groupFollow = plan
+      gestureFollow.current = mounted
+    }
+    const layer = gestureFollow.current
+    if (!layer || !isGroupDragLayer(layer)) { d.groupFollow = null; return false }
+    if (!groupDragFits(d.groupFollow, matrix, margin)) { dropGestureFollow(); return false }
+    layer.place(matrix, _screen)
+    return true
+  }
+  function groupDragSkipsPreview(d: Drag, matrix: Matrix, screen: Point) {
+    if (d.groupFollow === null) return false
+    const source = d.sourceDocument || editor.state.doc
+    const lone = d.ids.length === 1 ? source.nodes[d.ids[0]] : undefined
+    if (!(d.ids.length > 1 || !!lone && lone.children.length > 0)) return false
+    if (d.followPlan) return false
+    return placeGroupDrag(d, matrix, screen)
+  }
   function placeGestureFollow(d: Drag, matrix: Matrix, screen: Point, degrees?: number) {
     if (gpuSelectionOwnsOutline) {
       // A local snapshot cannot erase the outline baked into the visible
@@ -3895,12 +3966,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // new topology while holding the last complete picture. Ending here would
     // briefly expose the old page, then start a second capture on the next move.
     if (d.kind === 'move' && gpuMove.current?.previewFailure?.()) endGpuMove()
-    if (!d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.leafFollow) {
+    if (d.kind === 'move' && d.groupFollow && !retainsParents) dropGestureFollow()
+    const followMove = !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove
+    if (followMove && (d.leafFollow || groupDragSkipsPreview(d, transform, pointerScreen))) {
       clearFallbackMove()
       guidePoses.current.clear()
       showMoveGuides(moveGuides)
       pendingBoardMove.current = [patches, placement]
       if (d.actionToken) actionTrace.sample(d.actionToken, { renderRouteCode: 5 })
+      if (d.groupFollow && host.current) host.current.dataset.groupDragPreview = '1'
       return
     }
     if (d.leafFollow) { d.leafFollow = null; dropGestureFollow() }
