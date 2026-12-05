@@ -54,8 +54,16 @@ function nonemptyScene(): GpuScene {
     fills: [], strokes: [], children: [], effects: [], opacity: 1, blend: 'normal',
   } } })
 }
+// The driver may bind an entry's constants into a specialized clone whose name
+// carries the binding. Admission is about the generic program either way.
+function program(fragment: Descriptor['fragment']) {
+  const mode = /^(.*)_COMPOSITOR_MODE(\d+)_mode0$/.exec(fragment.entryPoint)
+  if (mode) return { entryPoint: mode[1]!, constants: { COMPOSITOR_MODE: Number(mode[2]) } }
+  return { entryPoint: fragment.entryPoint.replace(/_mode0$/, ''), constants: fragment.constants }
+}
+const entryOf = (descriptor: Descriptor) => program(descriptor.fragment).entryPoint
 function isCompose(descriptor: Descriptor) {
-  const entry = descriptor.fragment.entryPoint, format = descriptor.fragment.targets[0].format
+  const entry = entryOf(descriptor), format = descriptor.fragment.targets[0].format
   return allCompose.includes(entry) && format === (entry === 'exactAlphaResolve' ? 'r32float' : 'rgba32float')
 }
 
@@ -72,7 +80,7 @@ function deviceBoundary(onPipeline?: (descriptor: Descriptor) => void | Promise<
     createPipelineLayout: (descriptor: object) => descriptor,
     async createRenderPipelineAsync(descriptor: Descriptor) {
       starts.push(descriptor)
-      const event = { entry: descriptor.fragment.entryPoint, format: descriptor.fragment.targets[0].format }
+      const event = { entry: entryOf(descriptor), format: descriptor.fragment.targets[0].format }
       events.push({ kind: 'start', ...event })
       await onPipeline?.(descriptor)
       const pipeline = { ...descriptor, boundaryId: ++nextId }
@@ -116,7 +124,7 @@ function deviceBoundary(onPipeline?: (descriptor: Descriptor) => void | Promise<
   } })
   return { device, starts, completed, events, draws, renderPasses,
     compose: () => starts.filter(isCompose),
-    composeEntries: () => starts.filter(isCompose).map(descriptor => descriptor.fragment.entryPoint),
+    composeEntries: () => starts.filter(isCompose).map(descriptor => entryOf(descriptor)),
   }
 }
 function startDriver(options: { managed?: boolean; flag?: string; eager?: boolean;
@@ -251,8 +259,9 @@ describe('production compose admission at a mocked GPU device', () => {
       const initial = boundary.starts.length
       await driver.prepareScene(scene(overrides), displayOnly)
       expect(boundary.composeEntries()).toEqual(copies)
-      expect(boundary.starts.slice(initial).filter(descriptor => descriptor.fragment.constants !== undefined)
-        .map(descriptor => descriptor.fragment.constants!.COMPOSITOR_MODE)).toEqual(modes)
+      expect(boundary.starts.slice(initial).map(descriptor => program(descriptor.fragment))
+        .filter(program => program.constants !== undefined)
+        .map(program => program.constants!.COMPOSITOR_MODE)).toEqual(modes)
       expect(boundary.starts).toHaveLength(initial + 2 + modes.length)
     }
   })
@@ -288,7 +297,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('the first nonempty scene starts the original eight in order and starts alpha only after all eight finish', async () => {
     const gates = new Map(peers.map(entry => [entry, deferred()]))
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) ? gates.get(descriptor.fragment.entryPoint as typeof peers[number])?.promise : undefined })
+      isCompose(descriptor) ? gates.get(entryOf(descriptor) as typeof peers[number])?.promise : undefined })
     const pending = observe(driver.prepareScene(nonemptyScene()))
     expect(boundary.composeEntries()).toEqual(peers)
     for (const entry of peers.slice(0, -1)) gates.get(entry)!.resolve()
@@ -305,7 +314,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('LAZY_PIPELINES=0 preserves eight-before-alpha ordering without exposing hidden dependencies', async () => {
     const gates = new Map(peers.map(entry => [entry, deferred()]))
     const fixture = startDriver({ flag: '1', eager: true, onPipeline: descriptor =>
-      isCompose(descriptor) ? gates.get(descriptor.fragment.entryPoint as typeof peers[number])?.promise : undefined })
+      isCompose(descriptor) ? gates.get(entryOf(descriptor) as typeof peers[number])?.promise : undefined })
     const pending = observe(fixture.ready)
     await nextTurn()
     expect(fixture.boundary.composeEntries()).toEqual(peers)
@@ -336,7 +345,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('overlapping empty and nonempty preparation shares both in-flight copy descriptors', async () => {
     const gates = new Map(copies.map(entry => [entry, deferred()]))
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) ? gates.get(descriptor.fragment.entryPoint)?.promise : undefined })
+      isCompose(descriptor) ? gates.get(entryOf(descriptor))?.promise : undefined })
     const emptyFirst = observe(driver.prepareScene(scene()))
     const full = observe(driver.prepareScene(nonemptyScene()))
     const emptyAgain = observe(driver.prepareScene(scene()))
@@ -351,7 +360,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('an empty request can finish while an earlier full request still awaits a non-copy descriptor', async () => {
     const normal = deferred()
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) && descriptor.fragment.entryPoint === 'exactNormal' ? normal.promise : undefined })
+      isCompose(descriptor) && entryOf(descriptor) === 'exactNormal' ? normal.promise : undefined })
     const full = observe(driver.prepareScene(scene({ sequentialDisplay: true })))
     const empty = observe(driver.prepareScene(scene()))
     expect((await empty.result).ok).toBe(true)
@@ -364,7 +373,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('late completion publishes pipelines without restoring an earlier scene policy', async () => {
     const normal = deferred()
     const { driver } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) && descriptor.fragment.entryPoint === 'exactNormal' ? normal.promise : undefined })
+      isCompose(descriptor) && entryOf(descriptor) === 'exactNormal' ? normal.promise : undefined })
     const raw = driver as any
     const earlier = observe(driver.prepareScene(scene({ sequentialDisplay: true, displayFilters: true,
       interactionRetained: true, nativeInteraction: true, pairedDisplayFilters: true })))
@@ -385,7 +394,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('a failure in an unused normal descriptor is deferred until full composition is demanded', async () => {
     const error = Error('unused normal descriptor fails')
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor => {
-      if (isCompose(descriptor) && descriptor.fragment.entryPoint === 'exactNormal') throw error
+      if (isCompose(descriptor) && entryOf(descriptor) === 'exactNormal') throw error
     } })
     await driver.prepareScene(scene())
     expect(boundary.composeEntries()).toEqual(copies)
@@ -400,7 +409,7 @@ describe('production compose admission at a mocked GPU device', () => {
     const gates = new Map(copies.map(entry => [entry, deferred()]))
     const firstError = Error('present failed later'), earlyError = Error('corner failed first')
     const { driver, raw, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) ? gates.get(descriptor.fragment.entryPoint)?.promise : undefined })
+      isCompose(descriptor) ? gates.get(entryOf(descriptor))?.promise : undefined })
     const one = observe(driver.prepareScene(scene())), two = observe(driver.prepareScene(scene()))
     gates.get('exactCopyCorner')!.reject(earlyError); await nextTurn()
     expect(one.settled()).toBe(false); expect(two.settled()).toBe(false)
@@ -419,7 +428,7 @@ describe('production compose admission at a mocked GPU device', () => {
     const gates = new Map(peers.map(entry => [entry, deferred()]))
     const orderedError = Error('normal failed later'), earlyError = Error('shadow failed first')
     const { driver, raw, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) ? gates.get(descriptor.fragment.entryPoint as typeof peers[number])?.promise : undefined })
+      isCompose(descriptor) ? gates.get(entryOf(descriptor) as typeof peers[number])?.promise : undefined })
     const pending = observe(driver.prepareScene(nonemptyScene()))
     gates.get('exactShadowOver')!.reject(earlyError)
     for (const entry of peers) if (!['exactNormal', 'exactShadowOver', 'exactImageResolveStep'].includes(entry)) gates.get(entry)!.resolve()
@@ -435,7 +444,7 @@ describe('production compose admission at a mocked GPU device', () => {
     const gates = new Map(peers.map(entry => [entry, deferred()]))
     const error = Error('shared present failure')
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) ? gates.get(descriptor.fragment.entryPoint as typeof peers[number])?.promise : undefined })
+      isCompose(descriptor) ? gates.get(entryOf(descriptor) as typeof peers[number])?.promise : undefined })
     const full = observe(driver.prepareScene(scene({ sequentialDisplay: true })))
     const empty = observe(driver.prepareScene(scene()))
     gates.get('exactPresent')!.reject(error); await nextTurn()
@@ -453,7 +462,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('a replacement driver/device has an independent registry after a sticky failure', async () => {
     const error = Error('first device copy failure')
     const first = await createDriver({ flag: '1', onPipeline: descriptor => {
-      if (isCompose(descriptor) && descriptor.fragment.entryPoint === 'exactPresent') throw error
+      if (isCompose(descriptor) && entryOf(descriptor) === 'exactPresent') throw error
     } })
     await expect(first.driver.prepareScene(scene())).rejects.toBe(error)
     await expect(first.driver.prepareScene(scene())).rejects.toBe(error)
@@ -479,7 +488,7 @@ describe('production compose admission at a mocked GPU device', () => {
     const displayTransform = parameters(empty.extent); displayTransform[16] = 0; displayTransform[242] = 1
     expect(driver.pass(target, displayTransform, [source])).toBeUndefined()
     expect(boundary.draws).toEqual([raw.copyCornerPipeline, raw.copyPipeline, raw.copyPipeline, raw.copyPipeline])
-    expect(boundary.draws.map(pipeline => pipeline.fragment.entryPoint))
+    expect(boundary.draws.map(pipeline => program(pipeline.fragment).entryPoint))
       .toEqual(['exactCopyCorner', 'exactPresent', 'exactPresent', 'exactPresent'])
     const calls = boundary.starts.length, passes = boundary.renderPasses.length
     for (const x of [0, 0.25]) {
@@ -493,7 +502,7 @@ describe('production compose admission at a mocked GPU device', () => {
   test('real renderer cancellation during real prepareScene never begins or finishes a frame', async () => {
     const gate = deferred()
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor =>
-      isCompose(descriptor) && descriptor.fragment.entryPoint === 'exactCopyCorner' ? gate.promise : undefined })
+      isCompose(descriptor) && entryOf(descriptor) === 'exactCopyCorner' ? gate.promise : undefined })
     const renderer = new GpuRenderer(driver)
     // These are call-through spies, not stubbed successful render methods.
     const prepare = vi.spyOn(driver, 'prepareScene'), begin = vi.spyOn(driver, 'begin')

@@ -86,19 +86,32 @@ adds no GPU switch. The setting is host-only: documents, renderer settings and
 MCP cannot select an adapter.
 
 The choice is a trade-off, not an upgrade. A discrete adapter draws more
-power, and in the measured runs it compiled this product's first canvas program
+power, and in the measured runs it compiled the canvas's generic first program
 more slowly than the integrated adapter (155 s against 74–102 s on a cold
-program cache), which delays the first GPU-backed frame further. Measure both
-on the target hardware before setting it.
+program cache); the specialized programs took comparable time on both adapters.
+Measure both on the target hardware before setting it.
 
 ### Windows first-frame cold-start budget
 
 Windows compiles the canvas's WebGPU programs through Tint → HLSL → DXC and the
-display driver. On a cold program cache the first program took 74–155 s in the
-measured runs, and four programs of the first frame did not finish within
-eight minutes. The canvas worker is silent while it waits, so the ordinary
+display driver, and the backend translator inlines every call before it folds
+pipeline constants. On the exact (non-display-math) compositor module that made
+one generic entry with all blend modes cost 74–155 s on a cold program cache in
+the measured runs, and several programs of the first frame did not finish
+within eight minutes. The canvas worker is silent while it waits, so the ordinary
 30-second preview bound reset it and handed the surface to the exact CPU canvas.
 The result was a correct picture after a long blank wait, never a wrong one.
+
+The compositor module now also carries specialized entries. For every pipeline
+constant the driver binds (a compositor mode) and every literal argument it
+passes, the module keeps a clone of the entry with the decided branches removed,
+and the pipeline selects that clone. The generic entries stay for the fallback.
+On the same machine and cache state the paint program then compiles in about
+1.4 s instead of 74–155 s, most mode programs in 1–3 s, and the heaviest
+programs (`exactShadowOver`, `analyticSolidFragment`, a few blend modes) in
+8–18 s each when compiled alone. The module is validated once with the clones; a
+backend that rejects them keeps the generic programs and their constants.
+`VITE_DESIGN_SHADER_SPECIALIZATION=0` builds without the clones.
 
 On Windows the host therefore forwards a launch budget of 8000 ms. A preview whose
 worker has announced that it is constructing GPU programs is reset at that budget
@@ -125,6 +138,14 @@ the budget but less than 30 s: that canvas shows the exact CPU frame sooner, yet
 does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
 disk cache for later launches. On such a machine raise the budget or set `off`.
 A machine that needs minutes gets the CPU frame either way, only sooner.
+
+Specialization shortens the compile; it does not reorder the first frame. The
+first desktop canvas request still prepares its whole program set before the
+first tile, on the measured machine about 15 s on a cold cache and about 25 s
+with the base blend modes, and the fallback stays one-way for the session. On
+a machine that slow the first document of a session still opens on the exact CPU
+canvas under the 8000 ms budget; a larger budget only helps when the first tile
+itself follows within the bound. Measure the target machine before changing it.
 
 ## Native render loop (design-render serve mode)
 
