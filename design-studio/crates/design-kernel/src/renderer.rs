@@ -149,6 +149,64 @@ pub fn shift_viewport_bytes(previous: &[u8], width: u32, height: u32, dx: i32, d
     out
 }
 
+/// Same rows bytes as [`shift_viewport_bytes`], moved inside the frame's
+/// existing allocation. Overlapping rows are copied with `memmove` in the
+/// direction whose source row has not been overwritten yet, and the exposed
+/// margins are zeroed exactly like the allocating form. Returns `false`
+/// (frame untouched) when the storage cannot describe `width`×`height`.
+pub fn shift_viewport_bytes_in_place(frame: &mut [u8], width: u32, height: u32, dx: i32, dy: i32) -> bool {
+    let Some(len) = (width as usize)
+        .checked_mul(4)
+        .and_then(|stride| stride.checked_mul(height as usize))
+    else {
+        return false;
+    };
+    if frame.len() != len {
+        return false;
+    }
+    let w = width as i32;
+    let h = height as i32;
+    let stride = width as usize * 4;
+    let dest_x0 = dx.max(0);
+    let dest_x1 = (w + dx).min(w);
+    let dest_y0 = dy.max(0);
+    let dest_y1 = (h + dy).min(h);
+    if dest_x1 <= dest_x0 || dest_y1 <= dest_y0 {
+        frame.fill(0);
+        return true;
+    }
+    let row_bytes = (dest_x1 - dest_x0) as usize * 4;
+    let src_x = dest_x0 - dx;
+    // dy > 0 reads lower rows, so write from the bottom up; dy < 0 reads
+    // higher rows, so write from the top down. Each source row is then read
+    // before it can be overwritten.
+    let rows: Box<dyn Iterator<Item = i32>> = if dy > 0 {
+        Box::new((dest_y0..dest_y1).rev())
+    } else {
+        Box::new(dest_y0..dest_y1)
+    };
+    for y in rows {
+        let src_y = y - dy;
+        let dst = y as usize * stride + dest_x0 as usize * 4;
+        let src = src_y as usize * stride + src_x as usize * 4;
+        if dst != src {
+            frame.copy_within(src..src + row_bytes, dst);
+        }
+    }
+    // Zero every byte the shift does not overwrite: full rows outside the
+    // moved band, and the horizontal margins inside it.
+    for y in 0..h {
+        let base = y as usize * stride;
+        if y < dest_y0 || y >= dest_y1 {
+            frame[base..base + stride].fill(0);
+            continue;
+        }
+        frame[base..base + dest_x0 as usize * 4].fill(0);
+        frame[base + dest_x1 as usize * 4..base + stride].fill(0);
+    }
+    true
+}
+
 fn copy_packed_rect(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u32, packed: &[u8]) -> bool {
     if w == 0 || h == 0 || packed.len() != w as usize * h as usize * 4 {
         return false;
@@ -487,20 +545,60 @@ fn export_metadata_keeps_pixels(
     })
 }
 
-fn scene_needs_extended_target(doc: &Document) -> bool {
-    doc.nodes.values().any(|n| {
-        if !n.visible || n.opacity <= 0. {
-            return false;
+/// One node's clause of the extended-target proof (a backdrop reader, or a
+/// pass-through carrier with a real filter). Shared with the cached scan so
+/// both can never disagree.
+fn node_needs_extended_target(n: &Node) -> bool {
+    if n.backdrop_effect().is_some() {
+        return true;
+    }
+    n.passes_backdrop()
+        && n.effects.iter().any(|e| {
+            e.visible
+                && !matches!(e.kind.as_str(), "noise" | "color-controls")
+        })
+}
+
+/// Per-revision scene facts that several frame-level scans each ask for.
+/// Every field is a conservative superset of the walked subtrees it gates:
+/// a `false` answer proves the equivalent full walk returns nothing, so
+/// skipping that walk cannot change pixels. Recomputed only when the
+/// content revision moves (and never retained across a dirty layout).
+#[derive(Clone, Copy, Default)]
+struct SceneFeatures {
+    /// Any visible node carries a visible effect. Gates the page effect-halo
+    /// walk, the zoom-presence walk, the pan edge-halo scan, and backdrop
+    /// padding search (whose only emitters are effect-backed).
+    visible_effects: bool,
+    /// `zoom_support::has_zoom` would find an active zoom blur.
+    zoom: bool,
+    /// The scene-needs-extended-target proof over the whole document.
+    extended_target: bool,
+}
+
+fn scan_scene_features(doc: &Document) -> SceneFeatures {
+    let mut features = SceneFeatures::default();
+    let zoom_schema = doc.schema_version >= 19;
+    for n in doc.nodes.values() {
+        if !n.visible {
+            continue;
         }
-        if n.backdrop_effect().is_some() {
-            return true;
+        let mut any_visible = false;
+        for e in &n.effects {
+            if !e.visible {
+                continue;
+            }
+            any_visible = true;
+            if zoom_schema && e.zoom_blur.is_some_and(|z| !z.is_identity()) {
+                features.zoom = true;
+            }
         }
-        n.passes_backdrop()
-            && n.effects.iter().any(|e| {
-                e.visible
-                    && !matches!(e.kind.as_str(), "noise" | "color-controls")
-            })
-    })
+        features.visible_effects |= any_visible;
+        if !features.extended_target && n.opacity > 0. && node_needs_extended_target(n) {
+            features.extended_target = true;
+        }
+    }
+    features
 }
 
 fn paints_opaque_clip_in_place(doc: &Document, node: &Node) -> bool {
@@ -900,6 +998,10 @@ pub struct Engine {
     exact_viewports: Vec<ExactViewport>,
     pan_tiles: Vec<PanTile>,
     analytic_backdrop_page: Option<(u64, String, bool)>,
+    /// Cached per-revision scene effect facts (see `SceneFeatures`).
+    scene_features: Option<(u64, SceneFeatures)>,
+    /// Cached per-revision root cull classification for the unplanned path.
+    plain_root_cache: Option<(u64, String, std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>)>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
     /// captured while the previous frame was painted.
@@ -965,6 +1067,8 @@ impl Engine {
             exact_viewports: Vec::new(),
             pan_tiles: Vec::new(),
             analytic_backdrop_page: None,
+            scene_features: None,
+            plain_root_cache: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
             false_half_fixes: Vec::new(),
@@ -2894,22 +2998,62 @@ impl Engine {
         self.exact_viewports.iter().rev().find(|frame| frame.key == key).map(|frame| frame.bytes.clone())
     }
 
-    fn analytic_backdrop_requires_viewport(&mut self, options: &RenderOptions) -> Result<bool, String> {
-        if options.raster_profile != crate::fidelity::RasterProfile::Analytic
-            || options.interactive_effects || options.checkerboard || self.display_degrade
-            || options.animation.is_some() || self.color_settings().is_some()
+    /// Scene effect facts for the current revision. Every frame-level walk
+    /// that only asks "does this scene contain effects?" reads this instead
+    /// of re-traversing the document. Refreshed when `geo_revision` moves;
+    /// a dirty layout never publishes the scan, because resolving it can
+    /// still change the authored graph without a revision bump.
+    fn scene_features(&mut self) -> SceneFeatures {
+        if let Some((revision, features)) = self.scene_features
+            && revision == self.geo_revision
         {
-            return Ok(false);
+            return features;
         }
-        self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        let features = self.doc.as_ref().map_or_default(|doc| scan_scene_features(doc));
+        if !self.layout_dirty {
+            self.scene_features = Some((self.geo_revision, features));
+        }
+        features
+    }
+    fn cached_scene_features(&self) -> Option<SceneFeatures> {
+        self.scene_features
+            .filter(|(revision, _)| *revision == self.geo_revision)
+            .map(|(_, features)| features)
+    }
+    /// Root cull classification depends on node transforms and sizes only,
+    /// never the camera; cache it per revision and page. A dirty layout never
+    /// publishes the scan, because resolving it can still rewrite the boxes.
+    fn plain_roots_for(
+        &mut self,
+        page_id: &str,
+    ) -> Option<std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>> {
+        if let Some((revision, page, roots)) = &self.plain_root_cache
+            && *revision == self.geo_revision
+            && page == page_id
+        {
+            return Some(std::sync::Arc::clone(roots));
+        }
+        let doc = self.doc.as_ref()?;
+        let page = doc.pages.iter().find(|page| page.id == page_id)?;
+        let roots = std::sync::Arc::new(crate::display_cull::classify(doc, &page.children));
+        if !self.layout_dirty {
+            self.plain_root_cache =
+                Some((self.geo_revision, page_id.to_owned(), std::sync::Arc::clone(&roots)));
+        }
+        Some(roots)
+    }
+    /// Page-level backdrop presence, cached per revision and page. False
+    /// proves `export::visit_backdrops` emits nothing and every backdrop
+    /// padding term is zero for this page.
+    fn page_has_backdrop_effects(&mut self, page_id: &str) -> Result<bool, String> {
         if let Some((revision, page, backdrop)) = &self.analytic_backdrop_page
-            && *revision == self.geo_revision && page == &options.page_id
+            && *revision == self.geo_revision
+            && page == page_id
         {
             return Ok(*backdrop);
         }
         let doc = self.doc.as_ref().ok_or("Load a document before rendering")?;
-        let page = doc.pages.iter().find(|page| page.id == options.page_id).ok_or("Page not found")?;
+        let page = doc.pages.iter().find(|page| page.id == page_id).ok_or("Page not found")?;
         let mut pending: Vec<_> = page.children.iter().map(String::as_str).collect();
         let mut backdrop = false;
         while let Some(id) = pending.pop() {
@@ -2924,8 +3068,19 @@ impl Engine {
             }
             pending.extend(node.render_children().iter().map(String::as_str));
         }
-        self.analytic_backdrop_page = Some((self.geo_revision, options.page_id.clone(), backdrop));
+        self.analytic_backdrop_page = Some((self.geo_revision, page_id.to_owned(), backdrop));
         Ok(backdrop)
+    }
+    fn analytic_backdrop_requires_viewport(&mut self, options: &RenderOptions) -> Result<bool, String> {
+        if options.raster_profile != crate::fidelity::RasterProfile::Analytic
+            || options.interactive_effects || options.checkerboard || self.display_degrade
+            || options.animation.is_some() || self.color_settings().is_some()
+        {
+            return Ok(false);
+        }
+        self.prepare_frame(options)?;
+        self.resolve_layout()?;
+        self.page_has_backdrop_effects(&options.page_id)
     }
     fn remember_exact_viewport(
         &mut self,
@@ -3044,6 +3199,11 @@ impl Engine {
         let doc = self.doc.as_ref()?;
         if doc.color_management.is_some() || !zoom.is_finite() || zoom <= 0. {
             return None;
+        }
+        // No visible effect anywhere leaves the base one-pixel halo intact for
+        // every node, which is the loop's result without walking the document.
+        if self.cached_scene_features().is_some_and(|features| !features.visible_effects) {
+            return Some(1);
         }
         let mut halo = 1.0f64;
         for node in doc.nodes.values() {
@@ -3218,12 +3378,17 @@ impl Engine {
         if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
             return Ok(None);
         }
-        let previous = if kind == 0 {
-            self.exact_viewports[index].bytes.clone()
+        // Take the retained frame instead of copying it: the shifted pixels
+        // live in the same allocation, and only the final returned frame is
+        // materialised. A failure below drops the slot, never publishes it.
+        let mut shifted = if kind == 0 {
+            self.exact_viewports.remove(index).bytes
         } else {
-            self.pan_tiles[index].bytes.clone()
+            self.pan_tiles.remove(index).bytes
         };
-        let mut shifted = shift_viewport_bytes(&previous, options.width, options.height, dx, dy);
+        if !shift_viewport_bytes_in_place(&mut shifted, options.width, options.height, dx, dy) {
+            return Ok(None);
+        }
         // The exposed strip is not the document. Keep the full-frame layer
         // count the status chip already showed for this revision.
         let frame_stats = self.stats.clone();
@@ -3473,6 +3638,14 @@ impl Engine {
         {
             return Err("Invalid render size or view".into());
         }
+        // One cached per-revision scan replaces the effect-presence, zoom and
+        // extended-target walks that each used to traverse every node.
+        let scene = self.scene_features();
+        let cached_plain_roots = if plan.is_none() {
+            self.plain_roots_for(&options.page_id)
+        } else {
+            None
+        };
         let doc = self
             .doc
             .as_ref()
@@ -3499,8 +3672,20 @@ impl Engine {
                 (&analysis.halo, analysis.zoom_guard(doc, &page.children, viewport.expand(extra_halo), camera, &self.fonts), Some(geometry))
             }
             None => {
-                tile_halo = PageHalo::build(doc, &page.children, camera, coherent)?;
-                (&tile_halo, crate::zoom_support::scene_guard(doc, &page.children, camera, viewport.expand(extra_halo), &self.fonts), None)
+                // Without any visible effect the page halo is zero and no
+                // surface is concealed, and `has_zoom` cannot find a camera
+                // source. Both walks are skipped on that proof.
+                tile_halo = if scene.visible_effects {
+                    PageHalo::build(doc, &page.children, camera, coherent)?
+                } else {
+                    PageHalo { pixels: 0, concealed: HashSet::new() }
+                };
+                let zoom = if scene.zoom {
+                    crate::zoom_support::scene_guard(doc, &page.children, camera, viewport.expand(extra_halo), &self.fonts)
+                } else {
+                    Ok(None)
+                };
+                (&tile_halo, zoom, None)
             }
         };
         let guard = required.unwrap_or_else(|| viewport.expand(extra_halo + halo.pixels));
@@ -3526,15 +3711,18 @@ impl Engine {
         // them avoids a map entry and a later paint lookup per hidden layer.
         // Frame plans keep the established per-tile geometry cache.
         let plain_roots = if geometry.is_none() {
-            crate::display_cull::classify(doc, &page.children)
+            cached_plain_roots
         } else {
-            Vec::new()
+            None
         };
         let mut draw_root = vec![true; page.children.len()];
         for (index, root) in page.children.iter().enumerate() {
-            if plain_roots.get(index).and_then(|plain| plain.as_ref()).is_some_and(|plain| {
-                crate::display_cull::outside_guard(plain, camera, prepare_guard)
-            }) {
+            if plain_roots
+                .as_ref()
+                .and_then(|roots| roots.get(index))
+                .and_then(|plain| plain.as_ref())
+                .is_some_and(|plain| crate::display_cull::outside_guard(plain, camera, prepare_guard))
+            {
                 draw_root[index] = false;
                 self.stats.culled += 1;
                 continue;
@@ -3596,7 +3784,7 @@ impl Engine {
         // Shrinking this halo clips filter support. Do it only when the page
         // target itself must carry that support. Shadow layers use a tighter
         // rect and must keep the uncropped content.
-        let extended_target = scene_needs_extended_target(doc);
+        let extended_target = scene.extended_target;
         // The only root paints directly into its clip on transparent planes.
         // Outside its coverage the backdrop is transparent for every sample,
         // so those target texels need no storage even with a large filter halo.
@@ -3640,13 +3828,16 @@ impl Engine {
         } else {
             viewport
         };
-        let mut target = Surface::new_in(target_rect, &budget)?;
         let background = if options.transparent {
             Pixel::default()
         } else {
             crate::color::pixel(doc.color_management, &page.background, 1.)?
         };
-        if isolated_root.is_none() { target.pixels.fill(background); }
+        let mut target = if isolated_root.is_none() {
+            Surface::new_in_filled(target_rect, background, &budget)?
+        } else {
+            Surface::new_in(target_rect, &budget)?
+        };
         // Figma renders canvas chrome in the engine (its checkerboardStyle
         // shader family); this is the kernel tier of that contract —
         // screen-anchored 16px cells in the CSS tier's colors, painted under
@@ -4152,7 +4343,14 @@ impl Engine {
             .is_some_and(|doc| crate::fidelity::coherent_samples(doc, options));
         if options.raster_profile == crate::fidelity::RasterProfile::Analytic {
             let tile = Rect::new(x as i32, y as i32, w, h);
-            let padding = crate::export::tile_backdrop_padding(self, options, tile)?;
+            // A page with no backdrop reader cannot emit any padding term.
+            // The cached page proof replaces the two structural walks that
+            // `tile_backdrop_padding` otherwise runs for every device rect.
+            let padding = if self.page_has_backdrop_effects(&options.page_id)? {
+                crate::export::tile_backdrop_padding(self, options, tile)?
+            } else {
+                0
+            };
             let mut cropped = options.clone();
             cropped.width = w;
             cropped.height = h;
@@ -4725,6 +4923,8 @@ impl Engine {
             exact_viewports: Vec::new(),
             pan_tiles: Vec::new(),
             analytic_backdrop_page: None,
+            scene_features: None,
+            plain_root_cache: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
             false_half_fixes: Vec::new(),

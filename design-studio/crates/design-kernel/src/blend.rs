@@ -101,6 +101,16 @@ impl Pixel {
         if alpha == 0 {
             return [0, 0, 0, 0];
         }
+        // Opaque premultiplied colour equals its straight form; skip the
+        // three unpremultiply divisions without changing a byte.
+        if self.0[3] == 1. {
+            return [
+                quantize_unit(self.0[0]),
+                quantize_unit(self.0[1]),
+                quantize_unit(self.0[2]),
+                255,
+            ];
+        }
         let rgb = self.rgb();
         [
             quantize_unit(rgb[0]),
@@ -457,12 +467,21 @@ impl Surface {
         }
     }
     pub fn new(rect: Rect) -> Result<Self, String> {
-        Self::new_accounted(rect, None)
+        Self::new_accounted(rect, None, Pixel::default())
     }
     pub(crate) fn new_in(rect: Rect, budget: &crate::memory::Budget) -> Result<Self, String> {
-        Self::new_accounted(rect, Some(budget))
+        Self::new_accounted(rect, Some(budget), Pixel::default())
     }
-    fn new_accounted(rect: Rect, budget: Option<&crate::memory::Budget>) -> Result<Self, String> {
+    /// Storage starts at `background`: identical bytes to `new_in` followed by
+    /// `pixels.fill(background)`, with one initialisation pass instead of two.
+    pub(crate) fn new_in_filled(
+        rect: Rect,
+        background: Pixel,
+        budget: &crate::memory::Budget,
+    ) -> Result<Self, String> {
+        Self::new_accounted(rect, Some(budget), background)
+    }
+    fn new_accounted(rect: Rect, budget: Option<&crate::memory::Budget>, fill: Pixel) -> Result<Self, String> {
         if rect.pixels() > 16_777_216 {
             return Err("Layer surface exceeds 16 million pixels".into());
         }
@@ -473,7 +492,7 @@ impl Surface {
         pixels
             .try_reserve_exact(rect.pixels())
             .map_err(|_| "Could not allocate layer surface")?;
-        pixels.resize(rect.pixels(), Pixel::default());
+        pixels.resize(rect.pixels(), fill);
         Ok(Self {
             rect,
             pixels,
@@ -481,7 +500,7 @@ impl Surface {
         })
     }
     pub(crate) fn new_like(&self, rect: Rect) -> Result<Self, String> {
-        Self::new_accounted(rect, self.allocation.as_ref().map(|a| &a.budget))
+        Self::new_accounted(rect, self.allocation.as_ref().map(|a| &a.budget), Pixel::default())
     }
     pub fn try_clone(&self) -> Result<Self, String> {
         let mut out = self.new_like(self.rect)?;

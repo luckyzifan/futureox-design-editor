@@ -337,6 +337,29 @@ fn integer_device_pan_matches_an_unretained_frame_at_the_same_sample_phase() {
 }
 
 #[test]
+fn in_place_viewport_shift_matches_the_allocating_shift() {
+    for (w, h) in [(1_u32, 1_u32), (2, 3), (7, 5), (13, 9), (32, 16)] {
+        let len = (w as usize) * (h as usize) * 4;
+        let previous: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+        for dx in [-(w as i32) + 1, -1, 0, 1, w as i32 - 1] {
+            for dy in [-(h as i32) + 1, -1, 0, 1, h as i32 - 1] {
+                let expected = shift_viewport_bytes(&previous, w, h, dx, dy);
+                let mut actual = previous.clone();
+                assert!(
+                    shift_viewport_bytes_in_place(&mut actual, w, h, dx, dy),
+                    "w {w} h {h} dx {dx} dy {dy}"
+                );
+                assert_eq!(actual, expected, "w {w} h {h} dx {dx} dy {dy}");
+            }
+        }
+    }
+    // A frame that no longer describes its stride is left untouched.
+    let mut wrong = vec![9_u8; 15];
+    assert!(!shift_viewport_bytes_in_place(&mut wrong, 2, 2, 1, 0));
+    assert_eq!(wrong, vec![9_u8; 15]);
+}
+
+#[test]
 fn integer_pan_across_a_background_blur_matches_the_unretained_frame() {
     let document = json!({
         "schemaVersion": 1, "id": "blur-pan", "name": "blur-pan",
