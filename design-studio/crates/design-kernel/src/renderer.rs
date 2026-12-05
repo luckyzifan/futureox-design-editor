@@ -1,13 +1,13 @@
 use crate::cpu_frame_plan::{CpuFramePlan, PageHalo};
 use crate::export::ExportPadding;
-use crate::geometry_snapshot::{Prepared, prepare_node_geometry};
+use crate::geometry_snapshot::Prepared;
 use crate::{
     blend::{Pixel, Surface, over},
     effects,
     font::Fonts,
     math::{Point, Rect, Transform},
     memory::{Allocation, Budget, COMPOSITING_BYTES},
-    paint::{Images, Sampler},
+    paint::{Images, PlainLinearImage, Sampler},
     path::Contour,
     raster::{Coverage, Mask, RasterWorkspace, SampleMasks},
     scene::{Document, Node, Paint},
@@ -872,6 +872,12 @@ pub struct Engine {
     // skipped poses cannot borrow it: both revisions must match the consumer.
     pub(crate) interaction_transform_revision: Option<(u64, u64, Vec<String>)>,
     pub(crate) camera_prepare: Option<crate::gpu::CameraPrepare>,
+    /// CPU prepare maps keyed by camera and guard. A pose drops only the moved
+    /// subtree, so the next frame does not flatten unmoved siblings.
+    cpu_geometry: crate::pose_geometry::PoseGeometryCache,
+    pending_cpu_geometry: Option<crate::pose_geometry::PoseGeometryCache>,
+    /// Translation-free straight polylines shared by every camera at one zoom.
+    pub(crate) line_basis: crate::pose_geometry::LineBasisCache,
     pub(crate) world_support: Option<crate::world_support::Cache>,
     // Private render-only projection context, never deserialized from a file
     // or request and never installed into an authored/editable engine.
@@ -899,6 +905,9 @@ pub struct Engine {
     /// while the shared byte budget admits the frame.
     exact_viewports: Vec<ExactViewport>,
     pan_tiles: Vec<PanTile>,
+    /// Decoded image placements reused when a later pan keeps the same
+    /// source-coordinate bits. Not a GPU budget and not a second decode.
+    image_planes: crate::image_plane::ImagePlaneCache,
     analytic_backdrop_page: Option<(u64, String, bool)>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
@@ -953,6 +962,9 @@ impl Engine {
             geo_revision: 0,
             interaction_transform_revision: None,
             camera_prepare: None,
+            cpu_geometry: crate::pose_geometry::PoseGeometryCache::default(),
+            pending_cpu_geometry: None,
+            line_basis: crate::pose_geometry::LineBasisCache::default(),
             world_support: None,
             source_compile_context: None,
             pending_camera: None,
@@ -964,6 +976,7 @@ impl Engine {
             tiled: None,
             exact_viewports: Vec::new(),
             pan_tiles: Vec::new(),
+            image_planes: crate::image_plane::ImagePlaneCache::default(),
             analytic_backdrop_page: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
@@ -983,6 +996,9 @@ impl Engine {
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.pending_cpu_geometry = None;
+        self.line_basis.clear();
         self.camera_residency.clear();
         self.world_support = None;
         self.page_support = None;
@@ -1005,6 +1021,9 @@ impl Engine {
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.camera_prepare = None;
+        self.cpu_geometry.clear();
+        self.pending_cpu_geometry = None;
+        self.line_basis.clear();
         self.camera_residency.clear();
         self.world_support = None;
         self.page_support = None;
@@ -1095,7 +1114,7 @@ impl Engine {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn release_source_compile_caches(&mut self){
-        self.camera_prepare=None;self.world_support=None;self.camera_residency.clear();self.paths.clear();
+        self.camera_prepare=None;self.cpu_geometry.clear();self.pending_cpu_geometry=None;self.line_basis.clear();self.world_support=None;self.camera_residency.clear();self.paths.clear();
         self.local_strokes=Default::default();self.page_support=None;self.pose_prefix=None;self.clear_settled_cuts();
     }
     pub(crate) fn authored_document(&self)->Option<&Document>{self.source_doc.as_deref()}
@@ -1338,6 +1357,8 @@ impl Engine {
             if let Some(cache) = &mut self.camera_prepare {
                 cache.translated(self.doc.as_ref().unwrap(), patch.nodes.keys().cloned(), self.geo_revision, parents, None);
             }
+            let pose_ids: Vec<String> = patch.nodes.keys().cloned().collect();
+            self.note_pose_ids(&pose_ids);
             damage.translation_only = Some(true);
         } else if let Some((bounds_dirty, focus_only)) = retained_paint {
             self.pose_prefix = None;
@@ -1373,9 +1394,14 @@ impl Engine {
             }
             if let Some(cache) = &mut self.camera_prepare {
                 if !bounds_dirty.is_empty() {
-                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.into_iter(), self.geo_revision, parents, None);
+                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.iter().cloned(), self.geo_revision, parents, None);
                 }
                 cache.paint_changed(self.geo_revision,self.doc.as_ref().unwrap(),patch.nodes.keys().cloned(),parents,focus_only);
+            }
+            if bounds_dirty.is_empty() {
+                self.cpu_geometry.retag(self.geo_revision);
+            } else {
+                self.note_pose_ids(&bounds_dirty);
             }
         } else if !damage.full && let Some(proof) = pose {
             // Leaf certificates decline when any backdrop shares the page, even
@@ -1667,6 +1693,10 @@ impl Engine {
                 cache.translated(self.doc.as_ref().unwrap(), transforms.keys().cloned(), self.geo_revision, parents, device_shift);
             }
         }
+        let pose_ids: Vec<String> = transforms.keys().cloned().collect();
+        // The private clip group is an ancestor in the resolved tree only.
+        let dirty = crate::pose_geometry::dirty_pose(self.doc.as_ref().unwrap(), &pose_ids, parents);
+        self.cpu_geometry.apply_removal(dirty, self.geo_revision);
         self.note_pose_prefix(patch);
         Ok(true)
     }
@@ -1808,6 +1838,8 @@ impl Engine {
         if let Some(cache) = &mut self.camera_prepare {
             cache.translated(self.doc.as_ref().unwrap(), moves.keys().cloned(), self.geo_revision, parents, None);
         }
+        let pose_ids: Vec<String> = moves.keys().cloned().collect();
+        self.note_pose_ids(&pose_ids);
         Ok(true)
     }
     #[cfg(test)]
@@ -2115,6 +2147,9 @@ impl Engine {
                 false,
             );
         }
+        let pose_ids: Vec<String> = patch.nodes.keys().cloned().collect();
+        let cpu_own = own_only_ids.clone();
+        let cpu_sub = subtree_ids.clone();
         if let Some(cache) = &mut self.camera_prepare {
             if pure_translation {
                 cache.translated(
@@ -2134,6 +2169,11 @@ impl Engine {
                     any_affine,
                 );
             }
+        }
+        if pure_translation {
+            self.note_pose_ids(&pose_ids);
+        } else {
+            self.note_pose_patch(&cpu_own, &cpu_sub);
         }
         Ok(Some(crate::dirty_region::clipped_root_patch_damage(
             self.doc.as_ref().unwrap(),
@@ -2189,6 +2229,7 @@ impl Engine {
                 });
         self.pending_layout = resolved_source.then(|| pre_rich_base.cloned()).flatten();
         let stashed_camera = self.camera_prepare.take();
+        let stashed_cpu = std::mem::take(&mut self.cpu_geometry);
         // A material edit or shared interaction can invalidate these page
         // facts lazily. Never retag an older snapshot as the current one
         // during a second install before the next compilation.
@@ -2197,15 +2238,21 @@ impl Engine {
         self.pending_camera = if stashed_camera.is_some()
             || stashed_world.is_some()
             || stashed_page.is_some()
+            || stashed_cpu.has_entries()
         {
             previous.map(|doc| (doc, stashed_camera, stashed_world, stashed_page, resolved_source))
         } else {
             None
         };
+        self.pending_cpu_geometry = if self.pending_camera.is_some() { Some(stashed_cpu) } else { None };
         self.images.set_color_settings(doc.color_management);
-        if !stable_images { self.images.retain_document(&doc); }
+        if !stable_images {
+            self.images.retain_document(&doc);
+            self.image_planes = crate::image_plane::ImagePlaneCache::default();
+        }
         if self.doc.as_ref().is_some_and(|old| old.fonts != doc.fonts) {
             self.paths.clear();
+            self.line_basis.clear();
         }
         let same_path = |id: &String| {
             self.doc
@@ -2232,6 +2279,7 @@ impl Engine {
         self.fonts = fonts;
         if self.doc.as_ref().is_some_and(|document| self.fonts.adopt_sketch_source_fonts(document)) {
             self.paths.clear();
+            self.line_basis.clear();
         }
         self.animation_base = None;
         self.animation_sample = None;
@@ -2428,7 +2476,34 @@ impl Engine {
         }
         Ok(())
     }
+    fn note_pose_ids(&mut self, ids: &[String]) {
+        let next = self.geo_revision;
+        if !self.doc.is_some() || !self.render_index.is_some() {
+            self.cpu_geometry.clear();
+            return;
+        }
+        let dirty = {
+            let doc = self.doc.as_ref().unwrap();
+            let parents = &self.render_index.as_ref().unwrap().parents;
+            crate::pose_geometry::dirty_pose(doc, ids, parents)
+        };
+        self.cpu_geometry.apply_removal(dirty, next);
+    }
+    fn note_pose_patch(&mut self, own_only: &[String], subtree: &[String]) {
+        let next = self.geo_revision;
+        if !self.doc.is_some() || !self.render_index.is_some() {
+            self.cpu_geometry.clear();
+            return;
+        }
+        let dirty = {
+            let doc = self.doc.as_ref().unwrap();
+            let parents = &self.render_index.as_ref().unwrap().parents;
+            crate::pose_geometry::dirty_patch(doc, own_only, subtree, parents)
+        };
+        self.cpu_geometry.apply_removal(dirty, next);
+    }
     fn restore_resolved_camera(&mut self) {
+        let pending_cpu = self.pending_cpu_geometry.take();
         let Some((before, camera_cache, world_cache, page_cache, _)) = self.pending_camera.take() else { return };
         let Some(after) = self.doc.as_ref() else { return };
         // Reparenting, generated-node insertion/removal and order changes need
@@ -2512,6 +2587,7 @@ impl Engine {
             );
             self.page_support = Some(pcache);
         }
+        let dirty = crate::pose_geometry::dirty_patch(after, &own_only, &subtree, &parents);
         if let Some(mut cache) = camera_cache {
             cache.geometry_patched(
                 after,
@@ -2522,6 +2598,10 @@ impl Engine {
                 clear_metadata,
             );
             self.camera_prepare = Some(cache);
+        }
+        if let Some(mut cache) = pending_cpu {
+            cache.apply_removal(dirty, self.geo_revision);
+            self.cpu_geometry = cache;
         }
     }
     fn has_sketch_masks(&self) -> bool {
@@ -3511,6 +3591,12 @@ impl Engine {
         };
         let guard=zoom_guard.map_or(guard,|z|guard.union(z));
         let prepare_guard = self.degrade_prepare_guard(options).unwrap_or(guard);
+        let pose_view = (options.view.x.to_bits(), options.view.y.to_bits(), options.view.zoom.to_bits());
+        let pose_guard = (prepare_guard.x, prepare_guard.y, prepare_guard.w, prepare_guard.h);
+        let pose_reuse = !self.display_degrade
+            && self.animation_sample.is_none()
+            && options.animation.is_none()
+            && crate::pose_geometry::reuse_enabled();
         let mut prepared = HashMap::new();
         if self.display_degrade {
             if let Some(cache) = self.degrade_prepared.take() {
@@ -3520,6 +3606,8 @@ impl Engine {
                     prepared = cache.map;
                 }
             }
+        } else if pose_reuse {
+            prepared = self.cpu_geometry.take_prepared(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible);
         }
         let epoch = self.degrade_frame.as_ref().map(|frame| frame.epoch);
         // Plain offscreen leaves match the early geometry reject. Skipping
@@ -3530,6 +3618,7 @@ impl Engine {
         } else {
             Vec::new()
         };
+        self.line_basis.sweep(&self.paths);
         let mut draw_root = vec![true; page.children.len()];
         for (index, root) in page.children.iter().enumerate() {
             if plain_roots.get(index).and_then(|plain| plain.as_ref()).is_some_and(|plain| {
@@ -3542,11 +3631,14 @@ impl Engine {
             let context = (doc as &Document, &self.fonts, prepare_guard, coverage_compatible);
             if let Some(cache) = geometry.as_deref_mut() {
                 crate::geometry_snapshot::prepare_cpu_frame_geometry(root, camera, context, &mut self.paths,
-                    &mut self.local_strokes, &mut prepared, &mut self.stats.path_segments, cache)?;
+                    &mut self.local_strokes, &mut prepared, &mut self.stats.path_segments, cache, Some(&mut self.line_basis))?;
             } else {
-                prepare_node_geometry(root, camera, context, &mut self.paths, &mut self.local_strokes,
-                    &mut prepared, &mut self.stats.path_segments)?;
+                crate::geometry_snapshot::prepare_node_geometry_with_lines(root, camera, context, &mut self.paths, &mut self.local_strokes,
+                    &mut prepared, &mut self.stats.path_segments, Some(&mut self.line_basis))?;
             }
+        }
+        if pose_reuse {
+            self.cpu_geometry.store(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible, prepared.clone());
         }
         if let Some(cache) = geometry.as_deref_mut() { cache.retire_if_finished(); }
         if self.display_degrade {
@@ -3723,6 +3815,7 @@ impl Engine {
             parents: self.render_index.as_ref().map(|index| &index.parents),
             prepared: &prepared,
             images: &mut self.images,
+            image_planes: &mut self.image_planes,
             stats: &mut self.stats,
             budget,
             extent,
@@ -3824,6 +3917,7 @@ impl Engine {
             self.false_half_fixes = std::mem::take(&mut painter.false_half_fixes);
             Ok(vec![target])
         };
+        drop(painter);
         rendered
     }
 
@@ -4704,6 +4798,9 @@ impl Engine {
             geo_revision: self.geo_revision,
             interaction_transform_revision: None,
             camera_prepare: None,
+            cpu_geometry: crate::pose_geometry::PoseGeometryCache::default(),
+            pending_cpu_geometry: None,
+            line_basis: crate::pose_geometry::LineBasisCache::default(),
             world_support: None,
             source_compile_context: None,
             pending_camera: None,
@@ -4715,6 +4812,7 @@ impl Engine {
             tiled: None,
             exact_viewports: Vec::new(),
             pan_tiles: Vec::new(),
+            image_planes: crate::image_plane::ImagePlaneCache::default(),
             analytic_backdrop_page: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
@@ -4887,6 +4985,7 @@ struct Painter<'a> {
     doc: &'a Document,
     prepared: &'a HashMap<String, Prepared>,
     images: &'a mut Images,
+    image_planes: &'a mut crate::image_plane::ImagePlaneCache,
     stats: &'a mut Stats,
     budget: Budget,
     extent: Rect,
@@ -4955,6 +5054,110 @@ impl Drop for Painter<'_> {
         self.stats.peak_compositing_bytes = self.stats.peak_compositing_bytes.max(usage.peak_bytes);
     }
 }
+struct SharedShade {
+    blend_mode: crate::blend::BlendMode,
+    software: bool,
+    compatible: bool,
+    sample: Option<usize>,
+    post_byte_opacity: Option<f32>,
+    direct_constant: Option<Pixel>,
+    quantized_solid: Option<Pixel>,
+    solid: Option<Pixel>,
+}
+
+fn fill_opaque_row(
+    mask: &(impl Coverage + Sync),
+    y: i32,
+    origin_x: i32,
+    row: &mut [Pixel],
+    src: Pixel,
+) -> usize {
+    let mut x = 0usize;
+    let mut shaded = 0usize;
+    while x < row.len() {
+        let coverage = mask.at(origin_x + x as i32, y);
+        if coverage <= 0. {
+            x += 1;
+            continue;
+        }
+        if coverage == 1. {
+            let start = x;
+            x += 1;
+            while x < row.len() && mask.at(origin_x + x as i32, y) == 1. {
+                x += 1;
+            }
+            row[start..x].fill(src);
+            shaded += x - start;
+        } else {
+            row[x] = crate::blend::over_mode(
+                row[x],
+                src.opacity(coverage),
+                crate::blend::BlendMode::Normal,
+            );
+            shaded += 1;
+            x += 1;
+        }
+    }
+    shaded
+}
+
+fn shade_shared_row(
+    mask: &(impl Coverage + Sync),
+    shared: &crate::paint::SharedPaint<'_>,
+    flags: &SharedShade,
+    y: i32,
+    origin_x: i32,
+    row: &mut [Pixel],
+) -> usize {
+    let mut shaded = 0usize;
+    for (local, pixel) in row.iter_mut().enumerate() {
+        let x = origin_x + local as i32;
+        let alpha = mask.at(x, y);
+        if alpha <= 0. {
+            continue;
+        }
+        if (0. ..=1.).contains(&alpha)
+            && let Some(source) = flags.direct_constant
+        {
+            let source = source.opacity(alpha);
+            if flags.software {
+                *pixel = Pixel(crate::software_raster::over(pixel.0, source.0));
+            } else {
+                let factor = 1. - source.0[3];
+                *pixel = Pixel(std::array::from_fn(|c| {
+                    let value = pixel.0[c].mul_add(factor, source.0[c]);
+                    f32::from(crate::figma_sampling::encode_unorm8(value.clamp(0., 1.))) / 255.
+                }));
+            }
+            shaded += 1;
+            continue;
+        }
+        let painted = if let Some(painted) = flags.quantized_solid.filter(|_| alpha == 1.) {
+            painted
+        } else {
+            let (sx, sy) = flags
+                .sample
+                .map_or((0.5, 0.5), |i| crate::fidelity::SAMPLE_OFFSETS[i]);
+            let mut painted = if let Some(solid) = flags.solid {
+                solid
+            } else {
+                shared.at(Point::new(x as f64 + sx, y as f64 + sy))
+            }
+            .opacity(alpha);
+            if flags.compatible && flags.sample.is_some() {
+                painted = painted.rgba8_quantized();
+            }
+            painted
+        };
+        *pixel = crate::blend::over_mode(*pixel, painted, flags.blend_mode);
+        if flags.compatible {
+            *pixel = pixel.rgba8_quantized();
+        }
+        shaded += 1;
+    }
+    shaded
+}
+
 impl Painter<'_> {
     fn clipped_backdrop_base(&self, node: &Node) -> Option<Pixel> {
         let parent = self.parents?.ancestors(&node.id).next()?;
@@ -6296,7 +6499,7 @@ impl Painter<'_> {
         n: &Node,
         p: &Paint,
         m: Transform,
-        mask: &impl Coverage,
+        mask: &(impl Coverage + Sync),
         layer: &mut Surface,
         unit_extra: bool,
         extra: impl Fn(i32, i32) -> f32,
@@ -6305,7 +6508,7 @@ impl Painter<'_> {
         self.paint_region(n, p, m, mask, layer, basis, unit_extra, extra)
     }
     fn paint_region(
-        &mut self, n: &Node, p: &Paint, m: Transform, mask: &impl Coverage,
+        &mut self, n: &Node, p: &Paint, m: Transform, mask: &(impl Coverage + Sync),
         layer: &mut Surface, basis: Rect, unit_extra: bool, extra: impl Fn(i32, i32) -> f32,
     ) -> Result<(), String> {
         if !p.visible {
@@ -6377,6 +6580,17 @@ impl Painter<'_> {
         } else {
             None
         };
+        let plain = if measured_gradient.is_none() && direct_constant.is_none() && quantized_solid.is_none()
+            && !(self.compatible && self.sample.is_some())
+            && u64::from(r.w).saturating_mul(u64::from(r.h)) >= 4096
+        {
+            sampler.plain_linear_image()
+        } else {
+            None
+        };
+        if let Some(plain) = plain {
+            return self.paint_plain_image(&plain, m, mask, layer, r, blend_mode, extra);
+        }
         // A rotation has no row the two-line window can keep. Load each
         // source-row window once, then sample it. Axis-aligned paints pass
         // through with an empty window and keep the scanline cache.
@@ -6387,6 +6601,48 @@ impl Painter<'_> {
                 sampler.cover_rotated_rows(window.y0, window.y1, &self.budget)?;
             }
             let area = window.rect;
+            if unit_extra
+                && measured_gradient.is_none()
+                && area.w > 0
+                && area.h > 0
+                && let Some(shared) = sampler.shared_paint()
+            {
+                let stride = layer.rect.w as usize;
+                let y0 = (area.y - layer.rect.y) as usize;
+                let x_off = (area.x - layer.rect.x) as usize;
+                let width = area.w as usize;
+                let height = area.h as usize;
+                let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+                if stride > 0 && x_off + width <= stride && end <= layer.pixels.len() {
+                    let shaded = std::sync::atomic::AtomicUsize::new(0);
+                    let flags = SharedShade {
+                        blend_mode,
+                        software: self.profile.is_software(),
+                        compatible: self.compatible,
+                        sample: self.sample,
+                        post_byte_opacity: self.post_byte_opacity,
+                        direct_constant,
+                        quantized_solid,
+                        solid,
+                    };
+                    let rows = &mut layer.pixels[y0 * stride..end];
+                    crate::scanline_parallel::map_rows(rows, stride, |local, row| {
+                        let y = area.y + local as i32;
+                        let count = shade_shared_row(
+                            mask,
+                            &shared,
+                            &flags,
+                            y,
+                            area.x,
+                            &mut row[x_off..x_off + width],
+                        );
+                        shaded.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                        Ok::<(), String>(())
+                    })?;
+                    self.stats.shaded_pixels += shaded.load(std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+            }
             for y in area.y..area.bottom() {
                 for x in area.x..area.right() {
                     let alpha = mask.at(x, y) * extra(x, y);
@@ -6481,38 +6737,130 @@ impl Painter<'_> {
         }
         Ok(())
     }
-    fn fill_opaque_solid(&mut self, mask: &impl Coverage, layer: &mut Surface, r: Rect, src: Pixel) {
-        for y in r.y..r.bottom() {
-            let mut x = r.x;
-            let right = r.right();
-            while x < right {
-                let coverage = mask.at(x, y);
-                if coverage <= 0. {
-                    x += 1;
+
+    /// Shade an axis-aligned decoded bitmap. Columns and rows are separable, so
+    /// a later pan reuses a texel only when its source coordinate bits match.
+    fn paint_plain_image(
+        &mut self,
+        plain: &PlainLinearImage,
+        matrix: Transform,
+        mask: &impl Coverage,
+        layer: &mut Surface,
+        area: Rect,
+        blend: crate::blend::BlendMode,
+        extra: impl Fn(i32, i32) -> f32,
+    ) -> Result<(), String> {
+        let (sx, sy) = self
+            .sample
+            .map_or((0.5, 0.5), |index| crate::fidelity::SAMPLE_OFFSETS[index]);
+        let phase_x = crate::image_plane::translation_phase(matrix.0[4]);
+        let phase_y = crate::image_plane::translation_phase(matrix.0[5]);
+        let key = match (phase_x, phase_y) {
+            (Some((_, fract_x)), Some((_, fract_y))) => Some(plain.plane_key(fract_x, fract_y)),
+            _ => None,
+        };
+        let width = area.w as usize;
+        let mut columns = Vec::with_capacity(width);
+        for x in area.x..area.right() {
+            columns.push(plain.x_sample(x as f64 + sx));
+        }
+        let image = Arc::clone(plain.surface());
+        let reuse_plane = key
+            .as_ref()
+            .is_some_and(|key| self.image_planes.has(&image, key));
+        let capture = match (key, phase_x, phase_y) {
+            (Some(key), Some((floor_x, _)), Some((floor_y, _))) => area
+                .x
+                .checked_sub(floor_x)
+                .zip(area.y.checked_sub(floor_y))
+                .zip(crate::image_plane::cache_pixel_count(area.w, area.h))
+                .filter(|(_, count)| {
+                    let bytes = count * std::mem::size_of::<Pixel>()
+                        + (width + area.h as usize) * std::mem::size_of::<u64>();
+                    self.budget.admits(bytes, 0)
+                })
+                .map(|((x, y), count)| (key, x, y, count)),
+            _ => None,
+        };
+        let mut stored = capture.map_or_else(Vec::new, |(_, _, _, count)| Vec::with_capacity(count));
+        let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
+        for y in area.y..area.bottom() {
+            let row = plain.y_sample(y as f64 + sy);
+            let iy = phase_y.and_then(|(floor, _)| y.checked_sub(floor));
+            for (i, x) in (area.x..area.right()).enumerate() {
+                let color = if reuse_plane {
+                    let ix = phase_x.and_then(|(floor, _)| x.checked_sub(floor));
+                    match (key.as_ref(), ix, iy) {
+                        (Some(key), Some(ix), Some(iy)) => self
+                            .image_planes
+                            .reuse(&image, key, ix, iy, columns[i].q_bits, row.q_bits)
+                            .unwrap_or_else(|| plain.pixel(&columns[i], &row)),
+                        _ => plain.pixel(&columns[i], &row),
+                    }
+                } else {
+                    plain.pixel(&columns[i], &row)
+                };
+                if capture.is_some() {
+                    stored.push(color);
+                }
+                let alpha = mask.at(x, y) * extra(x, y);
+                if alpha <= 0. {
                     continue;
                 }
-                if coverage == 1. {
-                    let start = x;
-                    x += 1;
-                    while x < right && mask.at(x, y) == 1. {
-                        x += 1;
-                    }
-                    let i0 = layer.rect.index(start, y).expect("opaque solid run");
-                    let count = (x - start) as usize;
-                    layer.pixels[i0..i0 + count].fill(src);
-                    self.stats.shaded_pixels += count;
-                } else {
-                    let i = layer.rect.index(x, y).expect("opaque solid edge");
-                    layer.pixels[i] = crate::blend::over_mode(
-                        layer.pixels[i],
-                        src.opacity(coverage),
-                        crate::blend::BlendMode::Normal,
-                    );
-                    self.stats.shaded_pixels += 1;
-                    x += 1;
-                }
+                let index = layer.rect.index(x, y).expect("plain image");
+                layer.pixels[index] =
+                    crate::blend::over_mode(layer.pixels[index], color.opacity(alpha), blend);
+                self.stats.shaded_pixels += 1;
+            }
+            if capture.is_some() {
+                rows.push(row.q_bits);
             }
         }
+        if let Some((key, origin_x, origin_y, _)) = capture {
+            self.image_planes.store(
+                Arc::clone(&image),
+                key,
+                origin_x,
+                origin_y,
+                area.w,
+                area.h,
+                stored,
+                columns.into_iter().map(|column| column.q_bits).collect(),
+                rows,
+            );
+        }
+        Ok(())
+    }
+
+    fn fill_opaque_solid(&mut self, mask: &(impl Coverage + Sync), layer: &mut Surface, r: Rect, src: Pixel) {
+        if r.w == 0 || r.h == 0 {
+            return;
+        }
+        let stride = layer.rect.w as usize;
+        let y0 = (r.y - layer.rect.y) as usize;
+        let x_off = (r.x - layer.rect.x) as usize;
+        let width = r.w as usize;
+        let height = r.h as usize;
+        let end = y0.saturating_mul(stride).saturating_add(height.saturating_mul(stride));
+        if stride == 0 || x_off + width > stride || end > layer.pixels.len() {
+            for y in r.y..r.bottom() {
+                let i0 = match layer.rect.index(r.x, y) {
+                    Some(index) => index,
+                    None => continue,
+                };
+                let count = fill_opaque_row(mask, y, r.x, &mut layer.pixels[i0..i0 + width], src);
+                self.stats.shaded_pixels += count;
+            }
+            return;
+        }
+        let shaded = std::sync::atomic::AtomicUsize::new(0);
+        let rows = &mut layer.pixels[y0 * stride..end];
+        let _ = crate::scanline_parallel::map_rows(rows, stride, |local, row| {
+            let count = fill_opaque_row(mask, r.y + local as i32, r.x, &mut row[x_off..x_off + width], src);
+            shaded.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+            Ok::<(), String>(())
+        });
+        self.stats.shaded_pixels += shaded.load(std::sync::atomic::Ordering::Relaxed);
     }
     fn resolve_effect_planes(&mut self, planes: &[Arc<Surface>; 4]) -> Result<Surface, String> {
         let mut resolved = self.allocate(planes[0].rect)?;
