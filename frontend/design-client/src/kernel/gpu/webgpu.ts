@@ -690,6 +690,9 @@ private queuedNativeInteractionPresentation = false
   solidBinDispatches = 0
   solidBinNodes = 0
   private solidUploaded = 0
+  private solidUploadBytes = 0
+  /** Device image of the solid-instance arena. Drag rewrites only changed records. */
+  private solidMirror = new ResidentGeometry()
   private solidRanges = new Map<Float32Array, number>()
   private presentPipeline!: GPURenderPipeline
   private encodedP3 = false
@@ -713,6 +716,9 @@ private queuedNativeInteractionPresentation = false
   private static parkedDriver?: ParkedDriver
   private offset = 0
   private uploadedOffset = 0
+  private uniformUploadBytes = 0
+  /** Device image of the uniform arena. Unchanged draw records are not written again. */
+  private uniformMirror = new ResidentGeometry()
   private uniformCommands = 0
   private uniformData = new Float32Array(1024 * 1024)
   private timingQueries?: GPUQuerySet
@@ -2167,6 +2173,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.sampleOnlyCoveragePasses = this.sampleOnlyCoveragePixels = this.packedCoverageFramePasses = 0
     this.discardByteTentEncoder(this.encoder)
     this.geometryUploadBytes = 0
+    this.uniformUploadBytes = 0
     this.bindingCache.begin()
     this.pairedFilterPasses = 0
     this.boundedDisplayFilterPasses = 0
@@ -2196,6 +2203,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.solidBinPipeline?.begin()
     this.solidBinDispatches = this.solidBinNodes = 0
     this.solidUploaded = 0
+    this.solidUploadBytes = 0
     this.solidRanges.clear()
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
@@ -2938,24 +2946,30 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.transientBytes = 0
   }
   private uploadUniforms() {
+    const resident = import.meta.env.VITE_DESIGN_RESIDENT_UNIFORMS !== '0'
     if (this.solidBuffer && this.solidOffset > this.solidUploaded) {
-      this.device.queue.writeBuffer(
-        this.solidBuffer,
-        this.solidUploaded * 4,
-        this.solidData.buffer,
-        this.solidUploaded * 4,
-        (this.solidOffset - this.solidUploaded) * 4,
-      )
+      const words = this.solidData.subarray(0, this.solidOffset)
+      const update = resident ? this.solidMirror.update(words) : {
+        offset: this.solidUploaded * 4,
+        data: new Uint32Array(words.buffer, words.byteOffset, words.length).subarray(this.solidUploaded),
+      }
+      if (update) {
+        try { this.device.queue.writeBuffer(this.solidBuffer, update.offset, update.data) }
+        catch (error) { this.solidMirror.reset(); throw error }
+        this.solidUploadBytes += update.data.byteLength
+      }
       this.solidUploaded = this.solidOffset
     }
     if (this.offset === this.uploadedOffset) return
-    this.device.queue.writeBuffer(
-      this.uniforms,
-      this.uploadedOffset,
-      this.uniformData.buffer,
-      this.uploadedOffset,
-      this.offset - this.uploadedOffset,
-    )
+    const words = this.uniformData.subarray(0, this.offset / 4)
+    const update = resident ? this.uniformMirror.update(words) : {
+      offset: this.uploadedOffset,
+      data: new Uint32Array(words.buffer, words.byteOffset, words.length).subarray(this.uploadedOffset / 4),
+    }
+    if (!update) { this.uploadedOffset = this.offset; return }
+    try { this.device.queue.writeBuffer(this.uniforms, update.offset, update.data) }
+    catch (error) { this.uniformMirror.reset(); throw error }
+    this.uniformUploadBytes += update.data.byteLength
     this.uploadedOffset = this.offset
   }
   private maskBuffer(width: number, height: number, density = 2) {
@@ -4129,6 +4143,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       vertexBufferBytes: this.vertexCapacity,
       curveBufferBytes: this.curveCapacity,
       geometryUploadBytes: this.geometryUploadBytes,
+      uniformUploadBytes: this.uniformUploadBytes,
+      solidUploadBytes: this.solidUploadBytes,
       adapter: this.description,
       // Driver-lifetime raster transport only. Explicit picking/QA captures
       // in ResidentPresenter are separate from ordinary canvas presentation.
@@ -4311,6 +4327,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.curves = undefined
     this.curveCapacity = 0
     this.solidBuffer?.destroy()
+    this.solidMirror.reset()
     this.solidBinPipeline?.destroy()
     this.solidBinScene = undefined
     this.solidBuffer = undefined
