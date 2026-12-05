@@ -780,10 +780,14 @@ mod tests {
         entered.wait();
         let release_guard = Release(Some(release));
         let (delay, committed) = handle.block_on(async {
-            use sqlx::{Connection, Executor, sqlite::SqliteConnection};
-            let mut external = SqliteConnection::connect(&format!("sqlite://{}", db.display()))
-                .await
-                .unwrap();
+            use sqlx::{Connection, Executor, sqlite::{SqliteConnectOptions, SqliteConnection}};
+            // Build options from the path: a `sqlite://` URL parses Windows
+            // drive paths as a query parameter.
+            let mut external = SqliteConnection::connect_with(
+                &SqliteConnectOptions::new().filename(&db),
+            )
+            .await
+            .unwrap();
             external.execute("BEGIN IMMEDIATE").await.unwrap();
             let mut next = document.clone();
             next["name"] = json!("after the lock");

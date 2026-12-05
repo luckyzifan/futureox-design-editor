@@ -178,14 +178,30 @@ fn regular_reserve(metadata: &fs::Metadata) -> bool {
 }
 
 fn verified_reserve(database: &Path, path: &Path) -> bool {
+    verified_reserve_handle(database, path, None)
+}
+
+/// Windows byte-range locks make the locked range unreadable through other
+/// handles (ERROR_LOCK_VIOLATION), while Unix flock stays advisory. A caller
+/// that already holds the lock passes its handle so the marker is read through
+/// the locking handle itself.
+fn verified_reserve_handle(database: &Path, path: &Path, reuse: Option<&mut fs::File>) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
     if !regular_reserve(&metadata) {
         return false;
     }
-    let Ok(mut file) = crate::storage::open_read_no_follow(path) else {
-        return false;
+    let mut owned;
+    let file: &mut fs::File = match reuse {
+        Some(file) => file,
+        None => {
+            owned = match crate::storage::open_read_no_follow(path) {
+                Ok(file) => file,
+                Err(_) => return false,
+            };
+            &mut owned
+        }
     };
     let Ok(opened) = file.metadata() else {
         return false;
@@ -252,7 +268,16 @@ fn try_release(database: &Path) -> ReserveRelease {
     if file.try_lock().is_err() {
         return ReserveRelease::Busy;
     }
-    if !verified_reserve(database, &path) {
+    // Windows refuses reads of a locked range from any other handle.
+    #[cfg(windows)]
+    let (file, verified) = {
+        let mut file = file;
+        let verified = verified_reserve_handle(database, &path, Some(&mut file));
+        (file, verified)
+    };
+    #[cfg(not(windows))]
+    let verified = verified_reserve(database, &path);
+    if !verified {
         return ReserveRelease::Absent;
     }
     drop(file);

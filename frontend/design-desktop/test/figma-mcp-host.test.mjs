@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { LocalAutomationBridge, registerAutomationBridge } from '../src/automation-bridge.mjs'
 import { attachFigmaMcp, desktopMcpClientConfig, desktopMcpPaths } from '../src/figma-mcp-host.mjs'
+import { DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 import { APP_URL, assertSender } from '../src/security.mjs'
 
 const editor = {
@@ -63,6 +64,8 @@ test('stdio config survives a replaced environment and omits unrelated secrets',
   assert.equal(config.env.Path, 'C:/Windows')
   assert.equal(config.env.PathExt, '.EXE')
   assert.equal(config.env.FUTUREOX_DESIGN_BRIDGE_TOKEN, token)
+  assert.equal(config.env.CORE_DOCUMENT_MEMORY_BYTES, String(DOCUMENT_MEMORY_BYTES))
+  assert.equal(config.env.CORE_DOCUMENT_MEMORY_INHERITED, '1')
   assert.equal(config.env.NODE_OPTIONS, undefined)
   assert.equal(config.env.LD_PRELOAD, undefined)
   assert.equal(config.env.SECRET_TOKEN, undefined)
