@@ -4,7 +4,7 @@ import { apply } from './commands/affine'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import {
-  elementMatrix, followCamera, screenWarp, visibleFollowBox,
+  followCamera, visibleFollowBox,
   type FollowCamera, type GestureFollowLayer,
 } from './gesture-follow'
 import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
@@ -215,13 +215,24 @@ export function groupDragFits(plan: GroupDragPreviewPlan, translation: Matrix, m
   })
 }
 
+/** Reusing an already sampled pixel is exact on the same device lattice. */
+export function groupDragDeviceOffset(matrix: Matrix, zoom: number, dpr: number): Point | undefined {
+  if (matrix[0] !== 1 || matrix[1] !== 0 || matrix[2] !== 0 || matrix[3] !== 1 ||
+    !(dpr > 0) || !(zoom > 0)) return
+  const x = matrix[4] * zoom * dpr, y = matrix[5] * zoom * dpr
+  const dx = Math.round(x), dy = Math.round(y)
+  if (!Number.isSafeInteger(dx) || !Number.isSafeInteger(dy) ||
+    Math.abs(dx - x) > 1e-7 || Math.abs(dy - y) > 1e-7) return
+  return { x: dx / dpr, y: dy / dpr }
+}
+
 type PixelCrop = { x: number; y: number; width: number; height: number }
 
 export function uniformCropColor(context: Pick<CanvasRenderingContext2D, 'getImageData'>, crop: PixelCrop) {
   const { x, y, width, height } = crop
   const top = context.getImageData(x - 1, y - 1, width + 2, 1).data
   const color = top.slice(0, 4)
-  if (color[3] !== 0 && color[3] !== 255) return
+  if (color[3] !== 255) return
   const border = [
     top, context.getImageData(x - 1, y + height, width + 2, 1).data,
     context.getImageData(x - 1, y, 1, height).data,
@@ -290,9 +301,9 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
   const { canvas: background, width, height, pixelRatio } = shot
   const context = background.getContext('2d')
   if (!context) return null
-  const placed: { sprite: HTMLElement; crop: { x: number; y: number } }[] = []
+  const placed: HTMLElement[] = []
   const layers: HTMLElement[] = []
-  const holes: { crop: PixelCrop; color: Uint8ClampedArray }[] = []
+  const erases: HTMLElement[] = []
   for (const sprite of options.plan.sprites) {
     let box = sprite.box
     if (sprite.clip) {
@@ -318,7 +329,16 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
     foregroundContext.drawImage(background, geometry.pixelCrop.x, geometry.pixelCrop.y, geometry.pixelCrop.width, geometry.pixelCrop.height,
       0, 0, geometry.pixelCrop.width, geometry.pixelCrop.height)
     foreground.style.cssText = `position:absolute;left:${geometry.crop.x}px;top:${geometry.crop.y}px;width:${geometry.crop.width}px;height:${geometry.crop.height}px;will-change:transform;transform-origin:0 0`
-    holes.push({ crop: geometry.pixelCrop, color })
+    // Patch only the old source pixels. A duplicate full viewport would
+    // composite stationary semitransparent layers twice.
+    const erase = document.createElement('div')
+    erase.dataset.groupDragErase = 'true'
+    const { x, y, width: cropWidth, height: cropHeight } = geometry.crop
+    Object.assign(erase.style, {
+      position: 'absolute', left: `${x}px`, top: `${y}px`, width: `${cropWidth}px`, height: `${cropHeight}px`,
+      backgroundColor: `rgb(${color[0]}, ${color[1]}, ${color[2]})`,
+    })
+    erases.push(erase)
     let layer: HTMLElement = foreground
     if (sprite.clip) {
       const clip = screenRect(sprite.clip, options.view)
@@ -334,17 +354,9 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       layer = frame
     }
     layers.push(layer)
-    placed.push({ sprite: foreground, crop: geometry.crop })
+    placed.push(foreground)
   }
   if (!placed.length) return null
-  context.setTransform(1, 0, 0, 1, 0, 0)
-  for (const { crop, color } of holes) {
-    if (color[3] === 0) context.clearRect(crop.x, crop.y, crop.width, crop.height)
-    else {
-      context.fillStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
-      context.fillRect(crop.x, crop.y, crop.width, crop.height)
-    }
-  }
   const root = document.createElement('div')
   root.dataset.testid = 'group-drag-preview'
   root.dataset.groupFollow = 'true'
@@ -353,8 +365,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
   Object.assign(root.style, {
     position: 'absolute', inset: '0', zIndex: '2', pointerEvents: 'none', overflow: 'hidden',
   })
-  background.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px`
-  root.append(background, ...layers)
+  root.append(...erases, ...layers)
   const hidden = new Map<SVGElement, string>()
   concealCanvasFeedback(host, options.ids, hidden)
   let polygon: SVGPolygonElement | undefined
@@ -383,12 +394,9 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
     place(worldDelta, _screen) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
-      const warp = screenWarp(options.view, worldDelta)
-      if (!warp) return
-      for (const item of placed) {
-        const matrix = elementMatrix(warp, item.crop)
-        item.sprite.style.transform = `matrix(${matrix.join(',')})`
-      }
+      const offset = groupDragDeviceOffset(worldDelta, options.view.zoom, pixelRatio)
+      if (!offset) return
+      for (const sprite of placed) sprite.style.transform = `translate(${offset.x}px, ${offset.y}px)`
       if (polygon) {
         const camera = followCamera(options.view)
         polygon.setAttribute('points', options.corners.map(corner => {

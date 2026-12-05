@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest'
 import { blank, node } from './model'
 import { translate } from './geometry'
 import {
-  uniformCropColor, groupDragFits, groupDragPreviewPlan, mountGroupDragPreview,
+  uniformCropColor, groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, mountGroupDragPreview,
   type GroupDragEntry,
 } from './group-drag-preview'
 
@@ -106,12 +106,12 @@ test('a rotated clipping ancestor and an auto-layout parent stay on the exact pa
   expect(groupDragPreviewPlan(document, page, [group.id], entries)).toBeNull()
 })
 
-test('captured holes require a uniform opaque or transparent border', () => {
-  let differentEdge = false
+test('captured holes require a uniform opaque border', () => {
+  let differentEdge = false, alpha = 255
   const sample: Pick<CanvasRenderingContext2D, 'getImageData'> = {
     getImageData(x, _y, width, height) {
       const data = new Uint8ClampedArray(width * height * 4)
-      for (let i = 0; i < data.length; i += 4) data.set([40, 0, 0, 255], i)
+      for (let i = 0; i < data.length; i += 4) data.set([40, 0, 0, alpha], i)
       if (differentEdge && x === 5) data[0] = 50
       return { data, width, height, colorSpace: 'srgb' }
     },
@@ -120,6 +120,15 @@ test('captured holes require a uniform opaque or transparent border', () => {
   expect(uniformCropColor(sample, crop)).toEqual(new Uint8ClampedArray([40, 0, 0, 255]))
   differentEdge = true
   expect(uniformCropColor(sample, crop)).toBeUndefined()
+  differentEdge = false
+  alpha = 0
+  expect(uniformCropColor(sample, crop)).toBeUndefined()
+})
+
+test('only whole device-pixel translations may move captured group pixels', () => {
+  expect(groupDragDeviceOffset(translate(1, 3), .5, 2)).toEqual({ x: .5, y: 1.5 })
+  expect(groupDragDeviceOffset(translate(.25, 3), .5, 2)).toBeUndefined()
+  expect(groupDragDeviceOffset([0, 1, -1, 0, 0, 0], 1, 1)).toBeUndefined()
 })
 
 test('the mounted sprites follow one translation and keep the selection color', () => {
@@ -129,7 +138,7 @@ test('the mounted sprites follow one translation and keep the selection color', 
   const context = {
     setTransform() {}, scale() {}, drawImage() {}, clearRect() {}, fillRect() {},
     getImageData: (_x: number, _y: number, width: number, height: number) =>
-      ({ data: new Uint8ClampedArray(width * height * 4), width, height, colorSpace: 'srgb' as const }),
+      ({ data: new Uint8ClampedArray(width * height * 4).fill(255), width, height, colorSpace: 'srgb' as const }),
   }
   const getContext = ((kind: string) => kind === '2d' ? context : null) as unknown as HTMLCanvasElement['getContext']
   const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContext)
@@ -149,7 +158,9 @@ test('the mounted sprites follow one translation and keep the selection color', 
     expect(root.getAttribute('data-group-follow')).toBe('true')
     expect(root.getAttribute('data-sprite-count')).toBe('2')
     layer!.place(translate(8, 5), { x: 0, y: 0 })
-    const sprites = [...root.querySelectorAll('canvas')].slice(1)
+    const sprites = [...root.querySelectorAll('canvas')]
+    expect(sprites).toHaveLength(2)
+    expect(root.querySelectorAll('[data-group-drag-erase]')).toHaveLength(2)
     expect(sprites[0].style.transform).toContain('8')
     expect(sprites[1].style.transform).toContain('8')
     expect(root.querySelector('polygon')!.getAttribute('stroke')).toBe('#ff5b00')

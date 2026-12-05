@@ -166,7 +166,7 @@ import { ERASER_SCREEN_PX } from './vector-eraser'
 import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
-import { groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
+import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
 import { mountRotationSource, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection } from './selection-hierarchy'
@@ -3376,11 +3376,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (!host.current || d.groupFollow === null || d.followPlan) return false
-    const pure = matrix.length === 6 && matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 &&
-      matrix.every(Number.isFinite)
-    if (!pure) { d.groupFollow = null; dropGestureFollow(); return false }
     if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
-    const margin = 2 / (d.view.zoom * (window.devicePixelRatio || 1))
+    const dpr = window.devicePixelRatio || 1
+    if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
+      dropGestureFollow()
+      d.groupFollow = null
+      return false
+    }
+    const margin = 2 / (d.view.zoom * dpr)
     if (d.groupFollow === undefined) {
       const frame = presentedSignal.getSnapshot().frame
       const source = d.sourceDocument || state.doc
@@ -3389,7 +3392,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         !frame.interactionDocument && frame.document === source && source === state.doc &&
         frame.pageId === state.page && frame.epoch === d.session &&
         frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom &&
-        !state.grid && !state.checkerboard && !state.pixelPreview
+        !source.colorManagement && !state.grid && !state.checkerboard && !state.pixelPreview
       const plan = ready ? groupDragPreviewPlan(source, state.page, d.ids, listed) : null
       if (!ready || !plan || !groupDragFits(plan, matrix, margin) || !host.current) {
         d.groupFollow = null
