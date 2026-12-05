@@ -1,0 +1,129 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dirty tile pixel parity</title>
+<pre></pre>
+<script type="module">
+import { ResidentPresenter } from '/src/kernel/gpu/resident-presenter.ts'
+const out = document.querySelector('pre')
+try {
+  const adapter = await navigator.gpu?.requestAdapter()
+  if (!adapter) throw new Error('NO_GPU_ADAPTER')
+  const device = await adapter.requestDevice()
+  const gpuErrors = []
+  device.addEventListener('uncapturederror', event => gpuErrors.push(event.error.message))
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  const makePresenter = () => {
+    const canvas = document.createElement('canvas')
+    document.body.append(canvas)
+    const reports = []
+    return { presenter: new ResidentPresenter(device,canvas,format,row => reports.push(row)), reports }
+  }
+  const pattern = (p, seed, size) => {
+    const { id, texture } = p.capture(size,size)
+    const bytes = new Uint8Array(size * size * 4)
+    for (let y = 0; y < size; ++y) for (let x = 0; x < size; ++x) {
+      const at = (y * size + x) * 4
+      bytes[at] = (seed * 37 + x * 13) & 255
+      bytes[at + 1] = (seed * 17 + y * 9) & 255
+      bytes[at + 2] = (seed * 3 + x + y * 2) & 255
+      bytes[at + 3] = 255
+    }
+    device.queue.writeTexture({texture},bytes,{bytesPerRow:size*4},[size,size])
+    return id
+  }
+  const makeScene = (p, width, height, dpr, size) => {
+    const tiles = []
+    for (let y = -size; y < height * dpr + size; y += size) for (let x = -size; x < width * dpr + size; x += size) {
+      const serial = tiles.length + 1
+      const id = pattern(p, serial, size)
+      tiles.push({active:true,layer:1,gutter:0,tile:{ key:String(serial), serial, gpuTile:id, x,y,width:size,height:size,zoom:dpr }})
+    }
+    return { tiles, frame(x,y, ctrl={}) { return { view:{x,y,zoom:1}, width,height,dpr,items:tiles, ...ctrl } } }
+  }
+  const capture = async p => {
+    const {texture,width,height} = p.backbuffer
+    const stride = Math.ceil(width * 4 / 256) * 256
+    const buffer = device.createBuffer({size:stride*height,usage:GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ})
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({texture},{buffer,bytesPerRow:stride},[width,height])
+    device.queue.submit([encoder.finish()])
+    await buffer.mapAsync(GPUMapMode.READ)
+    const padded = new Uint8Array(buffer.getMappedRange())
+    const bytes = new Uint8Array(width*height*4)
+    for (let y=0;y<height;y++) bytes.set(padded.subarray(y*stride,y*stride+width*4),y*width*4)
+    buffer.unmap(); buffer.destroy()
+    return bytes
+  }
+  const equal = (a,b) => {
+    let delta = 0
+    for (let i=0;i<a.length;i++) if(a[i]!==b[i]) delta++
+    return delta
+  }
+  const cases = []
+  for (const dpr of [1,2]) {
+    const {presenter:p} = makePresenter()
+    const s=makeScene(p,320,240,dpr,64)
+    p.draw(s.frame(0,0))
+    const init = await capture(p)
+    const nonempty = init.some(value=>value>0)
+    for (const [name,frame,shouldReuse] of [
+      ['pan',s.frame(12/dpr,0),false],
+      ['diagonal',s.frame(8/dpr,-6/dpr),false],
+      ['page-clear',s.frame(8/dpr,-6/dpr,{items:[],allowEmpty:true,pageBackground:[1,0,0,1]}),false],
+      ['change-clear',s.frame(8/dpr,-6/dpr,{items:[],allowEmpty:true,pageBackground:[0,1,0,1]}),false],
+    ]) {
+      const before = p.dirtyTilePresents
+      p.draw(frame)
+      const actual = await capture(p)
+      const reused=p.dirtyTilePresents>before
+      p.presentLattice=undefined
+      p.draw(frame)
+      const full=await capture(p)
+      cases.push({name,dpr,nonempty,reused,shouldReuse,differingBytes:equal(actual,full)})
+    }
+    const items = s.tiles.slice()
+    const index = s.tiles.findIndex(row => row.tile.x === 64 && row.tile.y === 64)
+    items[index] = { ...items[index], tile: { ...items[index].tile, gpuTile: pattern(p, 90, 64) } }
+    p.draw(s.frame(0,0))
+    const unchanged = await capture(p)
+    const beforeCount = p.dirtyTilePresents
+    p.draw(s.frame(0,0,{items}))
+    const partial = await capture(p)
+    const used = p.dirtyTilePresents > beforeCount
+    p.presentLattice = undefined
+    p.draw(s.frame(0,0,{items}))
+    const full = await capture(p)
+    cases.push({name:'tile-replacement',dpr,nonempty:equal(unchanged,full)>0,reused:used,shouldReuse:true,differingBytes:equal(partial,full)})
+    p.dispose()
+  }
+  const {presenter:p,reports}=makePresenter()
+  const s=makeScene(p,2560,1440,1,128)
+  p.draw(s.frame(0,0))
+  await device.queue.onSubmittedWorkDone()
+  const index = s.tiles.findIndex(row => row.tile.x === 128 && row.tile.y === 128)
+  const replacement = { ...s.tiles[index], tile: { ...s.tiles[index].tile, gpuTile: pattern(p,90,128) } }
+  const modified = s.tiles.slice()
+  modified[index] = replacement
+  const timing={full:[],dirty:[]}; const draws={full:[],dirty:[]}
+  for(let pass=0;pass<6;pass++) {
+    for(const mode of pass%2===0 ? ['dirty','full'] : ['full','dirty']) {
+      p.presentLattice=undefined
+      p.draw(s.frame(0,0))
+      await device.queue.onSubmittedWorkDone()
+      for(let x=12;x<=84;x+=12) {
+        if(mode==='full') p.presentLattice=undefined
+        const start=performance.now()
+        p.draw(s.frame(0,0,{items:x%24 ? modified : s.tiles}))
+        await device.queue.onSubmittedWorkDone()
+        timing[mode].push(performance.now()-start)
+        draws[mode].push(reports.at(-1)?.compositorDraws ?? null)
+      }
+    }
+  }
+  const median = values=>[...values].sort((a,b)=>a-b)[Math.floor(values.length/2)]
+  const {vendor,architecture,description,isFallbackAdapter}=adapter.info
+  out.textContent=JSON.stringify({ok:true,adapter:{vendor,architecture,description,isFallbackAdapter},cases,dirtyCount:p.dirtyTilePresents,gpuErrors,
+    timing:{dirty:median(timing.dirty),full:median(timing.full),dirtyDraws:median(draws.dirty),fullDraws:median(draws.full),samples:timing.full.length}})
+  p.dispose()
+} catch (error) { out.textContent=JSON.stringify({ok:false,error:String(error),stack:error.stack}) }
+</script>
