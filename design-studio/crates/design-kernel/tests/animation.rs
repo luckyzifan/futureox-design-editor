@@ -74,6 +74,34 @@ fn compiled_tile_cache_isolated_by_animation_sample_and_restoration() {
         assert!(actual==expected,"stale compiled geometry for sample {time:?}");
     }
 }
+#[test]
+fn cpu_cull_classification_follows_animation_samples_and_the_authored_view() {
+    let mut document = animated();
+    let offscreen = Transform([1., 0., 0., 1., -600., 9.]);
+    let onscreen = Transform([1., 0., 0., 1., 12., 9.]);
+    document.nodes.get_mut("r").unwrap().transform = offscreen;
+    let first = Pose::from(&document.nodes["r"]);
+    let keys = &mut document.animations[0].tracks[0].keyframes;
+    keys[0].value = first.clone();
+    keys[1].value = first;
+    keys[1].value.transform = onscreen;
+    let source = serde_json::to_string(&document).unwrap();
+    let mut options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p","width":64,"height":48,"view":{"x":0,"y":0,"zoom":1},
+        "rasterProfile":"analytic","transparent":true
+    })).unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&source).unwrap();
+    assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
+    options.animation = Some(Sample { clip_id: "move".into(), time_ms: 1000. });
+    let visible = engine.render_unretained(&options).unwrap();
+    assert!(visible[(12 * 64 + 16) * 4 + 3] > 0);
+    options.animation.as_mut().unwrap().time_ms = 0.;
+    assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
+    options.animation = None;
+    assert!(engine.render_unretained(&options).unwrap().iter().all(|&value| value == 0));
+}
+
 fn sample(d: &Document, t: f64) -> Document {
     animation::sample(
         d,
