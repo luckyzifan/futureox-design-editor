@@ -44,6 +44,8 @@ export function ResidentCompositeSurface(props: {
   ariaLabel?: string
   client: KernelClient
   items: CompositeItem[]
+  /** Tile deliveries may outlive their visible compositor item. */
+  parentOwnsResidentTile?: (id: number) => boolean
   view: CanvasCamera
   width: number
   height: number
@@ -475,7 +477,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       overviewHistory.warm(p.overview, p.overviewTiles, (id,consume)=>p.client.copyNavigationTile(id,consume), () => repaint.current())
     for (const [serial, tile] of published.current)
       if (!keep.has(serial)) {
-        if (!keepGpu.has(tile.gpuTile)) release.add(tile.gpuTile)
+        if (!keepGpu.has(tile.gpuTile) && !p.parentOwnsResidentTile?.(tile.gpuTile)) release.add(tile.gpuTile)
         published.current.delete(serial)
         p.onGone(tile.key, serial)
       }
@@ -710,7 +712,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       const pageIds = new Set(latest.current.items.map((item) => item.tile.gpuTile))
       p.client.releasePresented(
         [...new Set([...published.current.values()]
-          .filter((t) => !pageIds.has(t.gpuTile))
+          .filter((t) => !pageIds.has(t.gpuTile) && !latest.current.parentOwnsResidentTile?.(t.gpuTile))
           .map((t) => t.gpuTile))],
       )
       published.current.clear()

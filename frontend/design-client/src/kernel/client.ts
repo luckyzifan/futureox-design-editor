@@ -296,6 +296,8 @@ export type KernelOptions = {
   interactionWindow?: import('./gpu/types').Rect
   previewTileFallback?: boolean
   tileViewport?: RasterTile[]
+  /** Apply an empty canvas plan without producing a replacement viewport. */
+  synchronizeCanvasOnly?: true
   /** Optional bounded native display bands for one committed clipped drag. */
   clippedCommitTiles?: boolean
   /** Parallel original-index hints: holes, coarse coverage, sharp coverage. */

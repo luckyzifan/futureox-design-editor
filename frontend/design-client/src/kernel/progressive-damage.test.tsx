@@ -1,7 +1,7 @@
 import { markRenderFailure } from './render-failure-telemetry'
 import React from 'react'
 import { Editor } from '../engine'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import { blank, node as makeNode, effect as makeEffect } from '../model'
 import { ProgressiveSurfaceImpl } from './ProgressiveSurface'
 import { NavigationZoom } from './navigation-zoom'
@@ -2977,3 +2977,65 @@ test('continuous zoom keeps shown residents when a matching preview arrives and 
   const paint = (rows: typeof laterDraws) => rows.reduce((sum, row) => sum + (row.clip.right - row.clip.left) * (row.clip.bottom - row.clip.top), 0)
   expect(paint(laterDraws.filter(row => (row.item.tile as { gpuTile?: number }).gpuTile === 11 || (row.item.tile as { gpuTile?: number }).gpuTile === 12))).toBe(paint(laterResidents))
 })
+
+test.each(['native reuse', 'camera change', 'feature disabled', 'quick refresh'] as const)(
+  'history display waits for the correct viewport with %s', async scenario => {
+    sharpSurfaceHost()
+    worker.zooming = false
+    worker.cameraMoving = false
+    vi.stubEnv('VITE_DESIGN_RESIDENT_HISTORY', scenario === 'feature disabled' ? '0' : undefined)
+    let timeOffset = 0
+    const now = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + timeOffset)
+    onTestFinished(() => { clock.mockRestore() })
+    const first = blank()
+    const rect = makeNode('rectangle')
+    first.nodes[rect.id] = rect
+    first.pages[0].children.push(rect.id)
+    const edited = { ...first, nodes: { ...first.nodes, [rect.id]: { ...rect, width: rect.width + 1 } } }
+    const h = harness(false, first)
+    const options = { view: { x: 0, y: 0, zoom: 1 }, width: 256, height: 128, rasterProfile: 'analytic' }
+    const ack = { view: options.view, width: options.width, height: options.height, dpr: worker.dpr, interaction: false }
+    const device = () => ({ client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+    const publish = async (document: typeof first, requestIndex: number, id: number) => {
+      h.render({ ...options, document })
+      await vi.waitFor(() => expect(worker.calls).toHaveLength(requestIndex + 1))
+      const sync = worker.calls[requestIndex]
+      sync.progress({ key: `native-history-${id}`, x: 0, y: 0, width: 512, height: 256, zoom: 2, gutter: 0,
+        committedViewport: true, viewportPreview: true, gpuTile: id, backend: 'webgpu', cached: false })
+      sync.resolve({ retainedCommit: true })
+      await settleRejected()
+      const find = () => surfaceParts(h.render({ ...options, document })).compositor
+      const delivered = find()
+      const tile = delivered.props.items.find((item: any) => item.tile.gpuTile === id).tile
+      delivered.props.onReady(tile.key, tile.serial, false)
+      if (scenario !== 'quick refresh') timeOffset += 1500
+      find().props.onPresented({ ...ack, ids: [id] }, undefined, device())
+      expect(surfaceParts(h.render({ ...options, document })).wrapper.props['data-frame-publication']).toBe('complete')
+    }
+    await publish(first, 0, 601)
+    await publish(edited, 1, 602)
+    if (scenario === 'native reuse' || scenario === 'camera change')
+      expect(worker.clients[0].releasePresented.mock.calls.flatMap(([ids]: [number[]]) => ids)).not.toContain(601)
+    h.render(scenario === 'camera change' ? { ...options, view: { ...options.view, x: -1 } } : options)
+    await vi.waitFor(() => expect(worker.calls).toHaveLength(3))
+    const restore = worker.calls[2]
+    if (scenario !== 'native reuse') {
+      expect(restore.options.synchronizeCanvasOnly).toBeUndefined()
+      return
+    }
+    expect(restore.options).toMatchObject({ tileViewport: [], synchronizeCanvasOnly: true })
+    expect(surfaceParts(h.render(options)).wrapper.props['data-detail-ready']).toBe('false')
+    worker.clients[0].onDamage({ full: true })
+    restore.resolve()
+    await settleRejected()
+    const restored = surfaceParts(h.render(options))
+    expect(restored.compositor.props.items.some((item: any) => item.tile.gpuTile === 601)).toBe(true)
+    restored.compositor.props.onPresented({ ...ack, ids: [602] }, undefined, device())
+    const pending = surfaceParts(h.render(options))
+    expect(pending.wrapper.props['data-detail-ready']).toBe('false')
+    pending.compositor.props.onPresented({ ...ack, ids: [601] }, undefined, device())
+    expect(surfaceParts(h.render(options)).wrapper.props['data-detail-ready']).toBe('true')
+    expect(worker.calls).toHaveLength(3)
+  },
+)

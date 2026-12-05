@@ -25,13 +25,13 @@ beforeEach(() => {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
 })
 afterEach(async () => { for (const root of roots) await act(async () => root.unmount()); roots.length=0; interactionState.tiles=[]; interactionState.active=false; dom.window.close(); vi.unstubAllGlobals() })
-function harness() {
+function harness(parentOwnsResidentTile?: (id: number) => boolean) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLCanvasElement.prototype.transferControlToOffscreen = vi.fn(() => ({} as OffscreenCanvas))
   const node=document.createElement('div'); document.body.append(node)
   const root=createRoot(node); roots.push(root)
   const client={ attachPresentation:vi.fn(), present:vi.fn(), releasePresented:vi.fn(), importPresentation:vi.fn(), presentationDiagnosticsEnabled:()=>false }
-  const props={ client, items:[], view:{x:0,y:0,zoom:1},width:100,height:100,dpr:1,pageId:'A',rasterProfile:'exact',backend:'webgpu',sourceDocument:{},translationItems:[],allowPageTranslation:false,onReady:vi.fn(),onGone:vi.fn(),onFailure:vi.fn(),presentation:null }
+  const props={ client, items:[], view:{x:0,y:0,zoom:1},width:100,height:100,dpr:1,pageId:'A',rasterProfile:'exact',backend:'webgpu',sourceDocument:{},translationItems:[],allowPageTranslation:false,onReady:vi.fn(),onGone:vi.fn(),onFailure:vi.fn(),presentation:null, parentOwnsResidentTile }
   return { client, props, async unmount() { await act(async () => root.unmount()); roots.splice(roots.indexOf(root),1) }, async render(items:any[]) { await act(async () => root.render(<ResidentCompositeSurface {...props as any} items={items} />)) } }
 }
 const item=(serial:number,gpuTile:number)=>({tile:{serial,gpuTile,key:`tile-${serial}`,x:0,y:0,width:10,height:10,zoom:1,bytes:new Uint8Array()},active:true,layer:0})
@@ -49,6 +49,17 @@ test('removing both aliased serials retires their handle exactly once',async()=>
   await h.render([a,b]); h.client.releasePresented.mockClear()
   await h.render([])
   expect(retired(h.client)).toEqual([77])
+})
+test('leaving the composite preserves parent-owned history and releases other handles', async () => {
+  const h = harness(id => id === 77)
+  const previous = item(1, 77)
+  await h.render([previous, item(2, 88)])
+  h.client.releasePresented.mockClear()
+  await h.render([])
+  expect(retired(h.client)).toEqual([88])
+  expect(h.props.onGone).toHaveBeenCalledWith(previous.tile.key, previous.tile.serial)
+  await h.render([previous])
+  expect(h.client.present.mock.calls.at(-1)![0].items[0].tile.gpuTile).toBe(77)
 })
 test('ordinary page retention preserves original object serial through A to B to A',async()=>{
   const h=harness(), a=item(1,77), b=item(2,88)

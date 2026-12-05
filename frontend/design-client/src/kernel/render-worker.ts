@@ -1952,8 +1952,16 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
 const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport,
-tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles,
+tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, ...renderOptions } = request.options
+      if (synchronizeCanvasOnly !== undefined &&
+          (synchronizeCanvasOnly !== true || channel !== 'canvas' || renderIntent !== 'canvas' ||
+            !Array.isArray(tileViewport) || tileViewport.length || livePreview || sequentialViewport ||
+            !usesDesktopDisplay(executionPolicy, { ...renderOptions, renderIntent, png: request.png, readback: request.readback, exportFormat }) ||
+            renderOptions.grid || renderOptions.checkerboard || renderOptions.transparent ||
+            renderOptions.animation || sourceMaterialOverview ||
+            zoomFocusCapture || progressiveBlurWarm || clippedCommitTiles))
+        throw Error('Invalid canvas-only synchronization request')
       const clippedCommitDisplay = clippedCommitTiles === true && channel === 'canvas' && renderIntent === 'canvas' &&
         renderOptions.rasterProfile === 'analytic' && !request.sourceSnapshot && !request.referenceGpu &&
         !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.animation &&
@@ -2425,6 +2433,10 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         gpu.dispose()
         gpu = undefined
         observation.end(deviceLifecyclePhase.recoveryRetired)
+      }
+      if (synchronizeCanvasOnly === true) {
+        self.postMessage({ id: request.id, backend, milliseconds: performance.now() - start, loadMs })
+        return
       }
       const candidates = rasterCandidates(executionPolicy, preference, request.png)
       let scene: GpuScene | undefined
