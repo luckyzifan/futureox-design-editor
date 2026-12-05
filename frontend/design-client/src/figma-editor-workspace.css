@@ -484,10 +484,10 @@
   border-color: rgba(13, 153, 255, 0.35);
 }
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: center;
   min-height: 40px;
-  height: 40px;
+  height: auto;
   padding: 4px 6px;
   gap: 4px;
   border-radius: 11px;
@@ -496,7 +496,7 @@
   box-shadow: var(--workspace-shadow);
 }
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   gap: 2px;
