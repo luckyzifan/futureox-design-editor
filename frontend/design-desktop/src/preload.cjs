@@ -13,6 +13,17 @@ if (gpuBudgetArguments.length) {
   gpuWorkingBudgetMiB = Number(raw)
   if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 4096) throw invalid()
 }
+// Same canonical numeric argument and launch bounds as the host's pure parser.
+const gpuColdStartPrefix = '--core-gpu-cold-start-fallback-ms='
+const gpuColdStartArguments = process.argv.filter(value => value.startsWith(gpuColdStartPrefix))
+let gpuColdStartFallbackMs
+if (gpuColdStartArguments.length) {
+  const raw = gpuColdStartArguments[0].slice(gpuColdStartPrefix.length)
+  const invalid = () => new TypeError('--core-gpu-cold-start-fallback-ms must occur once with a decimal integer from 1000 to 29000 ms')
+  if (gpuColdStartArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw)) throw invalid()
+  gpuColdStartFallbackMs = Number(raw)
+  if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
+}
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -209,6 +220,9 @@ contextBridge.exposeInMainWorld(
       write: (value) => invoke('clipboard-write', value),
     }),
     renderPolicy: Object.freeze({ cpuOnly: process.argv.includes('--core-cpu-only'), ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }) }),
+    // Launch budget, not an execution policy: it only bounds how long the
+    // first canvas waits for GPU programs before exact CPU presentation.
+    ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       open: async () => {

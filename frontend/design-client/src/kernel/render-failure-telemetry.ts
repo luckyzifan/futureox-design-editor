@@ -12,6 +12,7 @@ const tags = new WeakMap<object, RenderFailureTag>()
 const known: readonly [string, number, number][] = [
  ["Combined filter dependency halo exceeds 2048 device pixels", 3, 136],
  ["画布瓦片预览超时，请重试", 3, 137],
+ ["GPU 画布程序准备超时，请重试", 3, 146],
  ["Exact large blur radius must be in (2048,4096]", 2, 138],
  ["Large exact filter packet exceeds 64 KiB", 3, 139],
  ["Invalid bounded shadow coefficient packet", 5, 140],

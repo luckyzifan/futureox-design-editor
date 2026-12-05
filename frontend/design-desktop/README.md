@@ -68,6 +68,64 @@ and device failure still follow the existing renderer rules. The main process
 validates the value and forwards a frozen optional preload policy field; there is
 no additional settings UI.
 
+### Optional GPU adapter choice
+
+On Windows, Chromium ignores a page's WebGPU `powerPreference`: the canvas device
+follows whichever adapter the GPU process selected at launch. Hybrid laptops
+usually select the integrated adapter. The host can name one before the first
+window:
+
+```sh
+CORE_GPU_PREFERENCE=discrete npm start
+```
+
+`auto` (the default) keeps Chromium's own choice on every platform, `integrated`
+passes `--force_low_power_gpu` and `discrete` passes `--force_high_performance_gpu`.
+Invalid values fail with a clear launch error. A strict `--core-cpu-only` launch
+adds no GPU switch. The setting is host-only: documents, renderer settings and
+MCP cannot select an adapter.
+
+The choice is a trade-off, not an upgrade. A discrete adapter draws more
+power, and in the measured runs it compiled this product's first canvas program
+more slowly than the integrated adapter (155 s against 74–102 s on a cold
+program cache), which delays the first GPU-backed frame further. Measure both
+on the target hardware before setting it.
+
+### Windows first-frame cold-start budget
+
+Windows compiles the canvas's WebGPU programs through Tint → HLSL → DXC and the
+display driver. On a cold program cache the first program took 74–155 s in the
+measured runs, and four programs of the first frame did not finish within
+eight minutes. The canvas worker is silent while it waits, so the ordinary
+30-second preview bound reset it and handed the surface to the exact CPU canvas.
+The result was a correct picture after a long blank wait, never a wrong one.
+
+On Windows the host therefore forwards a launch budget of 8000 ms. A preview whose
+worker has announced that it is constructing GPU programs is reset at that budget
+instead, and the same one-way exact CPU handoff follows. The first compiled
+region, submitted work or tile proves the programs exist and restores the
+ordinary 30-second bound, so a slow document never falls back merely because it
+is large. Other platforms forward no budget unless one is named:
+
+```sh
+CORE_GPU_COLD_START_FALLBACK_MS=off npm start      # keep the ordinary 30 s bound
+CORE_GPU_COLD_START_FALLBACK_MS=20000 npm start    # wait longer for a cold cache
+```
+
+The value accepts `auto`, `off` or a decimal integer from 1000 through 29000 ms,
+below the ordinary bound. An explicit value, including `off`, wins on every
+platform; invalid values fail with a clear launch error. The budget changes no
+pixel: CPU fallback is the same exact renderer used for exports, and PNG, readback
+and reference output do not pass through it. It shortens only the wait before the
+first frame. It does not make the GPU finish compiling, and it never applies to
+exports, native reference requests or a strict CPU launch.
+
+The budget is a trade-off for a machine whose first frame compiles in more than
+the budget but less than 30 s: that canvas shows the exact CPU frame sooner, yet
+does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
+disk cache for later launches. On such a machine raise the budget or set `off`.
+A machine that needs minutes gets the CPU frame either way, only sooner.
+
 ## Native render loop (design-render serve mode)
 
 `bun run build` also compiles `futureox-design-gpu`'s `design-render` binary, stages it

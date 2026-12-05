@@ -6,13 +6,18 @@ import { cp, mkdir, readFile, readdir, writeFile, appendFile } from 'node:fs/pro
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),client=path.resolve(desktop,'../design-client')
 const require=createRequire(path.join(client,'package.json'))
+// The pinned runtime is a desktop devDependency; its exported path is
+// electron.exe on Windows and the Electron.app binary on macOS.
+const executablePath=createRequire(path.join(desktop,'package.json'))('electron')
+assert.equal(typeof executablePath,'string','The pinned Electron runtime is not installed; run bun run install:runtime')
 const {_electron,expect}=require('@playwright/test')
-const {build}=await import(path.join(client,'node_modules/vite/dist/node/index.js'))
+// A Windows absolute path is not a module specifier; only its file URL is.
+const {build}=await import(pathToFileURL(path.join(client,'node_modules/vite/dist/node/index.js')).href)
 const [fixture,rawOutput]=process.argv.slice(2)
 assert(fixture&&rawOutput,'Usage: profile-canvas.mjs FIXTURE NEW_OUTPUT_DIRECTORY')
 const output=path.resolve(rawOutput);await mkdir(output,{recursive:false})
@@ -50,7 +55,7 @@ try{
    '../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl',
   ].map(async name=>({name,sha256:createHash('sha256').update(await readFile(path.join(client,name))).digest('hex')})))},null,2))
   await assertCurrentDesktopBuild(desktop)
-  app=await _electron.launch({executablePath:path.join(desktop,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'),
+  app=await _electron.launch({executablePath,
   args:[host,'--desktop-gui-test'],chromiumSandbox:true,timeout:60000,
   env:scratch.environment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k))))})
  child=app.process()
@@ -132,6 +137,6 @@ try{
  await writeFile(path.join(output,'events.json'),JSON.stringify(events))
  await writeFile(path.join(output,'results.json'),JSON.stringify({rows,profilerErrors:profiles.errors},null,2))
  console.log(JSON.stringify({output,profiles:profiles.profiles.map(p=>p.target),rows:rows.map(({phase,ms,error,fallback,drawing})=>({phase,ms,error,fallback,sha256:drawing?.sha256}))}))
- await page.getByTestId('canvas').focus();await page.keyboard.press('Meta+s');await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
+ await page.getByTestId('canvas').focus();await page.keyboard.press(process.platform==='darwin'?'Meta+s':'Control+s');await expect(page.locator('.save-status')).toHaveText('已保存到本机',{timeout:120000})
 }catch(error){await writeFile(path.join(output,'events.json'),JSON.stringify(events));throw error}
 finally{await closeTestElectron(scratch,app,child)}
