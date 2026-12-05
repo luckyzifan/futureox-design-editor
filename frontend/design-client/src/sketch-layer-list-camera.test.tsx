@@ -208,7 +208,7 @@ test('Sketch Enter toggles containers and Escape focuses their parent without a 
   expect(row(inner.id)).toBeNull()
 })
 
-test('Sketch Option-disclosure expands visible branches with a single tree update', async () => {
+test('Option disclosure recursively opens or closes visible branches in each layout', async () => {
   const doc = blank('Branch expansion')
   const parent = node('group'), nested = node('group'), deeper = node('group'), leaf = node('rectangle')
   const hidden = node('group'), hiddenLeaf = node('rectangle')
@@ -221,21 +221,38 @@ test('Sketch Option-disclosure expands visible branches with a single tree updat
   await act(async () => { editor.load(doc) })
   const before = editor.authoredDocument, view = camera()
   const disclosure = () => row(parent.id)!.querySelector<HTMLButtonElement>('.disclosure')!
+  const optionClick = () => act(async () => {
+    disclosure().dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }))
+  })
   await act(async () => disclosure().click())
   expect(row(nested.id)).not.toBeNull()
   expect(row(leaf.id)).toBeNull()
-  await act(async () => disclosure().dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })))
+  await optionClick()
+  expect(row(nested.id)).toBeNull()
+  await optionClick()
   expect(row(nested.id)?.getAttribute('aria-expanded')).toBe('true')
   expect(row(deeper.id)?.getAttribute('aria-expanded')).toBe('true')
   expect(row(leaf.id)).not.toBeNull()
   expect(row(hiddenLeaf.id)).toBeNull()
+  await optionClick()
+  expect(row(nested.id)).toBeNull()
+  await act(async () => disclosure().click())
+  expect(row(nested.id)?.getAttribute('aria-expanded')).toBe('false')
+  expect(row(leaf.id)).toBeNull()
+
+  await act(async () => applyInterfaceLayout('figma'))
+  expect(row(nested.id)).toBeNull()
+  await optionClick()
+  expect(row(leaf.id)).not.toBeNull()
+  await optionClick()
+  expect(row(nested.id)).toBeNull()
+  await act(async () => applyInterfaceLayout('sketch'))
+  expect(row(nested.id)?.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => applyInterfaceLayout('figma'))
+  expect(row(nested.id)).toBeNull()
   expect(editor.authoredDocument).toBe(before)
   expect(editor.canUndo).toBe(false)
   expect(camera()).toEqual(view)
-  await act(async () => applyInterfaceLayout('figma'))
-  await act(async () => disclosure().dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })))
-  expect(row(nested.id)).not.toBeNull()
-  expect(row(leaf.id)).toBeNull()
 })
 
 test('Sketch double-clicks zoom on the layer icon and rename on the layer name', async () => {
