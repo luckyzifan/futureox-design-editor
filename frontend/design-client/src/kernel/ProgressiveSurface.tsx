@@ -49,6 +49,8 @@ import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoa
 import { PresentationOwnership } from './presentation-ownership'
 import { PageResidencyCache, pageResidencyScope, prioritizePageResidents } from './page-residency-cache'
 import { pageEditScope } from '../page-edit-scope'
+import { captureImmutable, immutableDocument } from '../immutable-document'
+import { equalValue } from '../document-patch'
 import { BitmapRetirement } from './bitmap-retirement'
 import { estimatedTileResidencyBytes, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget } from './page-memory-policy'
 import { useRenderMemoryTier } from '../page-memory-preference'
@@ -76,6 +78,7 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
   type ViewportPreviewCacheEntry, type ViewportPreviewDevice, type ViewportPreviewIdentity } from './viewport-preview-cache'
 
 let nextTerminalQualitySequence = 0
+const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
 type PaintedTile = TileResult & {
   revision: number
@@ -129,10 +132,25 @@ type DisplayFrame = {
   managed: boolean
   computeBackend: BackendPreference
   displayCapability?: string
+  settleMilliseconds?: number
   ids: Set<string>
   /** Hold the actual mounted canvases through same-key pixel replacement.
    * Key equality alone cannot identify a completed document's pixels. */
   residents: Map<string, PaintedTile>
+}
+function nativeHistoryFrame(frame: DisplayFrame, client: KernelClient, deviceKey: string, ownership: PresentationOwnership) {
+  return !frame.preview && !frame.managed && frame.computeBackend === 'webgpu' &&
+    !frame.grid && !frame.checkerboard && !frame.pixelPreview && frame.rasterProfile === 'analytic' &&
+    frame.rasterScale === frame.view.zoom * frame.dpr &&
+    frame.residents.size > 0 && frame.residents.size === frame.ids.size &&
+    [...frame.residents.values()].every(tile =>
+      tile.backend === 'webgpu' && !tile.bitmap && tile.gpuTile !== undefined && ownership.has(tile.gpuTile) &&
+      tile.residentDevice?.client === client && tile.residentDevice.key === deviceKey &&
+      (tile.committedViewport || !tile.viewportPreview && !tile.lod) && tileHasNativePhase(tile, frame.view, frame.dpr))
+}
+function historyViewportMatches(frame: DisplayFrame, view: CanvasCamera, width: number, height: number, dpr: number) {
+  return frame.width === width && frame.height === height && frame.dpr === dpr &&
+    Object.is(frame.view.x, view.x) && Object.is(frame.view.y, view.y) && Object.is(frame.view.zoom, view.zoom)
 }
 type DisplayOwner = {
   acquire: (canvas: HTMLCanvasElement) => Promise<ColorPresenter>
@@ -415,6 +433,10 @@ export function ProgressiveSurfaceImpl(
   const [rasterClient, setRasterClient] = useState<KernelClient | null>(null)
   const residentDisplay = singleCanvas && allowsResidentSdr(renderExecutionPolicy, backend) && !!navigator.gpu &&
     import.meta.env.VITE_DESIGN_RESIDENT_DISPLAY !== '0'
+  const rasterProfile = props.rasterProfile || doc.rasterProfile || (doc.colorManagement ? 'figma' : 'analytic')
+  const residentEditHistory = import.meta.env.VITE_DESIGN_RESIDENT_HISTORY !== '0' && residentDisplay &&
+    rasterProfile === 'analytic' && !doc.colorManagement && !props.grid && !props.checkerboard && !props.animation &&
+    usesDesktopDisplay(renderExecutionPolicy, { renderIntent: 'canvas', rasterProfile, pixelPreview: props.pixelPreview })
   const [mailbox] = useState(() => new RenderMailbox())
   const [navigationRefinement] = useState(() => new NavigationRefinementScheduler(mailbox))
   const [translationRefinement] = useState(() => new NavigationRefinementScheduler(mailbox))
@@ -447,6 +469,7 @@ export function ProgressiveSurfaceImpl(
   // The last committed display can outlive same-key replacements in tileRef.
   // Keep its payload owners until React commits the successor display.
   const heldDisplay = useRef<DisplayFrame | null>(null)
+  const editHistoryFrame = useRef<{ frame: DisplayFrame; witness: SurfaceProps['document'] } | null>(null)
   const memoryTier = useRenderMemoryTier()
   const memoryPolicy = PAGE_MEMORY_POLICIES[memoryTier]
   const [pageResidency] = useState(() => new PageResidencyCache<PaintedTile>(memoryPolicy.inactiveBytes, memoryPolicy.maxPages, tile => {
@@ -530,13 +553,6 @@ export function ProgressiveSurfaceImpl(
   const displayRetries = useRef<{ key: string; attempts: number; timer?: ReturnType<typeof setTimeout> }>({ key: '', attempts: 0 })
   const [displayed, setDisplayed] = useState<DisplayFrame | null>(null)
   const [acceptedBacking, setAcceptedBacking] = useState<{ identity:string; client:KernelClient | null } | null>(null)
-  useLayoutEffect(() => {
-    const previous = heldDisplay.current
-    heldDisplay.current = displayed
-    if (previous && previous !== displayed)
-      bitmapRetirement.retire(previous.residents.values(), [...tileRef.current.values(), ...pageResidency.values(),
-        ...(displayed?.residents.values() || [])])
-  }, [displayed, bitmapRetirement, pageResidency])
   const acknowledged = useRef<{view:SurfaceProps['view'];width:number;height:number;dpr:number;interaction:boolean;preview?:boolean;ids:Set<number>} | undefined>(undefined)
   const activePlan = useRef<DisplayFrame | null>(null)
   const [compositeCacheFrame] = useState(() => new CompositeFrameWitness<CompositeCacheFrame<PaintedTile> & {
@@ -587,9 +603,10 @@ export function ProgressiveSurfaceImpl(
         const tile = tileRef.current.get(key)
         return tile ? [[key, tile] as const] : []
       }))
+      const settleMilliseconds = plan.settleMilliseconds ?? navigationTiming.current.completeMs
       setDisplayed(previous => previous?.key === plan.key && previous.document === doc &&
         [...residents].every(([key, value]) => previous.residents.get(key) === value)
-        ? previous : { ...plan, residents })
+        ? previous : { ...plan, residents, settleMilliseconds })
       // After an atomic resize/DPR swap the old full frame no longer needs
       // protection. Retire history now, rather than retaining a large-monitor
       // allocation above the new viewport's allowance until another delivery.
@@ -632,7 +649,6 @@ export function ProgressiveSurfaceImpl(
   const incompleteFillRetry = useRef<string | undefined>(undefined)
   const commitRef = useRef(commitReady)
   commitRef.current = commitReady
-  const rasterProfile = props.rasterProfile || doc.rasterProfile || (doc.colorManagement ? 'figma' : 'analytic')
   const cameraDependent = tileComputationDependsOnCamera({ rasterProfile,
     pixelPreview: props.pixelPreview, grid: props.grid, checkerboard: props.checkerboard }, !!doc.colorManagement)
   // Raster options can change without an authored document patch. They own
@@ -817,6 +833,39 @@ export function ProgressiveSurfaceImpl(
     catch { return 128 * 1024 * 1024 }
   })()
   const residencyBudget = pageResidencyBudget(displayBudget, memoryTier)
+  useLayoutEffect(() => {
+    const previous = heldDisplay.current
+    heldDisplay.current = displayed
+    const history = editHistoryFrame.current?.frame, c = client.current, device = previewDevice.current
+    if (residentEditHistory && c && device.client === c && device.key &&
+        previous && displayed && previous.document !== displayed.document &&
+        previous.document.id === displayed.document.id && previous.pageId === displayed.pageId &&
+        previous.epoch === displayed.epoch && historyViewportMatches(previous, requestedView, width, height, dpr) &&
+        (previous.settleMilliseconds ?? 0) >= NATIVE_HISTORY_MIN_SETTLE_MS &&
+        (displayed.settleMilliseconds ?? 0) >= NATIVE_HISTORY_MIN_SETTLE_MS &&
+        nativeHistoryFrame(previous, c, device.key, presentationOwnership.current)) {
+      const priorTiles = [...previous.residents.values()]
+      const inactive = [...priorTiles, ...pageResidency.values()]
+      // Reserve history for costly refreshes. Quick native repairs keep their
+      // existing worker-owned backing. Active pixels take priority under pressure.
+      if (estimatedTileResidencyBytes(priorTiles) <= displayBudget / 4 &&
+          estimatedTileResidencyBytes(inactive) <= memoryPolicy.inactiveBytes &&
+          estimatedTileResidencyBytes([...tileRef.current.values(), ...inactive]) <= residencyBudget) {
+        // Local edits and paper-color projections can lack a deep-freeze
+        // receipt. Preserve a value witness for those authored snapshots.
+        const witness = immutableDocument(previous.document) ? previous.document : captureImmutable(previous.document)
+        if (witness) editHistoryFrame.current = { frame: previous, witness }
+      }
+    } else if (history && (!residentEditHistory || !displayed || history.pageId !== displayed.pageId ||
+        history.document.id !== displayed.document.id || history.epoch !== displayed.epoch ||
+        !historyViewportMatches(history, requestedView, width, height, dpr))) {
+      editHistoryFrame.current = null
+    }
+    if (previous && previous !== displayed)
+      bitmapRetirement.retire(previous.residents.values(), [...tileRef.current.values(), ...pageResidency.values(),
+        ...(displayed?.residents.values() || [])])
+  }, [displayed, bitmapRetirement, pageResidency, residentEditHistory, displayBudget, residencyBudget, memoryPolicy,
+    requestedView.x, requestedView.y, requestedView.zoom, width, height, dpr])
   useLayoutEffect(() => {
     if (pageResidency.configure(memoryPolicy.inactiveBytes, memoryPolicy.maxPages)) setTiles(new Map(tileRef.current))
   }, [pageResidency, memoryPolicy])
@@ -1046,6 +1095,7 @@ export function ProgressiveSurfaceImpl(
       client.current = null
       previewDevice.current = { client: null }
       presentationOwnership.current.clear()
+      editHistoryFrame.current = null
       owner.dispose()
       lodSnapshots.clear()
       bitmapRetirement.retire([...tileRef.current.values(), ...pageResidency.values(),
@@ -1473,11 +1523,18 @@ export function ProgressiveSurfaceImpl(
       // estimates share a bounded surface ceiling, separate from the active planner.
       let totalBytes = admission.bytes
       try {
+        const history = editHistoryFrame.current?.frame
+        if (history && (estimatedTileResidencyBytes([...pageResidency.values(), ...history.residents.values()]) > pageResidency.limit ||
+            estimatedTileResidencyBytes([...map.values(), ...held, ...pageResidency.values(),
+              ...history.residents.values()]) > cacheResidencyBudget)) editHistoryFrame.current = null
         pageResidency.trim(pageResidency.limit, inactive => {
-          totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...inactive])
+          totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...inactive,
+            ...(editHistoryFrame.current?.frame.residents.values() || [])])
           return totalBytes > cacheResidencyBudget
         })
-        if (!pageResidency.size) totalBytes = admission.bytes
+        if (!pageResidency.size) totalBytes = editHistoryFrame.current
+          ? estimatedTileResidencyBytes([...map.values(), ...held, ...editHistoryFrame.current.frame.residents.values()])
+          : admission.bytes
       }
       catch (error) { completionErrors.push(error) }
       cacheAdmission.current.activeHighWater = Math.max(cacheAdmission.current.activeHighWater, admission.bytes)
@@ -2097,6 +2154,50 @@ focus?: SurfaceProps['overview'],
       let navigationCapture: NativeNavigationCapture | undefined
       let runningCoverage: NavigationCoverageFlight<PaintedTile> | undefined
       try {
+        const retained = editHistoryFrame.current
+        const history = retained?.frame
+        const device = previewDevice.current
+        if (residentEditHistory && history?.document === doc && device.client === c && device.key &&
+            !props.interaction?.active && !navigationZoom.active && !cameraMoving &&
+            !props.panGestureActive && props.visible !== false && tilePreviewContractMatches(
+              { ...history, pixelRatio: history.dpr }, requestedContract) &&
+            historyViewportMatches(history, requestedView, width, height, dpr) && renderScale === history.rasterScale &&
+            nativeHistoryFrame(history, c, device.key, presentationOwnership.current) && equalValue(retained?.witness, doc)) {
+          await render(doc, {
+            pageId, width: Math.ceil(width * dpr), height: Math.ceil(height * dpr),
+            view: renderCamera, transparent: false, grid: false, rasterProfile,
+            tileViewport: [], renderIntent: 'canvas', synchronizeCanvasOnly: true,
+            ...(props.presentationEpoch === undefined ? {} : {
+              tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
+            }),
+          }, false, backend, false, false)
+          if (!current()) return
+          syncedDoc.current = doc
+          lastSubmittedSyncDoc.current = doc
+          if (editHistoryFrame.current === retained && !latestContext.current.animation && previewDevice.current.client === c &&
+              previewDevice.current.key === device.key && equalValue(retained?.witness, doc)) {
+            const restored = new Map([...history.residents].map(([key, tile]) => [
+              key, { ...tile, document: doc, revision: contract.revision, overview: false,
+                viewportCache: undefined, previewSource: undefined },
+            ]))
+            editHistoryFrame.current = null
+            const previousTiles = tileRef.current
+            tileRef.current = restored
+            desired.current = [...restored.keys()]
+            ready.current = new Set(desired.current)
+            protectedKeys.current = new Set(desired.current)
+            failedTiles.current.clear()
+            activePlan.current = { ...history, key: frameKey, revision: contract.revision,
+              ids: new Set(desired.current), residents: new Map() }
+            previewReuseSequence.current++
+            bitmapRetirement.retire(previousTiles.values(), [...restored.values(), ...pageResidency.values(),
+              ...(heldDisplay.current?.residents.values() || [])])
+            setTiles(restored)
+            setStats(s => ({ ...s, hits: s.hits + restored.size, completeKey: frameKey }))
+            commitRef.current()
+            return
+          }
+        }
         const extent = props.overview
         const baseOverview = extent && navigationOverview(extent, Math.min(1,renderScale), props.overviewNodes)
         const overview = overviewPresentation.current
@@ -3078,8 +3179,12 @@ focus?: SurfaceProps['overview'],
         // Cached pages are expendable under device pressure, before retiring
         // current-page coverage or retrying an exact visible request.
         const tileBudgetError = isDisplayBudgetError(error) || isTileAdmissionBudgetError(error)
-        const retiredPages = current() && tileBudgetError && pageResidency.size > 0
-        if (retiredPages) { pageResidency.clear(); setTiles(new Map(tileRef.current)) }
+        const retiredPages = current() && tileBudgetError && (pageResidency.size > 0 || !!editHistoryFrame.current)
+        if (retiredPages) {
+          editHistoryFrame.current = null
+          pageResidency.clear()
+          setTiles(new Map(tileRef.current))
+        }
         // Reclaim only history; the last displayed frame and incoming visible
         // tiles stay pinned. Retry once after React has presented/released the
         // retired handles, without increasing the device budget.
@@ -3133,6 +3238,7 @@ focus?: SurfaceProps['overview'],
     props.visible,
     props.interaction?.active,
     props.panGestureActive,
+    residentEditHistory,
     retainedEditing,
     props.interaction?.selection.join(','),
     clippedBoard,
@@ -3197,6 +3303,10 @@ focus?: SurfaceProps['overview'],
   const inactiveSet = new Set(inactiveResidents)
   const visible = [...new Set([...activeResidents, ...inactiveResidents])]
   useLayoutEffect(() => {
+    const history = editHistoryFrame.current?.frame
+    if (history && (estimatedTileResidencyBytes([...inactiveResidents, ...history.residents.values()]) > pageResidency.limit ||
+        estimatedTileResidencyBytes([...activeResidents, ...inactiveResidents, ...history.residents.values()]) > residencyBudget))
+      editHistoryFrame.current = null
     if (pageResidency.trim(pageResidency.limit, inactive =>
       estimatedTileResidencyBytes([...activeResidents, ...inactive]) > residencyBudget))
       setTiles(new Map(tileRef.current))
@@ -3205,7 +3315,7 @@ focus?: SurfaceProps['overview'],
     // Child layout effects have already queued their new display frame. Keep
     // both rendered residents and deliveries newer than this React render.
     const retired = presentationOwnership.current.retireExcept(
-      [...visible, ...tileRef.current.values()].map(tile => tile.gpuTile),
+      [...visible, ...tileRef.current.values(), ...(editHistoryFrame.current?.frame.residents.values() || [])].map(tile => tile.gpuTile),
     )
     if (retired.length) client.current?.releasePresented(retired)
   })
@@ -3489,6 +3599,8 @@ focus?: SurfaceProps['overview'],
   }
   const hasAcceptedBacking = singleCanvas && acceptedBacking?.identity === identity && acceptedBacking.client === rasterClient
   const retainedFrame = !!displayed || hasAcceptedBacking || cachedPreviewCount > 0 || !!previewReplacement
+  const retainHistoryTiles = residentEditHistory && (!!editHistoryFrame.current ||
+    (heldDisplay.current?.settleMilliseconds ?? 0) >= NATIVE_HISTORY_MIN_SETTLE_MS)
   useLayoutEffect(() => {
     // Offscreen GPU submission is asynchronous. Only its reply can publish
     // the camera; synchronous CSS/WebGL placement keeps this immediate path.
@@ -3624,6 +3736,9 @@ focus?: SurfaceProps['overview'],
             progressiveBlurDragActive: props.progressiveBlurDragActive,
             panGestureActive: props.panGestureActive, livePanCamera: props.livePanCamera } : {})}
           items={compositeItems}
+          {...(retainHistoryTiles
+            ? { parentOwnsResidentTile: (id: number) => presentationOwnership.current.has(id) }
+            : {})}
           onCompositeItems={residentDisplay ? items => compositeCacheFrame.stage(compositeOwner, {
             ...compositeOwner,
             // Interaction-owned captures have separate lifetime accounting.
@@ -3666,6 +3781,7 @@ focus?: SurfaceProps['overview'],
             if (deviceKey && device?.client === c) {
               const previousDevice = previewDevice.current
               if (previousDevice.client === c && previousDevice.key && previousDevice.key !== deviceKey) {
+                editHistoryFrame.current = null
                 coverageGeneration.current++
                 coverageFlight.current = null
                 previewAdmission.current.key = undefined
@@ -3746,6 +3862,7 @@ focus?: SurfaceProps['overview'],
           }}
           onReady={readyHandler} onGone={goneHandler} onError={errorHandler}
           onFailure={message => {
+            editHistoryFrame.current = null
             const capture = nativeNavigationHandoff.current
             if (capture) {
               nativeNavigationHandoff.finish(capture, false)
