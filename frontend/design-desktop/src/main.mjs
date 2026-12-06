@@ -2323,6 +2323,9 @@ async function runGpuProbe() {
     switches: hostGpuSwitches({ cpuOnly, preference: gpuPreference }),
   })
   for (const line of formatGpuProbe(report)) console.log(line)
+  // app.exit does not wait for a piped stdout; flush the report first so a
+  // scripted probe never loses its last line.
+  await new Promise(resolve => { process.stdout.write('', resolve); setTimeout(resolve, 250).unref?.() })
   quitRequested = true
   shutdownComplete = true
   app.exit(0)
