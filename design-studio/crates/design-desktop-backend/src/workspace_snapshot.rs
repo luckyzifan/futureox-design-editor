@@ -66,7 +66,7 @@ fn db(error: sqlx::Error) -> BackendError {
         format!("Workspace resource query failed: {error}"),
     )
 }
-fn segment(value: &str) -> Cow<'_, str> {
+pub(crate) fn segment(value: &str) -> Cow<'_, str> {
     if !value.bytes().any(|b| b == b'~' || b == b'/') {
         Cow::Borrowed(value)
     } else {
@@ -294,7 +294,15 @@ pub fn encode(document: &Value) -> Result<Encoded> {
     let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
     Ok(Encoded { bytes, assets })
 }
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn encode_owned(document: Value) -> Result<Encoded> {
+    encode_owned_with_known(document, &BTreeMap::new(), |_| false)
+}
+pub fn encode_owned_with_known(
+    document: Value,
+    known_pointers: &BTreeMap<String, (String, Kind)>,
+    can_reuse_pointer: impl Fn(&str) -> bool,
+) -> Result<Encoded> {
     let paths = resource_paths(&document);
     let mut envelope = Envelope {
         format: "forma-workspace-snapshot".into(),
@@ -304,6 +312,29 @@ pub fn encode_owned(document: Value) -> Result<Encoded> {
     };
     let mut assets = BTreeMap::new();
     for (pointer, kind) in paths {
+        if can_reuse_pointer(&pointer)
+            && let Some((known_hash, known_kind)) = known_pointers.get(&pointer)
+            && *known_kind == kind
+        {
+            let slot = envelope
+                .document
+                .pointer_mut(&pointer)
+                .ok_or_else(|| corrupt("Resource path disappeared during encoding"))?;
+            let Value::String(value) = std::mem::take(slot) else {
+                return Err(corrupt("Resource target changed during encoding"));
+            };
+            assets.entry(known_hash.clone()).or_insert_with(|| Asset {
+                hash: known_hash.clone(),
+                kind,
+                value,
+            });
+            envelope.resources.push(Reference {
+                pointer,
+                hash: known_hash.clone(),
+                kind,
+            });
+            continue;
+        }
         let Some(value) = envelope.document.pointer(&pointer).and_then(Value::as_str) else {
             continue;
         };
@@ -378,6 +409,18 @@ pub async fn decode_with_verified_assets(
     id: &str,
     revision: i64,
 ) -> Result<(Value, BTreeSet<(String, Kind)>)> {
+    decode_with_pointer_assets(connection, bytes, encoding, id, revision)
+        .await
+        .map(|(doc, verified, _)| (doc, verified))
+}
+
+pub async fn decode_with_pointer_assets(
+    connection: &mut SqliteConnection,
+    bytes: &[u8],
+    encoding: i64,
+    id: &str,
+    revision: i64,
+) -> Result<(Value, BTreeSet<(String, Kind)>, BTreeMap<String, (String, Kind)>)> {
     if bytes.len() > snapshot_byte_limit() {
         return Err(corrupt("Encoded snapshot exceeds its byte budget"));
     }
@@ -387,7 +430,7 @@ pub async fn decode_with_verified_assets(
         }
         let doc = serde_json::from_slice(bytes)
             .map_err(|_| corrupt("Legacy snapshot is invalid JSON"))?;
-        return Ok((doc, BTreeSet::new()));
+        return Ok((doc, BTreeSet::new(), BTreeMap::new()));
     }
     if encoding != 2 {
         return Err(corrupt("Unknown workspace snapshot encoding"));
@@ -449,6 +492,11 @@ pub async fn decode_with_verified_assets(
         .iter()
         .map(|(hash, (kind, _, _))| (hash.clone(), *kind))
         .collect::<BTreeSet<_>>();
+    let pointer_assets = envelope
+        .resources
+        .iter()
+        .map(|r| (r.pointer.clone(), (r.hash.clone(), r.kind)))
+        .collect::<BTreeMap<_, _>>();
     for reference in envelope.resources {
         let slot = envelope
             .document
@@ -464,5 +512,5 @@ pub async fn decode_with_verified_assets(
         };
         *slot = Value::String(value);
     }
-    Ok((envelope.document, verified))
+    Ok((envelope.document, verified, pointer_assets))
 }

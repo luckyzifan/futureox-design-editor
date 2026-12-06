@@ -1,6 +1,7 @@
 import { documentTransition, peekChangedNodes } from './document-patch'
 import type { ParentMap } from './geometry'
 import type { PoseTopology } from './kernel/translation-preview'
+import { hasInertSettledReferences } from './local-edit-proof'
 import type { DesignDocument, DesignNode } from './model'
 
 /** A committed edit whose node changes stay on one page and do not retarget
@@ -123,12 +124,26 @@ export function connectorIntoSubtree(doc: DesignDocument, ids: readonly string[]
   return false
 }
 
+function sameChildPermutation(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  if (a.every((id, i) => id === b[i])) return true
+  const set = new Set(a)
+  return set.size === a.length && b.every(id => set.has(id))
+}
+
 function crossNode(n: DesignNode | undefined): boolean {
   return !!n && !!(n.autoCorners || n.component || n.componentSet || n.componentKey != null || n.instance || n.instanceOrigin ||
     n.booleanOperation || n.connector || n.repeat || n.textPath ||
-    (n.board?.kind === 'code-block' && n.board.language) ||
-    Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
-    Object.keys(n.variableModes || {}).length)
+    (n.board?.kind === 'code-block' && n.board.language))
+}
+
+function changedNodeFields(old: DesignNode, next: DesignNode): Set<string> | undefined {
+  if (old === next) return undefined
+  const out = new Set<string>()
+  for (const key of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (!Object.is(old[key as keyof DesignNode], next[key as keyof DesignNode])) out.add(key)
+  }
+  return out
 }
 
 /** Imported Sketch Smart Layout groups reflow in the Rust kernel even though
@@ -186,8 +201,8 @@ function coldPagesFrozen(before: DesignDocument, after: DesignDocument): boolean
     const left = before.pages[i], right = after.pages[i]
     if (left === right) continue
     changed++
-    if (changed > 1 || left.id !== right.id || left.children.length !== right.children.length ||
-      left.children.some((id, index) => id !== right.children[index])) return false
+    if (changed > 1 || left.id !== right.id || left.name !== right.name || left.background !== right.background ||
+      !sameChildPermutation(left.children, right.children)) return false
   }
   return true
 }
@@ -209,16 +224,33 @@ function scopeFrom(before: DesignDocument, after: DesignDocument, ids: readonly 
   for (const id of ids) {
     const old = before.nodes[id], next = after.nodes[id]
     if (!old || !next) return
-    if (old.children.length !== next.children.length || old.children.some((child, index) => child !== next.children[index])) return
+    if (!sameChildPermutation(old.children, next.children)) return
+    const onlyChildOrder = old.children !== next.children &&
+      Object.keys(old).length === Object.keys(next).length &&
+      Object.keys(next).every(k => k === 'children' || Object.is(old[k as keyof DesignNode], next[k as keyof DesignNode])) &&
+      (!next.layout || next.layout.mode === 'none') && !hasSketchSmartLayout(after, next)
     if (crossNode(old) || crossNode(next)) return
     const directParent = index.parents.get(id)
+    const ancestorChain: string[] = []
     let at = directParent
     const seen = new Set<string>([id])
     while (at && after.nodes[at] && !seen.has(at)) {
       seen.add(at)
       if (crossNode(after.nodes[at])) return
+      ancestorChain.push(at)
       at = index.parents.get(at)
     }
+    let inheritedModes: Record<string, string> | undefined
+    for (let i = ancestorChain.length - 1; i >= 0; i--) {
+      const ancId = ancestorChain[i]
+      const ancOld = before.nodes[ancId], ancNext = after.nodes[ancId]
+      if (!ancOld || !ancNext) return
+      if (!hasInertSettledReferences(before, ancOld, changedNodeFields(ancOld, ancNext), true, inheritedModes)) return
+      if (ancNext.variableModes && Object.keys(ancNext.variableModes).length) {
+        inheritedModes = { ...inheritedModes, ...ancNext.variableModes }
+      }
+    }
+    if (!hasInertSettledReferences(before, old, changedNodeFields(old, next), false, inheritedModes)) return
     const page = pageOf(after, id, index.parents, pages)
     if (!page) return
     if (!pageId) pageId = page
@@ -228,9 +260,9 @@ function scopeFrom(before: DesignDocument, after: DesignDocument, ids: readonly 
       (parentLayout.mode === 'horizontal' || parentLayout.mode === 'vertical')
     const affectsAutoCorners = index.autoCorners &&
       (old.cornerStyle !== next.cornerStyle || old.cornerStyles !== next.cornerStyles || old.smoothing !== next.smoothing || old.radii !== next.radii)
-    const geometry = affectsAutoCorners || (forceLayout ?? (geometryChange(old, next) || affectsStackBorder))
+    const geometry = !onlyChildOrder && (affectsAutoCorners || (forceLayout ?? (geometryChange(old, next) || affectsStackBorder)))
     if (geometry) {
-      if (subtree(after, id, crossNode)) return
+      if (subtree(after, id, desc => crossNode(desc) || !hasInertSettledReferences(after, desc, undefined, true))) return
       if (index.externalRefs.size && subtree(after, id, n => index.externalRefs.has(n.id))) return
       if (subtree(after, id, n => needsLayout(after, n))) layout = true
       else {

@@ -27,4 +27,22 @@ test('svg outline text and bicubic sampling stay an incomplete export preset', (
     contentsOnly: true, useAbsoluteBounds: false, colorProfile: 'DOCUMENT', useBicubicSampler: false,
   }])
   expect(documentPng.incomplete).toBe(false)
+
+  const absSizes = figExportSettings([
+    { imageType: 'PNG', suffix: '_512w', constraint: { type: 'CONTENT_WIDTH', value: 512 } },
+    { imageType: 'JPG', suffix: '_256h', constraint: { type: 'CONTENT_HEIGHT', value: 256 } },
+  ], true)
+  expect(absSizes.incomplete).toBe(false)
+  expect(absSizes.settings).toEqual([
+    { id: 'fig-export-0', format: 'png', scale: 0, suffix: '_512w' },
+    { id: 'fig-export-1', format: 'jpeg', scale: 0, suffix: '_256h' },
+  ])
+  expect(absSizes.retainedFields).toEqual([
+    { index: 0, fields: { absoluteSize: 512, visibleScaleType: 1 } },
+    { index: 1, fields: { absoluteSize: 256, visibleScaleType: 2 } },
+  ])
+
+  const deadFormat = figExportSettings([{ imageType: 'WEBP', suffix: '', constraint: { type: 'CONTENT_SCALE', value: 1 } }], true)
+  expect(deadFormat.settings).toEqual([])
+  expect(deadFormat.incomplete).toBe(true)
 })

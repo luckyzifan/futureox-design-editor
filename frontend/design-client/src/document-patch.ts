@@ -154,6 +154,12 @@ function witnessedIds(before: DesignDocument, after: DesignDocument): Set<string
 export function documentTransitionNodeIds(before: DesignDocument, after: DesignDocument): ReadonlySet<string> | undefined {
   return witnessedIds(before, after)
 }
+/** Preserve an existing producer witness when freezing an equivalent private publication copy. */
+export function inheritDocumentTransition(from: DesignDocument, to: DesignDocument): void {
+  if (from === to) return
+  const existing = documentTransitions.get(from)
+  if (existing) documentTransitions.set(to, existing)
+}
 /** The producer itself computes the complete changed-node witness. Whole
  * root/node-map replacement falls back to the ordinary full diff. The witness
  * is process-local acceleration only; documentPatch remains serializable. */

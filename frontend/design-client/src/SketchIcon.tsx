@@ -14,14 +14,20 @@ const glyphs = {
   forward, backward: <g transform="rotate(180 12 12)">{forward}</g>,
   rectangle: <path d="M2 5h20v14H2z" />,
   ellipse: <circle cx="12" cy="12" r="10" />,
+  line: <path d="M4 20 20 4" />,
+  polygon: <polygon points="12 3 21 19 3 19" />,
+  star: <polygon points="12 2.5 14.9 8.6 21.6 9.5 16.7 14.2 17.9 20.8 12 17.6 6.1 20.8 7.3 14.2 2.4 9.5 9.1 8.6" />,
   focus: <><circle cx="12" cy="12" r="3" fill="currentColor" /><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 9a9 9 0 0 1 5-5m6 0a9 9 0 0 1 5 5m0 6a9 9 0 0 1-5 5m-6 0a9 9 0 0 1-5-5"/></>,
   textZh: <path d="M11 2l2 4M2 6h20M7 6q3 10 14 15M17 6Q15 15 3 21" />,
 }
 export function sketchLayerGlyph(node: DesignNode) {
   if (node.component || node.instance || node.componentSet) return 'component'
+  if (node.booleanOperation) return undefined
   if (node.layout?.mode === 'horizontal' || node.layout?.mode === 'vertical') return node.layout.mode
   if (node.graphic) return 'graphic'
-  if (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'ellipse') return node.kind
+  if (node.fills.some(fill => fill.kind === 'image' || !!fill.image || !!fill.video)) return undefined
+  if (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'ellipse' ||
+      node.kind === 'line' || node.kind === 'polygon' || node.kind === 'star') return node.kind
 }
 export function SketchIcon({ name, size = 20, layer = false, aspect = 1 }: {
   name: keyof typeof glyphs; size?: number; layer?: boolean; aspect?: number

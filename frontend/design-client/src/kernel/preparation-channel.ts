@@ -55,6 +55,8 @@ export class PreparationChannel {
   private terminalPort?: MessagePort
   private terminalReady=false
   private terminalDepth=0
+  private canvasPatchPort?: MessagePort
+  private canvasPatchReady=false
   // The GPU work queue owns this pose. PreparationChannel still dispatches only
   // one physical call at a time across both ports, including aborted packets.
   async withPoseTransport<T>(work:()=>Promise<T>):Promise<T> {
@@ -75,9 +77,21 @@ export class PreparationChannel {
         }
         direct.addEventListener('close',lost);direct.onmessageerror=lost;direct.start();return
       }
+      if(source===port && event.data?.canvasPatchPort instanceof MessagePort && !this.canvasPatchPort){
+        const direct:MessagePort=event.data.canvasPatchPort;this.canvasPatchPort=direct
+        direct.onmessage=e=>{if(e.data?.canvasPatchReady===true)this.canvasPatchReady=true;else receive(e,direct)}
+        const lost=()=>{
+          this.canvasPatchReady=false
+          if(!this.closed && this.active?.terminal===direct){
+            this.port.postMessage({terminalTransportFailed:true})
+            this.close(Error('Canvas patch preparation transport closed'))
+          }
+        }
+        direct.addEventListener('close',lost);direct.onmessageerror=lost;direct.start();return
+      }
       const reply = event.data as PreparationReply
       if (reply.fatal) {
-        if(source===this.terminalPort)this.port.postMessage({terminalTransportFailed:true})
+        if(source===this.terminalPort || source===this.canvasPatchPort)this.port.postMessage({terminalTransportFailed:true})
         this.close(new Error(reply.fatal));return
       }
       const job = this.active
@@ -138,6 +152,8 @@ export class PreparationChannel {
       if(this.terminalDepth && this.terminalReady && lane==='interaction' &&
           (method==='apply_interaction_transforms'||method==='compile_gpu_packet'||
            method==='apply_document_patch_with_damage'&&args.length===1))job.terminal=this.terminalPort
+      else if(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.canvasPatchReady &&
+          lane==='canvas' && method==='apply_document_patch_with_damage')job.terminal=this.canvasPatchPort
       if (signal && !job.terminal && typeof SharedArrayBuffer !== 'undefined') job.cancellation = new Int32Array(new SharedArrayBuffer(4))
       if (this.diagnostics?.enabled()) { job.owner = this.diagnostics.owner(); job.queuedAt = performance.now() }
       this.trace(job, 1)
@@ -184,7 +200,8 @@ export class PreparationChannel {
     if (this.diagnostics?.enabled()) job.startedAt = performance.now()
     this.trace(job, 2, { waitMs: (job.startedAt ?? 0) - (job.queuedAt ?? 0) })
     this.watch(job)
-    if(job.terminal && !this.terminalReady)job.terminal=undefined
+    if((job.terminal===this.terminalPort && !this.terminalReady) ||
+        (job.terminal===this.canvasPatchPort && !this.canvasPatchReady))job.terminal=undefined
     try { (job.terminal??this.port).postMessage({ id: job.id, lane: job.lane, method: job.method, args: job.args, ...(job.cancellable ? { cancellable: true, cancellation: job.cancellation?.buffer } : {}), ...(this.diagnostics?.enabled() ? { diagnostics: { originChannelId: this.originChannelId, requestId: job.owner ?? 0 } } : {}) }) }
     catch (error) {
       clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 1 }); this.active = undefined; job.cleanup?.(); job.reject(error as Error); this.dispatch()
@@ -194,6 +211,7 @@ export class PreparationChannel {
     this.closed = error
     this.receipts.clear()
     this.terminalReady=false;this.terminalPort?.close()
+    this.canvasPatchReady=false;this.canvasPatchPort?.close()
     this.port.close()
     for (const job of [...(this.active ? [this.active] : []), ...this.queued]) { clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 2 }); job.cleanup?.(); job.reject(error) }
     this.active = undefined; this.queued = []

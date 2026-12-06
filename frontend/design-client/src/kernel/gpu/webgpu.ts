@@ -355,6 +355,7 @@ export class WebGpuDriver implements Driver {
   presentedContentToken(slot:number){return this.lost||this.disposed?undefined:this.presenter?.contentToken(slot)}
   tagExactTile(...args: Parameters<ResidentPresenter['tagExactTile']>) { this.presenter?.tagExactTile(...args) }
   forwardPaintDamage(...args: Parameters<ResidentPresenter['forwardPaintDamage']>) { this.presenter?.forwardPaintDamage(...args) }
+  restoreExactRasterOwner(retained:object,current:object) { return this.presenter?.restoreExactRasterOwner(retained,current) ?? 0 }
   beginViewportRepair(...args: Parameters<ResidentPresenter['beginViewportRepair']>) { return this.presenter?.beginViewportRepair(...args) }
   snapshotPresented(){return this.presenter?.snapshot()}
   captureInteractionViewport(frame:ResidentFrame){return this.presenter?.captureInteractionViewport(frame)}
@@ -695,6 +696,7 @@ private queuedNativeInteractionPresentation = false
   private binaryAreaPipeline?: GPURenderPipeline
   private scalarAreaPipeline?: GPURenderPipeline
   private scalarPipelines = new Map<number, GPURenderPipeline>()
+  get scalarMaskExtrema() { return this.scalarPipelines.has(5) }
   private binaryPipelines = new Map<number, GPURenderPipeline>()
   private overPipeline!: GPURenderPipeline
   private solidPipeline!: GPURenderPipeline
@@ -969,6 +971,20 @@ fn integerSample(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{
  let p=position.xy+u(0).xy;
  return vec4<f32>(meanFourRN(at(sourceA,p,u(1)),at(sourceB,p,u(2)),at(sourceC,p,u(3)),at(sourceD,p,u(1))).a);
 }
+@fragment fn maskExtrema(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
+ let p=position.xy+u(0).xy;
+ let axis=select(vec2<f32>(1,0),vec2<f32>(0,1),u(9).y>.5)*u(9).x;
+ let bounds=u(1);
+ let lo=bounds.xy+0.5;
+ let hi=bounds.xy+bounds.zw-0.5;
+ let dilate=u(9).z>.5;
+ let a=at(sourceA,select(p-axis,clamp(p-axis,lo,hi),dilate),bounds).a;
+ let b=at(sourceA,p,u(1)).a;
+ let c=at(sourceA,select(p+axis,clamp(p+axis,lo,hi),dilate),bounds).a;
+ let eroded=min(1.,min(min(a,b),c));
+ let dilated=max(0.,max(max(a,b),c));
+ return vec4<f32>(select(eroded,dilated,dilate));
+}
 fn exactShadowValue(p:vec2<f32>)->vec4<f32>{
  if(any(p<u(0).xy)||any(p>=u(0).xy+u(0).zw)){return vec4<f32>(0);}
  let a=smp(sourceA,p,u(1));let b=smp(sourceB,p-u(9).yz,u(2)).a;
@@ -1163,10 +1179,15 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
     if(this.managed)register('scalar', () => {
       const device = this.device
-      const jobs = [12,17,20].map(async mode=>{
+      const modes = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && !this.hdr && !this.displayMath
+        ? [5, 12, 17, 20] : [12, 17, 20]
+      const jobs = modes.map(async mode=>{
       this.assertPipelinePublicationOwner(device)
+      // Mode 5 draws the mask extrema entry, which binds no mode constant;
+      // the other modes keep their specialized compositor entry.
       const pipeline = await device.createRenderPipelineAsync({layout,
-        vertex:{module,entryPoint:'quad'},fragment:{...this.compositorStage(module,'fragment',{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]},
+        vertex:{module,entryPoint:'quad'},
+        fragment:{...this.compositorStage(module, mode===5?'maskExtrema':'fragment', mode===5?undefined:{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]},
         primitive:{topology:'triangle-list'}})
       this.assertPipelinePublicationOwner(device)
       this.scalarPipelines.set(mode, pipeline)

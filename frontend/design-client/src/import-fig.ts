@@ -1301,8 +1301,18 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
     }
     if (r.exportSettings !== undefined) {
-      const { settings, incomplete } = figExportSettings(r.exportSettings)
-      if (settings.length) n.exportSettings = settings
+      const { settings, retainedFields, incomplete } = figExportSettings(r.exportSettings, true)
+      if (settings.length) {
+        n.exportSettings = settings
+        if (doc.schemaVersion < 8) doc.schemaVersion = 8
+        if (settings.some(s => s.format !== 'png' && s.format !== 'svg') && doc.schemaVersion < 10) doc.schemaVersion = 10
+      }
+      if (retainedFields?.length) {
+        const entry = receipts.get(n.id) ?? {}
+        entry.sketchExportFormatFields = JSON.stringify(retainedFields)
+        receipts.set(n.id, entry)
+        if (doc.schemaVersion < 4) doc.schemaVersion = 4
+      }
       if (incomplete) {
         figNote(receipts, n.id, '部分导出预设选项不能执行')
         warnings.add('部分 FIG 导出预设选项超出支持范围')

@@ -20,8 +20,19 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
   const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 42 }))
+  const [parentHeight, setParentHeight] = useState(600)
   const open = !collapsed[uiMode]
   const pane = useRef<HTMLElement>(null), list = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const parent = pane.current?.parentElement
+    if (!parent) return
+    const update = () => { if (parent.clientHeight > 0) setParentHeight(parent.clientHeight) }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(parent)
+    return () => observer.disconnect()
+  }, [])
   const drag = useRef<{ mode: UiMode; pointer: number; y: number; height: number } | null>(null)
   const [hoverPage, setHoverPage] = useState<string | null>(null)
   const [search, setSearch] = useState('')
@@ -62,7 +73,8 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const query = uiMode === 'figma' && filterOpen ? search.trim().toLocaleLowerCase() : ''
   const pages = userPages(state.doc).filter(page => page.name.toLocaleLowerCase().includes(query))
   const minimum = uiMode === 'sketch' ? 42 : 60
-  const maximum = () => Math.max(minimum, Math.floor((pane.current?.parentElement?.clientHeight || 600) * 0.55))
+  const maxPaneHeight = Math.max(minimum, Math.floor(parentHeight * 0.55))
+  const maximum = () => Math.max(minimum, Math.floor((pane.current?.parentElement?.clientHeight || parentHeight) * 0.55))
   const resize = (height: number) => setPaneHeight(old => ({
     ...old, [uiMode]: Math.max(minimum, Math.min(maximum(), height)),
   }))
@@ -147,7 +159,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     </div>
     {open && <div className="page-list-divider" role="separator" aria-orientation="horizontal" aria-controls={listId} tabIndex={0}
       aria-label={locale === 'en' ? 'Resize page list' : '调整页面列表高度'}
-      aria-valuemin={minimum} aria-valuemax={maximum()} aria-valuenow={Math.min(paneHeight[uiMode], maximum())}
+      aria-valuemin={minimum} aria-valuemax={maxPaneHeight} aria-valuenow={Math.min(paneHeight[uiMode], maxPaneHeight)}
       onPointerDown={event => {
         if (event.button !== 0 || !canMutatePages() || !commitPendingEdits(editor)) return
         drag.current = { mode: uiMode, pointer: event.pointerId, y: event.clientY, height: list.current?.parentElement?.clientHeight || paneHeight[uiMode] }

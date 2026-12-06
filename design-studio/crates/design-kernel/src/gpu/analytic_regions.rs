@@ -140,6 +140,44 @@ fn bounded_paint(paint: &crate::scene::Paint) -> bool {
     }
 }
 
+/// Min/max and normalized rational box filters preserve a constant alpha.
+/// Certify the full original read neighbourhood, including spread and
+/// shifted sampling, before requesting only the sharp local source.
+pub(super) fn uniform_inner_shadow(node: &Node, p: &Prepared, output: Rect, domain: Rect) -> Option<Rect> {
+    let mut effects = node.effects.iter().filter(|fx| fx.visible);
+    let fx = effects.next()?;
+    let mut fills = node.fills.iter().filter(|fill| fill.visible);
+    let fill = fills.next()?;
+    if fx.kind != "inner-shadow" || effects.next().is_some() || fx.spread == 0. ||
+        fx.gradient_blur.is_some() || fx.shadow_knockout || fx.effective_blend() != "normal" ||
+        !bounded_color(&fx.color) || !(0. ..=1.).contains(&fx.opacity) ||
+        // Opaque Sketch fills can have a separate authored spread contour.
+        fill.kind != "solid" || !bounded_paint(fill) || !(0. ..1.).contains(&fill.opacity) ||
+        fills.next().is_some() || node.strokes.iter().any(|stroke| crate::individual_stroke::stroke_has_ink(node, stroke)) ||
+        !node.render_children().is_empty() ||
+        node.mask || node.clip || node.passes_backdrop() || node.tint_paint().is_some() ||
+        node.composite_blend() != "normal"
+    { return None; }
+    let scale = p.matrix.max_scale();
+    let sigma = fx.radius * scale / 2.;
+    let spread = (fx.spread * scale).abs().ceil();
+    if !(32. ..=512.).contains(&sigma) || !(16. ..=2048.).contains(&spread) { return None; }
+    let [a, b, c, d, _, _] = p.matrix.0;
+    let dx = a * fx.x + c * fx.y;
+    let dy = b * fx.x + d * fx.y;
+    if [dx, dy].iter().any(|v| !v.is_finite() || v.fract() != 0. || v.abs() > 4096.) { return None; }
+    let offset = dx.abs().max(dy.abs()) as i32;
+    let reach = effects::gaussian_box_radii(sigma).ok()?.into_iter().sum::<u32>() as i32;
+    let needed = output.expand(offset + 8);
+    let support = needed.expand(reach + spread as i32 + 8);
+    let [left, top, right, bottom] = crate::coverage::rectangle(&p.fill)?;
+    if !bounded(support) || support.intersect(domain) != support ||
+        f64::from(support.x) < left || f64::from(support.y) < top ||
+        f64::from(support.right()) > right || f64::from(support.bottom()) > bottom
+    { return None; }
+    Some(needed)
+}
+
 /// Local demand for a single outer shadow in a foreground-only tile. Styled
 /// text is a group of filled outlines in the prepared document. Its coverage
 /// is known without treating the whole effect halo as painted glyphs.

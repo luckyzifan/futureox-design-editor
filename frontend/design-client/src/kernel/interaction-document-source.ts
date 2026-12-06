@@ -1,5 +1,5 @@
 import type { DesignDocument,Matrix } from '../model'
-import { immutableDocument } from '../immutable-document'
+import { captureImmutableTransforms, immutableDocument } from '../immutable-document'
 import { scenePoseSource } from '../pose-document'
 
 type PoseSource = Readonly<{ document: DesignDocument; transforms: Readonly<Record<string, Matrix>> }>
@@ -11,6 +11,14 @@ export function interactionPatchedDocument(document:DesignDocument,patches:Recor
   const entries=Object.entries(patches),eligible=entries.length>0&&entries.length<=16&&entries.every(([id,p])=>
     Object.hasOwn(document.nodes,id)&&Object.keys(p).every(key=>key==='transform')&&p.transform?.length===6&&p.transform.every(Number.isFinite))
   const transforms:Record<string,Matrix>={}
+  if (eligible && immutableBase && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0') {
+    const captured = captureImmutableTransforms(document, entries.map(([id, patch]) => [id, patch.transform!] as [string, Matrix]))
+    if (captured) {
+      for (const [id] of entries) Object.defineProperty(transforms, id, { value: captured.nodes[id].transform, enumerable: true })
+      sources.set(captured, Object.freeze({ document, transforms: Object.freeze(transforms), immutableBase }))
+      return captured
+    }
+  }
   const nodes={...document.nodes}
   for(const [id,patch] of entries){
     const transform=eligible?Object.freeze([...patch.transform!]) as unknown as Matrix:patch.transform

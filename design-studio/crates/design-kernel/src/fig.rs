@@ -1804,8 +1804,14 @@ impl FigImporter {
             }
         }
         if let Some(value) = change.get("exportSettings") {
-            let (settings, incomplete) = properties::export_settings(value);
+            let (settings, retained_fields, incomplete) = properties::export_settings(value);
             node.export_settings = settings.into();
+            if !retained_fields.is_empty() {
+                node.bindings.insert(
+                    "sketchExportFormatFields".into(),
+                    serde_json::to_string(&retained_fields).expect("valid export fields json"),
+                );
+            }
             if incomplete { untranslated.push("exportSettings(partial)".into()); }
         }
         if let Some(behavior) = str_of(change, "scrollBehavior").filter(|value| !matches!(*value, "SCROLLS" | "SCROLLS_WITH_PARENT")) {
@@ -3659,6 +3665,7 @@ pub(crate) fn styled_text_runs(
         };
         let mut run = crate::font::TextRun {
             variations: axes,
+            features: None,
             paragraph: None,
             text_case: text_case_of(str_of(entry, "textCase")),
             color: None,
@@ -3726,6 +3733,42 @@ pub(crate) fn styled_text_runs(
         }
         if let Some(case) = str_of(entry, "textCase").filter(|c| !TEXT_CASES.contains(c)) {
             dropped.push(format!("textCase={case}"));
+        }
+        if entry.get("toggledOnOTFeatures").is_some() || entry.get("toggledOffOTFeatures").is_some() {
+            if style_ids.get(start..end).is_some_and(|ids| ids.iter().all(|v| v == &ids[0])) {
+                let mut run_features = Vec::new();
+                let mut valid_ot = true;
+                for (field, on) in [("toggledOnOTFeatures", true), ("toggledOffOTFeatures", false)] {
+                    if let Some(tags) = entry.get(field) {
+                        if let Some(arr) = tags.as_array() {
+                            for tag in arr {
+                                if let Some(s) = tag.as_str() {
+                                    let low = s.to_ascii_lowercase();
+                                    let feat = if on { low } else { format!("-{low}") };
+                                    if feat.parse::<rustybuzz::Feature>().is_ok() {
+                                        run_features.push(feat);
+                                    } else {
+                                        valid_ot = false;
+                                    }
+                                } else {
+                                    valid_ot = false;
+                                }
+                            }
+                        } else {
+                            valid_ot = false;
+                        }
+                    }
+                }
+                if valid_ot && run_features.len() <= 16 {
+                    if !run_features.is_empty() {
+                        run.features = Some(run_features);
+                    }
+                } else {
+                    dropped.push("openTypeFeatures".into());
+                }
+            } else {
+                dropped.push("openTypeFeatures".into());
+            }
         }
         runs.push(run);
     }
@@ -5247,6 +5290,13 @@ pub fn document_from_canvas(
     if doc.nodes.values().any(|n|n.arc.is_some() || n.corner_radius!=0.) {version=version.max(7);}
     if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty()) {
         version = version.max(8);
+    }
+    if doc.nodes.values().any(|n| {
+        n.export_settings
+            .iter()
+            .any(|s| !matches!(s.format.as_str(), "png" | "svg"))
+    }) {
+        version = version.max(10);
     }
     if doc.nodes.values().any(|n| !n.layout_grids.is_empty() || n.prototype_overflow.is_some()) {
         version = version.max(12);

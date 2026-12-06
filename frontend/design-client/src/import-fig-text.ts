@@ -209,7 +209,8 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
     const entry = styles.get(ids[run.start])
     const face = nativeFace(entry?.fontName)
     const values = entry?.fontVariations
-    if (!face && values === undefined) continue
+    const hasOt = entry?.toggledOnOTFeatures !== undefined || entry?.toggledOffOTFeatures !== undefined
+    if (!face && values === undefined && !hasOt) continue
     let i = run.start + 1
     while (i < run.end && ids[i] === ids[run.start]) i++
     if (i < run.end) {
@@ -217,6 +218,26 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       continue
     }
     if (face) names.ranges.push([run.start,run.end,face])
+    if (hasOt) {
+      const otFeatures: string[] = []
+      let validOt = true
+      for (const [field, on] of [['toggledOnOTFeatures', true], ['toggledOffOTFeatures', false]] as const) {
+        const tags = entry?.[field]
+        if (tags === undefined) continue
+        if (!Array.isArray(tags)) { validOt = false; break }
+        for (const tag of tags) {
+          if (typeof tag !== 'string') { validOt = false; break }
+          const mapped = `${on ? '' : '-'}${tag.toLowerCase()}`
+          if (!featureTag.test(mapped)) { validOt = false; break }
+          otFeatures.push(mapped)
+        }
+      }
+      if (validOt && otFeatures.length <= 16) {
+        if (otFeatures.length) run.features = otFeatures
+      } else {
+        warnings.add('无法应用此 FIG 文字区段的 OpenType 特性。请保留原始 .fig 文件。')
+      }
+    }
     if (values === undefined) continue
     const settings = rangeAxes(values)
     if (!settings) {

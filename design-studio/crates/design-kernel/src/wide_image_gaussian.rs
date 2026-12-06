@@ -56,12 +56,12 @@ pub(crate) fn plan(doc: &Document, n: &Node, matrix: Transform, output: Rect) ->
         || !matches!(n.kind.as_str(), "rectangle" | "vector") || !simple_paint(paint)
         || !paint.image.as_deref().is_some_and(|uri| uri.starts_with("data:"))
         || crate::interop::sketch_binding(doc, n, "sketchSourceBitmap") == Some("true")
-        || output.empty() || n.width <= 0. || n.height <= 0. { return None; }
+        || output.empty() || output.pixels() > 4_194_304 || n.width <= 0. || n.height <= 0. { return None; }
     let mut effects = n.effects.iter().filter(|e| e.visible);
     let effect = effects.next()?;
     if effects.next().is_some() || effect.kind != "gaussian-blur" || effect.gradient_blur.is_some() { return None; }
     let sigma = effect.radius * matrix.max_scale();
-    if sigma <= 1024. || !rectangle(n) { return None; }
+    if sigma <= 256. || !rectangle(n) { return None; }
     let radii = crate::effects::gaussian_box_radii_for_lattice(sigma).ok()?;
     let support = output_support(radii) + 2;
     let inv = matrix.inverse_composed(output).ok()?;

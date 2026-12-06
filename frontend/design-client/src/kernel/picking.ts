@@ -1,5 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
-import { documentPatch, equalValue, peekChangedNodes } from '../document-patch'
+import { documentPatch, documentTransitionNodeIds, equalValue, peekChangedNodes } from '../document-patch'
 import {
   noise_fill_preset_json,
   hit_test_json,
@@ -188,9 +188,17 @@ function cancelComponentWarmup(){
  * Only complete equality renews the already native-acknowledged result. */
 export function renewComponentResolution(document:DesignDocument){
   if(!componentBase||componentBase.engine!==layoutEngine||componentBase.document.id!==document.id)return
-  if(equalValue(componentBase.document,document)){
+  const checkEqual=(target:DesignDocument)=>{
+    if(target===document)return true
+    const ids=documentTransitionNodeIds(target,document)
+    if(ids){
+      for(const id of ids)if(document.nodes[id]!==target.nodes[id])return false
+    }
+    return equalValue(target,document)
+  }
+  if(checkEqual(componentBase.document)){
     componentBase={...componentBase,document,head:componentBase.head===componentBase.document?document:componentBase.head}
-  }else if(componentBase.head&&equalValue(componentBase.head,document)){
+  }else if(componentBase.head&&checkEqual(componentBase.head)){
     componentBase={...componentBase,head:document}
   }
 }
@@ -570,11 +578,11 @@ function limitPage(document: DesignDocument, ids: readonly string[]) {
   pageLimitedEdits.set(document, ids)
   return document
 }
-function islandBlocked(n: DesignNode): boolean {
+function islandBlocked(doc: DesignDocument, n: DesignNode): boolean {
   return !!(n.component || n.componentSet || n.instance || n.instanceOrigin || n.componentKey != null ||
     n.booleanOperation || n.connector || n.repeat || n.textPath ||
-    Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
-    Object.keys(n.variableModes || {}).length)
+    (!doc.designSystem && (Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
+      Object.keys(n.variableModes || {}).length)))
 }
 const SKETCH_ISLAND_RECEIPT_KEYS = [
   'sketchSmartLayout',
@@ -654,9 +662,13 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   }
   const nodes: DesignDocument['nodes'] = {}
   let injectedReceipts = false
+  let needsDesignSystem = false
   const collect = (id: string): boolean => {
     const n = document.nodes[id]
-    if (!n || islandBlocked(n)) return false
+    if (!n || islandBlocked(document, n)) return false
+    if (Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length || Object.keys(n.variableModes || {}).length) {
+      needsDesignSystem = true
+    }
     const withReceipts = withSketchLayoutReceipts(document, n)
     if (withReceipts !== n) injectedReceipts = true
     nodes[id] = withReceipts
@@ -668,12 +680,12 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   if (!smaller) return
   const subset: DesignDocument = {
     ...document,
-    schemaVersion: (injectedReceipts ? Math.max(4, document.schemaVersion) : document.schemaVersion) as DesignDocument['schemaVersion'],
+    schemaVersion: (injectedReceipts || needsDesignSystem ? Math.max(needsDesignSystem ? 6 : 4, document.schemaVersion) : document.schemaVersion) as DesignDocument['schemaVersion'],
     nodes,
     pages: document.pages.map(item => item.id === scope.pageId
       ? { ...item, children: item.children.filter(id => roots.has(id)) }
       : { ...item, children: [] }),
-    designSystem: undefined,
+    designSystem: needsDesignSystem ? document.designSystem : undefined,
     prototype: undefined,
     animations: undefined,
   }

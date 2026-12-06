@@ -57,6 +57,11 @@ pub(crate) struct RenderIndex {
     pub(crate) has_instance_slots: bool,
     pub(crate) has_repeats: bool,
     pub(crate) has_spatial: bool,
+    pub(crate) has_noise: bool,
+    pub(crate) has_glass_backdrop: bool,
+    pub(crate) background_blurs: Vec<String>,
+    pub(crate) page_of_root: HashMap<String, String>,
+    pub(crate) simple_page_tree: bool,
     pub(crate) page_roots: std::collections::HashSet<String>,
 }
 impl RenderIndex {
@@ -64,22 +69,76 @@ impl RenderIndex {
         !self.sketch_mask_owners.is_empty() && (self.sketch_mask_owners.contains(id)
             || self.parents.ancestors(id).any(|p| self.sketch_mask_owners.contains(p)))
     }
+    pub(crate) fn same_child_set(a: &[String], b: &[String]) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.len() != b.len() {
+            return false;
+        }
+        let set: std::collections::HashSet<&str> = a.iter().map(String::as_str).collect();
+        set.len() == a.len() && b.iter().all(|id| set.contains(id.as_str()))
+    }
     pub(crate) fn preserved_by(document:&Document,patch:&crate::editing::DocumentPatch)->bool {
-        !patch.fields.contains_key("pages") && !patch.fields.contains_key("schemaVersion")
+        let pages_preserved = match patch.fields.get("pages") {
+            None => true,
+            Some(value) => serde_json::from_value::<Vec<crate::scene::Page>>(value.clone())
+                .is_ok_and(|next_pages| {
+                    document.pages.len() == next_pages.len()
+                        && document.pages.iter().zip(&next_pages).all(|(bp, ap)| {
+                            bp.id == ap.id && Self::same_child_set(&bp.children, &ap.children)
+                        })
+                }),
+        };
+        pages_preserved && !patch.fields.contains_key("schemaVersion")
             && patch.nodes.iter().all(|(id,next)| {
             document.nodes.get(id).zip(next.as_ref()).is_some_and(|(old,next)|
-                old.id==next.id&&old.children==next.children&&old.connector.is_some()==next.connector.is_some()
+                old.id==next.id&&Self::same_child_set(&old.children,&next.children)&&old.connector.is_some()==next.connector.is_some()
                 && crate::sketch_masks::starts(old)==crate::sketch_masks::starts(next)
                 && crate::sketch_fade::active(old)==crate::sketch_fade::active(next)
                 && old.boolean_operation.is_some()==next.boolean_operation.is_some()
                 && old.repeat.is_some()==next.repeat.is_some()
                 && old.spatial.is_some()==next.spatial.is_some()
+                && old.effects.iter().any(|e|e.visible&&e.kind=="noise")
+                    ==next.effects.iter().any(|e|e.visible&&e.kind=="noise")
+                && old.backdrop_effect().map(|e|e.kind.as_str())
+                    ==next.backdrop_effect().map(|e|e.kind.as_str())
+                && old.passes_backdrop()==next.passes_backdrop()
                 && old.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())
                     ==next.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty()))
         })
     }
     pub(crate) fn new(document: &Document) -> Self {
         let parents = Parents::new(document);
+        let mut has_noise = false;
+        let mut has_glass_backdrop = false;
+        let mut background_blurs = Vec::new();
+        for (id, node) in &document.nodes {
+            if node.effects.iter().any(|e| e.visible && e.kind == "noise") {
+                has_noise = true;
+            }
+            if let Some(effect) = node.backdrop_effect() {
+                if effect.kind == "background-blur" {
+                    background_blurs.push(id.clone());
+                } else {
+                    has_glass_backdrop = true;
+                }
+            }
+        }
+        let mut page_of_root = HashMap::new();
+        let mut simple_page_tree = true;
+        for page in &document.pages {
+            if document.nodes.contains_key(&page.id) {
+                simple_page_tree = false;
+            }
+            for child in &page.children {
+                if parents.ancestors(child).next().is_some()
+                    || page_of_root.insert(child.clone(), page.id.clone()).is_some()
+                {
+                    simple_page_tree = false;
+                }
+            }
+        }
         Self {
             sketch_mask_owners: crate::sketch_masks::owners(document, &parents),
             parents,
@@ -87,6 +146,11 @@ impl RenderIndex {
             has_instance_slots: document.nodes.values().any(|node| node.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())),
             has_repeats: crate::repeat::has_repeats(document),
             has_spatial: crate::spatial::has_spatial(document),
+            has_noise,
+            has_glass_backdrop,
+            background_blurs,
+            page_of_root,
+            simple_page_tree,
             page_roots: document.pages.iter().flat_map(|page| page.children.iter().cloned()).collect(),
         }
     }

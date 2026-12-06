@@ -191,7 +191,7 @@ export class ResidentPresenter {
   private linearTarget?: { texture: GPUTexture; bind: GPUBindGroup; width: number; height: number; samples:1|4; payload: PayloadToken }
   private sampler: GPUSampler
   private uniforms: GPUBuffer
-  private textures = new Map<number, { texture: GPUTexture; bytes: number; bind: GPUBindGroup; payload: PayloadToken; background?:PageBackgroundProof; content?:PixelContentProof; raster?:{view:CanvasCamera; rect:Rect; gutter:number}; repair?:{owner:object;bounds:PaintRect}; constantBackground?:boolean;linear?:boolean;samples?:1|4 }>()
+  private textures = new Map<number, { texture: GPUTexture; bytes: number; bind: GPUBindGroup; payload: PayloadToken; background?:PageBackgroundProof; content?:PixelContentProof; raster?:{view:CanvasCamera; rect:Rect; gutter:number}; repair?:{owner:object;bounds:PaintRect;rects?:PaintRect[]}; constantBackground?:boolean;linear?:boolean;samples?:1|4 }>()
   private readonly composedViewports = new WeakSet<GPUTexture>()
   private readonly clippedReplays = new WeakMap<
     GPUTexture,
@@ -542,19 +542,25 @@ export class ResidentPresenter {
     this.textures.delete(next)
     this.textures.set(slot, replacement)
   }
-  snapshotExactClippedViewport(owner: object, contract: string, view: CanvasCamera, output: Rect) {
+  snapshotExactClippedViewport(owner: object, contract: string, view: CanvasCamera, output: Rect, allowSubset = false) {
     const frame = this.drawn
-    if (!frame || frame.interaction || frame.linearBlend || frame.allowEmpty || this.drawnPreview || !this.drawnIds.length ||
-        frame.view.zoom * frame.dpr !== view.zoom || view.x - frame.view.x * frame.dpr !== output.x ||
-        view.y - frame.view.y * frame.dpr !== output.y ||
-        Math.ceil(frame.width * frame.dpr) !== output.w || Math.ceil(frame.height * frame.dpr) !== output.h ||
+    const backing = this.backbuffer
+    if (!frame || !backing || frame.interaction || frame.linearBlend || frame.allowEmpty || this.drawnPreview || !this.drawnIds.length ||
+        frame.view.zoom * frame.dpr !== view.zoom ||
         !this.drawnIds.every(id => {
           const tile = this.textures.get(id), raster = tile?.raster
           return !!raster && !tile?.linear && tile?.content?.owner === owner && tile.content.contract === contract &&
             raster.view.zoom === view.zoom && Number.isSafeInteger(raster.view.x - view.x) &&
             Number.isSafeInteger(raster.view.y - view.y)
         })) return
-    return this.snapshot()?.gpuTile
+    const width = Math.ceil(frame.width * frame.dpr), height = Math.ceil(frame.height * frame.dpr)
+    const crop = { ...output, x: output.x - (view.x - frame.view.x * frame.dpr),
+      y: output.y - (view.y - frame.view.y * frame.dpr) }
+    if (crop.x === 0 && crop.y === 0 && output.w === width && output.h === height)
+      return this.snapshot()?.gpuTile
+    if (!allowSubset || backing.width !== width || backing.height !== height || !this.fitsClippedTexture(backing.texture, crop)) return
+    return this.clippedCopy(crop.w, crop.h, (dst, commands) =>
+      commands.copyTextureToTexture({ texture: backing.texture, origin: [crop.x, crop.y] }, { texture: dst }, [crop.w, crop.h]))
   }
   private clippedTexture(slot: number) {
     const entry = this.textures.get(slot)
@@ -653,28 +659,52 @@ export class ResidentPresenter {
     entry.raster = {...raster, gutter}
   }
 
+  /** A matching authored history entry proves its original texels again.
+   * Intermediate damage receipts do not mutate those resident textures. */
+  restoreExactRasterOwner(retained: object, current: object) {
+    if (this.disposed || retained === current) return 0
+    let count = 0
+    for (const entry of this.textures.values()) {
+      if (!entry.raster || entry.linear || entry.content?.owner !== retained) continue
+      entry.content = {...entry.content, owner:current}
+      if (entry.background?.owner === retained) entry.background = {...entry.background, owner:current}
+      entry.repair = undefined
+      count++
+    }
+    return count
+  }
+
   forwardPaintDamage(before: object, after: object, damage: PaintDamage) {
     if (this.disposed || before === after || damage.full) return
     const rectangles = paintDamageRects(damage)
     if (rectangles.some(rect => rect.some(value => !Number.isFinite(value)) || rect[2] < 0 || rect[3] < 0)) return
-    let damageBounds: PaintRect | undefined
     const union = (a: PaintRect | undefined, b: PaintRect): PaintRect => {
       if (!a) return b
       const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1])
       return [x, y, Math.max(a[0] + a[2], b[0] + b[2]) - x, Math.max(a[1] + a[3], b[1] + b[3]) - y]
     }
-    for (const rect of rectangles) damageBounds = union(damageBounds, rect)
+    const damageBounds = rectangles.reduce<PaintRect | undefined>(union,undefined)
+    const native = damage.nativeDisplay
+    const validNative = native && native.rects.length <= 64 && native.rects.every(rect =>
+      rect.every(Number.isFinite) && rect[2] >= 0 && rect[3] >= 0) ? native : undefined
     for (const entry of this.textures.values()) {
       const raster = entry.raster, content = entry.content
       if (!raster || !content || entry.linear) continue
-      const earlier = entry.repair?.owner === before ? entry.repair.bounds : undefined
+      const earlier = entry.repair?.owner === before ? entry.repair : undefined
       if (content.owner !== before && !earlier) continue
       const { view, rect } = raster
       if (!(view.zoom > 0) || ![view.x, view.y, view.zoom].every(Number.isFinite)) continue
-      const touched = paintDamageIntersects(damage, [(rect.x - view.x - 2) / view.zoom, (rect.y - view.y - 2) / view.zoom,
-        (rect.w + 4) / view.zoom, (rect.h + 4) / view.zoom])
-      const invalid = touched && damageBounds ? union(earlier, damageBounds) : earlier
-      if (invalid) entry.repair = { owner: after, bounds: invalid }
+      const bounds:PaintRect = [(rect.x-view.x-2)/view.zoom,(rect.y-view.y-2)/view.zoom,
+        (rect.w+4)/view.zoom,(rect.h+4)/view.zoom]
+      const sameNative = validNative && view.x === validNative.x && view.y === validNative.y && view.zoom === validNative.zoom
+      const touched = sameNative ? validNative.rects.filter(r=>paintDamageIntersects({full:false,rects:[r]},bounds)) : undefined
+      const current = touched ? touched.reduce<PaintRect | undefined>(union,undefined) :
+        paintDamageIntersects(damage,bounds) ? damageBounds : undefined
+      const invalid = current ? union(earlier?.bounds,current) : earlier?.bounds
+      if (invalid) {
+        const accumulated = touched ? [...(earlier?.rects ?? (earlier ? [earlier.bounds] : [])),...touched] : undefined
+        entry.repair = { owner:after,bounds:invalid,rects:accumulated && accumulated.length<=8 ? accumulated : undefined }
+      }
       else {
         entry.repair = undefined
         entry.content = { ...content, owner: after }
@@ -685,13 +715,19 @@ export class ResidentPresenter {
   /** Copy only the unchanged core texels from already-owned native tiles.
    * The unpublished destination is charged to the existing display ledger.
    * Cancellation releases it; only an exact new-owner patch can publish it. */
-  beginViewportRepair(before:object, after:object, contract:string, view:CanvasCamera, width:number, height:number, damage:Rect, origin={x:0,y:0}) {
+  beginViewportRepair(before:object, after:object, contract:string, view:CanvasCamera, width:number, height:number,
+    damage:Rect, origin={x:0,y:0}, copyRegions?:readonly Rect[], exactTile=false) {
     if (this.disposed || !contract || before === after || ![width,height,damage.x,damage.y,damage.w,damage.h,origin.x,origin.y].every(Number.isSafeInteger) ||
         width<=0 || height<=0 || width*height>4_194_304 || damage.w<=0 || damage.h<=0 || damage.x<0 || damage.y<0 ||
         damage.x+damage.w>width || damage.y+damage.h>height) return
-    const box = {left:damage.x, top:damage.y, right:damage.x+damage.w, bottom:damage.y+damage.h}
+    const regions = copyRegions ?? [damage]
+    const contains = (outer:Rect, inner:Rect) => inner.x >= outer.x && inner.y >= outer.y &&
+      inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h
+    if (!regions.length || regions.length > 2 || regions.some(r =>
+      ![r.x,r.y,r.w,r.h].every(Number.isSafeInteger) || r.w <= 0 || r.h <= 0 || !contains(damage,r))) return
     const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
-    let holes = subtract([{left:0,top:0,right:width,bottom:height}], box)
+    let holes = [{left:0,top:0,right:width,bottom:height}]
+    for (const {x,y,w,h} of regions) holes = subtract(holes, {left:x,top:y,right:x+w,bottom:y+h})
     const copies: { texture:GPUTexture; x:number; y:number; dstX:number; dstY:number; w:number; h:number }[] = []
     for (const entry of this.textures.values()) {
       const r=entry.raster
@@ -699,13 +735,21 @@ export class ResidentPresenter {
           r.view.zoom!==view.zoom || r.view.x!==view.x || r.view.y!==view.y) continue
       if (entry.content.owner!==before && entry.content.owner!==after) {
         // Canceled captures may have advanced several authored revisions.
-        // Reuse older texels only outside every skipped native damage bound.
-        const missing = entry.repair?.owner === after && viewportDamage({full:false,bounds:entry.repair.bounds},windowCamera,width,height)
-        if (!missing || missing.x < damage.x || missing.y < damage.y ||
-            missing.x + missing.w > damage.x + damage.w || missing.y + missing.h > damage.y + damage.h) continue
+        // Every unresolved native rectangle needs a verified replacement.
+        const pending = entry.repair
+        if (pending?.owner !== after) continue
+        const missing = exactTile && pending.rects ? pending.rects : [pending.bounds]
+        if (!missing.every(bounds => {
+          const part = viewportDamage({full:false,bounds},windowCamera,width,height)
+          return !!part && regions.some(r => contains(r,part))
+        })) continue
       }
       const left = r.rect.x - origin.x, top = r.rect.y - origin.y
-      const core={left:left+r.gutter,top:top+r.gutter,right:left+r.rect.w-r.gutter,bottom:top+r.rect.h-r.gutter}
+      if (exactTile && (left !== 0 || top !== 0 || r.rect.w !== width || r.rect.h !== height)) continue
+      // The ordinary viewport path consumes tile cores. A repair of that same
+      // canonical tile may also reuse its unchanged original gutter texels.
+      const gutter = exactTile ? 0 : r.gutter
+      const core={left:left+gutter,top:top+gutter,right:left+r.rect.w-gutter,bottom:top+r.rect.h-gutter}
       for(const hole of holes){
         const x=Math.max(core.left,hole.left),y=Math.max(core.top,hole.top)
         const w=Math.min(core.right,hole.right)-x,h=Math.min(core.bottom,hole.bottom)-y
@@ -715,7 +759,7 @@ export class ResidentPresenter {
       if(copies.length>128||holes.length>128)return
       if(!holes.length)break
     }
-    const background=holes.length ? [...this.textures.values()].find(e=>!e.linear && e.background?.pixel &&
+    const background=holes.length && !exactTile ? [...this.textures.values()].find(e=>!e.linear && e.background?.pixel &&
       holes.every(h=>emptyBackgroundTile(e.background!,before,contract,view,{x:h.left+origin.x,y:h.top+origin.y,w:h.right-h.left,h:h.bottom-h.top}))) : undefined
     if (holes.length && !background) return
 
@@ -744,10 +788,14 @@ export class ResidentPresenter {
       if(!source||source.w!==patch.texture.width||source.h!==patch.texture.height)return
       if(pose ? patch.texture!==pose.texture : (!r||patch.content?.owner!==after||patch.content.contract!==contract||
           r.view.x!==view.x||r.view.y!==view.y||r.view.zoom!==view.zoom))return
-      const x=damage.x+origin.x-source.x,y=damage.y+origin.y-source.y
-      if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<0||y<0||x+damage.w>source.w||y+damage.h>source.h)return
+      const patchOffsets = regions.map(r => ({
+        x:r.x+origin.x-source.x, y:r.y+origin.y-source.y, region:r,
+      }))
+      if (patchOffsets.some(({x,y,region:r}) => !Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
+          x<0 || y<0 || x+r.w>source.w || y+r.h>source.h)) return
       const encoder=this.device.createCommandEncoder()
-      encoder.copyTextureToTexture({texture:patch.texture,origin:[x,y]},{texture:target.texture,origin:[damage.x,damage.y]},[damage.w,damage.h])
+      for (const {x,y,region:r} of patchOffsets) encoder.copyTextureToTexture({texture:patch.texture,origin:[x,y]},
+        {texture:target.texture,origin:[r.x,r.y]},[r.w,r.h])
       this.device.queue.submit([encoder.finish()])
       dst.content={owner:after,contract}
       dst.raster={view:{...view},rect:{...origin,w:width,h:height},gutter:0}

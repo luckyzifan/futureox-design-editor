@@ -204,10 +204,54 @@ export function bindPosePreparationPort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port)
 }
 
+/** Direct worker-to-host port strictly for authoritative canvas document patches
+ * (`apply_document_patch_with_damage`), sharing the same physical queue as
+ * ordinary calls without stalling behind main-thread UI rendering. */
+function validCanvasPatchOptions(value) {
+ if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+ const allowed = new Set(['expectedBaseReceipt', 'bitmapRotation', 'analyticDisplayDamage'])
+ for (const key of Object.keys(value)) {
+  if (!allowed.has(key)) return false
+ }
+ if (Object.hasOwn(value, 'bitmapRotation') && typeof value.bitmapRotation !== 'boolean') return false
+ if (Object.hasOwn(value, 'analyticDisplayDamage') &&
+     (typeof value.analyticDisplayDamage !== 'number' || !Number.isFinite(value.analyticDisplayDamage) || value.analyticDisplayDamage <= 0)) return false
+ return true
+}
+export function bindCanvasPatchPort(port,worker,current,retire){
+ let active=0,last=0,closed=false
+ const fatal=error=>{
+  if(!closed&&current())port.postMessage({fatal:String(error)})
+  closed=true;retire();port.close()
+ }
+ const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
+ port.on('message',async event=>{
+  const data=unwrap(event)
+  if(closed)return
+  if(!current()||worker.closed){fatal('Canvas patch preparation session closed');return}
+  const {id,lane,method,args,diagnostics}=data??{}
+  if(active||!Number.isSafeInteger(id)||id<=last||lane!=='canvas'||
+     method!=='apply_document_patch_with_damage'||!Array.isArray(args)||
+     args.length<1||args.length>2||typeof args[0]!=='string'||
+     (args.length===2&&!validCanvasPatchOptions(args[1]))){
+   port.postMessage({id,error:'Invalid canvas patch preparation request'});return
+  }
+  active=last=id
+  try{
+   if(diagnostics)port.postMessage({id,progress:{backendCode:2,boundaryCode:1}})
+   const reply=await worker.request({lane,method,args,
+    ...(diagnostics?{diagnostics:{...diagnostics,preparationId:id}}:{})})
+   if(!closed&&current())port.postMessage({...reply,id})
+  }catch(error){if(!closed&&current())fatal(error)}finally{active=0}
+ })
+ port.on('close',()=>{closed=true;if(active&&current())retire()})
+ port.start();port.postMessage({canvasPatchReady:true})
+}
+
 export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps}){
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
  const close=worker=>{const done=worker.close();retiring.add(done);void done.finally(()=>retiring.delete(done));return done}
- const retireSession=s=>{s.terminal?.close();return close(s.worker)}
+ const retireSession=s=>{s.terminal?.close();s.canvasPatch?.close();return close(s.worker)}
  const retire=owner=>{for(const [id,s] of sessions)if(s.owner===owner){retireSession(s);sessions.delete(id)}const codec=codecs.get(owner);if(codec){codecs.delete(owner);close(codec)}}
  const observeOwner=event=>{
   const owner=event.sender.id
@@ -242,6 +286,15 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
   if(event.ports.length!==1||owned.terminal){for(const port of event.ports)port.close();return}
   owned.terminal=event.ports[0]
   bindPosePreparationPort(owned.terminal,owned.worker,()=>sessions.get(id)===owned,()=>{
+   if(sessions.get(id)===owned){sessions.delete(id);void retireSession(owned)}
+  })
+ })
+ ipcMain.on?.('native-preparation:canvas-patch-port',(event,id)=>{
+  let owned
+  try { owned=session(event,id) } catch { for(const port of event.ports)port.close();return }
+  if(event.ports.length!==1||owned.canvasPatch){for(const port of event.ports)port.close();return}
+  owned.canvasPatch=event.ports[0]
+  bindCanvasPatchPort(owned.canvasPatch,owned.worker,()=>sessions.get(id)===owned,()=>{
    if(sessions.get(id)===owned){sessions.delete(id);void retireSession(owned)}
   })
  })

@@ -29,3 +29,12 @@ test('unbounded reads, masks and dependent ancestors keep the full capture',()=>
   expect(f.scope().foregroundExclusions).toBeUndefined()
  }
 })
+
+test('a precise diagonal sweep misses a reader in the enclosing box and rejects an actual overlap',()=>{
+  const bounds = new Map([['ink',{x:0,y:0,width:2,height:2}]])
+  const shift = new Map([['ink',{x:10,y:10}]])
+  const reader = [{x:0,y:9,width:1,height:1}]
+  expect(guardedForegroundSafe(reader,bounds,['ink'],shift,undefined,4)).toBe(false)
+  expect(guardedForegroundSafe(reader,bounds,['ink'],shift,undefined,4,true)).toBe(true)
+  expect(guardedForegroundSafe([{x:5,y:5,width:2,height:2}],bounds,['ink'],shift,undefined,4,true)).toBe(false)
+})

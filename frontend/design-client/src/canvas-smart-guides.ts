@@ -23,7 +23,13 @@ export type SmartSnapResult = {
 /** Preserve fractional world coordinates through the kernel snap query. */
 export function flatRects(rects: Bounds[]): Float64Array {
   const values = new Float64Array(rects.length * 4)
-  rects.forEach((r, i) => values.set([r.x, r.y, r.width, r.height], i * 4))
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i], o = i * 4
+    values[o] = r.x
+    values[o + 1] = r.y
+    values[o + 2] = r.width
+    values[o + 3] = r.height
+  }
   return values
 }
 

@@ -906,3 +906,119 @@ fn layer_text_flow_survives_fig_export_without_a_line_cap() {
     assert_eq!(style.variations[0].tag, "slnt");
     assert_eq!(style.variations[0].value, -8.);
 }
+
+#[test]
+fn per_run_opentype_features_and_width_height_export_constraints_round_trip_fig() {
+    let mut doc = base_doc();
+    doc.schema_version = 10;
+    let mut card = sample_node("card", "frame");
+    card.export_settings = vec![
+        futureox_design_kernel::scene::ExportSetting {
+            id: "exp-w".into(),
+            format: "png".into(),
+            scale: 0.0,
+            suffix: "_512w".into(),
+        },
+        futureox_design_kernel::scene::ExportSetting {
+            id: "exp-h".into(),
+            format: "jpeg".into(),
+            scale: 0.0,
+            suffix: "_256h".into(),
+        },
+        futureox_design_kernel::scene::ExportSetting {
+            id: "exp-s".into(),
+            format: "svg".into(),
+            scale: 2.0,
+            suffix: "@2x".into(),
+        },
+    ]
+    .into();
+    doc.design_system.get_or_insert_with(Default::default).sketch_containers.insert(
+        "nodeMetadata".into(),
+        json!({
+            "card": {
+                "format": "fig",
+                "bindings": {
+                    "sketchExportFormatFields": serde_json::to_string(&json!([
+                        { "index": 0, "fields": { "absoluteSize": 512, "visibleScaleType": 1 } },
+                        { "index": 1, "fields": { "absoluteSize": 256, "visibleScaleType": 2 } }
+                    ])).unwrap()
+                }
+            }
+        }),
+    );
+
+    let mut label = sample_node("rich-ot", "text");
+    label.text = "0123456789".into();
+    label.text_style = Some(
+        TextStyle {
+            font_id: "default".into(),
+            features: vec!["kern".into()],
+            ..Default::default()
+        }
+        .into(),
+    );
+    label.text_runs = vec![TextRun {
+        start: 2,
+        end: 6,
+        features: Some(vec!["ss01".into(), "-liga".into()]),
+        ..TextRun::default()
+    }]
+    .into();
+    card.children = vec![label.id.clone()];
+    doc.pages[0].children.push(card.id.clone());
+    doc.nodes.insert(card.id.clone(), card);
+    doc.nodes.insert(label.id.clone(), label);
+
+    let exported = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&exported).unwrap();
+    reopened.validate().expect("reopened fig document validates");
+
+    let re_card = reopened.nodes.values().find(|n| n.kind == "frame").unwrap();
+    assert_eq!(re_card.export_settings.len(), 3);
+    assert_eq!(re_card.export_settings[0].format, "png");
+    assert_eq!(re_card.export_settings[0].scale, 0.0);
+    assert_eq!(re_card.export_settings[0].suffix, "_512w");
+    assert_eq!(re_card.export_settings[1].format, "jpeg");
+    assert_eq!(re_card.export_settings[1].scale, 0.0);
+    assert_eq!(re_card.export_settings[1].suffix, "_256h");
+    assert_eq!(re_card.export_settings[2].scale, 2.0);
+
+    let re_label = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+    assert_eq!(re_label.text_runs.len(), 1);
+    let run = &re_label.text_runs[0];
+    assert_eq!((run.start, run.end), (2, 6));
+    let feats = run.features.as_ref().expect("per-run OpenType features preserved");
+    assert!(feats.contains(&"ss01".to_string()), "{feats:?}");
+    assert!(feats.contains(&"-liga".to_string()), "{feats:?}");
+}
+
+#[test]
+fn child_reorder_patch_localizes_damage_to_displaced_layer_only() {
+    let mut before = base_doc();
+    let mut a = sample_node("a", "rectangle");
+    a.transform = Transform([1.0, 0.0, 0.0, 1.0, 50.0, 50.0]);
+    a.width = 40.0;
+    a.height = 40.0;
+    let mut b = sample_node("b", "rectangle");
+    b.transform = Transform([1.0, 0.0, 0.0, 1.0, 2000.0, 2000.0]);
+    b.width = 40.0;
+    b.height = 40.0;
+    let mut c = sample_node("c", "rectangle");
+    c.transform = Transform([1.0, 0.0, 0.0, 1.0, 4000.0, 4000.0]);
+    c.width = 40.0;
+    c.height = 40.0;
+    before.pages[0].children = vec!["a".into(), "b".into(), "c".into()];
+    before.nodes.insert("a".into(), a);
+    before.nodes.insert("b".into(), b);
+    before.nodes.insert("c".into(), c);
+
+    // Move "a" to front: ["b", "c", "a"] -> LIS is ["b", "c"], so ONLY "a" (50,50) is damaged!
+    let mut after = before.clone();
+    after.pages[0].children = vec!["b".into(), "c".into(), "a".into()];
+    let patch = futureox_design_kernel::editing::DocumentPatch::between(&before, &after).unwrap();
+    let damage = futureox_design_kernel::dirty_region::patch_damage(&before, &after, &patch);
+    assert!(!damage.full, "page root reorder must stay localized: {:?}", damage.reason);
+    let bounds = damage.bounds.expect("finite damage bounds");
+    assert!(bounds[0] + bounds[2] < 300.0, "must not union stationary siblings at 2000/4000: {bounds:?}");
+}

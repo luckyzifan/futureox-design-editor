@@ -305,6 +305,8 @@ pub struct TextRun {
     /// disables inherited axes in this UTF-16 range. Weight stays separate.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_run_variations")]
     pub variations: Option<Vec<TextVariation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
     /// Extra advance after this run's clusters, in design pixels. `None`
     /// keeps the node style's letter spacing. Figma PERCENT is resolved to
     /// pixels at import using the run's font size.
@@ -1338,6 +1340,9 @@ pub fn validate_node(node: &Node) -> Result<(), String> {
         }
         if run.start < end
             || run.variations.as_deref().is_some_and(|axes| !valid_run_variations(axes))
+            || run.features.as_deref().is_some_and(|fs| {
+                fs.len() > 16 || fs.iter().any(|f| rustybuzz::Feature::from_str(f).is_err())
+            })
             || run
                 .color
                 .as_ref()
@@ -3455,19 +3460,44 @@ impl Fonts {
                 let range_axes = run.and_then(|r| r.variations.as_deref())
                     .map(Self::variations).transpose()?;
                 let variations = range_axes.as_ref().unwrap_or(&variations);
-                let features: &[rustybuzz::Feature] = match case {
-                    TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
-                        let mut features = features.clone();
-                        features.push(rustybuzz::Feature::from_str("smcp").unwrap());
-                        features
-                    }),
-                    TextCase::SmallCapsForced => forced_caps_features.get_or_insert_with(|| {
-                        let mut features = features.clone();
-                        features.push(rustybuzz::Feature::from_str("smcp").unwrap());
-                        features.push(rustybuzz::Feature::from_str("c2sc").unwrap());
-                        features
-                    }),
-                    _ => &features,
+                let run_feature_list = run.and_then(|r| r.features.as_deref()).filter(|fs| !fs.is_empty());
+                let mut merged_run_features: Option<Vec<rustybuzz::Feature>> = None;
+                if let Some(raw_run_feats) = run_feature_list {
+                    let parsed_run: Vec<rustybuzz::Feature> = raw_run_feats
+                        .iter()
+                        .map(|s| rustybuzz::Feature::from_str(s).map_err(|_| "Invalid OpenType feature".to_owned()))
+                        .collect::<Result<_, _>>()?;
+                    let mut combined: Vec<rustybuzz::Feature> = features
+                        .iter()
+                        .filter(|base_f| !parsed_run.iter().any(|rf| rf.tag == base_f.tag))
+                        .cloned()
+                        .collect();
+                    combined.extend(parsed_run);
+                    if matches!(case, TextCase::SmallCaps | TextCase::SmallCapsForced) {
+                        combined.push(rustybuzz::Feature::from_str("smcp").unwrap());
+                    }
+                    if case == TextCase::SmallCapsForced {
+                        combined.push(rustybuzz::Feature::from_str("c2sc").unwrap());
+                    }
+                    merged_run_features = Some(combined);
+                }
+                let features: &[rustybuzz::Feature] = if let Some(ref custom) = merged_run_features {
+                    custom
+                } else {
+                    match case {
+                        TextCase::SmallCaps => small_caps_features.get_or_insert_with(|| {
+                            let mut features = features.clone();
+                            features.push(rustybuzz::Feature::from_str("smcp").unwrap());
+                            features
+                        }),
+                        TextCase::SmallCapsForced => forced_caps_features.get_or_insert_with(|| {
+                            let mut features = features.clone();
+                            features.push(rustybuzz::Feature::from_str("smcp").unwrap());
+                            features.push(rustybuzz::Feature::from_str("c2sc").unwrap());
+                            features
+                        }),
+                        _ => &features,
+                    }
                 };
                 let is_system_fallback =
                     self.local.sketch_system_fallbacks.iter().any(|fb| fb == &id);
@@ -3577,7 +3607,7 @@ impl Fonts {
                             };
                             (width, height, Point::new(0., size * drop), raw_advance * width)
                         } else if p.x_advance > 0
-                            && style.features.is_empty() && active_variations.is_empty()
+                            && style.features.is_empty() && run_feature_list.is_none() && active_variations.is_empty()
                             && face.borrow_face().glyph_index(character) == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
                             && let Some((target, width, height, left)) = sketch_latin_metrics(character, size, weight, face.borrow_face(), ttf_parser::GlyphId(glyph.glyph_id as u16))
                         {

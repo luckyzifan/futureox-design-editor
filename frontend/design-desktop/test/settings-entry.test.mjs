@@ -188,6 +188,6 @@ test('Electron minimum-width and compact-header contracts preserve Settings labe
   // Small physical displays may be narrower than desktop minimum; mobile header remains right-aligned.
   const small = { workArea: { x: 0, y: 0, width: 800, height: 700 } }
   assert.equal(fitWindowState(undefined, [small], small).minWidth, 800)
-  assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.editor-shell \.editor-header \.header-right \{[^}]*width:\s*auto/)
-  assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.editor-shell \.header-right \.save-status \{[^}]*display:\s*none/)
+  assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.editor-shell(?::where\(:not\(\[data-docked-sketch-compact\]\)\))? \.editor-header \.header-right \{[^}]*width:\s*auto/)
+  assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.editor-shell(?::where\(:not\(\[data-docked-sketch-compact\]\)\))? \.header-right \.save-status \{[^}]*display:\s*none/)
 })

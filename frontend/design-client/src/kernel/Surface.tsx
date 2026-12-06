@@ -68,6 +68,13 @@ export type SurfaceProps = {
   navigationInputOwner?: object
   /** Committed undo/redo invalidates any bitmap queued for the previous state. */
   subscribeHistoryChanges?: (listener: () => void) => () => void
+  /** Synchronous post-commit notification for preflight canvas synchronization. */
+  subscribeDocumentCommits?: (listener: (event: {
+    kind: 'edit' | 'undo' | 'redo'
+    document: DesignDocument
+    pageId: string
+    session: number
+  }) => void) => () => void
   /** An explicit zoom or Fit command already supplies the final target. */
   commandCamera?: boolean
   /** Explicit hand/space/middle-button pan ownership; never object editing. */
