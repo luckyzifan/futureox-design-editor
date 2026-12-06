@@ -133,6 +133,14 @@ and reference output do not pass through it. It shortens only the wait before th
 first frame. It does not make the GPU finish compiling, and it never applies to
 exports, native reference requests or a strict CPU launch.
 
+The reset that hands over to the CPU canvas does not end a worker that has
+announced it is constructing GPU programs. It asks that worker to finish the
+builds in flight and end itself (within 180 s at most), and the worker keeps its
+device and memory until then but no GPU slot. Chromium's GPU process waits for
+every task a dropped device still has pending, on the thread that presents
+frames: ended at once, the worker froze the first CPU picture for the rest of
+those builds, 2–31 s per fallback measured on the machine above.
+
 The budget is a trade-off for a machine whose first frame compiles in more than
 the budget but less than 30 s: that canvas shows the exact CPU frame sooner, yet
 does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
@@ -150,7 +158,11 @@ Chromium's GPU disk caches, the WebGPU program cache among them: each may grow
 to 12 MiB instead of 6 MiB, a single entry to 1.5 MiB instead of 768 KiB. On the
 one machine this was measured on, those programs were then stored and were not
 compiled again on later launches. The feature changes where compiled programs
-are kept, never what they compute.
+are kept, never what they compute. The same limit also bounds what the GPU
+process loads back: at startup it loads the newest entries, keys included, up to
+12 MiB. A document whose whole program set is larger compiles its newest
+programs again on every launch (13.39 MiB measured for a Sketch UI kit on the
+machine above, against 11.71 MiB for the `.fig` file beside it).
 
 ```sh
 CORE_GPU_SHADER_CACHE_LIMITS=off npm start   # keep Chromium's default cache limits
