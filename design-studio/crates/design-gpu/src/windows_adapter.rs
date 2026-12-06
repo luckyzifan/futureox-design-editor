@@ -38,17 +38,30 @@ impl Preference {
     }
 }
 
-fn rank(device: DeviceType, bytes: Option<u64>, backend: Backend) -> (bool, Reverse<u64>, bool) {
+fn rank(
+    device: DeviceType,
+    bytes: Option<u64>,
+    backend: Backend,
+    specialize: bool,
+) -> (bool, Reverse<u64>, bool) {
+    // Some Windows integrated DX12 drivers create the device successfully
+    // but reject specialized vector pipelines on the first real frame.
+    let preferred_backend = if specialize && device == DeviceType::IntegratedGpu {
+        Backend::Vulkan
+    } else {
+        Backend::Dx12
+    };
     (
         device != DeviceType::DiscreteGpu,
         Reverse(bytes.unwrap_or_default()),
-        backend != Backend::Dx12,
+        backend != preferred_backend,
     )
 }
 
 pub(crate) async fn candidates(
     instance: &Instance,
     backends: Backends,
+    specialize: bool,
 ) -> Result<Vec<Candidate>, String> {
     let preference = Preference::parse(std::env::var_os("CORE_GPU_PREFERENCE").as_deref())?;
     let mut ranked: Vec<_> = instance
@@ -61,7 +74,7 @@ pub(crate) async fn candidates(
                 return None;
             }
             let dedicated_bytes = dedicated_video_memory(&adapter, info.backend);
-            let priority = rank(info.device_type, dedicated_bytes, info.backend);
+            let priority = rank(info.device_type, dedicated_bytes, info.backend, specialize);
             Some((
                 priority,
                 Candidate {
@@ -123,9 +136,23 @@ mod tests {
         use Backend::{Dx12, Vulkan};
         use DeviceType::{DiscreteGpu, IntegratedGpu};
         const GIB: u64 = 1024 * 1024 * 1024;
-        assert!(rank(DiscreteGpu, Some(8 * GIB), Vulkan) < rank(DiscreteGpu, Some(4 * GIB), Dx12));
-        assert!(rank(DiscreteGpu, Some(8 * GIB), Dx12) < rank(DiscreteGpu, Some(8 * GIB), Vulkan));
-        assert!(rank(DiscreteGpu, None, Vulkan) < rank(IntegratedGpu, Some(GIB), Dx12));
+        assert!(
+            rank(DiscreteGpu, Some(8 * GIB), Vulkan, true)
+                < rank(DiscreteGpu, Some(4 * GIB), Dx12, true)
+        );
+        assert!(
+            rank(DiscreteGpu, Some(8 * GIB), Dx12, true)
+                < rank(DiscreteGpu, Some(8 * GIB), Vulkan, true)
+        );
+        assert!(rank(DiscreteGpu, None, Vulkan, true) < rank(IntegratedGpu, Some(GIB), Dx12, true));
+    }
+
+    #[test]
+    fn integrated_specialization_prefers_vulkan() {
+        use Backend::{Dx12, Vulkan};
+        let device = DeviceType::IntegratedGpu;
+        assert!(rank(device, None, Vulkan, true) < rank(device, None, Dx12, true));
+        assert!(rank(device, None, Dx12, false) < rank(device, None, Vulkan, false));
     }
 
     #[test]

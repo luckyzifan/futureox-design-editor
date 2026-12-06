@@ -371,12 +371,14 @@ impl NativeGpu {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
+        let specialize = cfg!(windows)
+            && std::env::var("CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION").as_deref() == Ok("1");
         #[cfg(windows)]
         {
-            let candidates = crate::windows_adapter::candidates(&instance, backends).await?;
+            let candidates = crate::windows_adapter::candidates(&instance, backends, specialize).await?;
             let mut failure = "No native Windows GPU adapter".to_owned();
             for candidate in candidates {
-                match Self::from_adapter(candidate.adapter, candidate.dedicated_bytes).await {
+                match Self::from_adapter(candidate.adapter, specialize, candidate.dedicated_bytes).await {
                     Ok(gpu) => return Ok(gpu),
                     Err(error) => failure = error,
                 }
@@ -394,18 +396,17 @@ impl NativeGpu {
                 })
                 .await
                 .map_err(|e| format!("No native GPU adapter: {e}"))?;
-            Self::from_adapter(adapter).await
+            Self::from_adapter(adapter, specialize).await
         }
     }
 
     async fn from_adapter(
         adapter: wgpu::Adapter,
+        specialize: bool,
         #[cfg(windows)] dedicated_video_memory_bytes: Option<u64>,
     ) -> Result<Self, String> {
         let info = adapter.get_info();
-        let specialize = cfg!(windows)
-            && matches!(info.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan)
-            && std::env::var("CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION").as_deref() == Ok("1");
+        let specialize = specialize && matches!(info.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Core self-developed vector engine"),
