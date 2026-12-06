@@ -8,6 +8,11 @@ use std::{cmp::Ordering, collections::HashMap};
 
 const MODE_OVERRIDE: &str = "override COMPOSITOR_MODE:i32=-1;";
 const MODE_EXPRESSION: &str = "let mode=select(i32(u(4).x),COMPOSITOR_MODE,COMPOSITOR_MODE>=0);";
+const OVER_SIGNATURE: &str = "fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{";
+const CORNER_SAMPLER: &str = r#"fn smp(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{
+    let base=floor(p-r.xy-0.5)+r.xy+0.5;
+    return bsCorner4(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),
+        at(tex,base+vec2<f32>(0,1),r),at(tex,base+vec2<f32>(1,1),r));}"#;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct VectorSpecialization {
@@ -16,6 +21,7 @@ pub(crate) struct VectorSpecialization {
     pub dx12: bool,
     pub paint_kind: Option<usize>,
     pub normal_blend: bool,
+    pub integer_sampling: bool,
 }
 
 pub(crate) fn vector_shader(
@@ -109,7 +115,27 @@ fn vector_module(
         source = source.replace("i32(u(7).x)", &format!("{kind}i"));
     }
     if settings.normal_blend {
-        source = source.replace("u(4).y", "0.0f");
+        if source.matches(OVER_SIGNATURE).count() != 1 {
+            return Err("Unrecognized native blend shader".into());
+        }
+        // This variant only processes mode 3 with blend 0. Its call to
+        // clippedBlend cannot change 0, so the shared over() has one live
+        // blend mode. Fold it before DXC sees the other formulas.
+        source = source.replace("u(4).y", "0.0f").replacen(
+            OVER_SIGNATURE,
+            "fn over(b:vec4<f32>,s:vec4<f32>,_blend:i32)->vec4<f32>{const mode:i32=0;",
+            1,
+        );
+    }
+    if settings.integer_sampling {
+        let start = source
+            .find("fn smp(")
+            .ok_or("Missing native vector sampler")?;
+        let end = start
+            + source[start..]
+                .find("\nfn smpIndex(")
+                .ok_or("Unrecognized native vector sampler")?;
+        source.replace_range(start..end, CORNER_SAMPLER);
     }
     let mut module = naga::front::wgsl::parse_str(&source)
         .map_err(|error| format!("Could not specialize native compositor: {error}"))?;
@@ -359,6 +385,52 @@ mod tests {
         assert!(!module.functions.iter().any(|(_, function)| matches!(
             function.name.as_deref(),
             Some("sketchGradientPaint" | "linearGradient" | "halfScaleStretch")
+        )));
+    }
+
+    #[test]
+    fn integer_sampler_keeps_the_exact_corner_and_drops_general_sampling() {
+        let settings = VectorSpecialization {
+            mode: 3,
+            floating: true,
+            integer_sampling: true,
+            ..Default::default()
+        };
+        let module = vector_module(VECTOR_SHADER, settings, "fragment").unwrap();
+        validate(&module);
+        assert!(
+            module
+                .functions
+                .iter()
+                .any(|(_, function)| function.name.as_deref() == Some("bsCorner4"))
+        );
+        assert!(
+            !module
+                .functions
+                .iter()
+                .any(|(_, function)| function.name.as_deref() == Some("bsBilinear4"))
+        );
+    }
+
+    #[test]
+    fn normal_blend_keeps_the_rounding_and_omits_other_blend_functions() {
+        let settings = VectorSpecialization {
+            mode: 3,
+            floating: true,
+            normal_blend: true,
+            ..Default::default()
+        };
+        let module = vector_module(VECTOR_SHADER, settings, "fragment").unwrap();
+        validate(&module);
+        assert!(
+            module
+                .functions
+                .iter()
+                .any(|(_, function)| function.name.as_deref() == Some("addRN4"))
+        );
+        assert!(!module.functions.iter().any(|(_, function)| matches!(
+            function.name.as_deref(),
+            Some("blendRN" | "channelRN" | "sketchGradientOver")
         )));
     }
 

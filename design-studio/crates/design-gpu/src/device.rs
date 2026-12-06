@@ -72,7 +72,7 @@ pub struct NativeGpu {
     /// One solid batch writing all four coherent sample planes as MRT targets.
     solid_planes: RenderProgram,
     /// Identical seed content for all four coherent sample planes in one pass.
-    planes_paint: wgpu::RenderPipeline,
+    planes_paint: RenderProgram,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
     errors: Arc<Mutex<Vec<String>>>,
@@ -157,10 +157,25 @@ const FLOAT_PAINT_OPTIONS: VectorPipelineOptions = VectorPipelineOptions {
 const PAINT_KIND_COUNT: usize = 6;
 const FIRST_PAINT_VARIANT: usize = MAX_FLOAT_PAINT_MODE + 1;
 const NORMAL_BLEND_VARIANT: usize = FIRST_PAINT_VARIANT + 2 * PAINT_KIND_COUNT;
-type ModeCache = Box<[OnceCell<wgpu::RenderPipeline>; NORMAL_BLEND_VARIANT + 1]>;
+const BASE_VARIANT_COUNT: usize = NORMAL_BLEND_VARIANT + 1;
+type ModeCache = Box<[OnceCell<wgpu::RenderPipeline>; 2 * BASE_VARIANT_COUNT]>;
+
+fn exact_corner_sampling(uniforms: &[f32; 256], extent: [u32; 2], mode: usize) -> bool {
+    // For these commands all smp() calls use the unshifted fragment position
+    // and one of the first two input origins. Their half-integer differences
+    // stay below 2^22, where f32 can preserve the half pixel exactly.
+    const LIMIT: u32 = 1 << 20;
+    matches!(mode, 0 | 3 | 14 | 15 | 25 | 28 | 29 | 67)
+        && extent.into_iter().all(|size| size <= LIMIT)
+        && [0, 1, 4, 5, 8, 9].into_iter().all(|index| {
+            let origin = uniforms[index];
+            origin.abs() <= LIMIT as f32 && origin == origin.trunc()
+        })
+}
 
 fn specialized_draw(
     uniforms: &[f32; 256],
+    extent: [u32; 2],
     floating: bool,
     dx12: bool,
 ) -> Result<(usize, VectorSpecialization), String> {
@@ -176,13 +191,18 @@ fn specialized_draw(
     } else {
         mode
     };
-    Ok((slot, VectorSpecialization { mode, floating, dx12, paint_kind, normal_blend }))
+    let integer_sampling = dx12 && floating && exact_corner_sampling(uniforms, extent, mode);
+    Ok((
+        slot + usize::from(integer_sampling) * BASE_VARIANT_COUNT,
+        VectorSpecialization { mode, floating, dx12, paint_kind, normal_blend, integer_sampling },
+    ))
 }
 
 #[derive(Clone, Copy)]
 enum ProgramKind {
     Vector(VectorPipelineOptions),
     SolidPlanes,
+    SeedPlanes,
 }
 
 impl ProgramKind {
@@ -195,6 +215,7 @@ impl ProgramKind {
         match self {
             Self::Vector(options) => create_vector_pipeline(device, module, layout, options),
             Self::SolidPlanes => create_planes_pipeline(device, module, layout, true),
+            Self::SeedPlanes => create_planes_pipeline(device, module, layout, false),
         }
     }
 }
@@ -585,13 +606,15 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let planes_paint = if specialize {
+        let seed_module = if specialize {
             let settings = VectorSpecialization { mode: 12, dx12, ..Default::default() };
-            let seed = specialized_module(&device, BYTE_VECTOR_SHADER, settings, "fragmentPlanes")?;
-            create_planes_pipeline(&device, &seed, &paint_layout, false)
+            specialized_module(&device, BYTE_VECTOR_SHADER, settings, "fragmentPlanes")?
         } else {
-            create_planes_pipeline(&device, &byte_module, &paint_layout, false)
+            byte_module.clone()
         };
+        let planes_paint = RenderProgram::fixed(
+            &device, &seed_module, paint_layout, ProgramKind::SeedPlanes, specialize,
+        );
         let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Exact rational filter"),
             bind_group_layouts: &[Some(&layout)],
@@ -731,9 +754,9 @@ impl NativeGpu {
         self.check_errors()?;
         Ok(self.float_filter.get_or_init(|| pipeline))
     }
-    fn float_paint_pipeline(&self, uniforms: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
+    fn float_paint_pipeline(&self, uniforms: &[f32; 256], extent: [u32; 2]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
-            FloatPaintPipelines::Generic(pipeline) => self.resolve_program(pipeline, uniforms),
+            FloatPaintPipelines::Generic(pipeline) => self.resolve_program(pipeline, uniforms, extent),
             FloatPaintPipelines::Metal {
                 module,
                 layout,
@@ -765,6 +788,7 @@ impl NativeGpu {
         &self,
         program: &'a RenderProgram,
         uniforms: &[f32; 256],
+        extent: [u32; 2],
     ) -> Result<&'a wgpu::RenderPipeline, String> {
         match program {
             RenderProgram::Ready(pipeline) => Ok(pipeline),
@@ -778,7 +802,7 @@ impl NativeGpu {
             }
             RenderProgram::Specialized(program) => {
                 let floating = program.options.format == wgpu::TextureFormat::Rgba32Float;
-                let (slot, settings) = specialized_draw(uniforms, floating, program.dx12)?;
+                let (slot, settings) = specialized_draw(uniforms, extent, floating, program.dx12)?;
                 let slot = &program.by_mode[slot];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
@@ -1982,28 +2006,29 @@ impl<'a> Frame<'a> {
         if self.commands > self.command_limit {
             return Err("GPU command work budget exceeded".into());
         }
+        let extent = [output.rect.w, output.rect.h];
         let pipeline = if u[16] == 31. {
             if self.floating {
-                self.gpu.resolve_program(&self.gpu.area, &u)?
+                self.gpu.resolve_program(&self.gpu.area, &u, extent)?
             } else {
-                self.gpu.resolve_program(&self.gpu.byte_area, &u)?
+                self.gpu.resolve_program(&self.gpu.byte_area, &u, extent)?
             }
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
-            self.gpu.float_paint_pipeline(&u)?
+            self.gpu.float_paint_pipeline(&u, extent)?
         } else if u[16] == 61. {
-            self.gpu.resolve_program(&self.gpu.byte_motion, &u)?
+            self.gpu.resolve_program(&self.gpu.byte_motion, &u, extent)?
         } else if u[16] == 62. {
-            self.gpu.resolve_program(&self.gpu.byte_zoom, &u)?
+            self.gpu.resolve_program(&self.gpu.byte_zoom, &u, extent)?
         } else if instances.is_some() && over {
-            self.gpu.resolve_program(&self.gpu.solid_over, &u)?
+            self.gpu.resolve_program(&self.gpu.solid_over, &u, extent)?
         } else if instances.is_some() {
-            self.gpu.resolve_program(&self.gpu.solid, &u)?
+            self.gpu.resolve_program(&self.gpu.solid, &u, extent)?
         } else if over {
-            self.gpu.resolve_program(&self.gpu.over, &u)?
+            self.gpu.resolve_program(&self.gpu.over, &u, extent)?
         } else {
-            self.gpu.resolve_program(&self.gpu.paint, &u)?
+            self.gpu.resolve_program(&self.gpu.paint, &u, extent)?
         };
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
             || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
@@ -2056,7 +2081,7 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        let pipeline = gpu.resolve_program(&gpu.solid_planes, &u)?;
+        let pipeline = gpu.resolve_program(&gpu.solid_planes, &u, [targets[0].rect.w, targets[0].rect.h])?;
         self.draw_planes(targets, u, inputs, Some(instances), pipeline)
     }
     /// Seed all four coherent sample planes with the same background content in
@@ -2079,7 +2104,8 @@ impl<'a> Frame<'a> {
         u[16] = mode;
         configure(&mut u);
         let gpu = self.gpu;
-        self.draw_planes(targets, u, &[], None, &gpu.planes_paint)?;
+        let pipeline = gpu.resolve_program(&gpu.planes_paint, &u, [targets[0].rect.w, targets[0].rect.h])?;
+        self.draw_planes(targets, u, &[], None, pipeline)?;
         Ok(targets.to_vec())
     }
     fn draw_planes(
@@ -2471,6 +2497,23 @@ pub(crate) fn present_bytes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_corner_variant_requires_centre_aligned_native_sampling() {
+        let mut uniforms = [0.; 256];
+        uniforms[16] = 3.;
+        let bounds = [640, 480];
+        let (aligned, variant) = super::specialized_draw(&uniforms, bounds, true, true).unwrap();
+        assert!(variant.integer_sampling);
+        uniforms[4] = -0.25;
+        let (shifted, variant) = super::specialized_draw(&uniforms, bounds, true, true).unwrap();
+        assert!(!variant.integer_sampling);
+        assert_ne!(aligned, shifted);
+        uniforms[4] = (1 << 22) as f32;
+        assert!(!super::exact_corner_sampling(&uniforms, bounds, 3));
+        uniforms[4] = 0.;
+        assert!(!super::exact_corner_sampling(&uniforms, [1 << 23, 480], 3));
+        assert!(!super::exact_corner_sampling(&uniforms, bounds, 61));
+    }
     use super::*;
 
     #[test]
