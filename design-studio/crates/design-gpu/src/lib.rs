@@ -1,6 +1,7 @@
 //! Native execution of our vector scene and shared WGSL, without a browser.
 //! wgpu supplies device access; geometry, coverage and compositing remain ours.
 #![forbid(unsafe_code)]
+pub mod bringup;
 mod compositor;
 mod device;
 mod exact_node_witness;

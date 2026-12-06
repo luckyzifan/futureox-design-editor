@@ -360,11 +360,23 @@ async fn run() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 // Some Windows driver stacks (hybrid GPUs, remote or virtual displays) block
-// adapter/device creation indefinitely. `auto` falls back to the exact CPU
-// tiled renderer instead of stalling the first frame; an explicitly named
-// backend keeps reporting the failure.
+// bring-up indefinitely, and the legacy FXC DX12 compiler that ships with
+// Windows needs tens of seconds for this renderer's large vector programs on
+// some machines. `auto` falls back to the exact CPU tiled renderer instead of
+// stalling the first frame; an explicitly named backend keeps reporting the
+// failure. The budget is host configuration, never a request field:
+// FUTUREOX_GPU_INIT_SECONDS (1..=600) raises or lowers it.
 #[cfg(windows)]
 const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[cfg(windows)]
+fn gpu_init_budget() -> std::time::Duration {
+    std::env::var("FUTUREOX_GPU_INIT_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| std::time::Duration::from_secs(seconds.clamp(1, 600)))
+        .unwrap_or(GPU_INIT_TIMEOUT)
+}
 
 #[cfg(windows)]
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, String> {
@@ -384,7 +396,8 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
             let _ = tx.send(result);
         })
         .map_err(|error| format!("Could not start GPU initialization: {error}"))?;
-    match rx.recv_timeout(GPU_INIT_TIMEOUT) {
+    let budget = gpu_init_budget();
+    match rx.recv_timeout(budget) {
         Ok(Ok(gpu)) => Ok(Some(gpu)),
         Ok(Err(error)) if fallback => {
             eprintln!("Native GPU unavailable ({error}); using CPU tiled renderer");
@@ -392,16 +405,27 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
         }
         Ok(Err(error)) => Err(error),
         Err(_) if fallback => {
+            // The bring-up thread keeps running (a blocked driver call cannot
+            // be cancelled); the recorded stage names the step that outlasted
+            // the deadline without exposing adapter or document details.
+            let (stage, elapsed) = futureox_design_gpu::bringup::progress();
             eprintln!(
-                "Native GPU initialization timed out after {}s; using CPU tiled renderer",
-                GPU_INIT_TIMEOUT.as_secs()
+                "Native GPU initialization did not finish within {}s (stalled in {} after {:.1}s); using CPU tiled renderer",
+                budget.as_secs(),
+                stage.label(),
+                elapsed.as_secs_f64()
             );
             Ok(None)
         }
-        Err(_) => Err(format!(
-            "Native GPU initialization timed out after {}s",
-            GPU_INIT_TIMEOUT.as_secs()
-        )),
+        Err(_) => {
+            let (stage, elapsed) = futureox_design_gpu::bringup::progress();
+            Err(format!(
+                "Native GPU initialization did not finish within {}s (stalled in {} after {:.1}s)",
+                budget.as_secs(),
+                stage.label(),
+                elapsed.as_secs_f64()
+            ))
+        }
     }
 }
 
