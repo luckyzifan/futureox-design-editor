@@ -139,6 +139,27 @@ does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
 disk cache for later launches. On such a machine raise the budget or set `off`.
 A machine that needs minutes gets the CPU frame either way, only sooner.
 
+Whether a compiled program fits in that disk cache depends on Chromium's cache
+limits. With the default limits no compiled WebGPU program larger than about
+0.7 MiB was kept on disk (Electron 44, Windows; the largest stored entry was
+698 KiB in every measured profile without the feature). The heaviest canvas
+programs on that machine are 0.93–1.25 MiB (975–1277 KiB) and were compiled
+again on every launch. On Windows the host therefore enables Chromium's
+`AggressiveShaderCacheLimits` feature, which doubles the limits of each of
+Chromium's GPU disk caches, the WebGPU program cache among them: each may grow
+to 12 MiB instead of 6 MiB, a single entry to 1.5 MiB instead of 768 KiB. On the
+one machine this was measured on, those programs were then stored and were not
+compiled again on later launches. The feature changes where compiled programs
+are kept, never what they compute.
+
+```sh
+CORE_GPU_SHADER_CACHE_LIMITS=off npm start   # keep Chromium's default cache limits
+CORE_GPU_SHADER_CACHE_LIMITS=on npm start    # enable the feature on any platform
+```
+
+The value accepts `auto` (enabled on Windows), `on` or `off`; invalid values
+fail with a clear launch error. A strict CPU launch has no GPU programs to keep.
+
 Specialization shortens the compile; it does not reorder the first frame. The
 first desktop canvas request still prepares its whole program set before the
 first tile, on the measured machine about 15 s on a cold cache and about 25 s

@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, gpuPreferenceSwitches, parseGpuColdStartFallbackMs,
-  parseGpuPreference, selectGpuColdStartFallbackMs, selectGpuPreference,
+  GPU_PREFERENCES, GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, MAX_GPU_COLD_START_FALLBACK_MS, gpuPreferenceSwitches,
+  mergedChromiumFeatures, parseGpuColdStartFallbackMs, parseGpuPreference, parseGpuShaderCacheLimits,
+  selectGpuColdStartFallbackMs, selectGpuPreference, selectGpuShaderCacheFeatures,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -51,12 +52,44 @@ test('explicit invalid cold-start budgets fail without coercion or silent clampi
     assert.throws(() => parseGpuColdStartFallbackMs(value), /CORE_GPU_COLD_START_FALLBACK_MS/)
 })
 
+test('the larger program cache is enabled where it was measured until the host names a value', () => {
+  assert.deepEqual([...GPU_SHADER_CACHE_FEATURES], ['AggressiveShaderCacheLimits'])
+  assert.deepEqual([...GPU_SHADER_CACHE_LIMITS], ['auto', 'on', 'off'])
+  assert.equal(parseGpuShaderCacheLimits(undefined), 'auto')
+  assert.equal(parseGpuShaderCacheLimits('auto'), 'auto')
+  assert.deepEqual(selectGpuShaderCacheFeatures(undefined, { platform: 'win32' }), ['AggressiveShaderCacheLimits'])
+  assert.deepEqual(selectGpuShaderCacheFeatures('auto', { platform: 'win32' }), ['AggressiveShaderCacheLimits'])
+  for (const platform of ['darwin', 'linux']) {
+    assert.deepEqual(selectGpuShaderCacheFeatures(undefined, { platform }), [])
+    assert.deepEqual(selectGpuShaderCacheFeatures('auto', { platform }), [])
+  }
+  // An explicit value, including off, wins on every platform.
+  assert.deepEqual(selectGpuShaderCacheFeatures('off', { platform: 'win32' }), [])
+  assert.deepEqual(selectGpuShaderCacheFeatures('on', { platform: 'darwin' }), ['AggressiveShaderCacheLimits'])
+  assert.deepEqual(selectGpuShaderCacheFeatures('on'), ['AggressiveShaderCacheLimits'])
+})
+
+test('explicit invalid program cache limits fail without coercion or silent fallback', () => {
+  for (const value of ['', 'AUTO', 'On', 'OFF', ' off', 'off\n', 'true', 'false', '0', '1', 'yes', null, true, 0, {}, []])
+    assert.throws(() => parseGpuShaderCacheLimits(value), /CORE_GPU_SHADER_CACHE_LIMITS/)
+})
+
+test('the added features join the ones already on the command line, each named once', () => {
+  assert.equal(mergedChromiumFeatures(undefined, ['A']), 'A')
+  assert.equal(mergedChromiumFeatures('', ['A']), 'A')
+  assert.equal(mergedChromiumFeatures('X,Y', ['A']), 'X,Y,A')
+  assert.equal(mergedChromiumFeatures(' X , Y ,,', ['Y', 'A', 'A']), 'X,Y,A')
+  assert.equal(mergedChromiumFeatures('X', []), 'X')
+})
+
 test('GPU policy is selected before readiness and GPU steering stays out of the strict CPU branch', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   assert.match(main, /const gpuPreference = selectGpuPreference\(process\.env\.CORE_GPU_PREFERENCE\)/)
   assert.match(main, /const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs\(process\.env\.CORE_GPU_COLD_START_FALLBACK_MS, \{ platform: process\.platform \}\)/)
   assert.ok(main.indexOf('const gpuColdStartFallbackMs = ') < main.indexOf('.whenReady()'), 'The launch budget must be known before the first window')
-  assert.match(main, /if \(cpuOnly\) \{\s*app\.disableHardwareAcceleration\(\)\s*app\.commandLine\.appendSwitch\('disable-gpu'\)\s*app\.commandLine\.appendSwitch\('disable-software-rasterizer'\)\s*\} else \{\s*for \(const name of gpuPreferenceSwitches\(gpuPreference\)\) app\.commandLine\.appendSwitch\(name\)\s*\}/)
+  assert.match(main, /if \(cpuOnly\) \{\s*app\.disableHardwareAcceleration\(\)\s*app\.commandLine\.appendSwitch\('disable-gpu'\)\s*app\.commandLine\.appendSwitch\('disable-software-rasterizer'\)\s*\} else \{\s*for \(const name of gpuPreferenceSwitches\(gpuPreference\)\) app\.commandLine\.appendSwitch\(name\)\s*if \(gpuShaderCacheFeatures\.length\)\s*app\.commandLine\.appendSwitch\('enable-features', mergedChromiumFeatures\(app\.commandLine\.getSwitchValue\('enable-features'\), gpuShaderCacheFeatures\)\)\s*\}/)
+  assert.match(main, /const gpuShaderCacheFeatures = selectGpuShaderCacheFeatures\(process\.env\.CORE_GPU_SHADER_CACHE_LIMITS, \{ platform: process\.platform \}\)/)
+  assert.ok(main.indexOf('const gpuShaderCacheFeatures = ') < main.indexOf('.whenReady()'), 'The program cache size must be known before the first window')
   assert.ok(main.indexOf('gpuPreferenceSwitches(gpuPreference)') < main.indexOf('.whenReady()'), 'GPU steering must precede the first window')
   // A strict CPU launch has no GPU programs to compile and forwards no budget.
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
