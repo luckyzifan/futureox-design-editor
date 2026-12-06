@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, gpuPreferenceSwitches, parseGpuColdStartFallbackMs,
-  parseGpuPreference, selectGpuColdStartFallbackMs, selectGpuPreference,
+  GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, MAX_NATIVE_RENDER_TIMEOUT_MS, MIN_NATIVE_RENDER_TIMEOUT_MS,
+  gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference, parseNativeRenderTimeoutMs,
+  selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -60,4 +61,22 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.ok(main.indexOf('gpuPreferenceSwitches(gpuPreference)') < main.indexOf('.whenReady()'), 'GPU steering must precede the first window')
   // A strict CPU launch has no GPU programs to compile and forwards no budget.
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
+})
+
+test('the native request bound defaults per platform and never shortens an explicit value', () => {
+  assert.equal(selectNativeRenderTimeoutMs(undefined, { platform: 'win32' }), 240_000)
+  for (const platform of ['darwin', 'linux']) assert.equal(selectNativeRenderTimeoutMs(undefined, { platform }), undefined)
+  assert.equal(selectNativeRenderTimeoutMs('auto', { platform: 'win32' }), 240_000)
+  assert.equal(selectNativeRenderTimeoutMs('auto', { platform: 'darwin' }), undefined)
+  assert.equal(selectNativeRenderTimeoutMs('300000', { platform: 'darwin' }), 300_000)
+  assert.equal(selectNativeRenderTimeoutMs('10000', { platform: 'win32' }), 10000)
+  assert.equal(selectNativeRenderTimeoutMs('600000'), 600_000)
+  assert.equal(MIN_NATIVE_RENDER_TIMEOUT_MS, 10_000)
+  assert.equal(MAX_NATIVE_RENDER_TIMEOUT_MS, 600_000)
+})
+
+test('explicit invalid native request bounds fail without clamping', () => {
+  for (const value of ['', 'AUTO', '9999', '0', '600001', '02500', '2500.0', 'auto ', null, 2500, {}, []])
+    assert.throws(() => parseNativeRenderTimeoutMs(value), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
+  assert.throws(() => selectNativeRenderTimeoutMs('2999999999', { platform: 'win32' }), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
 })

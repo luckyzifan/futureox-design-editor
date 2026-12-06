@@ -125,3 +125,16 @@ test('exit waits for buffered stdout before settling the final response', async 
   assert.deepEqual(await pending, { final: true })
   assert.equal(f.bridge.closed, true)
 })
+
+test('a launch budget bounds one native request and retires a silent child', async t => {
+  const f = fixture(t, { timeoutMs: 20 })
+  await assert.rejects(f.bridge.stats(), /Native render timed out/)
+  assert.deepEqual(f.signals, ['SIGTERM'])
+  assert.equal(f.bridge.closed, true)
+})
+
+test('an invalid native request budget is rejected at construction', () => {
+  for (const timeoutMs of [0, -1, 1.5, NaN, Infinity, '30000'])
+    assert.throws(() => new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { timeoutMs }),
+      /Invalid native render request timeout/)
+})

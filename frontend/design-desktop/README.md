@@ -152,6 +152,19 @@ select the CPU tile host before native GPU initialization. A batch render with
 returns the GPU initialization error when the adapter or its programs fail to
 start. Ordinary `auto` retains the Windows CPU fallback.
 
+The bridge bounds each serve-mode request separately from the canvas cold-start
+budget above: it owns no CPU handoff while it waits, so its bound only decides
+when the host stops waiting and retires the child (the renderer keeps its WASM
+worker path and reloads the native session on the next request). Windows
+defaults to 240 s because a cold native program cache measured 74–155 s for the
+first program; other platforms keep the bridge's 120 s. An explicit value from
+10000 through 600000 ms wins on every platform:
+
+```sh
+CORE_NATIVE_RENDER_TIMEOUT_MS=120000 npm start    # strict two-minute request bound
+CORE_NATIVE_RENDER_TIMEOUT_MS=600000 npm start    # very slow cold program cache
+```
+
 ### Native tile residency
 
 `Engine::render_display_with_tiles` (design-kernel) is an analytic-display

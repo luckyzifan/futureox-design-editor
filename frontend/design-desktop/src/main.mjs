@@ -60,7 +60,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference } from './gpu-preference.mjs'
+import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
 import {
   GPU_PROBE_TIMEOUT_MS, formatGpuProbe, gpuProbeRequested, hardwareAcceleration, hostGpuSwitches,
   sanitizeGpuFeatureStatus, summarizeGpuProbe,
@@ -99,6 +99,10 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+// The native design-render bridge waits on its own sidecar, so a cold Windows
+// program cache needs its own bound: the canvas budget above hands the frame to
+// the exact CPU canvas, this one only decides when the host stops waiting.
+const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
   app.commandLine.appendSwitch('disable-gpu')
@@ -745,6 +749,7 @@ register('renderer-ready', (value) => {
 const closeNativeRender = registerNativeRender(ipcMain, {
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
+  timeoutMs: nativeRenderTimeoutMs,
   assertSender: (event) => assertSender(event, window),
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {

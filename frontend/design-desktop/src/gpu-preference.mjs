@@ -45,3 +45,30 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   if (configured !== undefined || value === 'off') return configured
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
+
+// The native design-render bridge is a separate route from the canvas worker
+// budget above: it owns no CPU handoff while it waits, so its timeout only
+// decides when the host stops waiting and kills the sidecar. Windows compiles
+// the first native programs for a minute or more on a cold cache (measured
+// 74-155 s for the first program), so the ordinary two-minute request bound
+// can kill a frame that is still compiling.
+export const MAX_NATIVE_RENDER_TIMEOUT_MS = 600_000
+export const MIN_NATIVE_RENDER_TIMEOUT_MS = 10_000
+export const DEFAULT_NATIVE_RENDER_TIMEOUT_MS = 120_000
+const WINDOWS_NATIVE_RENDER_TIMEOUT_MS = 240_000
+
+export function parseNativeRenderTimeoutMs(value) {
+  if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value))
+    throw new TypeError(`CORE_NATIVE_RENDER_TIMEOUT_MS must be auto or a decimal integer from ${MIN_NATIVE_RENDER_TIMEOUT_MS} to ${MAX_NATIVE_RENDER_TIMEOUT_MS} ms`)
+  const budget = Number(value)
+  if (!Number.isSafeInteger(budget) || String(budget) !== value || budget < MIN_NATIVE_RENDER_TIMEOUT_MS || budget > MAX_NATIVE_RENDER_TIMEOUT_MS)
+    throw new TypeError(`CORE_NATIVE_RENDER_TIMEOUT_MS must be auto or a decimal integer from ${MIN_NATIVE_RENDER_TIMEOUT_MS} to ${MAX_NATIVE_RENDER_TIMEOUT_MS} ms`)
+  return budget
+}
+
+/** Request bound for one native serve-mode command. Undefined keeps the
+ * bridge's own default; an explicit value wins on every platform. */
+export function selectNativeRenderTimeoutMs(value, { platform } = {}) {
+  if (value === undefined || value === 'auto') return platform === 'win32' ? WINDOWS_NATIVE_RENDER_TIMEOUT_MS : undefined
+  return parseNativeRenderTimeoutMs(value)
+}
