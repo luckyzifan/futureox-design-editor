@@ -90,7 +90,7 @@ const guiTest = process.argv.includes('--desktop-gui-test')
 // the scripted GUI test menu or touching a developer's regular profile.
 const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
-const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
+const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE, { platform: process.platform })
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
