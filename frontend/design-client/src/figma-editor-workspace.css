@@ -486,6 +486,7 @@
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
   flex-wrap: wrap;
   justify-content: center;
+  max-width: calc(100% - 112px);
   min-height: 40px;
   height: auto;
   padding: 4px 6px;
