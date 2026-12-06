@@ -533,7 +533,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const shownDoc = frame ? (frame.interactionDocument ?? frame.document) : null
     if (held.epoch !== editor.sessionGeneration || held.pageId !== editor.state.page ||
         held.ids.length !== editor.state.selection.length || held.ids.some((id, index) => id !== editor.state.selection[index]) ||
-        (frame && frame.epoch === held.epoch && frame.pageId === held.pageId && shownDoc === held.target)) {
+        (frame && !frame.preview && frame.epoch === held.epoch && frame.pageId === held.pageId && shownDoc === held.target)) {
       restoreGpuOverlays()
     }
   }
@@ -585,6 +585,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     : undefined
   const zoomFocusCanvas = state.view.zoom >= 32 && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && (focusEffect.zoomBlur?.amount || 0) > 0
+  const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+    renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
+    presentationScopeMatches && presented.computeBackend === 'webgpu'
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
@@ -597,13 +600,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const gpuPreviewAvailable = !canvasFilterEdit && !!gpuMove.current?.covers(interactionDocument, state.selection, state.view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: state.doc, pageId: state.page,
-    supported: !canvasFilterEdit && !screenPaper && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(state.doc, state.page) }),
-    [state.doc, state.page, gpuPreviewAvailable, canvasFilterEdit, screenPaper, exactRotation])
+    supported: !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(state.doc, state.page) }),
+    [state.doc, state.page, residentWebgpuEditSync, gpuPreviewAvailable, canvasFilterEdit, screenPaper, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
-  const editPreviewSupported = !canvasFilterEdit &&
-    (gpuPreviewAvailable || !screenPaper && (vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view)))
+  const domEditPreviewSupported = !canvasFilterEdit && !screenPaper && !residentWebgpuEditSync && !gpuPreviewAvailable &&
+    (vectorPreviewSupported || !exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view))
+  const editPreviewSupported = !canvasFilterEdit && (gpuPreviewAvailable || domEditPreviewSupported)
   const editPreviewVisible = presentationScopeMatches &&
-    (gpuPreviewAvailable && !!gpuMove.current?.isActive() || editPreviewSupported && presented.document !== state.doc)
+    (gpuPreviewAvailable && !!gpuMove.current?.isActive() || domEditPreviewSupported && presented.document !== state.doc)
   const editInputAt = useRef(0)
   const [size, setSize] = useState({ width: 1000, height: 800 })
   const sizeRef = useRef(size)
@@ -1087,7 +1091,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const pencilFrame = useRef<number | null>(null)
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
-  const [heldCreation, setHeldCreation] = useState<DesignNode | null>(null)
+  const [heldCreation, setHeldCreation] = useState<{ node: DesignNode; document: DesignDocument; session: number; page: string } | null>(null)
   const sketchSizes = useRef<Partial<Record<'frame' | 'graphic' | 'section', { width: number; height: number }>>>({})
   useLayoutEffect(() => { sketchSizes.current = {} }, [editor, editor.sessionGeneration])
   useLayoutEffect(() => {
@@ -1136,9 +1140,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return seed
   }
   const drawingPreview = pencilPreview || shapePreview
-  useEffect(() => {
-    if (heldCreation && !state.doc.nodes[heldCreation.id]) setHeldCreation(null)
-  }, [heldCreation, state.doc])
+  useLayoutEffect(() => {
+    if (!heldCreation) return
+    if (heldCreation.session !== editor.sessionGeneration ||
+        heldCreation.page !== state.page ||
+        heldCreation.document !== state.doc ||
+        !state.doc.nodes[heldCreation.node.id] ||
+        (presentationScopeMatches && presented?.document === heldCreation.document)) {
+      setHeldCreation(null)
+    }
+  }, [heldCreation, editor.sessionGeneration, state.page, state.doc, presentationScopeMatches, presented?.document])
   function cancelPencil(recordCancellation = true) {
     if (pencil.current?.actionToken && recordCancellation) actionTrace.finish(pencil.current.actionToken, ActionOutcome.cancelled, ActionReason.unobserved)
     if (pencil.current) editor.cancel()
@@ -1430,7 +1441,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       unionBounds(matched.map((entry) => entry.bounds)),
       { width, height },
     )
-    if (next) editor.set({ view: next })
+    if (next) editor.setViewFromCommand(next)
   }, [reveal, editor, entries, state.doc.id, state.page, state.selection, editor.sessionGeneration, size.width, size.height])
   const index = currentScene.index
   const displayedSnapshot = useMemo(() => presentationScopeMatches ? editPreviewVisible
@@ -1764,8 +1775,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       size: selectionSizeLabel(shared?.box ?? null, box, shared?.basis),
     }
   }, [marqueePreview, entries, zoom, state.doc])
-  const creationGhost = creationGhostNode(shapePreview, heldCreation && state.doc.nodes[heldCreation.id] ? heldCreation : null,
-    id => !!state.doc.nodes[id] && presented?.document === state.doc)
+  const activeHeldCreation = heldCreation &&
+    heldCreation.session === editor.sessionGeneration &&
+    heldCreation.page === state.page &&
+    heldCreation.document === state.doc &&
+    state.doc.nodes[heldCreation.node.id]
+    ? heldCreation.node
+    : null
+  const creationGhost = creationGhostNode(shapePreview, activeHeldCreation,
+    id => !!state.doc.nodes[id] && presentationScopeMatches && presented?.document === state.doc)
   const creationPolygonPoints = creationGhost && creationPreviewPoints(creationGhost)
   const gpuOverlay = canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
   // Angle, size and other chrome can change before the new pixels arrive.
@@ -1873,7 +1891,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     flushView()
     const view = editor.state.view
     const zoom = command === 'zoom100' ? 1 : zoomStep(view.zoom, command === 'zoomIn' ? 1 : -1)
-    editor.set({ view: zoomAt(view, zoom, editor.pointerScreen || { x: (host.current?.clientWidth || size.width) / 2, y: (host.current?.clientHeight || size.height) / 2 }) })
+    editor.setViewFromCommand(zoomAt(view, zoom, editor.pointerScreen || { x: (host.current?.clientWidth || size.width) / 2, y: (host.current?.clientHeight || size.height) / 2 }))
   }
   useEffect(() => desktopBridge()?.onCommand((command) => {
     if (editor.state.busy || (typeof document !== 'undefined' && shortcutTargetOwnsKeyboard(document.activeElement))) return
@@ -1961,7 +1979,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (viewport.width <= 48 || viewport.height <= 48) return
       const next = extent.width * view.zoom + 48 > viewport.width || extent.height * view.zoom + 48 > viewport.height
         ? fitBounds(extent, viewport, { padding: 24, maxZoom: view.zoom }) : revealInView(view, extent, viewport, 24)
-      if (next) editor.set({ view: next })
+      if (next) editor.setViewFromCommand(next)
     }
     const beginPick = () => {
       const eligible = (id: string) => interactivePath(doc, page, id, false).length > 0
@@ -2725,7 +2743,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.tool === 'vector' &&
       !editor.state.busy && !editor.interactionActive && !drag.current && !pencil.current && !penRef.current
   }
-  function updateCreation(d: Drag, modifiers: { shift: boolean; alt: boolean }) {
+  function updateCreation(d: Drag, modifiers: { shift: boolean; alt: boolean }, commit = false) {
     if (!d.creationSeed || !d.pointer) return
     d.modifiers = modifiers
     // Both the exact kernel preview and the committed object use this same
@@ -2737,6 +2755,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         ? sketchSizes.current[d.creationTool] : d.figmaFrameClick?.size,
     })
     d.creationClick = result.click
+    if (!commit && result.click) {
+      setShapePreview(null)
+      setRubber(null)
+      return result.node
+    }
     if (uiMode === 'sketch' && d.creationTool === 'frame') {
       result.node.name = locale === 'en' ? 'Frame' : '画框'
       if (result.click) result.node.clip = false
@@ -4042,7 +4065,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (d.actionToken && gpuMove.current?.previewFailure?.())
         actionTrace.sample(d.actionToken, { poseFallbackReason: gpuMove.current.previewFailure() })
     }
-    if (!d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
+    if (!residentWebgpuEditSync && !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
       retainedMove.current?.apply(editor.state.doc, d.ids[0], (movePreview?.patches||patches)[d.ids[0]].transform!)) {
       endGpuMove(); restoreGpuOverlays()
       clearFallbackMove()
@@ -4072,7 +4095,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     guidePoses.current.clear()
     guideDocuments.current.set(editor.state.doc, { drag:d, guides:moveGuides })
     if (d.kind === 'resize' || d.kind === 'scale' || (geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) showMoveGuides(moveGuides)
-    if (!d.cropFrame && d.kind === 'move' && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
+    if (!d.cropFrame && d.kind === 'move' && !residentWebgpuEditSync && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
     else clearFallbackMove()
     restoreGpuOverlays()
     if (host.current && (import.meta.env.DEV || actionTrace.enabled)) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
@@ -4233,7 +4256,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (d.kind === 'create') {
       creationPointer(d, screenToWorld(d.view, release))
       d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
-      const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey })!
+      const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey }, true)!
       editor.cancel()
       if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
         setShapePreview(null)
@@ -4296,7 +4319,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       if (n.kind === 'text') setTextEdit(n.id)
       // Hold the filled ghost until this document is the presented frame.
-      if (d.creationTool !== 'hotspot') setHeldCreation(n)
+      if (created.status === 'committed' && d.creationTool !== 'hotspot') {
+        setHeldCreation({ node: n, document: editor.state.doc, session: editor.sessionGeneration, page: editor.state.page })
+      }
       setShapePreview(null)
       if (created.status === 'committed' && d.session === editor.sessionGeneration && d.page === editor.state.page &&
           editor.state.tool === d.creationTool && !creationToolStaysArmed(d.creationTool, uiMode)) {
@@ -5008,9 +5033,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       {!nativeSource&&!openingSource&&showStartup && <StartupPreview preview={startupPreview!} view={state.view} loading={loading} width={size.width} height={size.height}/>}
       {geometryReady && !gpuPreviewAvailable && <CanvasEditPreview document={renderedDocument} baseDocument={editBaseDocument.current} selection={state.selection} pageId={state.page}
         vectorSupport={vectorPreviewSupport} captureFrame={presented} epoch={editor.sessionGeneration} scene={interactionScene}
-        vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!state.grid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
+        vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!residentWebgpuEditSync && !state.grid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
         view={displayView} requestedView={state.view} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>}
-      {editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
+      {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && <CanvasOutlines source={outlineScene} view={displayView} size={size} selected={selection} />}
       {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
         <ShapeBuilderCanvasOverlay editor={editor} view={displayView} size={size} spaceHeld={panning} />

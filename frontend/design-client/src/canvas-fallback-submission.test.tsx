@@ -249,3 +249,28 @@ test('a GPU-covered committed edit reaches the render surface without the fallba
   expect(presentationControl.requests.at(-1).document).toBe(editor.state.doc)
  }finally{vi.useRealTimers()}
 })
+
+test('shape creation suppresses pre-threshold click ghost during drag and permanently retires heldCreation after presentation',async()=>{
+ await render([])
+ await act(async()=>editor.set({tool:'rectangle'}))
+ presentationControl.hold=true
+ await act(async()=>pointer('pointerdown',200,200))
+ // Sub-threshold (< 3px) pointermove must not flash a 100×100 click-default ghost.
+ await act(async()=>{pointer('pointermove',201,201);await flushFrames()})
+ expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+ // Passing the 3px drag threshold shows the exact dragged ghost.
+ await act(async()=>{pointer('pointermove',280,260);await flushFrames()})
+ expect(mount.querySelector('[data-testid="creation-fill"]')).not.toBeNull()
+ // Releasing holds the ghost only until its committed document is presented.
+ await act(async()=>pointer('pointerup',280,260))
+ expect(mount.querySelector('[data-testid="creation-fill"]')).not.toBeNull()
+ await act(async()=>presentationControl.present())
+ expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+ // Subsequent edits whose presentation is still in flight must never resurrect the old creation ghost.
+ const createdId=editor.state.selection[0]
+ await act(async()=>editor.update([createdId],draft=>{draft.fills=[paint('#ff2233')];draft.transform=[1,0,0,1,340,310]},'修改颜色与位置'))
+ expect(presentationControl.lastDocument).not.toBe(editor.state.doc)
+ expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+ await act(async()=>presentationControl.present())
+ expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+})

@@ -39,6 +39,7 @@ export function nativePanBackingCovers(
 export type PanFollowOwner = {
   subscribeCamera?: (listener: () => void) => () => void
   effectiveView?: () => CanvasCamera
+  isCommandView?: (view: CanvasCamera) => boolean
 }
 
 /** Camera listeners already run for samples that have not re-rendered the
@@ -67,6 +68,9 @@ export class CameraReprojection {
   private displayedView?: CanvasCamera
   /** Requested camera last refused while a cold zoom-out kept the old picture. */
   private heldRequest?: CanvasCamera
+  private heldOutward = false
+  private heldCommandJump = false
+  get holdingCommandJump() { return this.heldCommandJump }
   private gaps: HTMLDivElement[] = []
   private zoom?:number
   private size=''
@@ -76,7 +80,7 @@ export class CameraReprojection {
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
 
-  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false) {
+  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false) {
     const size=`${width}/${height}`
     const sameSize = size===this.size
     if(!allowed||!backing||!sameSize){clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
@@ -102,41 +106,59 @@ export class CameraReprojection {
       }
       this.zoom=view.zoom
     }
-    if (allowed && backing && bounds && !hasUnderlay && view.zoom < backing.view.zoom &&
-        previewCameraScaleWithinLimit(backing.view.zoom, view.zoom) &&
-        !this.history.canProject(backing,{view,width,height},bounds)) {
-      // Preserve the last visible camera if the overview is still cold or its
-      // budget was declined. Warming a tile or accepting a frame retries it.
-      // A large zoom-out is not this case: pinning the old camera there leaves
-      // the high-zoom crop on screen after Actual Size or zoom-to-selection.
-      // A later pan at that same requested zoom still has to slide the picture.
-      // Keeping the zoom pin and ignoring x/y left the content fixed while the
-      // pointer moved.
-      if (this.displayedBacking === backing && sameSize) {
-        const requested = view
-        const held = this.displayedView
-        const base = this.heldRequest
-        const follow = !!held && !!base && requested.zoom === base.zoom &&
-          (requested.x !== base.x || requested.y !== base.y)
-        if (!follow || !held || !base) {
+    if (allowed && backing && bounds && !hasUnderlay) {
+      const coldOutward = view.zoom < backing.view.zoom &&
+        (previewCameraScaleWithinLimit(backing.view.zoom, view.zoom) || this.heldOutward) &&
+        !this.history.canProject(backing,{view,width,height},bounds)
+      const coldCommandJump = (commandCamera ||
+        (this.heldCommandJump && this.displayedBacking === backing && sameSize &&
+          view.zoom === (this.heldRequest?.zoom ?? view.zoom))) &&
+        !this.history.coversPage(backing,{view,width,height},bounds)
+      if (coldOutward || coldCommandJump) {
+        this.heldOutward = coldOutward
+        this.heldCommandJump = coldCommandJump
+        // Preserve the last visible camera if the overview is still cold or its
+        // budget was declined. Warming a tile or accepting a frame retries it.
+        // A large zoom-out is not this case: pinning the old camera there leaves
+        // the high-zoom crop on screen after Actual Size or zoom-to-selection.
+        // A later pan at that same requested zoom still has to slide the picture.
+        // Keeping the zoom pin and ignoring x/y left the content fixed while the
+        // pointer moved.
+        if (this.displayedBacking === backing && sameSize) {
+          const requested = view
+          const held = this.displayedView
+          const base = this.heldRequest
+          const follow = !commandCamera && !!held && !!base && requested.zoom === base.zoom &&
+            (requested.x !== base.x || requested.y !== base.y)
+          if (!follow || !held || !base) {
+            this.heldRequest = { ...requested }
+            this.syncStageTransform(held)
+            return { active: false, changed: false, view: held ?? backing.view }
+          }
+          view = { x: held.x + (requested.x - base.x), y: held.y + (requested.y - base.y), zoom: held.zoom }
           this.heldRequest = { ...requested }
-          this.syncStageTransform(held)
-          return { active: false, changed: false, view: held ?? backing.view }
+        } else {
+          this.heldRequest = coldOutward ? { ...view } : undefined
+          this.heldCommandJump = false
+          // A late intermediate bitmap may cover the camera already on screen.
+          // Publishing its capture camera here would visibly step backwards on
+          // every ACK while the requested wider view is still waiting for pixels.
+          // Only retain the displayed pose when this bitmap/history fully covers
+          // it; mere intersection does not authorize introducing another gap.
+          view = sameSize && this.displayedView &&
+            this.history.coversPage(backing,{view:this.displayedView,width,height},bounds)
+            ? this.displayedView : backing.view
         }
-        view = { x: held.x + (requested.x - base.x), y: held.y + (requested.y - base.y), zoom: held.zoom }
-        this.heldRequest = { ...requested }
       } else {
         this.heldRequest = undefined
-        // A late intermediate bitmap may cover the camera already on screen.
-        // Publishing its capture camera here would visibly step backwards on
-        // every ACK while the requested wider view is still waiting for pixels.
-        // Only retain the displayed pose when this bitmap/history fully covers
-        // it; mere intersection does not authorize introducing another gap.
-        view = sameSize && this.displayedView &&
-          this.history.coversPage(backing,{view:this.displayedView,width,height},bounds)
-          ? this.displayedView : backing.view
+        this.heldOutward = false
+        this.heldCommandJump = false
       }
-    } else this.heldRequest = undefined
+    } else {
+      this.heldRequest = undefined
+      this.heldOutward = false
+      this.heldCommandJump = false
+    }
     this.displayedBacking = backing
     const active = !!backing && allowed && (backing.view.x !== view.x || backing.view.y !== view.y ||
       backing.view.zoom !== view.zoom || backing.width !== width || backing.height !== height)
@@ -214,5 +236,5 @@ export class CameraReprojection {
       : this.canvas.style.transform
     if (style.transform !== delta) style.transform = delta
   }
-  dispose() { this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() { this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }
