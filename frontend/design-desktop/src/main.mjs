@@ -61,6 +61,10 @@ import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference } from './gpu-preference.mjs'
+import {
+  GPU_PROBE_TIMEOUT_MS, activeGpuSwitches, formatGpuProbe, gpuProbeRequested, hardwareAcceleration,
+  sanitizeGpuFeatureStatus, summarizeGpuProbe,
+} from './gpu-probe.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -81,6 +85,9 @@ let rebuildApplicationMenu = () => {}
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const smoke = process.argv.includes('--desktop-smoke')
+// A diagnostic launch, not a runtime mode: it owns no window, profile, lock
+// or renderer request, and exits after printing the GPU process it got.
+const gpuProbe = gpuProbeRequested(process.argv)
 const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
@@ -172,12 +179,19 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
 const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')
 const renderCheckOutput = path.join(app.getPath('userData'), 'render-check')
-const serveRenderCheck = renderCheckHandler(renderCheck, renderCheckOutput, () => ({
-  host: 'electron', electron: process.versions.electron, chromium: process.versions.chrome,
-  platform: process.platform, arch: process.arch, cpuOnly,
-  gpuFeatureStatus: app.getGPUFeatureStatus(),
-  windowVisible: window?.isVisible(), windowFocused: window?.isFocused(),
-}))
+const serveRenderCheck = renderCheckHandler(renderCheck, renderCheckOutput, () => {
+  // Render checks record the GPU process this launch actually got. A Windows
+  // remote/hybrid session that fell to SwiftShader must not be reported as a
+  // hardware-accelerated acceptance run.
+  const gpuFeatureStatus = app.getGPUFeatureStatus()
+  return {
+    host: 'electron', electron: process.versions.electron, chromium: process.versions.chrome,
+    platform: process.platform, arch: process.arch, cpuOnly,
+    gpuFeatureStatus,
+    hardwareAcceleration: hardwareAcceleration(sanitizeGpuFeatureStatus(gpuFeatureStatus), { cpuOnly }),
+    windowVisible: window?.isVisible(), windowFocused: window?.isFocused(),
+  }
+})
 if (renderCheck) console.log(`DESKTOP_RENDER_CHECK_OUTPUT ${renderCheckOutput}`)
 const executable = path.join(
   app.isPackaged ? process.resourcesPath : assets,
@@ -2186,7 +2200,14 @@ async function buildWindow() {
   return window
 }
 
-if (!app.requestSingleInstanceLock()) app.quit()
+// A GPU probe reports the process this launch's switches produced. It takes no
+// single-instance lock, opens no window and touches no workspace, so it can run
+// beside a normal editor and must never inherit that editor's state.
+if (gpuProbe) {
+  app.whenReady()
+    .then(runGpuProbe)
+    .catch(error => { console.error(`GPU probe failed: ${error?.message ?? 'unknown'}`); app.exit(1) })
+} else if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
     if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
@@ -2275,6 +2296,31 @@ async function shutdown() {
       app.quit()
     })()
   return shutdownPromise
+}
+
+// `app.getGPUInfo` waits on the GPU process. A wedged driver (remote sessions,
+// hybrid adapters) must not turn the diagnostic into a hang, so the adapter
+// numbers are optional and the feature states always print.
+function gpuInfoWithin(ms) {
+  let timer
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(undefined), ms); timer.unref?.() })
+  return Promise.race([Promise.resolve().then(() => app.getGPUInfo('basic')).catch(() => undefined), timeout])
+    .finally(() => clearTimeout(timer))
+}
+
+async function runGpuProbe() {
+  const info = await gpuInfoWithin(GPU_PROBE_TIMEOUT_MS)
+  const report = summarizeGpuProbe({
+    featureStatus: app.getGPUFeatureStatus(),
+    info,
+    platform: process.platform,
+    cpuOnly,
+    switches: activeGpuSwitches(name => app.commandLine.hasSwitch(name)),
+  })
+  for (const line of formatGpuProbe(report)) console.log(line)
+  quitRequested = true
+  shutdownComplete = true
+  app.exit(0)
 }
 
 async function runSmoke() {

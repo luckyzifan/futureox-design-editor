@@ -58,6 +58,13 @@ impl TiledFrameHost {
 
     /// Render one frame through the kernel tiled renderer. `damage` is the
     /// world-space patch damage (`full` damage passes `None`).
+    ///
+    /// This is the host assembly: it keeps the damage chain and reports
+    /// whether the kernel had to compose the certified viewport instead of
+    /// tiles (`AssembledFrame::exact_viewport`). `Engine::render_display_with_tiles`
+    /// wraps the same `assemble_tiled_frame(Exact)` for hosts that only need
+    /// finished bytes; it cannot take damage and copies the whole frame, so
+    /// the serve loop keeps this host for every tiled route.
     pub fn render(
         &mut self,
         engine: &mut Engine,

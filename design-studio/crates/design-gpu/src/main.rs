@@ -693,8 +693,16 @@ fn serve_frame(
         desktop_scene_reuses = Some(native_tiles.cache.stats.scene_reuses);
         frame
     } else {
+        // The untiled display sink. `serve` installs the CPU tile host
+        // whenever no GPU is available, so this branch only serves a host
+        // that asked for neither; it stays the fail-closed display route.
+        // Opt into analytic world-tile residency here as well: the kernel
+        // composes the identical certified viewport for every camera it does
+        // not admit (fractional, backdrop, managed, pixel preview, degraded),
+        // so the displayed bytes cannot move. Exports and readbacks never
+        // reach serve mode.
         let started = Instant::now();
-        let rgba = engine.render(&options)?;
+        let rgba = engine.render_display_with_tiles(&options)?;
         futureox_design_gpu::RenderedFrame {
             width: options.width,
             height: options.height,

@@ -152,6 +152,58 @@ select the CPU tile host before native GPU initialization. A batch render with
 returns the GPU initialization error when the adapter or its programs fail to
 start. Ordinary `auto` retains the Windows CPU fallback.
 
+### Native tile residency
+
+`Engine::render_display_with_tiles` (design-kernel) is an analytic-display
+convenience over the kernel's own `assemble_tiled_frame(Exact)`. The desktop host
+does not call it for the sidecar, because the sidecar already owns that assembly:
+`TiledFrameHost` calls `Engine::render_tiled_frame` with the frame's damage rects
+and reports whether the kernel had to compose the certified viewport
+(`exact_viewport`), and the preparation worker's `render_cpu_frame` does the same
+for aligned CPU display tiles. Both routes admit world tiles only for an integer
+camera at an exact bucket zoom with no backdrop reader, no checkerboard,
+animation, pixel preview, interactive effect tier or color-managed document, and
+keep the exact viewport for every other camera, so displayed bytes never move.
+The whole-frame wrapper cannot carry damage and copies the finished frame, so
+routing the sidecar through it would weaken the host instead of speeding it up.
+The one untiled display sink left in `design-render --serve` (neither a GPU nor a
+tile host) opts in there, and the kernel falls back to `render` for every camera
+it does not admit. PNG, readback and export requests never enter this route, and
+the Windows CPU fallback runs the same `TiledFrameHost`.
+
+## Chromium GPU probe
+
+The canvas presents through Electron's own Chromium GPU/WebGPU process; the
+sidecar above is diagnostic. `--desktop-gpu-probe` reports the GPU process the
+current launch's switches produced — `app.getGPUFeatureStatus()` plus adapter
+numbers from `app.getGPUInfo('basic')` — and exits without a window, profile,
+single-instance lock or renderer request:
+
+```sh
+node scripts/gpu-probe.mjs                        # report, exit 0
+node scripts/gpu-probe.mjs --require-accelerated  # exit 3 unless gpu_compositing is accelerated
+node scripts/gpu-probe.mjs --core-cpu-only        # report the strict CPU launch
+```
+
+The report is one bounded JSON line plus a summary line. It carries enumerated
+feature states, adapter vendor/device numbers and the host's own switch names
+only — never a document or node identifier, path, driver string or raw error
+text. `hardwareAcceleration` is `active`, `software` (Chromium fell back to
+SwiftShader), `unavailable`, `disabled` (this launch is `--core-cpu-only`) or
+`unknown`; isolated render-check environments carry the same verdict, so a
+software session cannot be recorded as an accelerated acceptance run.
+
+A Windows 11 remote/hybrid session measured here (Electron 44.7.0) reports:
+
+```text
+DESKTOP_GPU software gpu_compositing=disabled_software webgl=disabled_off webgl2=unreported devices=4
+```
+
+Four adapters are enumerated yet none is active, and `webgpu=disabled_off` means
+`navigator.gpu` cannot hand the worker a device, so that session takes the exact
+CPU canvas for its whole lifetime. The probe makes that state visible instead of
+inferred; it never changes which renderer a launch selects.
+
 Isolated shared-renderer checks can be built and opened without a remote debugger:
 
 ```sh
