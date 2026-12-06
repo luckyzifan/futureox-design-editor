@@ -507,8 +507,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const inset = sketchToolbarInset(interfacePreference.getSnapshot().uiMode)
       const zoom = command === 'zoom-top-level-frame'
         ? fitSelectedBounds(box, { width, height: height - inset }, 'sketch').zoom : view.zoom
-      editor.set({ view: { ...view, zoom, x: width / 2 - (box.x + box.width / 2) * zoom,
-        y: (inset + height) / 2 - (box.y + box.height / 2) * zoom } })
+      editor.setViewFromCommand({ ...view, zoom, x: width / 2 - (box.x + box.width / 2) * zoom,
+        y: (inset + height) / 2 - (box.y + box.height / 2) * zoom })
       return
     }
     if (command.startsWith('zoom-')) {

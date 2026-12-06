@@ -2492,7 +2492,7 @@ focus?: SurfaceProps['overview'],
             ready.current = new Set(desired.current)
             protectedKeys.current = new Set(desired.current)
             failedTiles.current.clear()
-            activePlan.current = { ...history, key: frameKey, revision: contract.revision,
+            activePlan.current = { ...history, document: doc, key: frameKey, revision: contract.revision,
               ids: new Set(desired.current), residents: new Map() }
             previewReuseSequence.current++
             bitmapRetirement.retire(previousTiles.values(), [...restored.values(), ...pageResidency.values(),
@@ -4153,6 +4153,7 @@ focus?: SurfaceProps['overview'],
               (!tile.residentDevice || tile.residentDevice.client===rasterClient && tile.residentDevice.key===previewDevice.current.key) ? [tile] : []
           })}
           allowPanPreview={import.meta.env.VITE_DESIGN_PAN_PRESENT_PREVIEW!=='0'}
+          commandCamera={commandCamera}
           preserveZoomBasis={props.interaction?.figmaBoardPreview}
           zoomInputActive={navigationGesture.active}
           panBacking={reusableFrame&&displayed&&!displayed.preview?displayed:undefined}
