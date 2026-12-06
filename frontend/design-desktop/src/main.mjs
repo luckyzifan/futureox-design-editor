@@ -62,7 +62,7 @@ import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference } from './gpu-preference.mjs'
 import {
-  GPU_PROBE_TIMEOUT_MS, activeGpuSwitches, formatGpuProbe, gpuProbeRequested, hardwareAcceleration,
+  GPU_PROBE_TIMEOUT_MS, formatGpuProbe, gpuProbeRequested, hardwareAcceleration, hostGpuSwitches,
   sanitizeGpuFeatureStatus, summarizeGpuProbe,
 } from './gpu-probe.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
@@ -2315,7 +2315,7 @@ async function runGpuProbe() {
     info,
     platform: process.platform,
     cpuOnly,
-    switches: activeGpuSwitches(name => app.commandLine.hasSwitch(name)),
+    switches: hostGpuSwitches({ cpuOnly, preference: gpuPreference }),
   })
   for (const line of formatGpuProbe(report)) console.log(line)
   quitRequested = true

@@ -16,6 +16,7 @@ export const GPU_PROBE_SUMMARY_PREFIX = 'DESKTOP_GPU '
 export const GPU_PROBE_TIMEOUT_MS = 10_000
 export const MAX_GPU_PROBE_BYTES = 4096
 const FEATURE_NAME = /^[a-z0-9_]{1,48}$/
+const SWITCH_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/
 // content/public/common/gpu_feature_status.h, including the "off" states a
 // blocklisted or disabled GPU process reports.
 const FEATURE_STATE = /^(enabled|disabled|unavailable)(_[a-z0-9_]{1,32})?$/
@@ -24,7 +25,7 @@ const MAX_DEVICES = 4
 const MAX_SWITCHES = 16
 const ACCELERATED_STATES = new Set(['enabled', 'enabled_readback', 'enabled_force', 'enabled_on', 'enabled_force_on'])
 
-/** The switches a diagnostic may report. Names are static, never echoed. */
+/** The switches a diagnostic may report. */
 export const GPU_SWITCHES = Object.freeze([
   'disable-gpu',
   'disable-software-rasterizer',
@@ -74,11 +75,14 @@ export function sanitizeGpuDevices(info) {
   }))
 }
 
-export function activeGpuSwitches(hasSwitch, names = GPU_SWITCHES) {
-  if (typeof hasSwitch !== 'function') return []
-  return names.filter(name => {
-    try { return hasSwitch(name) === true } catch { return false }
-  })
+export function hostGpuSwitches({ cpuOnly = false, preference } = {}) {
+  // Mirror the switches the host appended before readiness. `commandLine`
+  // only reports process argv, so reading it would under-report the host's own
+  // launch policy; these are the host's decisions, not an inference.
+  if (cpuOnly) return ['disable-gpu', 'disable-software-rasterizer']
+  if (preference === 'discrete') return ['force_high_performance_gpu']
+  if (preference === 'integrated') return ['force_low_power_gpu']
+  return []
 }
 
 export function summarizeGpuProbe({ featureStatus, info, platform, cpuOnly = false, switches = [] } = {}) {
@@ -90,7 +94,7 @@ export function summarizeGpuProbe({ featureStatus, info, platform, cpuOnly = fal
     features,
     devices: sanitizeGpuDevices(info),
     switches: Array.isArray(switches)
-      ? switches.filter(name => typeof name === 'string' && FEATURE_NAME.test(name)).slice(0, MAX_SWITCHES)
+      ? switches.filter(name => typeof name === 'string' && SWITCH_NAME.test(name)).slice(0, MAX_SWITCHES)
       : [],
   }
 }

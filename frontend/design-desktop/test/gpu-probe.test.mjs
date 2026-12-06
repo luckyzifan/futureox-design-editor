@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  GPU_PROBE_FLAG, GPU_PROBE_PREFIX, MAX_GPU_PROBE_BYTES, activeGpuSwitches, formatGpuProbe,
-  gpuProbeRequested, hardwareAcceleration, sanitizeGpuDevices, sanitizeGpuFeatureStatus, summarizeGpuProbe,
+  GPU_PROBE_FLAG, GPU_PROBE_PREFIX, MAX_GPU_PROBE_BYTES, formatGpuProbe, gpuProbeRequested,
+  hardwareAcceleration, hostGpuSwitches, sanitizeGpuDevices, sanitizeGpuFeatureStatus, summarizeGpuProbe,
 } from '../src/gpu-probe.mjs'
 
 test('only the explicit probe flag selects the diagnostic launch', () => {
@@ -56,11 +56,15 @@ test('adapter facts are bounded numbers, never model or driver strings', () => {
   assert.equal(sanitizeGpuDevices({ gpuDevice: Array.from({ length: 9 }, () => ({})) }).length, 4)
 })
 
-test('only the host switch catalog is reported and a throwing command line stays empty', () => {
-  const active = new Set(['disable-gpu', 'force_high_performance_gpu'])
-  assert.deepEqual(activeGpuSwitches(name => active.has(name)), ['disable-gpu', 'force_high_performance_gpu'])
-  assert.deepEqual(activeGpuSwitches(() => { throw new Error('no command line') }), [])
-  assert.deepEqual(activeGpuSwitches(undefined), [])
+test('reported switches are the host launch decisions, never inferred from argv', () => {
+  assert.deepEqual(hostGpuSwitches({ cpuOnly: true, preference: 'discrete' }), ['disable-gpu', 'disable-software-rasterizer'])
+  assert.deepEqual(hostGpuSwitches({ preference: 'discrete' }), ['force_high_performance_gpu'])
+  assert.deepEqual(hostGpuSwitches({ preference: 'integrated' }), ['force_low_power_gpu'])
+  assert.deepEqual(hostGpuSwitches({ preference: 'auto' }), [])
+  assert.deepEqual(hostGpuSwitches({}), [])
+  // Hyphenated names survive sanitizing; injected text does not.
+  assert.deepEqual(summarizeGpuProbe({ switches: ['disable-gpu', '--inject=x', 'bad name', 3] }).switches,
+    ['disable-gpu'])
 })
 
 test('the report is content-free and bounded', () => {
