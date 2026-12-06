@@ -21,7 +21,7 @@ export class PipelineRegistry {
     if (!this.entries.has(key)) this.entries.set(key, { build, listed })
   }
   /** Hidden dependencies are prepared by their group, never independently by
-   * the eager initialization list (notably alpha must follow all eight peers). */
+   * the eager initialization list. */
   *keys() { for (const [key, entry] of this.entries) if (entry.listed) yield key }
   async prepare(keys: Iterable<string>) {
     const jobs = [...new Set(keys)].map(key => {

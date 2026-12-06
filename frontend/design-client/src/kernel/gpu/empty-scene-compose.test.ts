@@ -3,6 +3,7 @@ import { emptyManagedComposeScene } from './empty-scene-compose'
 import { PipelineRegistry } from './pipeline-registry'
 import { GpuRenderer } from './renderer'
 import { WebGpuDriver } from './webgpu'
+import * as windowsCompositor from './windows-compositor'
 import { parameters, type GpuScene } from './types'
 
 // CPU-only admission/descriptor/command contracts. Production initialize,
@@ -188,6 +189,30 @@ describe('strict empty managed topology qualification', () => {
 })
 
 describe('production compose admission at a mocked GPU device', () => {
+  test('baked Windows scenes start independent coverage formats before any one format finishes', async () => {
+    vi.stubEnv('VITE_DESIGN_WINDOWS_CANVAS_SHADERS', '1')
+    vi.spyOn(windowsCompositor, 'windowsCompositorShaders').mockResolvedValue({})
+    const firstArea = deferred()
+    const { driver, boundary } = await createDriver({ onPipeline: descriptor => {
+      if (descriptor.fragment.entryPoint === 'areaFragment' && descriptor.fragment.targets[0].format === 'rgba32float')
+        return firstArea.promise
+    } })
+    expect(boundary.starts).toHaveLength(0)
+    const document = nonemptyScene()
+    Object.assign(document.nodes.node.fill, { count: 1, area: { first: 0 } })
+    const running = observe(driver.prepareScene(document, true))
+    try {
+      await nextTurn()
+      const area = boundary.starts.filter(descriptor => descriptor.fragment.entryPoint === 'areaFragment')
+      expect(area.map(descriptor => descriptor.fragment.targets[0].format)).toEqual(['rgba32float', 'rgba8unorm', 'r32float'])
+      expect(boundary.starts.map(descriptor => descriptor.fragment.entryPoint)).toContain('managedBackgroundFragment')
+      expect(boundary.composeEntries()).toContain('exactAlphaResolve')
+      expect(running.settled()).toBe(false)
+    } finally {
+      firstArea.resolve()
+      expect(await running.result).toEqual({ ok: true, value: undefined })
+    }
+  })
   test.each([undefined, '0', 'true', '01'])('flag %s preserves the old full managed compose group', async flag => {
     const { driver, raw, boundary } = await createDriver({ flag })
     expect(boundary.composeEntries()).toEqual([])

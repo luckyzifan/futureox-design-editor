@@ -12,6 +12,7 @@ const OVER_SIGNATURE: &str = "fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f3
 const NORMAL_OVER_SIGNATURE: &str =
     "fn over(b:vec4<f32>,s:vec4<f32>,_blend:i32)->vec4<f32>{const mode:i32=0;";
 const BACKGROUND_FRAGMENT: &str = "managedBackgroundFragment";
+const SKETCH_GRADIENT_EXPRESSION: &str = "let sketch=kind==1&&u(49).w==-1.;";
 const BILINEAR_CHANNELS: &str = "return vec4<f32>(bsBilinear(vec4<f32>(a.x,b.x,c.x,d.x),k.x,k.y,wordLimit,termCount),bsBilinear(vec4<f32>(a.y,b.y,c.y,d.y),k.x,k.y,wordLimit,termCount),bsBilinear(vec4<f32>(a.z,b.z,c.z,d.z),k.x,k.y,wordLimit,termCount),bsBilinear(vec4<f32>(a.w,b.w,c.w,d.w),k.x,k.y,wordLimit,termCount));";
 const BILINEAR_LOOP: &str = r#"
     var result=vec4<f32>(0.0);
@@ -113,6 +114,16 @@ pub fn bake_webgpu_compositor(
                 let paint = variant.replace(paint_kind, &format!("{kind}i"));
                 let module = compact_webgpu_shader(&paint, "fragment")?;
                 shaders.insert(format!("fragment:2:{kind}"), emit_shader(&module)?);
+                if kind == 1 {
+                    if paint.matches(SKETCH_GRADIENT_EXPRESSION).count() != 1 {
+                        return Err("Missing Sketch gradient selector".into());
+                    }
+                    for (name, sketch) in [("linear", false), ("sketch", true)] {
+                        let source = paint.replace(SKETCH_GRADIENT_EXPRESSION, &format!("const sketch={sketch};"));
+                        let module = compact_webgpu_shader(&source, "fragment")?;
+                        shaders.insert(format!("fragment:2:1:{name}"), emit_shader(&module)?);
+                    }
+                }
             }
         }
         let module = compact_webgpu_shader(&variant, "fragment")?;
@@ -562,6 +573,21 @@ mod tests {
             function.name.as_deref(),
             Some("sketchGradientPaint" | "linearGradient" | "halfScaleStretch")
         )));
+    }
+
+    #[test]
+    fn baked_linear_paints_compile_only_the_selected_gradient_family() {
+        let baked = super::bake_webgpu_compositor(VECTOR_SHADER, &[2], &[]).unwrap();
+        for (variant, retained, removed) in [
+            ("linear", "linearGradient", "sketchGradientPaint"),
+            ("sketch", "sketchGradientPaint", "linearGradient"),
+        ] {
+            let source = &baked[&format!("fragment:2:1:{variant}")];
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            validate(&module);
+            assert!(module.functions.iter().any(|(_, f)| f.name.as_deref() == Some(retained)));
+            assert!(!module.functions.iter().any(|(_, f)| f.name.as_deref() == Some(removed)));
+        }
     }
 
     #[test]

@@ -12,6 +12,14 @@ function fixture(){
  const backing={presentationId:'accepted',view:{x:10,y:20,zoom:1},width:100,height:80,dpr:2,interaction:false,ids:[1]}
  return{host,canvas,projection,backing}
 }
+test('a fractional-DPR bitmap keeps one source texel per device pixel', () => {
+  const { canvas, projection, backing } = fixture()
+  const odd = { ...backing, width: 905, height: 861, dpr: 1.5 }
+  projection.update(odd, odd.view, odd.width, odd.height, true)
+  expect(parseFloat(canvas.style.width) * odd.dpr).toBe(1358)
+  expect(parseFloat(canvas.style.height) * odd.dpr).toBe(1292)
+  projection.dispose()
+})
 test('a 3200% preview still shows the retained wide page, and later narrow captures do not erase it', () => {
   const dom = new JSDOM('<main></main>')
   worlds.push(dom)

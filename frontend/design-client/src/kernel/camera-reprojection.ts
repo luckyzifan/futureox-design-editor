@@ -1,5 +1,5 @@
 import type { CanvasCamera } from '../canvas-camera'
-import { frameTransform } from './presentation'
+import { frameTransform, rasterCanvasCssSize } from './presentation'
 import type { ResidentAcknowledgement } from './resident-presentation'
 import { previewCameraScaleWithinLimit, showRetainedPreview, zoomOutBeyondPreview } from './tile-preview'
 
@@ -153,8 +153,9 @@ export class CameraReprojection {
     const transform = active && backing && (scaleOk || holdPrevious) ? frameTransform(view, backing.view) : undefined
     const placed = !!transform
     const shown = active ? view : backing?.view || view
-    const wantWidth = `${active && backing ? backing.width : width}px`
-    const wantHeight = `${active && backing ? backing.height : height}px`
+    const canvasSize = rasterCanvasCssSize(active && backing ? backing.width : width,
+      active && backing ? backing.height : height, backing?.dpr ?? 1)
+    const wantWidth = `${canvasSize.width}px`, wantHeight = `${canvasSize.height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
     const key = JSON.stringify([active, transform, width, height, backing?.width, backing?.height, shown.x, shown.y, shown.zoom, hasUnderlay])

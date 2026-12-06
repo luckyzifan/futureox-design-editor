@@ -1687,7 +1687,8 @@ export class ResidentPresenter {
       frame.overlayPose ? translateOverlay(base, new Map(Object.entries(frame.overlayPose))) : base
     // Guide coordinates already describe this sampled pose and its stationary
     // targets. Never affine-transform them with the selected object again.
-    this.overlay.draw(encoder, output, { ...overlay, guides }, frame.view, frame.width, frame.height, frame.dpr)
+    this.overlay.draw(encoder, output, { ...overlay, guides }, frame.view,
+      output.width / frame.dpr, output.height / frame.dpr, frame.dpr)
   }
   get residentBytes() {
     return (
