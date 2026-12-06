@@ -22,6 +22,7 @@ const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
 const windows = process.platform === 'win32'
+const windowsCanvasShaders = windows && process.env.VITE_DESIGN_WINDOWS_CANVAS_SHADERS === '1'
 // npm-installed CLIs like bun are .cmd shims on Windows; Node cannot spawn
 // those without a shell.
 const quoteArg = (value) => (windows && /\s/.test(value) ? `"${value}"` : value)
@@ -93,6 +94,10 @@ await installSidecar(path.join(target, profile, binary), path.join(output, 'side
 const renderBinary = `design-render${process.platform === 'win32' ? '.exe' : ''}`
 await mkdir(path.join(output, 'bin'), { recursive: true })
 await installSidecar(path.join(target, profile, renderBinary), path.join(output, 'bin', renderBinary))
+if (windowsCanvasShaders) {
+  const { bakeWindowsCompositor } = await import('./windows-compositor.mjs')
+  await bakeWindowsCompositor(path.join(core, 'frontend/design-client'), path.join(target, profile, renderBinary), output)
+}
 const prepareBinary = `design-prepare${process.platform === 'win32' ? '.exe' : ''}`
 await installSidecar(path.join(target, profile, prepareBinary), path.join(output, 'bin', prepareBinary))
 if (process.platform === 'darwin') {
@@ -126,6 +131,7 @@ await writeFile(
       arch: process.arch,
       profile,
       nativeFeatures,
+      ...(windowsCanvasShaders ? { windowsCanvasShaders } : {}),
       sources: inputs,
     },
     null,

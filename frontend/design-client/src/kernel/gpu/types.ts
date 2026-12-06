@@ -163,6 +163,8 @@ export type GpuNode = {
   blend: string
   effects: Effect[]
 }
+// These indices are the paint uniform's WGSL dispatch values.
+export const gpuPaintKinds: readonly Paint['kind'][] = ['solid', 'linear', 'radial', 'image', 'angular', 'diamond']
 export type GpuPaint = Paint & {
   constantColor?: string
   figmaGradient?: boolean

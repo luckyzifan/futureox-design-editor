@@ -84,7 +84,7 @@ import type {
   TextureReplayPlan,
   TextureSourcePlan,
 } from './types'
-import { parameters, blends, rect, intersect } from './types'
+import { parameters, blends, rect, intersect, gpuPaintKinds } from './types'
 import {opaquePainterStart,sourcePainterOrder} from './opaque-painter-prefix'
 import {ANALYTIC_GRADIENT_FIELD_TEXELS,ANALYTIC_SOLID_FLOATS,ANALYTIC_SOLID_LIMIT,ANALYTIC_SOLID_TARGET_PIXELS,analyticGradientFieldFromSamples,analyticGradientFloats,analyticGradientLeaf,analyticSolidBrushes,analyticSolidLeaf,packAnalyticGradients,packAnalyticSolids,planAnalyticSolidBatches,type AnalyticSolid} from './analytic-solid-batch'
 import type { Paint, Effect, ImageAdjust } from '../../model'
@@ -3871,7 +3871,7 @@ export class GpuRenderer {
             [0.125, 0.375],
           ][this.sampleIndex]
     u.set(offset, 184)
-    const kind = ['solid', 'linear', 'radial', 'image', 'angular', 'diamond'].indexOf(p.kind)
+    const kind = gpuPaintKinds.indexOf(p.kind)
     if (kind < 0) throw new Error('不支持的填充类型')
     u.set([kind, ...this.color(p.color)], 28)
     u[241] = this.alpha(p.color)

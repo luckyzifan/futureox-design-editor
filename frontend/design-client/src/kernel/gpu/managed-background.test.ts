@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import vector from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
 import driverSource from './webgpu.ts?raw'
+import assemblerSource from './compositor-source.ts?raw'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { imageCoordinateSource } from './image-coordinate-source'
 import { scalarCoverageSource } from './scalar-coverage'
@@ -86,10 +87,11 @@ test('original image/scalar transforms retain the candidate sourceA sample and i
   expect(transformed).toContain('fn coverage_smp_A(')
 })
 test('driver appends only under the same entry gate and changes only paint registry entry selection', () => {
-  expect(driverSource).toContain("const paintEntryPoint = managedBackgroundEntryPoint(this.managed, this.displayMath, import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY)")
-  expect(driverSource).toContain("vectorShader + (paintEntryPoint === 'managedBackgroundFragment' ? managedBackgroundWgsl : '')")
-  expect(driverSource.match(/entryPoint: paintEntryPoint/g)).toHaveLength(1)
-  expect(driverSource).toContain("fragment: { module, entryPoint: paintEntryPoint, ...(this.managed ? { constants: { COMPOSITOR_MODE: 12 } } : {}), targets: [{ format: this.layerFormat }] }")
+  expect(driverSource).toContain('backgroundEntry: import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY')
+  expect(assemblerSource).toContain('managedBackgroundEntryPoint(managed, displayMath, backgroundEntry)')
+  expect(assemblerSource).toContain("vectorShader + (paintEntryPoint === 'managedBackgroundFragment' ? managedBackgroundWgsl : '')")
+  expect(driverSource.match(/compositorStage\(module, paintEntryPoint/g)).toHaveLength(1)
+  expect(driverSource).toContain('this.compositorStage(module, paintEntryPoint, this.managed ? 12 : undefined)')
   expect(driverSource).toContain('if (this.managed) this.modePipelines.set(12, this.paintPipeline)')
-  expect(driverSource).toContain("fragment:{module,entryPoint:'fragment',constants:{COMPOSITOR_MODE:mode},targets:[{format:'r32float'}]}")
+  expect(driverSource).toContain("this.compositorStage(module,'fragment',mode),targets:[{format:'r32float'}]")
 })

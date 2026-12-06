@@ -1,14 +1,31 @@
 //! Specialize the shared compositor before the driver sees its control flow.
-use naga::valid::{Capabilities, ValidationFlags, Validator};
+use naga::valid::{Capabilities, GlobalUse, ValidationFlags, Validator};
 use naga::{
     Arena, BinaryOperator, Block, Constant, Expression, Handle, Literal, Module, Scalar, Span,
-    Statement, Type, TypeInner, UnaryOperator,
+    Function, Statement, Type, TypeInner, UnaryOperator,
 };
-use std::{cmp::Ordering, collections::HashMap};
+use std::{cmp::Ordering, collections::{BTreeMap, HashMap}};
 
 const MODE_OVERRIDE: &str = "override COMPOSITOR_MODE:i32=-1;";
 const MODE_EXPRESSION: &str = "let mode=select(i32(u(4).x),COMPOSITOR_MODE,COMPOSITOR_MODE>=0);";
 const OVER_SIGNATURE: &str = "fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{";
+const NORMAL_OVER_SIGNATURE: &str =
+    "fn over(b:vec4<f32>,s:vec4<f32>,_blend:i32)->vec4<f32>{const mode:i32=0;";
+const BACKGROUND_FRAGMENT: &str = "managedBackgroundFragment";
+const BILINEAR_CHANNELS: &str = "return vec4<f32>(bsBilinear(vec4<f32>(a.x,b.x,c.x,d.x),k.x,k.y,wordLimit,termCount),bsBilinear(vec4<f32>(a.y,b.y,c.y,d.y),k.x,k.y,wordLimit,termCount),bsBilinear(vec4<f32>(a.z,b.z,c.z,d.z),k.x,k.y,wordLimit,termCount),bsBilinear(vec4<f32>(a.w,b.w,c.w,d.w),k.x,k.y,wordLimit,termCount));";
+const BILINEAR_LOOP: &str = r#"
+    var result=vec4<f32>(0.0);
+    for(var channel=0u;channel<4u;channel=channel+1u){
+        result[channel]=bsBilinear(vec4<f32>(a[channel],b[channel],c[channel],d[channel]),k.x,k.y,wordLimit,termCount);
+    }
+    return result;"#;
+const SKETCH_MOTION_SAMPLES: &str = r#"let near=addRN4(motionSample(p,u(10)),motionSample(p,u(11)));
+ let far=addRN4(motionSample(p,u(12)),motionSample(p,u(13)));"#;
+const SKETCH_MOTION_LOOP: &str = r#"
+ var samples:array<vec4<f32>,4>;
+ for(var tap=0u;tap<4u;tap=tap+1u){samples[tap]=motionSample(p,u(10u+tap));}
+ let near=addRN4(samples[0],samples[1]);
+ let far=addRN4(samples[2],samples[3]);"#;
 const CORNER_SAMPLER: &str = r#"fn smp(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{
     let base=floor(p-r.xy-0.5)+r.xy+0.5;
     return bsCorner4(at(tex,base,r),at(tex,base+vec2<f32>(1,0),r),
@@ -36,12 +53,158 @@ pub(crate) fn vector_shader(
     emit_shader(&module)
 }
 
+/// Bake the managed WebGPU compositor shipped with the Windows desktop build.
+/// Its bind-group writer supplies u(60).x = 1 for every draw. Specialize the
+/// dispatch override while preserving all other per-draw uniforms.
+pub fn bake_webgpu_compositor(
+    source: &str,
+    modes: &[u32],
+    entries: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    let has_background = source.contains("@fragment fn managedBackgroundFragment(");
+    if source.matches("const BYTE_SURFACE:bool=false;").count() != 1
+        || source.matches(MODE_OVERRIDE).count() != 1
+        || source.matches(MODE_EXPRESSION).count() != 1 + usize::from(has_background)
+        || source.matches(BILINEAR_CHANNELS).count() != 1
+        || source.matches(SKETCH_MOTION_SAMPLES).count() != 1
+    {
+        return Err("Unrecognized managed WebGPU compositor".into());
+    }
+    // Keep the original channel arithmetic in the original order. A single
+    // loop body avoids four copies of the exact sampler in the HLSL compiler.
+    let source = source
+        .replace("u(60).x", "1.0f")
+        .replace(BILINEAR_CHANNELS, BILINEAR_LOOP)
+        .replace(SKETCH_MOTION_SAMPLES, SKETCH_MOTION_LOOP);
+    let mut shaders = BTreeMap::new();
+    for entry in entries {
+        let module = compact_webgpu_shader(&source, entry)?;
+        shaders.insert(entry.clone(), emit_shader(&module)?);
+    }
+    for &mode in modes {
+        let variant = source
+            .replacen(MODE_OVERRIDE, &format!("const COMPOSITOR_MODE:i32={mode};"), 1)
+            .replace(MODE_EXPRESSION, "const mode=COMPOSITOR_MODE;");
+        if mode == 12 && has_background {
+            let mut module = compact_webgpu_shader(&variant, BACKGROUND_FRAGMENT)?;
+            shaders.insert(format!("{BACKGROUND_FRAGMENT}:12"), emit_shader(&module)?);
+            let fragment = module.entry_points.iter_mut().find(|entry| entry.name == BACKGROUND_FRAGMENT)
+                .ok_or("Missing baked background entry")?;
+            fragment.name = "fragment".into();
+            shaders.insert("fragment:12".into(), emit_shader(&module)?);
+            continue;
+        }
+        if mode == 2 {
+            let paint_kind = "i32(u(7).x)";
+            if !variant.contains(paint_kind) {
+                return Err("Missing native paint kind".into());
+            }
+            // Indices match gpuPaintKinds in the managed uniform writer.
+            for kind in 0..6 {
+                let paint = variant.replace(paint_kind, &format!("{kind}i"));
+                let module = compact_webgpu_shader(&paint, "fragment")?;
+                shaders.insert(format!("fragment:2:{kind}"), emit_shader(&module)?);
+            }
+        }
+        let module = compact_webgpu_shader(&variant, "fragment")?;
+        shaders.insert(format!("fragment:{mode}"), emit_shader(&module)?);
+    }
+    Ok(shaders)
+}
+
+fn compact_webgpu_shader(source: &str, fragment: &str) -> Result<Module, String> {
+    let mut module = compact_shader(source, fragment)?;
+    let over = module.functions.iter().find_map(|(handle, function)| {
+        (function.name.as_deref() == Some("over")).then_some(handle)
+    });
+    if let Some(over) = over {
+        let normal_calls = module
+            .functions
+            .iter()
+            .map(|(_, f)| f)
+            .chain(module.entry_points.iter().map(|entry| &entry.function))
+            .all(|f| only_normal_calls(&f.body, f, over));
+        if normal_calls && source.matches(OVER_SIGNATURE).count() == 1 {
+            // Every live call supplies literal blend mode 0. Remove unrelated
+            // blend arithmetic before DXC duplicates it at each call site.
+            let normal = source.replacen(OVER_SIGNATURE, NORMAL_OVER_SIGNATURE, 1);
+            module = compact_shader(&normal, fragment)?;
+        }
+    }
+    remove_unused_coverage_sample(&mut module)?;
+    Ok(module)
+}
+
+fn remove_unused_coverage_sample(module: &mut Module) -> Result<(), String> {
+    let Some(sampler) = module.functions.iter().find_map(|(handle, function)| {
+        (function.name.as_deref() == Some("coverage_smp_A") &&
+            function.arguments.iter().all(|arg| matches!(module.types[arg.ty].inner, TypeInner::Vector { .. })))
+            .then_some(handle)
+    }) else {
+        return Ok(());
+    };
+    let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(module)
+        .map_err(|error| format!("Invalid specialized WebGPU compositor: {error}"))?;
+    let effects = &info[sampler];
+    if effects.may_kill || !effects.uniformity.requirements.is_empty() ||
+        effects.global_uses.iter().any(|usage| usage.intersects(GlobalUse::WRITE | GlobalUse::ATOMIC))
+    {
+        return Ok(());
+    }
+    let mut removed = false;
+    for (handle, function) in module.functions.iter_mut() {
+        if !matches!(function.name.as_deref(), Some("shade" | "managedBackgroundShade")) {
+            continue;
+        }
+        // The initial coverage read is shared by the original dispatcher.
+        // Keep it only when the selected mode consumes its result.
+        for index in (0..function.body.len()).rev() {
+            let Statement::Call { function: called, result: Some(result), .. } = function.body[index]
+            else {
+                continue;
+            };
+            if called == sampler && info[handle][result].ref_count == 0 {
+                function.named_expressions.shift_remove(&result);
+                function.body.cull(index..=index);
+                removed = true;
+            }
+        }
+    }
+    if removed {
+        naga::compact::compact(module, naga::compact::KeepUnused::No);
+    }
+    Ok(())
+}
+
+fn only_normal_calls(block: &Block, scope: &Function, over: Handle<Function>) -> bool {
+    block.iter().all(|statement| match statement {
+        Statement::Call { function, arguments, .. } if *function == over => {
+            matches!(
+                arguments.get(2).map(|&arg| &scope.expressions[arg]),
+                Some(Expression::Literal(Literal::I32(0)))
+            )
+        }
+        Statement::Block(block) => only_normal_calls(block, scope, over),
+        Statement::If { accept, reject, .. } => {
+            only_normal_calls(accept, scope, over) && only_normal_calls(reject, scope, over)
+        }
+        Statement::Switch { cases, .. } => {
+            cases.iter().all(|case| only_normal_calls(&case.body, scope, over))
+        }
+        Statement::Loop { body, continuing, .. } => {
+            only_normal_calls(body, scope, over) && only_normal_calls(continuing, scope, over)
+        }
+        _ => true,
+    })
+}
+
 fn emit_shader(module: &Module) -> Result<String, String> {
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(module)
-        .map_err(|error| format!("Invalid specialized native compositor: {error}"))?;
+        .map_err(|error| format!("Invalid specialized compositor: {error}"))?;
     naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::EXPLICIT_TYPES)
-        .map_err(|error| format!("Could not emit specialized native compositor: {error}"))
+        .map_err(|error| format!("Could not emit specialized compositor: {error}"))
 }
 
 /// Naga 30 emits unsuffixed HLSL literals. DXC can promote their surrounding
@@ -123,7 +286,7 @@ fn vector_module(
         // blend mode. Fold it before DXC sees the other formulas.
         source = source.replace("u(4).y", "0.0f").replacen(
             OVER_SIGNATURE,
-            "fn over(b:vec4<f32>,s:vec4<f32>,_blend:i32)->vec4<f32>{const mode:i32=0;",
+            NORMAL_OVER_SIGNATURE,
             1,
         );
     }
@@ -137,13 +300,17 @@ fn vector_module(
                 .ok_or("Unrecognized native vector sampler")?;
         source.replace_range(start..end, CORNER_SAMPLER);
     }
-    let mut module = naga::front::wgsl::parse_str(&source)
-        .map_err(|error| format!("Could not specialize native compositor: {error}"))?;
+    compact_shader(&source, fragment)
+}
+
+fn compact_shader(source: &str, fragment: &str) -> Result<Module, String> {
+    let mut module = naga::front::wgsl::parse_str(source)
+        .map_err(|error| format!("Could not specialize compositor: {error}"))?;
     module
         .entry_points
         .retain(|entry| entry.name == "quad" || entry.name == fragment);
     if module.entry_points.len() != 2 {
-        return Err("Missing specialized native compositor entries".into());
+        return Err("Missing specialized compositor entries".into());
     }
     for (_, function) in module.functions.iter_mut() {
         let mut pruner = BranchPruner {
@@ -432,6 +599,31 @@ mod tests {
             function.name.as_deref(),
             Some("blendRN" | "channelRN" | "sketchGradientOver")
         )));
+    }
+
+    #[test]
+    fn webgpu_specialization_preserves_observable_calls() {
+        let source = r#"
+var<private> touched: u32;
+fn coverage_smp_A(p:vec2<f32>,r:vec4<f32>)->vec4<f32>{return r+vec4<f32>(p,0.,0.);}
+fn otherBlend(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{return b+s;}
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(mode==0){return b;}return otherBlend(b,s);}
+fn shade(p:vec2<f32>)->vec4<f32>{
+ let unused=coverage_smp_A(p,vec4<f32>(0.));return over(vec4<f32>(p,0.,0.),vec4<f32>(1.),0);}
+@vertex fn quad()->@builtin(position) vec4<f32>{return vec4<f32>(0.);}
+@fragment fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return shade(p.xy);}
+"#;
+        let bake = |source| emit_shader(&compact_webgpu_shader(source, "fragment").unwrap()).unwrap();
+        let normal = bake(source);
+        assert!(!normal.contains("fn coverage_smp_A"));
+        assert!(!normal.contains("fn otherBlend"));
+
+        let dynamic = source.replace("vec4<f32>(1.),0);", "vec4<f32>(1.),i32(p.x));");
+        assert!(bake(&dynamic).contains("fn otherBlend"));
+        let side_effect = source.replace("{return r+", "{touched=42u;return r+");
+        assert!(bake(&side_effect).contains("fn coverage_smp_A"));
+        let live = source.replace("over(vec4<f32>(p,0.,0.),", "over(unused,");
+        assert!(bake(&live).contains("fn coverage_smp_A"));
     }
 
     #[cfg(windows)]

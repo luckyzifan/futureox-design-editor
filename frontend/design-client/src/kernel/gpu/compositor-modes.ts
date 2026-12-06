@@ -4,8 +4,16 @@ import type { GpuScene } from './types'
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
 export const SOLID_BIN_DRAW_MODE = 79
 export const SKETCH_LAYER_GAUSSIAN_MODE = 98
-export function compositorModes(scene: GpuScene) {
+export function compositorModes(scene: GpuScene, omitUnusedEffects = false) {
   const modes = new Set(Object.keys(scene.nodes).length ? baseCompositorModes : [12])
+  if (omitUnusedEffects && !Object.values(scene.nodes).some(node => node.effects.some(effect =>
+    effect.visible && (effect.kind === 'background-blur' || effect.kind === 'glass')))) {
+    // Modes 25–27 replace, capture and expand glass and background blur.
+    modes.delete(25)
+    modes.delete(26)
+    modes.delete(27)
+  }
+  if (omitUnusedEffects && !scene.integratedBlur) modes.delete(29)
   if (scene.coherentSamples) modes.add(scene.resolve ? 24 : 23)
   else if (scene.resolve) modes.add(21)
   if (scene.presentation) { modes.add(18); modes.add(33) }

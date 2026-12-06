@@ -12,6 +12,7 @@ pub mod tiled_host;
 mod windows_adapter;
 
 pub use device::{AdapterDescription, NativeGpu, RenderedFrame};
+pub use shader_specialization::bake_webgpu_compositor;
 pub use tile_cache::{DesktopAdmission, DesktopPrepare, TileCache, TileCacheStats};
 pub use tiled_host::{TiledFrameHost, TiledHostStats};
 pub use wgpu::Backends;

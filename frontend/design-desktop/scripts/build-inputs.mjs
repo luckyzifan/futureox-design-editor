@@ -166,6 +166,7 @@ export async function assertCurrentDesktopBuild(
   if (!['debug', 'desktop-dev', 'release'].includes(manifest.profile) ||
       (expectedProfile !== undefined && manifest.profile !== expectedProfile)) reject('Desktop build profile mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
+  if (manifest.windowsCanvasShaders === true) await check('renderer/kernel/windows-compositor.json')
   if (!isDeepStrictEqual(manifest.sources, await buildInputs(core))) reject('Desktop build is stale relative to source')
   return manifest
 }
