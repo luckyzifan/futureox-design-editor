@@ -259,7 +259,7 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   scope.foregroundExclusions = guardedForeground ? exclusions : undefined
   scope.finalForeground = finalForeground
   scope.containedForeground = finalForeground && containedRoot && selectedNode?.children.length === 0 || undefined
-  if (import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS === '1' && noBackdrop &&
+  if (import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS !== '0' && noBackdrop &&
       selectedNode && isInnerShadowFill(selectedNode) && !selectedNode.constraints && !selectedNode.pathOffset &&
       selectedEffects.every(effect => !effect.gradientBlur && !effect.shadowKnockout &&
         Number.isFinite(effect.radius) && (effect.blend ?? 'normal') === 'normal') &&

@@ -3507,7 +3507,7 @@ impl Engine {
                     )?)
                 }
             };
-            let plan = |r| crate::zoom_support::scene_plan_with_bounds(doc, &page.children, r, &bounds, project_images);
+            let plan = |r| crate::zoom_support::scene_plan_with_bounds(doc, &page.children, r, &bounds, project_images, properties.has_zoom);
             match plan(viewport) {
                 Ok(visible) if properties.has_zoom || !visible.images.is_empty() => {
                     let prepared = if viewport == base_prepare { visible.extent } else {
@@ -3647,7 +3647,7 @@ impl Engine {
             // the union instead of the tile. Rebuild the emitted map, but copy
             // leaves whose support is inside this tile: their contours cannot
             // differ between the wider guard and this one.
-            let crop_key = (properties.has_zoom && project_images && self.source_compile_context.is_none())
+            let crop_key = ((properties.has_zoom || project_images) && self.source_compile_context.is_none())
                 .then(|| (self.geo_revision, options.page_id.clone(), (options.view.x, options.view.y, options.view.zoom),
                     (tile_guard.x, tile_guard.y, tile_guard.w, tile_guard.h), compatible, None));
             prepared = if let Some(hit) = crop_key.as_ref().and_then(|key| self.camera_residency.crop(key, world_support.as_ref())) {

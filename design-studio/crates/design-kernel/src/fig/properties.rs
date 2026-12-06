@@ -1,35 +1,61 @@
 use crate::{prototype::Overflow, scene::{ExportSetting, LayoutGrid, MAX_LAYOUT_GRIDS}};
 use serde_json::Value;
 
-pub(super) fn export_settings(value: &Value) -> (Vec<ExportSetting>, bool) {
-    let Some(items) = value.as_array() else { return (Vec::new(), true); };
+pub(super) fn export_settings(value: &Value) -> (Vec<ExportSetting>, Vec<Value>, bool) {
+    export_settings_impl(value, true)
+}
+
+pub(super) fn export_settings_scale_only(value: &Value) -> (Vec<ExportSetting>, bool) {
+    let (settings, _, incomplete) = export_settings_impl(value, false);
+    (settings, incomplete)
+}
+
+fn export_settings_impl(value: &Value, allow_absolute: bool) -> (Vec<ExportSetting>, Vec<Value>, bool) {
+    let Some(items) = value.as_array() else { return (Vec::new(), Vec::new(), true); };
     let mut incomplete = items.len() > 16;
-    let settings = items.iter().take(16).enumerate().filter_map(|(index, item)| {
+    let mut retained_fields = Vec::new();
+    let mut settings = Vec::new();
+    for (raw_index, item) in items.iter().take(16).enumerate() {
         let parsed = (|| {
             let format = match item["imageType"].as_str()? {
                 "PNG" => "png",
                 "JPG" | "JPEG" => "jpeg",
                 "SVG" | "SVG_STRING" => "svg",
                 "PDF" => "pdf",
-                "WEBP" => "webp",
-                "TIFF" => "tiff",
                 _ => return None,
             };
-            let scale = match item.get("constraint") {
-                None => 1.,
-                Some(c) if matches!(c["type"].as_str(), Some("CONTENT_SCALE" | "SCALE")) => c["value"].as_f64()?,
+            let (scale, abs_entry) = match item.get("constraint") {
+                None => (1., None),
+                Some(c) if matches!(c["type"].as_str(), Some("CONTENT_SCALE" | "SCALE")) => {
+                    let s = c["value"].as_f64()?;
+                    if !(0.001..=128.).contains(&s) {
+                        return None;
+                    }
+                    (s, None)
+                }
+                Some(c) if allow_absolute && matches!(c["type"].as_str(), Some("CONTENT_WIDTH" | "WIDTH" | "CONTENT_HEIGHT" | "HEIGHT")) => {
+                    let px = c["value"].as_f64()?;
+                    if !px.is_finite() || px.fract() != 0. || !(1. ..=16384.).contains(&px) {
+                        return None;
+                    }
+                    let scale_type = if matches!(c["type"].as_str(), Some("CONTENT_WIDTH" | "WIDTH")) { 1 } else { 2 };
+                    (0., Some((px as u64, scale_type)))
+                }
                 _ => return None,
             };
             let suffix = match item.get("suffix") {
                 None => "",
                 Some(suffix) => suffix.as_str()?,
             };
-            if !(0. ..=128.).contains(&scale) || suffix.encode_utf16().count() > 80 ||
+            if suffix.encode_utf16().count() > 80 ||
                 suffix.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
             {
                 return None;
             }
-            Some(ExportSetting { id: format!("fig-export-{index}"), format: format.into(), scale, suffix: suffix.into() })
+            Some((
+                ExportSetting { id: format!("fig-export-{raw_index}"), format: format.into(), scale, suffix: suffix.into() },
+                abs_entry,
+            ))
         })();
         // Format, scale and suffix are the executable preset. Options that
         // change the exported file must stay incomplete instead of looking done.
@@ -38,9 +64,18 @@ pub(super) fn export_settings(value: &Value) -> (Vec<ExportSetting>, bool) {
             item["svgOutlineText"] == true || item["svgAnimated"] == true ||
             item["svgForceStrokeMasks"] == true || item["svgDataName"] == true ||
             item["useBicubicSampler"] == true;
-        parsed
-    }).collect();
-    (settings, incomplete)
+        if let Some((setting, abs_entry)) = parsed {
+            let out_index = settings.len();
+            settings.push(setting);
+            if let Some((abs_px, scale_type)) = abs_entry {
+                retained_fields.push(serde_json::json!({
+                    "index": out_index,
+                    "fields": { "absoluteSize": abs_px, "visibleScaleType": scale_type }
+                }));
+            }
+        }
+    }
+    (settings, retained_fields, incomplete)
 }
 
 pub(super) fn layout_grids(value: &Value) -> (Vec<LayoutGrid>, bool) {

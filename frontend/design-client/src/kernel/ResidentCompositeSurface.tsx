@@ -151,7 +151,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
   }
   const publishCameraFrame = (frame: ResidentAcknowledgement,source?: PresentedFrame,device?: ViewportPreviewDevice) => {
     const p=latest.current
-    if (import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK === '1' && p.panGestureActive && !frame.interaction && source) {
+    if (import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && p.panGestureActive && !frame.interaction && source) {
       const existing=panDelivery.current
       if(existing){Object.assign(existing,{client:p.client,frame,source,device});return}
       const handle=requestAnimationFrame(()=>{
@@ -378,7 +378,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const cameraMatchesTarget = !!camera &&
       camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
       camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
-    const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       atomicCanvas.current && !p.interaction?.active && !p.zoomInputActive && !p.panGestureActive &&
       !!camera && camera.client === p.client && cameraMatchesTarget &&
       camera.source.document.id === p.sourceDocument.id &&
@@ -482,7 +482,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
     }
     // Publish the requested camera before any optional GPU-to-browser copy.
-    const holdOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    const holdOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       (!!p.presentation?.preview || p.presentation?.document !== p.sourceDocument)
     if (overviewHistory && p.overviewTiles && !holdOverviewWarm)
       overviewHistory.warm(p.overview, p.overviewTiles, (id,consume)=>p.client.copyNavigationTile(id,consume), () => repaint.current())
@@ -646,9 +646,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           const projected=projectCamera(true),current=latest.current
           const captureHistory = bitmapApplied && projected?.allowed && source ? cameraProjection.current?.history : undefined
           const captureScope = currentHistoryScope.current
-          const deferNavigationCapture = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+          const deferNavigationCapture = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
             !current.panGestureActive && !actual.preview && !actual.interaction && !projected?.active
-          if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK === '1' && current.panGestureActive))
+          if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview)
           flushSync(() => {
             if(input?.sequence&&!(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
@@ -668,7 +668,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
               view:actual.view,width:actual.width,height:actual.height,dpr:actual.dpr})
           }
           const latestView = latest.current
-          const holdAckOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+          const holdAckOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
             (!!latestView.presentation?.preview || latestView.presentation?.document !== latestView.sourceDocument)
           if(!holdAckOverviewWarm && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && !latestView.interaction?.active &&
@@ -747,7 +747,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
   useLayoutEffect(() => props.subscribeHistoryChanges?.(() => {
     if (!atomicCanvas.current) return
     presentation.current.retirePendingBitmaps()
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '1') lastFrameSignature.current = ''
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0') lastFrameSignature.current = ''
   }), [props.subscribeHistoryChanges])
   useLayoutEffect(() => {
     canvas.current?.setAttribute('aria-label', props.ariaLabel ?? 'GPU 合成画布')

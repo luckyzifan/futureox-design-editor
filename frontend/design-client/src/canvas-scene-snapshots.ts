@@ -58,9 +58,11 @@ class CanvasSceneSnapshot {
   // preserves order without rebuilding a second ID map for every changed pose.
   private readonly islands: Map<string, SceneEntry[]>
   constructor(readonly key: SnapshotKey, previous?: CanvasSceneSnapshot, poseIds?: ReadonlySet<string>) {
-    const incrementalInfo = previous && previous.key.pageId===key.pageId && previous.key.pages===key.pages &&
+    const pagesCompatible = previous && (previous.key.pages===key.pages ||
+      (immutableDocument(previous.key.document) && immutableDocument(key.document)))
+    const incrementalInfo = previous && previous.key.pageId===key.pageId && pagesCompatible &&
       previous.key.fonts===key.fonts && previous.key.geometryEpoch===key.geometryEpoch
-        ? this.changedRoots(previous, poseIds) : undefined
+        ? this.changedRoots(previous, previous.key.pages===key.pages ? poseIds : undefined) : undefined
     const incremental = incrementalInfo?.roots
     const effectivePoseIds = incrementalInfo?.poseIds
     const group = (entries: Iterable<SceneEntry>) => {
@@ -102,7 +104,9 @@ class CanvasSceneSnapshot {
       }
       const rebuilt = group(incremental.size ? scene(key.document, key.pageId, incremental) : [])
       const removed: SceneEntry[] = [], added: SceneEntry[] = []
-      let stableRanks = true
+      const prevRoots = previous.key.document.pages.find(p => p.id === key.pageId)?.children || []
+      const nextRoots = key.document.pages.find(p => p.id === key.pageId)?.children || []
+      let stableRanks = prevRoots.length === nextRoots.length && prevRoots.every((id, i) => id === nextRoots[i])
       for (const root of incremental) {
         const before = previous.islands.get(root) || []
         const next = rebuilt.get(root)
@@ -116,8 +120,12 @@ class CanvasSceneSnapshot {
       if (stableRanks) {
         this.rootForId = previous.rootForId
         this.ranks = previous.ranks
-        if (!incremental.size) {
+        if (!incremental.size && previous.key.pages === key.pages) {
           this.sceneEntries = previous.sceneEntries
+          this.spatialIndex = previous.spatialIndex
+          this.rootBounds = previous.rootBounds
+        } else if (!incremental.size) {
+          this.sceneEntries = previous.sceneEntries?.slice()
           this.spatialIndex = previous.spatialIndex
           this.rootBounds = previous.rootBounds
         } else if (previous.spatialIndex) {
@@ -141,7 +149,20 @@ class CanvasSceneSnapshot {
     if (poseIds) changed = poseIds
     else {
       const patch = documentPatch(before, after)
-      if (Object.keys(patch.fields).some(key => key !== 'name' && key !== 'schemaVersion')) return
+      const fieldKeys = Object.keys(patch.fields)
+      for (const key of fieldKeys) {
+        if (key === 'name' || key === 'schemaVersion') continue
+        if (key === 'pages') {
+          if (before.pages.length !== after.pages.length) return
+          const prevPage = before.pages.find(p => p.id === this.key.pageId)
+          const nextPage = after.pages.find(p => p.id === this.key.pageId)
+          if (!prevPage || !nextPage || prevPage.children.length !== nextPage.children.length) return
+          const prevSet = new Set(prevPage.children)
+          if (prevSet.size !== prevPage.children.length || nextPage.children.some(id => !prevSet.has(id))) return
+          continue
+        }
+        return
+      }
       changedList = Object.keys(patch.nodes)
       changed = changedList
     }
@@ -149,12 +170,15 @@ class CanvasSceneSnapshot {
     for (const id of changed) {
       const a = before.nodes[id], b = after.nodes[id], root = previous.rootForId.get(id)
       if (!a || !b || !root) return
-      if (a.children !== b.children &&
-          (a.children.length !== b.children.length || a.children.some((child, i) => child !== b.children[i]))) return
+      if (a.children !== b.children) {
+        if (a.children.length !== b.children.length) return
+        const prevChildren = new Set(a.children)
+        if (prevChildren.size !== a.children.length || b.children.some(child => !prevChildren.has(child))) return
+      }
       roots.add(root)
     }
     let resolvedPoseIds = poseIds
-    if (!resolvedPoseIds && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    if (!resolvedPoseIds && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         changedList && changedList.length > 0 && changedList.length <= 16 &&
         immutableDocument(before) && immutableDocument(after) &&
         changedList.every(id => transformOnlyNodeChange(before.nodes[id], after.nodes[id]))) {
@@ -277,7 +301,7 @@ export class CanvasSceneSnapshots {
       const ids = relatedPoseNodeIds(prior.key.document, document)
       if (ids) return this.displayed = new CanvasSceneSnapshot(next, prior, ids)
     }
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && immutableDocument(document)) {
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && immutableDocument(document)) {
       for (const prior of [this.displayed, this.current]) {
         if (prior && immutableDocument(prior.key.document))
           return this.displayed = new CanvasSceneSnapshot(next, prior)

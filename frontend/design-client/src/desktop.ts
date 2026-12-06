@@ -43,7 +43,11 @@ export type WorkspaceDocument = {
 export type WorkspaceOpened = WorkspaceDocument & { documentJson: string }
 export type WorkspaceSaveDelta = {
   name?: string
+  schemaVersion?: number
+  pages?: import('./model').DesignDocument['pages']
   nodes: Record<string, { name?: string; transform?: [number, number, number, number, number, number]; opacity?: number; visible?: boolean }>
+  upsertedNodes?: Record<string, import('./model').DesignNode>
+  deletedNodes?: string[]
 }
 export type DesktopCloudStatus = { enabled: boolean; baseUrl?: string; handle?: string; remembersToken: boolean }
 export type DesktopCloudCursor = {
@@ -458,6 +462,11 @@ export interface DesktopBridge {
   saveDocument(request: {
     handle?: string
     documentJson: string
+    saveAs?: boolean
+  }): Promise<DesktopResult<DesktopFile>>
+  saveDocumentDeflate?(request: {
+    handle?: string
+    documentDeflate: Uint8Array
     saveAs?: boolean
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */

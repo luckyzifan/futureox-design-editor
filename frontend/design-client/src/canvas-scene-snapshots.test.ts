@@ -503,7 +503,7 @@ test('early authoritative sync reuses immutable transform-only commit and undo s
     const afterCommit = store.currentScene(committed, page.id, before)
     expect(afterCommit.entry(second.id)).toBe(initial.entry(second.id))
     expect(afterCommit.entry(leaf.id)).not.toBe(initial.entry(leaf.id))
-    expect(work.scenes).toBe(scenesBeforeCommit + 1)
+    expect(work.scenes).toBe(scenesBeforeCommit)
     exact(afterCommit.entries, actual.scene(committed, page.id))
 
     const previewDoc = interactionPatchedDocument(before, { [leaf.id]: { transform: [1, 0, 0, 1, 30, 32] } })
@@ -515,8 +515,37 @@ test('early authoritative sync reuses immutable transform-only commit and undo s
     const undone = e.state.doc
     const afterUndo = store.currentScene(undone, page.id, committed)
     expect(afterUndo.entry(second.id)).toBe(afterCommit.entry(second.id))
+    expect(work.scenes).toBe(scenesBeforeCommit)
     exact(afterUndo.entries, actual.scene(undone, page.id))
   } finally {
     vi.unstubAllEnvs()
   }
+})
+
+test('reordering root and child layers reuses untouched islands and updates paint ranks without full scene rebuild', () => {
+  const d = blank(), page = d.pages[0]
+  const first = node('frame', 10, 20, 180, 100), second = node('frame', 260, 20, 200, 90)
+  const leafA = node('rectangle', 12, 16, 40, 30), leafB = node('rectangle', 60, 16, 40, 30)
+  first.children = [leafA.id, leafB.id]
+  page.children = [first.id, second.id]
+  for (const layer of [first, second, leafA, leafB]) d.nodes[layer.id] = layer
+  const e = makeEditor(d), store = new CanvasSceneSnapshots()
+  store.begin(e, e.sessionGeneration, page.id, true)
+  expect(freezeOwnedDocument(e.state.doc)).toBe(true)
+  const initial = store.currentScene(e.state.doc, page.id)
+  const scenesStart = work.scenes
+
+  e.select([first.id])
+  e.reorder('front')
+  const afterRootReorder = store.currentScene(e.state.doc, page.id, initial.key.document)
+  expect(work.scenes).toBe(scenesStart)
+  expect(afterRootReorder.entry(first.id)).toBe(initial.entry(first.id))
+  expect(afterRootReorder.entry(second.id)).toBe(initial.entry(second.id))
+  exact(afterRootReorder.entries, actual.scene(e.state.doc, page.id))
+
+  e.select([leafA.id])
+  e.reorder('front')
+  const afterChildReorder = store.currentScene(e.state.doc, page.id, afterRootReorder.key.document)
+  expect(afterChildReorder.entry(second.id)).toBe(initial.entry(second.id))
+  exact(afterChildReorder.entries, actual.scene(e.state.doc, page.id))
 })

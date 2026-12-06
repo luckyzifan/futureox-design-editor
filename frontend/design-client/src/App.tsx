@@ -653,7 +653,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     desktop, editor,
     (reason) => new Promise<LeaveDecision>((resolve) => setDesktopPrompt({ reason, resolve })),
     next => {
-      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && !next.busy && !next.error &&
+      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !next.busy && !next.error &&
           next.operation === 'idle') {
         startTransition(() => setDesktopStatus(next))
       } else setDesktopStatus(next)

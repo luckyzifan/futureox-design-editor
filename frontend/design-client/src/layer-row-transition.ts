@@ -24,7 +24,7 @@ export function certifyLayerTransition(before: DesignDocument, after: DesignDocu
 export function layerTransition(before: DesignDocument, after: DesignDocument) {
   const value = transitions.get(after)
   if (value?.before.deref() === before) return value
-  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       immutableDocument(before) && immutableDocument(after)) {
     const reverse = transitions.get(before)
     if (reverse?.before.deref() === after) return reverse

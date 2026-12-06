@@ -431,7 +431,7 @@ export class GpuRenderer {
           try { await this.driver.yieldRasterQueue(force, () => this.checkFrameCurrent()) }
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
-          const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+          const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
             this.scene.queuedClippedMotion === true ? 1.5 : 4
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
@@ -704,12 +704,12 @@ export class GpuRenderer {
     } catch (error) { this.release(out); throw error }
   }
   private analyticPrefixEligible(target: Surface, clip?: Surface) {
-    return import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' && this.optimized &&
+    return import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && this.optimized &&
       this.driver.name === 'webgpu' && this.driver.managed && this.driver.copyColorRegion && this.outputFrame?.present &&
       !this.outputFrame.readback && !this.driver.hdr && !this.driver.displayMath && this.sampleIndex === undefined &&
       this.scene.interactionRetained && this.scene.nativeInteraction &&
       (this.scene.interactionLocalFootprint ||
-        import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && !!this.scene.interactionLease &&
+        import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !!this.scene.interactionLease &&
         !!this.scene.output && this.scene.output.w * this.scene.output.h <= 524288) &&
       this.scene.coherentSamples === false &&
       !this.scene.colorManagement && !this.scene.gestureSoftEffects && !this.scene.displayFilters &&
@@ -4479,7 +4479,7 @@ export class GpuRenderer {
       }
     }
     const previousCapturing = this.interactionCapturing
-    const suffixRequired = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    const suffixRequired = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       prefix && scope && !previousCapturing && this.scene.interactionWindow
       ? computeSuffixRequired(this.scene, scope, children, prefix.count)
       : undefined
@@ -8601,7 +8601,7 @@ export class GpuRenderer {
     // The coordinate guard keeps half-pixel centres exactly representable.
     const integerTaps = this.optimized && this.driver.managed &&
       Object.values(input.rect).every(v => Number.isInteger(v) && Math.abs(v) < 1048576)
-    const extrema = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA === '1' && boundedSolidMask &&
+    const extrema = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && boundedSolidMask &&
       r >= 16 && integerTaps && this.driver.scalarMaskExtrema && this.analyticPaintFusionEnabled() &&
       !this.scene.colorManagement && !input.logicalBounds
     let current = input
@@ -9871,7 +9871,7 @@ export class GpuRenderer {
         n.passthrough ? this.copy(layer) : this.empty(n.rect),
         clip,
         maskId,
-        import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' ? n : undefined,
+        import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' ? n : undefined,
         n.passthrough && inherited?.node === id && inherited.target === backdrop ? inherited.witness : undefined,
       )
       if(this.surfaceNeedsAdmission(layer.rect))await this.reclaimForSurface(layer.rect)
@@ -10146,7 +10146,7 @@ export class GpuRenderer {
         fx.visible && ['shadow','inner-shadow','blur','gaussian-blur'].includes(fx.kind)).length || 0), 0) : 0
     this.displayTentRadiusPasses = this.displayTentRadiusPixels = 0
     this.horizontalFilterHits = this.horizontalFilterPixels = this.horizontalFilterRows = 0
-    const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       scene.queuedClippedMotion === true ? 1.5 : 4
     this.encodeYield.begin(encodeSliceMs)
     this.lastBudgetFailure = undefined
@@ -10224,7 +10224,7 @@ export class GpuRenderer {
     this.gradientPhaseDeclined.clear()
     this.fieldHits = this.fieldBuilds = this.fieldBuildMs = this.fieldUploadBytes = 0
     this.scene = scene
-    const analyticPoseDemand = managedDisplay && import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1'
+    const analyticPoseDemand = managedDisplay && import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0'
     this.poseDemand = this.optimized && present && !readback && this.driver.name==='webgpu' && !this.driver.hdr
       ? localPoseDemand(scene, analyticPoseDemand) : undefined
     this.solidRunsActive=hasOpaqueSolidGroups(scene)

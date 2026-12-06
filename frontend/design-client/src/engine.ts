@@ -139,10 +139,10 @@ import {
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { documentForSchema, hasPoseDisqualifierNodes, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
-import {captureImmutable,immutableDocument} from './immutable-document'
+import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument} from './pose-document'
 function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
@@ -365,11 +365,6 @@ export class Editor {
     // A stale frame or an interaction reprojection cannot certify current authored state.
     if (!frame || frame.document !== this.state.doc || frame.epoch !== this.sessionGeneration || frame.pageId !== this.state.page || this.interactionActive) return
     this.operationDiagnostics.acknowledge(frame.epoch, this.state.version, frame.document, frame.pageId, !!frame.preview)
-    if (!frame.preview && this.deferredPanelCommit?.doc === this.state.doc) {
-      const pending = this.deferredPanelCommit
-      clearTimeout(pending.timer)
-      pending.timer = setTimeout(() => this.flushDeferredPanelCommit(), 0)
-    }
   }
   lastPreviewTiming = { prepareMs: 0, layoutMs: 0, publishMs: 0 }
   pointerLocation:Point|null=null
@@ -390,12 +385,16 @@ export class Editor {
   private validatePublication(document:DesignDocument,source:DesignDocument,scope?:import('./model').DocumentValidationScope):DesignDocument{
     if(this.publicationValid(document))return document
     // Validate the private copy itself before certifying it. A page-scoped
-    // check never mints a whole-document validation receipt.
-    if (!scope && immutableDocument(source)) {
-      const captured=captureImmutable(document)
+    // check never mints a whole-document validation receipt, while still
+    // preserving immutable node sharing and producer transition witnesses.
+    if (immutableDocument(source)) {
+      const witnessed = documentTransitionNodeIds(source, document)
+      const captured = (witnessed ? captureImmutableTransition(source, document, [...witnessed]) : undefined)
+        ?? (!scope ? captureImmutable(document) : undefined)
       if (captured) {
-        validateDocument(captured)
-        this.validatedPublications.add(captured)
+        inheritDocumentTransition(document, captured)
+        validateDocument(captured, scope)
+        if (!scope) this.validatedPublications.add(captured)
         return captured
       }
     }
@@ -620,29 +619,7 @@ export class Editor {
     return true
   }
   private panelState: Omit<EditorState, 'view'> | undefined
-  private deferredPanelCommit: { doc: DesignDocument; timer: ReturnType<typeof setTimeout> } | null = null
-  private clearDeferredPanelCommit() {
-    if (!this.deferredPanelCommit) return
-    clearTimeout(this.deferredPanelCommit.timer)
-    this.deferredPanelCommit = null
-  }
-  private armDeferredPanelCommit(doc: DesignDocument) {
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '1' || !this.panelState ||
-        this.panelState.doc.id !== doc.id || this.disposed) return
-    this.clearDeferredPanelCommit()
-    this.deferredPanelCommit = {
-      doc,
-      timer: setTimeout(() => this.flushDeferredPanelCommit(), 48),
-    }
-  }
-  private flushDeferredPanelCommit() {
-    if (!this.deferredPanelCommit || this.disposed) return
-    this.clearDeferredPanelCommit()
-    for (const fn of this.listeners) {
-      try { fn() }
-      catch (error) { reportPostcommitSubscriberError(error) }
-    }
-  }
+  private clearDeferredPanelCommit() {}
   /** Panels do not consume the camera. Preserve their immutable snapshot during
    * navigation so a pointer sample does not rebuild the layer tree/inspector. */
   panelSnapshot = () => {
@@ -655,12 +632,6 @@ export class Editor {
       next.selection === this.panelState.selection && next.tool === this.panelState.tool &&
       next.renamingLayer === this.panelState.renamingLayer &&
       next.doc.id === this.panelState.doc.id) return this.panelState
-    if (this.deferredPanelCommit && this.deferredPanelCommit.doc === next.doc && !this.transaction &&
-      !this.propertyPreview && this.panelState && next.page === this.panelState.page &&
-      next.selection.length === this.panelState.selection.length &&
-      next.selection.every((id, index) => id === this.panelState!.selection[index]) &&
-      next.tool === this.panelState.tool && next.renamingLayer === this.panelState.renamingLayer &&
-      next.doc.id === this.panelState.doc.id && next.busy === this.panelState.busy) return this.panelState
     if (!this.panelState || (Object.keys(next) as (keyof typeof next)[])
       .some(key => next[key] !== this.panelState![key])) this.panelState = next
     return this.panelState
@@ -1638,7 +1609,6 @@ export class Editor {
         const result = { status: 'committed' as const, revision: editIdentity.revision }
         this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
           selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
-        this.armDeferredPanelCommit(committed.document)
         const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedState({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
@@ -1702,7 +1672,6 @@ export class Editor {
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
-    this.armDeferredPanelCommit(doc)
     const notificationFailure = this.publishCommittedState({
       ...h,
       doc,
@@ -1743,7 +1712,6 @@ export class Editor {
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
-    this.armDeferredPanelCommit(doc)
     const notificationFailure = this.publishCommittedState({
       ...h,
       doc,

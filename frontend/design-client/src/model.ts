@@ -635,6 +635,8 @@ export function validRangeAxes(axes: unknown): boolean {
 export type TextRun = {
   /** Schema 38. Absent inherits the layer. Empty explicitly clears inherited axes. */
   variations?: TextStyle['variations']
+  /** Optional per-range OpenType feature toggles in harfbuzz syntax ("ss01", "-liga"). */
+  features?: string[]
   paragraph?: TextParagraph
   textCase?: TextCase
   color?: string
@@ -1292,6 +1294,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
+          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
           (run.lineHeight !== undefined && !finite(run.lineHeight, 0.1, 10)) ||
           (run.fontId !== undefined &&

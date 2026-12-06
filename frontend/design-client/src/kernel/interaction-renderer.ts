@@ -423,7 +423,7 @@ export class InteractionRenderer {
         if(this.latestCandidate)this.inputs.set(this.latestCandidate,this.lastInput)
         if (!r.live && !retainedRebase) this.lastPresentedInput = this.lastInput
         if (!affine && !this.ready) this.onUnreadyTranslation?.(document, patches, guides)
-        if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.releasingForCommit &&
+        if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.releasingForCommit &&
             r.live && r.workerPoses && !this.inlineDisabled && r.tiles[0]?.gpuTile)) this.changed()
         if (newGesture) this.props?.onReady()
         if (retainedRebase) {
@@ -545,8 +545,8 @@ export class InteractionRenderer {
         const interruptedBitmapMove = !!offsets && !r.affine && this.overviewImagePose(r) &&
           (this.inlineDisabled || this.liveRunning || !!this.livePending)
         const opticalRelease = !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
-        const retainOpticalPose = opticalRelease && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE === '1' &&
-          import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR === '1'
+        const retainOpticalPose = opticalRelease && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
+          import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR !== '0'
         if((!opticalRelease||retainOpticalPose)&&!interruptedBitmapMove&&(!r.containedForeground||exactInnerShadowGesture(r))&&r.live&&r.active&&(offsets||affine)&&r.workerPoses&&this.sharedClient&&!this.liveRunning&&!this.livePending&&r.tiles[0]?.gpuTile){
           // Finish the gesture through the already compiled pose session.
           // The settled document lane will apply its own patch; it must not
@@ -561,7 +561,7 @@ export class InteractionRenderer {
           this.handoff = this.props && this.viewport && this.sessionEpoch !== undefined ? {
             resident: r, document, previousDocument: this.props.document, epoch: this.sessionEpoch, viewportRevision: this.viewportRevision,
           } : undefined
-          if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.releasingForCommit)) this.changed()
+          if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.releasingForCommit)) this.changed()
           return
         }
         const contentRelease = this.props?.active && this.props.gestureKind === 'resize'
@@ -628,13 +628,13 @@ export class InteractionRenderer {
     // The exact viewport already supplies the unmodified placement. Queuing
     // another authored capture here would put the first moved pose behind it.
     const viewport = this.viewport
-    return import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE === '1' && !!viewport &&
+    return import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE !== '0' && !!viewport &&
       this.profile === 'analytic' && viewport.view.zoom >= 2 && exactInnerShadowGesture(resident) &&
       !resident.affine && !resident.tiles.length && this.settledViewportMatches(resident.plan.document, viewport.view)
   }
 
   private usesCanonicalOpticalRelease(resident: ResidentInteraction) {
-    if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE !== '1' || this.profile !== 'analytic' ||
+    if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE === '0' || this.profile !== 'analytic' ||
         resident.affine || resident.plan.ids.length !== 1 || !resident.foregroundExclusions?.length) return false
     const layer = resident.plan.document.nodes[resident.plan.ids[0]]
     return layer?.kind === 'vector' && !layer.children.length && layer.effects.every(effect => !effect.visible)
@@ -686,7 +686,7 @@ export class InteractionRenderer {
   private foregroundSafeFor(r:ResidentInteraction,transforms:Readonly<Record<string,Matrix>>,offsets:ReturnType<typeof interactionOffsets>) {
     if(r.foregroundExclusions&&r.affine&&import.meta.env.VITE_DESIGN_GUARDED_ROTATION_CAPTURE!=='0')
       return !!rigidInteractionCapture(r.plan,transforms,r.rootBounds,r.localizedBounds,r.fixedBounds,r.parentMatrices,r.scale,r.foregroundExclusions)
-    const preciseSweep = import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_DIAGONAL_SWEEP === '1' &&
+    const preciseSweep = import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_DIAGONAL_SWEEP !== '0' &&
       r.scale < 2 && this.usesCanonicalOpticalRelease(r)
     return guardedForegroundSafe(r.foregroundExclusions,r.rootBounds,r.plan.ids,offsets,r.parentLinear,r.scale,preciseSweep)
   }
@@ -772,10 +772,10 @@ export class InteractionRenderer {
       this.profile === 'figmaSubpixel'
     const warmClipped = (props?.retainedBoardStandby || import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE === '1') &&
       !!props?.clippedBoardHandoff && !!resident && this.useClippedPoseStartup(resident)
-    const warmAnalytic = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' && this.allowIdleWarm &&
+    const warmAnalytic = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && this.allowIdleWarm &&
       this.profile === 'analytic' && !!viewport && !!resident && !resident.affine &&
       exactInnerShadowGesture(resident) && viewport.view.zoom >= 2 && !props?.navigating &&
-      (import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE !== '1' || this.focusStandbyRequested)
+      (import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE === '0' || this.focusStandbyRequested)
     const selected = resident && resident.plan.document.nodes[resident.plan.ids[0]]
     const presented = this.presentedOverview
     const overviewReady = import.meta.env.VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT !== '1' ||
@@ -1698,7 +1698,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             ? Object.fromEntries(resident.plan.ids.map(id=>[id,document.nodes[id]?.transform]))
             : {}
           const foregroundSafe = this.foregroundSafeFor(resident,transforms,offsets)
-          const boundedAnalyticLeaf = import.meta.env.VITE_DESIGN_BOUNDED_ANALYTIC_LEAF === '1' &&
+          const boundedAnalyticLeaf = import.meta.env.VITE_DESIGN_BOUNDED_ANALYTIC_LEAF !== '0' &&
             this.profile === 'analytic' && !!this.sharedClient && !!this.viewport && !!offsets &&
             foregroundSafe && !resident.affine && resident.plan.ids.length === 1 &&
             resident.shortTravelBounds?.has(resident.plan.ids[0]) === true &&
@@ -1864,7 +1864,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               if ((bounds.width + 2 * travelGuard) * (bounds.height + 2 * travelGuard) * resident.scale ** 2 <= 4_194_304)
                 guard = travelGuard
             }
-            if (import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_TRAVEL === '1' && boundedAnalyticLeaf &&
+            if (import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_TRAVEL !== '0' && boundedAnalyticLeaf &&
                 this.viewport && resident.scale < 2 && this.usesCanonicalOpticalRelease(resident)) {
               // A bounded vector can keep its native lease through a larger
               // change of direction at overview zoom. The expanded window
@@ -1877,7 +1877,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             let capture = { x:bounds.x-guard,y:bounds.y-guard,width:bounds.width+guard*2,height:bounds.height+guard*2 }
             const local = offsets?.get(resident.plan.ids[0])
             if (!b && coldInnerShadow && local && this.viewport && input.sequence > 0 &&
-                import.meta.env.VITE_DESIGN_COLD_DIRECTIONAL_CAPTURE === '1') {
+                import.meta.env.VITE_DESIGN_COLD_DIRECTIONAL_CAPTURE !== '0') {
               // Reserve one continuation in the actual first input's direction.
               // The visible window remains the old and moved paint footprint.
               const [a,b,c,d] = resident.parentLinear?.get(resident.plan.ids[0]) ?? [1,0,0,1]
@@ -1888,7 +1888,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 width:capture.width+Math.abs(x),height:capture.height+Math.abs(y) }
               if (Math.ceil(ahead.width*resident.scale)*Math.ceil(ahead.height*resident.scale) <= 262144)
                 capture = ahead
-              if (import.meta.env.VITE_DESIGN_COLD_BIDIRECTIONAL_CAPTURE === '1') {
+              if (import.meta.env.VITE_DESIGN_COLD_BIDIRECTIONAL_CAPTURE !== '0') {
                 // The padded footprint already covers the shape and its effect.
                 // Use the travel reserve as the outer margin on both sides.
                 const margin = Math.max(guard, reserve)
@@ -1979,7 +1979,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 import.meta.env.VITE_DESIGN_LOW_ZOOM_NATIVE_POSE !== '0'
               const canonical=this.viewport?canvasRasterPlan(this.viewport.view,scale/this.viewport.view.zoom,
                 this.viewport.width,this.viewport.height,{rasterProfile:this.profile,samplingScale:scale,exactPhase:nativeDensity}):undefined
-              const nativeRegionalCapture = import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS === '1' &&
+              const nativeRegionalCapture = import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS !== '0' &&
                 this.profile === 'analytic' && nativeDensity && scale >= 2 && !!this.sharedClient && !!offsets && !resident.affine
               const worldCapture=!!this.sharedClient && !reduced && this.profile!=='figma' && this.profile!=='figmaSoftware' &&
                 canonical?.camera.x===0 && canonical?.camera.y===0
@@ -2022,7 +2022,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 }
               }
               causePhase=2;causeBranch=3
-              const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE === '1' &&
+              const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE !== '0' &&
                 coldInnerShadow && nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held
               const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
                 view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
@@ -2046,7 +2046,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                   this.viewport ? { interactionWindow: { x: bounds.x*scale+captureCamera.x,
                   y:bounds.y*scale+captureCamera.y,
                   w: bounds.width * scale, h: bounds.height * scale } } : {}) }
-              if (!firstMovedCapture && import.meta.env.VITE_DESIGN_COLD_POSE_BOOTSTRAP === '1' && coldInnerShadow &&
+              if (!firstMovedCapture && import.meta.env.VITE_DESIGN_COLD_POSE_BOOTSTRAP !== '0' && coldInnerShadow &&
                   nativeDensity && captureViewport && input.sequence > 0 && !resident.held) {
                 try {
                   result = await client.render(resident.plan.document, { ...options, interactionColdBootstrap:true },

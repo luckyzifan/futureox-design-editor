@@ -65,6 +65,7 @@ pub(crate) fn stable_consumer_translation(
     let Some(old) = doc.nodes.get(id) else { return false; };
     if !matches!(old.kind.as_str(), "vector" | "rectangle" | "ellipse")
         || !old.children.is_empty() || old.constraints.is_some()
+        || old.fills.iter().any(|paint| paint.visible && paint.kind == "image")
         || old.transform.0[..4] != next.transform.0[..4]
     {
         return false;

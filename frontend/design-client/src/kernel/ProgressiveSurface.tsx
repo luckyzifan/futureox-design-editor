@@ -4,7 +4,7 @@ import { NativeNavigationHandoff, reusableNativeNavigationPreview, type NativeNa
 import { NavigationBudgetLatch } from './navigation-budget-latch'
 import { NavigationRefinementScheduler } from './navigation-refinement'
 import { NavigationCost } from './navigation-cost'
-import { initializeKernelModule, kernelModuleReady } from './module'
+import { initializeKernelModule } from './module'
 import { shouldUseExactCpuFallback } from './cpu-fallback'
 import { renderFailureFields } from './render-failure-telemetry'
 import { isRecoverablePreviewBudget } from './preview-budget-recovery'
@@ -438,7 +438,7 @@ export function ProgressiveSurfaceImpl(
     rasterProfile === 'analytic' && !doc.colorManagement && !props.grid && !props.checkerboard && !props.animation &&
     usesDesktopDisplay(renderExecutionPolicy, { renderIntent: 'canvas', rasterProfile, pixelPreview: props.pixelPreview })
   const historyLeaf = props.interaction?.selection.length === 1 ? doc.nodes[props.interaction.selection[0]] : undefined
-  const nativeLeafHistory = import.meta.env.VITE_DESIGN_NATIVE_LEAF_HISTORY === '1' && !!historyLeaf &&
+  const nativeLeafHistory = import.meta.env.VITE_DESIGN_NATIVE_LEAF_HISTORY !== '0' && !!historyLeaf &&
     (historyLeaf.kind === 'vector' || historyLeaf.kind === 'text') && !historyLeaf.children.length &&
     historyLeaf.effects.every(effect => !effect.visible || effect.kind === 'inner-shadow')
   const [mailbox] = useState(() => new RenderMailbox())
@@ -501,6 +501,7 @@ export function ProgressiveSurfaceImpl(
    * a damage report or a clean render). Residents are trusted until then. */
   const syncedDoc = useRef<SurfaceProps['document'] | null>(null)
   const lastSubmittedSyncDoc = useRef<SurfaceProps['document'] | null>(null)
+  const moduleInitialized = useRef(false)
   const pendingLocalizedDamage = useRef<{
     client: KernelClient
     from: SurfaceProps['document']
@@ -843,7 +844,7 @@ export function ProgressiveSurfaceImpl(
   const samplingDpr = nativeSampling ? dpr : samplingScale / view.zoom
   // Pending work may temporarily clear activePlan. A completed frame still
   // owns the same exact sample lattice; don't switch that pan to phase zero.
-  const panCandidates=import.meta.env.VITE_DESIGN_PAN_TILE_CONTINUATION==='1'?[activePlan.current,displayed]:[activePlan.current]
+  const panCandidates=import.meta.env.VITE_DESIGN_PAN_TILE_CONTINUATION!=='0'?[activePlan.current,displayed]:[activePlan.current]
   // contract.revision includes node/font/resource/color/profile changes; the
   // remaining fields prevent cross-page/session/backend/presentation reuse.
   const retainNativePanPhase = panCandidates.some(prior=>!zooming&&prior?.document===doc&&
@@ -1011,8 +1012,8 @@ export function ProgressiveSurfaceImpl(
   const readyHandler = useRef((id: string, serial: number, managed: boolean) => {
     if (tileRef.current.get(id)?.serial !== serial) return
     const tile = tileRef.current.get(id)!
-    const alreadyReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
-      ready.current.has(id) && tile.bytes.byteLength === 0 && tile.linear === undefined
+    const alreadyReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+      ready.current.has(id) && (tile.bytes?.byteLength ?? 0) === 0 && tile.linear === undefined
     tile.bytes = new Uint8Array(0)
     tile.linear = undefined
     ready.current.add(id)
@@ -1095,9 +1096,9 @@ export function ProgressiveSurfaceImpl(
     const local = pendingLocalizedDamage.current
     const matchesLocal = !!local && client.current === local.client &&
       pageOwner.current.scope === local.scope && pageOwner.current.pageId === local.pageId
-    const historySync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    const historySync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       pendingHistorySync.current?.client === client.current ? pendingHistorySync.current : null
-    const deferRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && (matchesLocal || !!historySync)
+    const deferRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && (matchesLocal || !!historySync)
     const markSilent = (dropped: boolean) => {
       if (!dropped || !deferRepaint) return
       if (matchesLocal && local) local.silentEvicted = true
@@ -1304,7 +1305,7 @@ export function ProgressiveSurfaceImpl(
     progressiveBlurWarm: props.progressiveBlurWarm,
   }
   useLayoutEffect(() => {
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '1' || !props.subscribeDocumentCommits) return
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || !props.subscribeDocumentCommits) return
     return props.subscribeDocumentCommits(event => {
       const c = client.current, ctx = preflightContext.current
       if (!c || ctx.paused || ctx.visible === false || ctx.navigationZoomActive || ctx.navigationZoomSuspended ||
@@ -1383,7 +1384,7 @@ export function ProgressiveSurfaceImpl(
       }
       const savedPlan = lastExactPlanTiles.current
       const repairTiles = ctx.residentDisplay && ctx.backend === 'webgpu' && ctx.rasterProfile === 'analytic' &&
-        !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview && ctx.renderScale < 2 &&
+        !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview && ctx.renderScale <= 64 &&
         savedPlan && savedPlan.pageId === ctx.pageId && savedPlan.width === ctx.width &&
         savedPlan.height === ctx.height && savedPlan.dpr === ctx.dpr &&
         savedPlan.camera.x === ctx.renderCamera.x && savedPlan.camera.y === ctx.renderCamera.y &&
@@ -1480,7 +1481,7 @@ export function ProgressiveSurfaceImpl(
     let cancelOverview: (() => void) | undefined
     // Panning within a density does not invalidate world pixels. Finish the
     // running batch; discard queued old plans and admit the latest view.
-    const stableWorldFill=import.meta.env.VITE_DESIGN_PAN_TILE_CONTINUATION==='1'&&!cameraDependent&&!nativeSampling
+    const stableWorldFill=import.meta.env.VITE_DESIGN_PAN_TILE_CONTINUATION!=='0'&&!cameraDependent&&!nativeSampling
     const fillKey = navigationZoom.active ? `navigation-preview:${width}:${height}:${dpr}` :
       JSON.stringify([renderScale,stableWorldFill?renderPhase.x:renderCamera.x,stableWorldFill?renderPhase.y:renderCamera.y,
         width,height,dpr,!!props.paused,!!props.progressiveBlurRepair])
@@ -1524,7 +1525,7 @@ export function ProgressiveSurfaceImpl(
     previewAdmission.current.active = navigationZoom.active
     desired.current = []
     if (!navigationZoom.active) activePlan.current = null
-    const deferIncompleteStats = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && !!matchedPreflight
+    const deferIncompleteStats = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !!matchedPreflight
     if (!deferIncompleteStats) setStats((s) => (s.complete ? { ...s, complete: false } : s))
     // Complete independently retained pixels already own this gesture. Stop
     // the previous commit's CPU preparation/upload, not merely its next tile.
@@ -1567,7 +1568,7 @@ export function ProgressiveSurfaceImpl(
     }
     let localHistoryToken: { client: KernelClient; silentEvicted: boolean } | undefined
     const synchronizeHistory = () => {
-      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1') {
+      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0') {
         const token = { client: c, silentEvicted: false }
         localHistoryToken = token
         return mailbox.runImmediate(current, () => {
@@ -1600,8 +1601,8 @@ export function ProgressiveSurfaceImpl(
     // Start its authoritative mutation while this turn sets up those paths.
     const earlyHistory = matchedPreflight?.kind === 'history'
       ? eligibleHistory()
-      : import.meta.env.VITE_DESIGN_NATIVE_HISTORY_EARLY_SYNC === '1' &&
-        nativeLeafHistory && renderScale < 2 ? eligibleHistory() : undefined
+      : import.meta.env.VITE_DESIGN_NATIVE_HISTORY_EARLY_SYNC !== '0' &&
+        nativeLeafHistory && renderScale <= 2 ? eligibleHistory() : undefined
     const earlySync = earlyHistory && (matchedPreflight?.kind === 'history' ? matchedPreflight.job : synchronizeHistory())
     if (earlySync) void earlySync.catch(() => {})
     const validCoverage = () => navigationCoverageTiles(tileRef.current.values(), ready.current, {
@@ -1816,9 +1817,9 @@ export function ProgressiveSurfaceImpl(
       // World-canonical re-delivery and eviction become visible together only
       // after the entire protected set has passed the existing byte budget.
       presentationOwnership.current.track(tile.gpuTile)
-      const residentGpuReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+      const residentGpuReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         residentDisplay && !hdrCompositing && Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 &&
-        tile.bytes.byteLength === 0
+        (tile.bytes?.byteLength ?? 0) === 0
       if (residentGpuReady) ready.current.add(tile.key)
       else ready.current.delete(tile.key)
       failedTiles.current.delete(tile.key)
@@ -3015,7 +3016,10 @@ focus?: SurfaceProps['overview'],
         }
         // Planning now calls Rust on the main thread. Its module must be
         // initialized before the first blank frame, independently of the worker.
-        if (!kernelModuleReady()) await initializeKernelModule()
+        if (!moduleInitialized.current) {
+          await initializeKernelModule()
+          moduleInitialized.current = true
+        }
         if (!current()) return
         const budget = displayTileBudget(width, height, rasterPlan.density, hdrCompositing && !!doc.colorManagement)
         // Prefetch rim (Figma off-screen prefetch parity, see tile-plan-aligned
@@ -3053,7 +3057,7 @@ focus?: SurfaceProps['overview'],
         const prevSyncedDoc = syncedDoc.current
         const canLocalizedReuse = !!prevSyncedDoc && prevSyncedDoc !== doc &&
           pageOwner.current.scope === pageScope && pageOwner.current.pageId === pageId
-        const lazyLocalizedDamage = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1'
+        const lazyLocalizedDamage = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0'
         const preflightDamageState = lazyLocalizedDamage &&
           matchedPreflight && !matchedPreflight.disposed &&
           matchedPreflight.syncDamageState?.from === prevSyncedDoc &&
@@ -3137,7 +3141,7 @@ focus?: SurfaceProps['overview'],
           : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport), cacheLimitSkipped: 0, protect: true }
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
         desired.current = plan.map((t) => t.key)
-        if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && !bands && plan.length > 0 && plan.length <= 64) {
+        if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !bands && plan.length > 0 && plan.length <= 64) {
           lastExactPlanTiles.current = { pageId, camera: { ...renderCamera }, width, height, dpr, tiles: plan }
         }
         failedTiles.current.clear()
@@ -3169,10 +3173,10 @@ focus?: SurfaceProps['overview'],
           const committedKeys = new Set<string>()
           let syncDamageState: NonNullable<typeof pendingLocalizedDamage.current> | null = preflightCommit?.syncDamageState ?? null
           const bufferedSyncTiles: TileResult[] = []
-          const batchSyncTiles = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1'
+          const batchSyncTiles = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0'
           const inlineRepairTiles = batchSyncTiles && residentDisplay && backend === 'webgpu' &&
             rasterProfile === 'analytic' && !props.grid && !props.checkerboard && !props.pixelPreview &&
-            !hdrCompositing && !props.animation && renderScale < 2 && !bands && plan.length > 0 && plan.length <= 64
+            !hdrCompositing && !props.animation && renderScale <= 64 && !bands && plan.length > 0 && plan.length <= 64
             ? plan : undefined
           let synchronized: import('./client').KernelResult
           try {
@@ -3938,7 +3942,7 @@ focus?: SurfaceProps['overview'],
     ? tileRef.current.get(plan.ids.values().next().value!) : undefined
   const exactPlanTilesReady = residentDisplay && fullPlanReady && !!plan &&
     !navigationZoom.active && props.visible !== false && !props.paused && !props.interaction?.active &&
-    (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' || !keepEditBase) &&
+    (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' || !keepEditBase) &&
     phaseExact && stableDensity === detailLevel && plan.width === width && plan.height === height && plan.dpr === dpr &&
     plan.view.x === requestedView.x && plan.view.y === requestedView.y && plan.view.zoom === requestedView.zoom &&
     view.x === requestedView.x && view.y === requestedView.y && view.zoom === requestedView.zoom &&

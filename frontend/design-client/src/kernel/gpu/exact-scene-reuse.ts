@@ -25,7 +25,7 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
       interactionContentWindow, queuedClippedMotion, ...rest } = s
     // The cached source is rendered across its complete compiled rect.
     // The presentation demand and submission pacing are not paint inputs.
-    const sourceDemand = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' && s.coherentSamples === false &&
+    const sourceDemand = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && s.coherentSamples === false &&
       s.nativeInteraction && s.interactionRetained && s.interactionLocalFootprint
     if (!sourceDemand) Object.assign(rest, { interactionContentWindow, queuedClippedMotion })
     return encode(Object.keys(rest).sort().flatMap(key => {
@@ -36,7 +36,7 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
   if (policy(previous) !== policy(next)) return next
   const old = { curves: bits(previous.curves || []), vertices: bits(previous.vertices) }
   const fresh = { curves: bits(next.curves || []), vertices: bits(next.vertices) }
-  const comparePrograms = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' &&
+  const comparePrograms = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' &&
     previous.nativeInteraction && next.nativeInteraction && previous.interactionLocalFootprint &&
     next.interactionLocalFootprint && next.coherentSamples === false
   let nodes=next.nodes

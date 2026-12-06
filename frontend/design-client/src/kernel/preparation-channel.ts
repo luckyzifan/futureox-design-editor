@@ -152,7 +152,7 @@ export class PreparationChannel {
       if(this.terminalDepth && this.terminalReady && lane==='interaction' &&
           (method==='apply_interaction_transforms'||method==='compile_gpu_packet'||
            method==='apply_document_patch_with_damage'&&args.length===1))job.terminal=this.terminalPort
-      else if(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.canvasPatchReady &&
+      else if(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.canvasPatchReady &&
           lane==='canvas' && method==='apply_document_patch_with_damage')job.terminal=this.canvasPatchPort
       if (signal && !job.terminal && typeof SharedArrayBuffer !== 'undefined') job.cancellation = new Int32Array(new SharedArrayBuffer(4))
       if (this.diagnostics?.enabled()) { job.owner = this.diagnostics.owner(); job.queuedAt = performance.now() }

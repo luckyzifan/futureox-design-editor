@@ -1134,7 +1134,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
     if(this.managed)register('scalar', () => {
       const device = this.device
-      const modes = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA === '1' && !this.hdr && !this.displayMath
+      const modes = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && !this.hdr && !this.displayMath
         ? [5, 12, 17, 20] : [12, 17, 20]
       const jobs = modes.map(async mode=>{
       this.assertPipelinePublicationOwner(device)

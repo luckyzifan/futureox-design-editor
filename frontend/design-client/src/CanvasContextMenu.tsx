@@ -80,7 +80,7 @@ function menuButtons(menu: HTMLElement) {
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
   candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
-  const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const root = useRef<HTMLDivElement>(null), submenu = useRef<HTMLDivElement>(null), close = useRef(onClose)
   const previousFocus = useRef(document.activeElement), restoreFocus = useRef(false)
   const hoverClose = useRef<number | undefined>(undefined)

@@ -245,7 +245,8 @@ export class RenderKernel {
     if (expectedBaseReceipt && !await this.supportsAcknowledgedPatches()) throw Error('PATCH_GUARD_UNSUPPORTED')
     const compact = !!expandedBitmapPatch && !!await this.preparation?.supportsBitmapRotationPatch()
     const patch = expandedBitmapPatch && !compact ? JSON.stringify(expandedBitmapPatch) : value
-    const analyticDisplayDamage = this.preparation && !expandedBitmapPatch ? requestAnalyticScale : undefined
+    const analyticDisplayDamage = !expandedBitmapPatch && requestAnalyticScale !== undefined &&
+      !!await this.preparation?.supportsBitmapRotationPatch() ? requestAnalyticScale : undefined
     const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}), ...(compact ? { bitmapRotation: true } : {}),
       ...(analyticDisplayDamage ? { analyticDisplayDamage } : {}) }
     const previousPixelOwner=this.contentOwner

@@ -421,7 +421,7 @@ export class NavigationBacking {
     copy: (id: number, consume: (bitmap: ImageBitmap) => void) => Promise<void>, refresh: () => void) {
     if (!this.granted || !this.scope || !bounds || bounds.width <= 0 || bounds.height <= 0 ||
         ![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite)) return
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.hasCapturedCompleteOverview) return
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.hasCapturedCompleteOverview) return
     this.useBounds(bounds)
     if (this.copying) return
     const generation = this.generation

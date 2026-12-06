@@ -69,11 +69,31 @@ impl RenderIndex {
         !self.sketch_mask_owners.is_empty() && (self.sketch_mask_owners.contains(id)
             || self.parents.ancestors(id).any(|p| self.sketch_mask_owners.contains(p)))
     }
+    pub(crate) fn same_child_set(a: &[String], b: &[String]) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.len() != b.len() {
+            return false;
+        }
+        let set: std::collections::HashSet<&str> = a.iter().map(String::as_str).collect();
+        set.len() == a.len() && b.iter().all(|id| set.contains(id.as_str()))
+    }
     pub(crate) fn preserved_by(document:&Document,patch:&crate::editing::DocumentPatch)->bool {
-        !patch.fields.contains_key("pages") && !patch.fields.contains_key("schemaVersion")
+        let pages_preserved = match patch.fields.get("pages") {
+            None => true,
+            Some(value) => serde_json::from_value::<Vec<crate::scene::Page>>(value.clone())
+                .is_ok_and(|next_pages| {
+                    document.pages.len() == next_pages.len()
+                        && document.pages.iter().zip(&next_pages).all(|(bp, ap)| {
+                            bp.id == ap.id && Self::same_child_set(&bp.children, &ap.children)
+                        })
+                }),
+        };
+        pages_preserved && !patch.fields.contains_key("schemaVersion")
             && patch.nodes.iter().all(|(id,next)| {
             document.nodes.get(id).zip(next.as_ref()).is_some_and(|(old,next)|
-                old.id==next.id&&old.children==next.children&&old.connector.is_some()==next.connector.is_some()
+                old.id==next.id&&Self::same_child_set(&old.children,&next.children)&&old.connector.is_some()==next.connector.is_some()
                 && crate::sketch_masks::starts(old)==crate::sketch_masks::starts(next)
                 && crate::sketch_fade::active(old)==crate::sketch_fade::active(next)
                 && old.boolean_operation.is_some()==next.boolean_operation.is_some()

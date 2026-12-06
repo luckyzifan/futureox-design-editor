@@ -1046,12 +1046,12 @@ export class KernelClient {
               bitmapRotation = !!bitmap
               // Small certified leaf writes use the same JSON codec without
               // waiting for the native serializer's separate IPC turn.
-              const inlineHistory = import.meta.env.VITE_DESIGN_NATIVE_HISTORY_INLINE_PATCH === '1' &&
+              const inlineHistory = import.meta.env.VITE_DESIGN_NATIVE_HISTORY_INLINE_PATCH !== '0' &&
                 options.synchronizeCanvasOnly === true &&
                 (transition.canAcknowledge ||
-                  (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+                  (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
                     supportsExactTransformPatch(snapshot, transition.patch)))
-              const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH === '1' &&
+              const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH !== '0' &&
                 options.renderIntent === 'canvas' && options.tileViewport?.length === 0 &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
                 supportsExactTransformPatch(snapshot,transition.patch)
@@ -1165,7 +1165,7 @@ export class KernelClient {
       // Serialize/submit in revision order. Transient and empty-plan canvas
       // mutations release on the real synchronization ACK, not pixel completion.
       if (nativeSerializer) {
-        const runSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.nativeSubmissionIdle
+        const runSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.nativeSubmissionIdle
         this.nativeSubmissionIdle = false
         const pending = runSync ? prepare() : this.nativeSubmission.then(prepare)
         const next = pending.then(({ synchronized }) => synchronized, () => undefined)

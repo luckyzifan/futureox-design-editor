@@ -315,6 +315,62 @@ describe('computeLocalizedDocumentDamage', () => {
     const movedIsolated = updateNode(withIsolatedBlur, isolatedCard.id, { transform: [1, 0, 0, 1, 220, 210] })
     expect(computeLocalizedDocumentDamage(withIsolatedBlur, movedIsolated, pageId)).not.toBeNull()
   })
+
+  test('LIS child permutation localizes reorder damage to only the moved layer, and stationary sibling masks do not wipe artboards', () => {
+    const { doc, pageId, ids } = makeSceneWithGrid(16)
+    // Reorder ids[0] (at 80,80) to the front across 15 distant siblings:
+    // LIS keeps ids[1..15] stationary, so only ids[0]'s footprint is damaged!
+    const rootReordered: DesignDocument = {
+      ...doc,
+      pages: [{ ...doc.pages[0], children: [...ids.slice(1), ids[0]] }],
+    }
+    freezeOwnedDocument(rootReordered)
+    const rootReorderDamage = computeLocalizedDocumentDamage(doc, rootReordered, pageId)
+    expect(rootReorderDamage).not.toBeNull()
+    expect(rootReorderDamage!.x + rootReorderDamage!.width).toBeLessThan(300)
+    expect(rootReorderDamage!.y + rootReorderDamage!.height).toBeLessThan(300)
+
+    // Artboard containing a stationary mask + distant non-mask siblings (like 117.sketch):
+    const artboard = makeNode('frame', 0, 0, 1920, 1080)
+    const maskChild = makeNode('rectangle', 10, 10, 100, 100)
+    maskChild.mask = true
+    maskChild.maskChain = 'start'
+    const maskedSibling = makeNode('rectangle', 20, 20, 50, 50)
+    const distantLeaf = makeNode('rectangle', 1600, 900, 40, 30)
+    distantLeaf.maskChain = undefined
+    const distantLeaf2 = makeNode('rectangle', 1660, 900, 40, 30)
+    artboard.children = [maskChild.id, maskedSibling.id, distantLeaf.id, distantLeaf2.id]
+    const maskDoc = blank('Stationary Mask Sibling Test')
+    maskDoc.pages[0].children = [artboard.id]
+    maskDoc.nodes = {
+      [artboard.id]: artboard,
+      [maskChild.id]: maskChild,
+      [maskedSibling.id]: maskedSibling,
+      [distantLeaf.id]: distantLeaf,
+      [distantLeaf2.id]: distantLeaf2,
+    }
+    freezeOwnedDocument(maskDoc)
+
+    // Moving distantLeaf must NOT invalidate the whole 1920x1080 artboard!
+    const movedLeaf = updateNode(maskDoc, distantLeaf.id, { transform: [1, 0, 0, 1, 1610, 905] })
+    const leafDamage = computeLocalizedDocumentDamage(maskDoc, movedLeaf, maskDoc.pages[0].id)
+    expect(leafDamage).not.toBeNull()
+    expect(leafDamage!.x).toBeGreaterThan(1500)
+    expect(leafDamage!.y).toBeGreaterThan(800)
+
+    // Reordering distantLeaf vs distantLeaf2 inside artboard stays localized to moved child!
+    const childReordered = updateNode(maskDoc, artboard.id, {
+      children: [maskChild.id, maskedSibling.id, distantLeaf2.id, distantLeaf.id],
+    })
+    const childReorderDamage = computeLocalizedDocumentDamage(maskDoc, childReordered, maskDoc.pages[0].id)
+    expect(childReorderDamage).not.toBeNull()
+    expect(childReorderDamage!.x).toBeGreaterThan(1500)
+    expect(childReorderDamage!.width).toBeLessThan(200)
+
+    // Moving the mask itself MUST conservatively reject (return null)
+    const movedMask = updateNode(maskDoc, maskChild.id, { transform: [1, 0, 0, 1, 15, 15] })
+    expect(computeLocalizedDocumentDamage(maskDoc, movedMask, maskDoc.pages[0].id)).toBeNull()
+  })
 })
 
 describe('tileOutsideDamage', () => {

@@ -206,7 +206,7 @@ impl Preparation {
             bitmap_rotation = index == 0 && options.get("bitmapRotation").and_then(Value::as_bool) == Some(true);
             if index == 0 && !bitmap_rotation {
                 analytic_display_scale = options.get("analyticDisplayDamage").and_then(Value::as_f64)
-                    .filter(|scale| (0.5 ..=2.).contains(scale));
+                    .filter(|scale| (0.5 ..=64.).contains(scale));
             }
             let receipt = options.get("expectedBaseReceipt");
             if args.len() != 2 || options.is_empty() ||

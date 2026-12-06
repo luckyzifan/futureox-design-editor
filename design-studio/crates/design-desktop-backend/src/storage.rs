@@ -1,6 +1,6 @@
 use crate::digest_hex;
 use crate::{
-    BackendError, MAX_PATH_BYTES, Result, document_byte_limit, document_bytes, hash, validate_hash,
+    BackendError, MAX_PATH_BYTES, Result, document_byte_limit, hash, validate_hash,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -43,7 +43,8 @@ pub fn open(path: &Path) -> Result<OpenedDocument> {
         serde_json::from_slice(&bytes)
             .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?
     };
-    document_bytes(&document)?;
+    crate::count_bounded_json(&document, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    crate::validate_document(&document)?;
     Ok(OpenedDocument {
         document,
         hash: hash(&bytes),
@@ -72,7 +73,8 @@ pub(crate) fn save_guarded(
     validate_hash(expected_hash)?;
     authorize()?;
     let path = document_path(path)?;
-    document_bytes(document)?; // Validate and bound the authored value before encoding.
+    crate::count_bounded_json(document, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    crate::validate_document(document)?;
     let bytes = futureox_design_kernel::binfmt::encode_value(document)
         .map_err(|error| BackendError::new("INVALID_DOCUMENT", error.to_string()))?;
     if bytes.len() > document_byte_limit() {

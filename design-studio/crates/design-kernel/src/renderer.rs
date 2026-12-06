@@ -1429,6 +1429,11 @@ impl Engine {
             });
         }
         let retained_paint = self.retainable_paint_changes(patch);
+        let retained_reorder = if retained_paint.is_none() {
+            self.retainable_child_reorder(source, next, patch)
+        } else {
+            None
+        };
         let mut damage = if retained_paint.as_ref().is_some_and(|(dirty, _)| dirty.is_empty()) {
             // Certify once from resolved placement. The exact material proof
             // preserves geometry, effect support and optical isolation.
@@ -1557,6 +1562,41 @@ impl Engine {
             } else {
                 self.note_pose_ids(&bounds_dirty);
             }
+        } else if !damage.full && let Some(fragment_ids) = retained_reorder {
+            self.pose_prefix = None;
+            self.clear_settled_cuts();
+            if patch.fields.contains_key("pages") {
+                self.doc.as_mut().unwrap().pages = next.pages.clone();
+                if let Some(base) = &mut self.text_base {
+                    base.pages = next.pages.clone();
+                }
+            }
+            for id in patch.nodes.keys() {
+                let next_children = next.nodes[id].children.clone();
+                self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().children = next_children.clone();
+                if let Some(base) = &mut self.text_base
+                    && let Some(target) = base.nodes.get_mut(id)
+                {
+                    target.children = next_children;
+                }
+            }
+            let (next, next_bytes) = applied.into_parts();
+            self.source_doc = Some(SharedDocument::from_edit(next));
+            self.source_doc_bytes = None;
+            self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), next_bytes));
+            let prior_revision = self.geo_revision;
+            self.geo_revision += 1;
+            if let Some(support) = &mut self.world_support
+                && support.revision == prior_revision
+            {
+                support.revision = self.geo_revision;
+            }
+            self.page_support = None;
+            let parents = &self.render_index.as_ref().unwrap().parents;
+            if let Some(cache) = &mut self.camera_prepare {
+                cache.paint_changed(self.geo_revision, self.doc.as_ref().unwrap(), fragment_ids.into_iter(), parents, false);
+            }
+            self.cpu_geometry.retag(self.geo_revision);
         } else if !damage.full && let Some(proof) = pose {
             // Leaf certificates decline when any backdrop shares the page, even
             // if the patch damage above is already a finite union. The pose
@@ -1619,6 +1659,96 @@ impl Engine {
         self.source_doc_bytes = None;
         self.source_doc = Some(source);
     }
+    fn has_active_variable_bindings(bindings: &std::collections::BTreeMap<String, String>) -> bool {
+        bindings.keys().any(|k| crate::design_system::valid_property(k))
+    }
+    fn retainable_child_reorder(
+        &self,
+        source: &Document,
+        next: &Document,
+        patch: &crate::editing::DocumentPatch,
+    ) -> Option<Vec<String>> {
+        let resolved = self.doc.as_ref()?;
+        let index = self.render_index.as_ref()?;
+        if index.has_repeats || index.has_spatial {
+            return None;
+        }
+        if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
+            || !source.animations.is_empty() || !next.animations.is_empty()
+        {
+            return None;
+        }
+        if patch.fields.len() == 1 && patch.fields.contains_key("pages") && patch.nodes.is_empty() {
+            if source.pages.len() != next.pages.len() {
+                return None;
+            }
+            let mut displaced_roots = Vec::new();
+            for ((bp, ap), rp) in source.pages.iter().zip(&next.pages).zip(&resolved.pages) {
+                if bp.id != ap.id || bp.name != ap.name || bp.background != ap.background || bp.children != rp.children {
+                    return None;
+                }
+                if bp.children == ap.children {
+                    continue;
+                }
+                let displaced = crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children)?;
+                if displaced.is_empty()
+                    || bp.children.iter().any(|cid| {
+                        source.nodes.get(cid).is_none_or(|n| n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n))
+                    })
+                {
+                    return None;
+                }
+                displaced_roots.extend(displaced);
+            }
+            return (!displaced_roots.is_empty()).then_some(displaced_roots);
+        }
+        if !patch.fields.is_empty() || patch.nodes.len() != 1 {
+            return None;
+        }
+        let (parent_id, next_node) = patch.nodes.first_key_value()?;
+        let next_node = next_node.as_ref()?;
+        let old_node = source.nodes.get(parent_id)?;
+        let derived_parent = resolved.nodes.get(parent_id)?;
+        if index.in_sketch_mask_chain(parent_id) || old_node.children != derived_parent.children {
+            return None;
+        }
+        if old_node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || next_node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || crate::sketch_smart_layout::has_model(source, old_node)
+            || crate::sketch_smart_layout::has_model(next, next_node)
+            || old_node.boolean_operation.is_some()
+            || old_node.component.is_some()
+            || old_node.component_set
+            || old_node.instance.is_some()
+            || old_node.instance_origin.is_some()
+            || old_node.component_key.is_some()
+            || old_node.children.iter().any(|cid| {
+                source.nodes.get(cid).is_none_or(crate::sketch_masks::starts)
+            })
+        {
+            return None;
+        }
+        for anc in index.parents.ancestors(parent_id) {
+            let anc_node = source.nodes.get(anc)?;
+            if anc_node.component.is_some() || anc_node.component_set || anc_node.boolean_operation.is_some() {
+                return None;
+            }
+        }
+        let displaced = crate::dirty_region::displaced_child_permutation_ids(&old_node.children, &next_node.children)?;
+        if displaced.is_empty()
+            || displaced.iter().any(|cid| {
+                source.nodes.get(cid).is_none_or(|n| n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n))
+            })
+        {
+            return None;
+        }
+        let mut probe = old_node.clone();
+        probe.children = next_node.children.clone();
+        if &probe != next_node {
+            return None;
+        }
+        Some(vec![parent_id.clone()])
+    }
     fn retainable_paint_changes(&self, patch: &crate::editing::DocumentPatch) -> Option<(Vec<String>, bool)> {
         let source = self.source_doc.as_ref()?;
         let resolved = self.doc.as_ref()?;
@@ -1639,9 +1769,12 @@ impl Engine {
             if derived.fills != old.fills || derived.opacity != old.opacity || derived.effects != old.effects
                 || derived.strokes != old.strokes { return None; }
             let change = crate::derived_invalidation::paint_change(old, next)?;
-            for id in std::iter::once(id.as_str()).chain(index.parents.ancestors(id)) {
+            let edited_id = id.as_str();
+            for id in std::iter::once(edited_id).chain(index.parents.ancestors(edited_id)) {
                 let node = source.nodes.get(id)?;
-                if !node.bindings.is_empty() || !node.style_refs.is_empty() || !node.variable_modes.is_empty()
+                if Self::has_active_variable_bindings(&node.bindings)
+                    || (id == edited_id && (node.bindings.contains_key("sketchSourceGradients") || node.bindings.contains_key("sketchSourceBlur")))
+                    || !node.style_refs.is_empty() || !node.variable_modes.is_empty()
                     || node.component.is_some() || node.component_set || node.instance.is_some()
                     || node.instance_origin.is_some() || node.component_key.is_some()
                     || node.boolean_operation.is_some() { return None; }
@@ -1697,6 +1830,7 @@ impl Engine {
         }
         if derived.sizing != old.sizing || derived.constraints != old.constraints
             || derived.text != old.text || derived.text_style != old.text_style
+            || derived.font_size.to_bits() != old.font_size.to_bits()
             || !derived.width.is_finite() || derived.width <= 0.
             || !derived.height.is_finite() || derived.height <= 0.
         {
@@ -1766,16 +1900,19 @@ impl Engine {
                     && node.instance_origin.is_none() && node.component.is_none() && !node.component_set
                     && node.component_key.is_none() && node.style_refs.is_empty()
                     && node.boolean_operation.is_none() && node.repeat.is_none() && node.connector.is_none();
-                if !node.bindings.is_empty() || !node.variable_modes.is_empty() || node.component.is_some()
+                let derived = &resolved.nodes[id];
+                let boolean_size_mismatch = node.boolean_operation.is_some()
+                    && (node.width.to_bits() != derived.width.to_bits() || node.height.to_bits() != derived.height.to_bits());
+                if node.component.is_some()
                     || node.component_set || node.instance_origin.is_some() || node.component_key.is_some()
                     || (node.instance.is_some() && !top_level_instance)
-                    || (!checked_boolean && ancestor_boolean) { return false; }
+                    || (!checked_boolean && ancestor_boolean)
+                    || boolean_size_mismatch { return false; }
                 // Descendant local layout survives rigid movement. An ancestor
                 // flow/hug layout can reposition siblings and must resolve normally.
                 if id != old.id && (node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
                     || node.sizing.as_ref().is_some_and(|s| s.width == crate::layout::SizeMode::Hug || s.height == crate::layout::SizeMode::Hug)
                     || (hug_text_resolved && crate::sketch_smart_layout::has_model(source, node))) { return false; }
-                let derived = &resolved.nodes[id];
                 let parent = parents.ancestors(id).next().and_then(|id| resolved.nodes.get(id));
                 let is_page_root = index.page_roots.contains(id);
                 if id == old.id {
@@ -2198,7 +2335,9 @@ impl Engine {
                     || next.repeat.is_some()
                     || next.text_path.is_some()
                     || next.board.is_some()
-                    || !next.bindings.is_empty()
+                    || Self::has_active_variable_bindings(&next.bindings)
+                    || next.bindings.keys().any(|k| matches!(k.as_str(),
+                        "sketchLegacyConstraints" | "sketchFixedUnpinnedAxes" | "sketchModernLayout" | "sketchSourceTransform"))
                     || !next.style_refs.is_empty()
                     || !next.variable_modes.is_empty()
                     || next.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)

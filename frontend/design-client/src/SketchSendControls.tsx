@@ -34,7 +34,7 @@ export function SketchSendControls({ editor, canOpen }: { editor: Editor; canOpe
     const timer = window.setTimeout(() => show(undefined), 6000)
     return () => window.clearTimeout(timer)
   }, [sent])
-  const { page, doc, version } = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const { page, doc, version } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const current = prompt && currentSendSelection(editor, prompt.owner)
   useEffect(() => { if (prompt && !current) open(undefined) }, [prompt, current])
   if (prompt && current) return <PromptDialog editor={editor} en={en} prompt={prompt}

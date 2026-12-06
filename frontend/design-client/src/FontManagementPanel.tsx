@@ -36,7 +36,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const missingNames = useMemo(() => {
     const prev = missingNamesCache.current
     if (prev && prev.doc === doc) return prev.names
-    if (prev && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    if (prev && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         prev.doc.id === doc.id && prev.doc.pages === doc.pages && prev.doc.designSystem === doc.designSystem &&
         immutableDocument(prev.doc) && immutableDocument(doc)) {
       const changed = documentTransitionNodeIds(prev.doc, doc) ?? documentTransitionNodeIds(doc, prev.doc)

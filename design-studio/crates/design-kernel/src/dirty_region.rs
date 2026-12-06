@@ -666,6 +666,57 @@ pub(crate) fn has_unbounded_backdrop_for_patch(doc: &Document, patch: &crate::ed
     lenses.into_iter().any(|(id,_)|backdrop_reads_edited_scope(doc,&parents,id,&edited))
 }
 
+pub(crate) fn displaced_child_permutation_ids(a: &[String], b: &[String]) -> Option<Vec<String>> {
+    if a.len() != b.len() || a.len() < 2 {
+        return None;
+    }
+    let mut pos_in_b = std::collections::HashMap::with_capacity(b.len());
+    for (i, id) in b.iter().enumerate() {
+        pos_in_b.insert(id.as_str(), i);
+    }
+    if pos_in_b.len() != b.len() {
+        return None;
+    }
+    let mut seq = Vec::with_capacity(a.len());
+    for id in a {
+        seq.push(*pos_in_b.get(id.as_str())?);
+    }
+    let mut tails = vec![0usize; a.len()];
+    let mut tail_idx = vec![0usize; a.len()];
+    let mut prev_idx = vec![usize::MAX; a.len()];
+    let mut length = 0usize;
+    for (i, &val) in seq.iter().enumerate() {
+        let lo = tails[..length].partition_point(|&x| x < val);
+        tails[lo] = val;
+        tail_idx[lo] = i;
+        if lo > 0 {
+            prev_idx[i] = tail_idx[lo - 1];
+        }
+        if lo == length {
+            length += 1;
+        }
+    }
+    if length == a.len() {
+        return Some(Vec::new());
+    }
+    let mut stationary = vec![false; a.len()];
+    let mut cur = tail_idx[length - 1];
+    while cur != usize::MAX {
+        stationary[cur] = true;
+        cur = prev_idx[cur];
+    }
+    Some(
+        a.iter()
+            .enumerate()
+            .filter_map(|(i, id)| (!stationary[i]).then(|| id.clone()))
+            .collect(),
+    )
+}
+
+fn has_mask_semantic(n: &Node) -> bool {
+    n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n)
+}
+
 fn patch_damage_impl(
     before: &Document,
     after: &Document,
@@ -694,14 +745,75 @@ fn patch_damage_impl(
     if before.animations != after.animations {
         return full("doc-level:animations-changed");
     }
-    if patch
-        .fields
-        .keys()
-        .any(|k| !matches!(k.as_str(), "name" | "reviews"))
-    {
-        return full("doc-level:structural-field");
+    let mut page_reordered_roots: Vec<String> = Vec::new();
+    for k in patch.fields.keys() {
+        match k.as_str() {
+            "name" | "reviews" => {}
+            "pages" => {
+                if before.pages.len() != after.pages.len() {
+                    return full("doc-level:structural-field");
+                }
+                for (bp, ap) in before.pages.iter().zip(&after.pages) {
+                    if bp.id != ap.id || bp.background != ap.background {
+                        return full("doc-level:structural-field");
+                    }
+                    if bp.children != ap.children {
+                        let Some(displaced) = displaced_child_permutation_ids(&bp.children, &ap.children) else {
+                            return full("doc-level:structural-field");
+                        };
+                        if displaced.is_empty()
+                            || bp.children.iter().any(|cid| {
+                                before.nodes.get(cid).is_none_or(has_mask_semantic)
+                                    || after.nodes.get(cid).is_none_or(has_mask_semantic)
+                            })
+                        {
+                            return full("doc-level:structural-field");
+                        }
+                        page_reordered_roots.extend(displaced);
+                    }
+                }
+                if page_reordered_roots.is_empty() {
+                    return full("doc-level:structural-field");
+                }
+            }
+            _ => return full("doc-level:structural-field"),
+        }
     }
-    let edited_ids: Vec<&str> = patch.nodes.keys().map(String::as_str).collect();
+    let mut expanded_node_ids: Vec<String> = page_reordered_roots;
+    for (id, next_opt) in &patch.nodes {
+        if let (Some(old), Some(next)) = (before.nodes.get(id), next_opt.as_ref())
+            && old.children != next.children
+            && old.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None)
+            && next.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None)
+            && !crate::sketch_smart_layout::has_model(before, old)
+            && !crate::sketch_smart_layout::has_model(after, next)
+            && old.boolean_operation.is_none()
+            && next.boolean_operation.is_none()
+            && old.component.is_none()
+            && !old.component_set
+            && !old.children.iter().any(|cid| {
+                before.nodes.get(cid).is_none_or(crate::sketch_masks::starts)
+                    || after.nodes.get(cid).is_none_or(crate::sketch_masks::starts)
+            })
+            && let Some(displaced) = displaced_child_permutation_ids(&old.children, &next.children)
+            && !displaced.is_empty()
+            && displaced.iter().all(|cid| {
+                before.nodes.get(cid).is_some_and(|n| !has_mask_semantic(n))
+                    && after.nodes.get(cid).is_some_and(|n| !has_mask_semantic(n))
+            })
+        {
+            let mut probe = old.clone();
+            probe.children = next.children.clone();
+            if &probe == next {
+                expanded_node_ids.extend(displaced);
+                continue;
+            }
+        }
+        expanded_node_ids.push(id.clone());
+    }
+    expanded_node_ids.sort_unstable();
+    expanded_node_ids.dedup();
+    let edited_ids: Vec<&str> = expanded_node_ids.iter().map(String::as_str).collect();
     let same_document = std::ptr::eq(before, after);
     let scoped_pages = edited_pages(before, &edited_ids).and_then(|mut pages| {
         if same_document { return Some(pages); }
@@ -824,16 +936,15 @@ fn patch_damage_impl(
     // A resolved material edit cannot move a mask or its consumers. The
     // ancestor accumulation below encloses the entire consuming container.
     // Page-root masks have no such container and retain the full fallback.
-    if patch.nodes.keys().any(|id| {
+    if edited.iter().any(|id| {
         masked_chain(before, &parents_before, id) || masked_chain(after, &parents_after, id)
     }) {
         return full("masked-chain");
     }
-    let ops: Vec<_> = patch
-        .nodes
-        .keys()
+    let ops: Vec<_> = edited
+        .iter()
         .map(|id| Op::SetTransform {
-            id: id.clone(),
+            id: (*id).to_owned(),
             matrix: Transform::default().0,
         })
         .collect();

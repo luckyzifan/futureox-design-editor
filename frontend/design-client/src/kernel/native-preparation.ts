@@ -36,7 +36,7 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       port.postMessage({ terminalPort:direct.port2 }, [direct.port2])
     } catch { direct.port1.close(); direct.port2.close() }
   }, () => {})
-  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && bridge.canvasPatchPortV1) void session.then(owner => {
+  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && bridge.canvasPatchPortV1) void session.then(owner => {
     if (closed) return
     const direct = new MessageChannel()
     try {

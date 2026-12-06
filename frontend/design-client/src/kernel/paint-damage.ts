@@ -11,7 +11,7 @@ export type AnalyticBackdropRead = { bounds: PaintRect; reach: number }
 export function analyticDisplayDamage(direct: PaintRect[], reads: AnalyticBackdropRead[],
   view: { x: number; y: number; zoom: number }): PaintDamage['nativeDisplay'] {
   if (direct.length !== 2 || direct.some(r => !finitePaintRect(r)) || reads.length > 12 ||
-      ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < .5 || view.zoom > 2) return
+      ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < .5 || view.zoom > 64) return
   const rects = [...direct]
   for (const { bounds: b, reach } of reads) {
     if (!finitePaintRect(b) || !Number.isFinite(reach) || reach < 0 || reach > 128) return
