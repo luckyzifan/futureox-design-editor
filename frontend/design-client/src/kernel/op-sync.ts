@@ -431,10 +431,38 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
     if (unmoved) return unmoved
     const stable = compileStableNode(before, after)
     if (stable) return stable
+    const reordered = compileChildReorder(before, after)
+    if (reordered) return reordered
     return compile(before, after)
   } catch (error) {
     return replacement(`compile failed: ${String(error)}`)
   }
+}
+
+/** Fast path for pure sibling child-list permutation on a single existing container
+ * node, emitting exact `reorderChild` ops without allocating `augment` + `StructureSim`
+ * across tens of thousands of untouched nodes. */
+function compileChildReorder(before: DesignDocument, after: DesignDocument): CompiledEdit | undefined {
+  const patch = documentPatch(before, after)
+  if (Object.keys(patch.fields).length) return
+  const ids = Object.keys(patch.nodes)
+  if (ids.length !== 1) return
+  const id = ids[0]
+  const prior = before.nodes[id]
+  const next = patch.nodes[id]
+  if (!prior || !next || prior.id !== id || next.id !== id) return
+  if (prior.children === next.children || prior.children.length !== next.children.length) return
+  if (Object.keys(prior).length !== Object.keys(next).length) return
+  for (const key of Object.keys(next) as (keyof DesignNode)[]) {
+    if (key === 'children') continue
+    if (!Object.hasOwn(prior, key) || !Object.is(prior[key], next[key])) return
+  }
+  for (const childId of next.children) {
+    if (!after.nodes[childId]) return
+  }
+  const ops = reorderOps(id, prior.children, next.children)
+  if (!ops || !ops.length) return
+  return { mode: 'ops', ops }
 }
 
 /** Check actual node membership and every distinct record. The public

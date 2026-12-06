@@ -1,4 +1,6 @@
 import type { GpuScene } from './types'
+import type { Matrix } from '../../model'
+import { sceneIndex } from './scene-index'
 
 export type ResidentPoseOrigin = readonly [number, number]
 const finitePosition = (value: number) => Number.isFinite(value) && Math.abs(value) < 1_000_000
@@ -29,4 +31,21 @@ export function residentPoseShift(origin: ResidentPoseOrigin, currentMatrix: num
       !Array.isArray(delta) || delta.length !== 2 || !delta.every(finitePosition)) return
   const x = currentMatrix[4] + delta[0] - origin[0], y = currentMatrix[5] + delta[1] - origin[1]
   return finitePosition(x) && finitePosition(y) ? { x, y } : undefined
+}
+
+/** Window travel starts at the authored transform. Compiled pixels may
+ * already contain a later transient pose after a history change. */
+export function captureTranslationBasis(scene: GpuScene, id: string, transform: Matrix) {
+  const index = sceneIndex(scene)
+  const parentId = index.parents.get(id)
+  const matrix = parentId ? scene.nodes[parentId]?.matrix :
+    index.roots.has(id) ? [scene.view.zoom,0,0,scene.view.zoom] : undefined
+  if (!matrix || !transform.every(Number.isFinite) || !matrix.slice(0,4).every(Number.isFinite)) return
+  const [a,b,c,d] = matrix
+  const x = transform[4], y = transform[5]
+  return (next: Matrix) => {
+    const dx = next[4]-x, dy = next[5]-y
+    const movedX = a*dx+c*dy, movedY = b*dx+d*dy
+    return finitePosition(movedX) && finitePosition(movedY) ? {x:movedX,y:movedY} : undefined
+  }
 }

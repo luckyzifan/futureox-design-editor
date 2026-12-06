@@ -11,6 +11,7 @@ import { blank, node, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
+import { registerPendingEdit } from './pending-edits'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -984,4 +985,77 @@ test('Ghent wire corner targets, dragging an existing endpoint and pointer cance
   expect(editor.authoredDocument).toEqual(auto)
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
+})
+
+test('Tab cycles sibling layers from body and layer rows without hijacking inputs or dialogs', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const a = node('rectangle', 40, 40, 60, 60), b = node('ellipse', 140, 40, 60, 60)
+  await render([a, b])
+  await act(async () => editor.select([a.id]))
+
+  // Focus falls back to document.body (e.g. after layer rename input unmounts): Tab still cycles siblings.
+  await act(async () => { (document.activeElement as HTMLElement | null)?.blur() })
+  await act(async () => { expect(key('Tab', {}, 'keydown', document.body).defaultPrevented).toBe(true) })
+  expect(editor.state.selection).toEqual([b.id])
+
+  // Focus on a .layer-row (e.g. from layer panel): Shift+Tab cycles siblings cleanly.
+  const row = document.createElement('div')
+  row.className = 'layer-row'
+  row.tabIndex = 0
+  mount.append(row)
+  await act(async () => {
+    row.focus()
+    expect(key('Tab', { shiftKey: true }, 'keydown', row).defaultPrevented).toBe(true)
+  })
+  expect(editor.state.selection).toEqual([a.id])
+
+  // Focus inside an <input> or while a dialog is open must keep native Tab untouched.
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog')
+  mount.append(dialog)
+  await act(async () => {
+    expect(key('Tab', {}, 'keydown', document.body).defaultPrevented).toBe(false)
+  })
+  expect(editor.state.selection).toEqual([a.id])
+  dialog.remove()
+  row.remove()
+})
+
+test('canvas right-click commits and blurs valid inspector inputs, and blocks menu when an invalid pending edit vetoes', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const rect = node('rectangle', 100, 100, 120, 80)
+  await render([rect])
+  await act(async () => editor.select([rect.id]))
+
+  const field = document.createElement('input')
+  mount.append(field)
+  await act(async () => { field.focus() })
+  expect(document.activeElement).toBe(field)
+
+  // Invalid pending edit vetoes canvas context menu so validation bubble and context menu do not overlap.
+  let unregisterInvalid!: () => void
+  await act(async () => {
+    unregisterInvalid = registerPendingEdit(editor, { dirty: () => true, commit: () => false })
+  })
+  await act(async () => {
+    host().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 140 }))
+  })
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(document.activeElement).toBe(field)
+  await act(async () => { unregisterInvalid() })
+
+  // Valid pending edit commits cleanly, blurs the inspector field, and opens the canvas context menu.
+  let committed = false
+  let unregisterValid!: () => void
+  await act(async () => {
+    unregisterValid = registerPendingEdit(editor, { dirty: () => !committed, commit: () => { committed = true; return true } })
+  })
+  await act(async () => {
+    host().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 140, clientY: 140 }))
+  })
+  expect(committed).toBe(true)
+  expect(document.activeElement).not.toBe(field)
+  expect(document.querySelector('[role="menu"]')).not.toBeNull()
+  await act(async () => { unregisterValid() })
+  field.remove()
 })

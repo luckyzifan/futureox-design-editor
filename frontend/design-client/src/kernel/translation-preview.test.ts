@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { blank, node, defaultLayout, defaultSizing, type DesignDocument, type DesignNode } from '../model'
 import { emptySystem } from '../design-system'
 import { PoseTopology, translationOnlyChanges, TranslationPreviewPlan } from './translation-preview'
@@ -182,4 +182,38 @@ test('constraints on an actual page root are inert while orphans remain inadmiss
   expect(translationOnlyChanges(f.document, f.translated())).toEqual([f.moving.id])
   f.document.pages[0].children = []
   expect(translationOnlyChanges(f.document, f.translated())).toBeNull()
+})
+
+test('early authoritative sync admits standalone hug text leaves for rigid translation while keeping default-off conservative', () => {
+  const document = blank('hug-text')
+  const parent = node('frame', 0, 0, 400, 300)
+  const label = node('text', 20, 30, 80, 24)
+  label.text = '87,859'
+  label.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  parent.children = [label.id]
+  document.nodes = { [parent.id]: parent, [label.id]: label }
+  document.pages[0].children = [parent.id]
+  const translated: DesignDocument = {
+    ...document,
+    nodes: { ...document.nodes, [label.id]: { ...label, transform: [1, 0, 0, 1, 60, 75] } },
+  }
+  const rotated: DesignDocument = {
+    ...document,
+    nodes: { ...document.nodes, [label.id]: { ...label, transform: [0, 1, -1, 0, 60, 75] } },
+  }
+
+  // Promoted default-on permits hug-sized text leaf translations; explicit '0' kill-switch disables it.
+  expect(translationOnlyChanges(document, translated)).toEqual([label.id])
+  expect(translationOnlyChanges(document, rotated)).toBeNull()
+  expect(new TranslationPreviewPlan(document, [label.id], undefined, 'pixels').accepts({ [label.id]: { transform: [1, 0, 0, 1, 60, 75] } })).toBe(false)
+  expect(new TranslationPreviewPlan(document, [label.id], undefined, 'document-pose').accepts({ [label.id]: { transform: [1, 0, 0, 1, 60, 75] } })).toBe(true)
+  expect(new TranslationPreviewPlan(document, [label.id], undefined, 'document-pose').acceptsAffine({ [label.id]: { transform: [0, 1, -1, 0, 60, 75] } })).toBe(false)
+
+  vi.stubEnv('VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC', '0')
+  try {
+    expect(translationOnlyChanges(document, translated)).toBeNull()
+    expect(new TranslationPreviewPlan(document, [label.id], undefined, 'document-pose').accepts({ [label.id]: { transform: [1, 0, 0, 1, 60, 75] } })).toBe(false)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

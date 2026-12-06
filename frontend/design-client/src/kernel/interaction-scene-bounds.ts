@@ -2,6 +2,7 @@ import { effectsAreKnown } from './render-dependency'
 import { allowsReducedSampling } from './render-quality'
 import { pageBackdropPadding } from './interaction-layers'
 import { boundedBackdropRead, guardedForegroundSafe } from './guarded-foreground'
+import { isInnerShadowFill } from './interaction-patch-transforms'
 import type { Bounds, DesignDocument, DesignNode, Matrix } from '../model'
 import { scene, unionBounds, type SceneEntry } from '../geometry'
 
@@ -258,6 +259,28 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   scope.foregroundExclusions = guardedForeground ? exclusions : undefined
   scope.finalForeground = finalForeground
   scope.containedForeground = finalForeground && containedRoot && selectedNode?.children.length === 0 || undefined
+  if (import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS !== '0' && noBackdrop &&
+      selectedNode && isInnerShadowFill(selectedNode) && !selectedNode.constraints && !selectedNode.pathOffset &&
+      selectedEffects.every(effect => !effect.gradientBlur && !effect.shadowKnockout &&
+        Number.isFinite(effect.radius) && (effect.blend ?? 'normal') === 'normal') &&
+      !document.animations?.length &&
+      !Object.values(document.nodes).some(node => node.connector || node.textPath || node.sketchFade || node.spatial || node.repeat)) {
+    const entry = byId.get(selectedNode.id)
+    const ancestry = entry?.ancestors.map(id => document.nodes[id]) ?? []
+    const stable = (node: DesignNode) => !node.mask && !derived(node) && !hugs(node) && !node.constraints
+    const stationaryMasks = ancestry.flatMap(node => node.children.map(id => document.nodes[id]).filter(child => child?.mask))
+    if (entry && stable(selectedNode) && stationaryMasks.length > 0 &&
+        stationaryMasks.every(mask => mask.maskType === 'shape' && !mask.children.length) &&
+        ancestry.every(node => stable(node) && node.effects.every(effect => !effect.visible))) {
+      // The original-mask silhouette is stationary and cannot extend the
+      // moved inner shadow beyond its own filled path. Keep the existing
+      // exact local pose lane and let the native compiler prove all reads.
+      scope.rootBounds.set(selectedNode.id, entry.bounds)
+      scope.localizedBounds.add(selectedNode.id)
+      scope.shortTravelBounds.add(selectedNode.id)
+      scope.containedForeground = true
+    }
+  }
   // Earlier filters have already sampled their backdrop before this branch.
   // Their read support cannot propagate a change in the final foreground.
   if (finalForeground) scope.dependencyPadding = 0

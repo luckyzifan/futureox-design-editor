@@ -3,24 +3,53 @@ import type { PrototypeOverflow } from './prototype'
 
 const exportFormats = new Map<string, ExportSetting['format']>([
   ['PNG', 'png'], ['JPG', 'jpeg'], ['JPEG', 'jpeg'], ['SVG', 'svg'], ['SVG_STRING', 'svg'],
-  ['PDF', 'pdf'], ['WEBP', 'webp'], ['TIFF', 'tiff'],
+  ['PDF', 'pdf'],
 ])
 
-export function figExportSettings(value: unknown): { settings: ExportSetting[]; incomplete: boolean } {
+export type FigRetainedExportField = {
+  index: number
+  fields: { absoluteSize: number; visibleScaleType: 1 | 2 }
+}
+
+export function figExportSettings(value: unknown, allowAbsolute = false): {
+  settings: ExportSetting[]
+  retainedFields?: FigRetainedExportField[]
+  incomplete: boolean
+} {
   const settings: ExportSetting[] = []
+  const retainedFields: FigRetainedExportField[] = []
   if (!Array.isArray(value)) return { settings, incomplete: true }
   let incomplete = value.length > 16
-  value.slice(0, 16).forEach((item, index) => {
+  value.slice(0, 16).forEach((item, rawIndex) => {
     const format = exportFormats.get(item?.imageType)
     const constraint = item?.constraint
-    const scale = !constraint ? 1 : ['SCALE', 'CONTENT_SCALE'].includes(constraint.type) ? constraint.value : undefined
+    let scale: number | undefined
+    let absEntry: { absoluteSize: number; visibleScaleType: 1 | 2 } | undefined
+    if (!constraint) {
+      scale = 1
+    } else if (['SCALE', 'CONTENT_SCALE'].includes(constraint.type)) {
+      if (typeof constraint.value === 'number' && Number.isFinite(constraint.value) && constraint.value >= 0.001 && constraint.value <= 128) {
+        scale = constraint.value
+      }
+    } else if (allowAbsolute && ['CONTENT_WIDTH', 'WIDTH', 'CONTENT_HEIGHT', 'HEIGHT'].includes(constraint.type)) {
+      const px = constraint.value
+      if (typeof px === 'number' && Number.isInteger(px) && px >= 1 && px <= 16384) {
+        scale = 0
+        absEntry = {
+          absoluteSize: px,
+          visibleScaleType: ['CONTENT_WIDTH', 'WIDTH'].includes(constraint.type) ? 1 : 2,
+        }
+      }
+    }
     const suffix = item?.suffix ?? ''
-    if (!format || !Number.isFinite(scale) || scale < 0 || scale > 128 || typeof suffix !== 'string' ||
+    if (!format || scale === undefined || typeof suffix !== 'string' ||
         suffix.length > 80 || exportSuffixHasForbiddenCharacters(suffix)) {
       incomplete = true
       return
     }
-    settings.push({ id: `fig-export-${index}`, format, scale, suffix })
+    const outIndex = settings.length
+    settings.push({ id: `fig-export-${rawIndex}`, format, scale, suffix })
+    if (absEntry) retainedFields.push({ index: outIndex, fields: absEntry })
     // Format, scale and suffix are the executable preset. Options that change
     // the exported file must stay incomplete instead of looking done.
     incomplete ||= item.useAbsoluteBounds === true || item.contentsOnly === false ||
@@ -29,7 +58,11 @@ export function figExportSettings(value: unknown): { settings: ExportSetting[]; 
       item.svgForceStrokeMasks === true || item.svgDataName === true ||
       item.useBicubicSampler === true
   })
-  return { settings, incomplete }
+  return {
+    settings,
+    ...(retainedFields.length ? { retainedFields } : {}),
+    incomplete,
+  }
 }
 
 const alignments = new Map<string, NonNullable<LayoutGrid['alignment']>>([

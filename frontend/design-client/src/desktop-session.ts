@@ -15,7 +15,7 @@ import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
 import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, type PreparedDocument } from './prepared-document'
 import { readDesktopWorkspacePreview, validStartupPreview, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview } from './startup-preview'
-import { workspaceSaveDelta } from './workspace-save-delta'
+import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
@@ -128,7 +128,7 @@ export class DesktopSession {
     return true
   }
   private readonly workspaceHeads = new Map<string, number>()
-  private workspacePending?: { documentJson: string; encoding: DocumentText; expectedRevision: number | null; mutationId: string; generation: number; id: string }
+  private workspacePending?: { documentJson: string; encoding: DocumentText; committedDocument?: DesignDocument; expectedRevision: number | null; mutationId: string; generation: number; id: string }
   private workspaceDeltaPending?: { request: Parameters<NonNullable<WorkspaceBridge['commitDelta']>>[0]; document: DesignDocument; generation: number }
   private workspaceDeltaBase?: { document: DesignDocument; revision: number }
   private workspaceCopyPending?: WorkspaceCopy
@@ -198,7 +198,7 @@ export class DesktopSession {
       else this.workspaceHeads.set(next.id, revision)
       // Adoption precedes the asynchronous commit. Any new edit now derives
       // from this revision; an interrupted write can be recovered by mutation ID.
-      if (!await this.persistWorkspace(encoding, this.generation, next.id, mutationId)) return false
+      if (!await this.persistWorkspace(encoding, this.generation, next.id, mutationId, document)) return false
       this.cloudRevisions.set(document, this.workspaceHeads.get(next.id)!)
       return document
     })
@@ -656,7 +656,7 @@ export class DesktopSession {
     if (hasPendingEdits(this.editor) || !this.dirty || this.workspaceDeltaPending) return
     const delta = this.currentWorkspaceDelta()
     if (delta) {
-      if (!Object.keys(delta.nodes).length && delta.name === undefined) {
+      if (isEmptyWorkspaceSaveDelta(delta)) {
         this.baselineGeneration = this.generation
         this.publish()
       }
@@ -1357,13 +1357,23 @@ export class DesktopSession {
     }
     const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
     if(this.disposed)return false
-    const snapshot = await materializeDocumentJson(encoding)
-    if (this.disposed) return false
-    const result = await this.bridge.saveDocument({
-      handle: this.handle,
-      documentJson: snapshot,
-      saveAs,
-    })
+    const documentDeflate = encoding.documentDeflate
+    let result: DesktopResult<DesktopFile>
+    if (documentDeflate && this.bridge.saveDocumentDeflate) {
+      result = await this.bridge.saveDocumentDeflate({
+        handle: this.handle,
+        documentDeflate,
+        saveAs,
+      })
+    } else {
+      const snapshot = await materializeDocumentJson(encoding)
+      if (this.disposed) return false
+      result = await this.bridge.saveDocument({
+        handle: this.handle,
+        documentJson: snapshot,
+        saveAs,
+      })
+    }
     if (result.status === 'cancelled') return false
     if (result.status !== 'ok') return this.failed(result)
     this.assertFile(result)
@@ -1432,7 +1442,7 @@ export class DesktopSession {
     const document = this.currentDocument, generation = this.generation
     const delta = checkpoint && !this.dirty ? undefined : this.currentWorkspaceDelta()
     if (delta) {
-      if (!Object.keys(delta.nodes).length && delta.name === undefined) {
+      if (isEmptyWorkspaceSaveDelta(delta)) {
         this.baselineGeneration = generation
         this.publish()
         return true
@@ -1443,14 +1453,16 @@ export class DesktopSession {
     }
     const snapshot = await this.captureSnapshot()
     if (this.disposed || this.recoveryPaused || this.generation !== generation || hasPendingEdits(this.editor)) return false
-    const saved = await this.persistWorkspace(snapshot.encoding, generation, document.id)
-    const revision = this.workspaceHeads.get(document.id)
-    if (saved && revision && this.baselineGeneration === generation && this.currentDocument.id === document.id)
-      this.workspaceDeltaBase = { document, revision }
-    return saved
+    return this.persistWorkspace(snapshot.encoding, generation, document.id, undefined, document)
   }
 
-  private async persistWorkspace(encoding: DocumentText, generation: number, id: string, mutationId = crypto.randomUUID()): Promise<boolean> {
+  private async persistWorkspace(
+    encoding: DocumentText,
+    generation: number,
+    id: string,
+    mutationId = crypto.randomUUID(),
+    committedDocument?: DesignDocument,
+  ): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store || this.disposed) return false
     const commit = async (pending: NonNullable<DesktopSession['workspacePending']>) => {
@@ -1482,6 +1494,7 @@ export class DesktopSession {
       this.rememberWorkspaceEncoding(result, olderEncoding)
       this.workspacePending = undefined
       if (this.currentDocument.id === older.id) {
+        if (older.committedDocument) this.workspaceDeltaBase = { document: older.committedDocument, revision: result.revision }
         this.baselineGeneration = older.generation
         this.setBaselineText(olderEncoding)
         this.baselineDocument = undefined
@@ -1501,6 +1514,7 @@ export class DesktopSession {
     const submitted = {
       get documentJson() { return encoding.json },
       encoding,
+      committedDocument,
       expectedRevision: this.workspaceHeads.get(id) ?? null,
       mutationId,
       generation,
@@ -1521,6 +1535,7 @@ export class DesktopSession {
     this.workspaceHeads.set(result.id, result.revision)
     this.rememberWorkspaceEncoding(result, encoding)
     if (!this.disposed && this.currentDocument.id === id) {
+      if (committedDocument) this.workspaceDeltaBase = { document: committedDocument, revision: result.revision }
       this.baselineGeneration = generation
       this.setBaselineText(encoding)
       this.baselineDocument = undefined

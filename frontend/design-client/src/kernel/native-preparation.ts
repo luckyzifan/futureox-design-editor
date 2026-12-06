@@ -36,6 +36,14 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
       port.postMessage({ terminalPort:direct.port2 }, [direct.port2])
     } catch { direct.port1.close(); direct.port2.close() }
   }, () => {})
+  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && bridge.canvasPatchPortV1) void session.then(owner => {
+    if (closed) return
+    const direct = new MessageChannel()
+    try {
+      window.postMessage({ type: 'futureox-canvas-patch-port-v1', session: owner }, window.location.origin, [direct.port1])
+      port.postMessage({ canvasPatchPort: direct.port2 }, [direct.port2])
+    } catch { direct.port1.close(); direct.port2.close() }
+  }, () => {})
   port.onmessage = async event => {
     if(event.data?.terminalTransportFailed){failed(Error('Terminal preparation transport closed'));return}
     if (event.data.cancel) { active.get(event.data.cancel)?.(); return }

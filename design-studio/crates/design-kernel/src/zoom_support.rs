@@ -77,7 +77,7 @@ fn intersection(bounds: [f64; 4], r: Rect) -> Result<Rect, String> {
     }
     checked_rect(x0, y0, x1, y1)
 }
-fn finite_support(e: &crate::scene::Effect, scale: f64) -> Result<i32, String> {
+fn finite_support(e: &crate::scene::Effect, scale: f64, max_halo: i32) -> Result<i32, String> {
     let value = match e.kind.as_str() {
         "color-controls" | "noise" => 0.,
         "gaussian-blur" | "motion-blur" => {
@@ -92,7 +92,7 @@ fn finite_support(e: &crate::scene::Effect, scale: f64) -> Result<i32, String> {
                 * scale
         }
     };
-    if !value.is_finite() || value.ceil() > f64::from(MAX_HALO) {
+    if !value.is_finite() || value.ceil() > f64::from(max_halo) {
         return Err("Zoom source filter halo exceeds 2048 device pixels".into());
     }
     Ok(value.ceil() as i32)
@@ -102,6 +102,7 @@ fn foreground_source(
     m: Transform,
     bounds: [f64; 4],
     mut region: Rect,
+    max_halo: i32,
 ) -> Result<Rect, String> {
     for e in n
         .effects
@@ -110,7 +111,7 @@ fn foreground_source(
         .filter(|e| e.visible && !matches!(e.kind.as_str(), "background-blur" | "glass"))
     {
         let Some(z) = e.zoom_blur else {
-            region = region.expand(finite_support(e, m.max_scale())?);
+            region = region.expand(finite_support(e, m.max_scale(), max_halo)?);
             continue;
         };
         if z.is_identity() {
@@ -137,6 +138,7 @@ struct Planner<'a> {
     extent: Rect,
     viewport: Rect,
     project_images: bool,
+    max_halo: i32,
     images: HashMap<String, crate::wide_image_gaussian::Plan>,
 }
 pub(crate) type ZoomBounds = HashMap<String, ([f64; 4], Transform)>;
@@ -157,7 +159,7 @@ impl Planner<'_> {
         .into_iter()
         .max()
         .unwrap_or(0)
-            > MAX_HALO
+            > self.max_halo
         {
             return Err("Combined zoom source dependency halo exceeds 2048 device pixels".into());
         }
@@ -176,13 +178,22 @@ impl Planner<'_> {
             };
             // Match the existing neutral-frame clip proof: descendants cannot
             // expose their effects outside the frame's own fill/stroke bounds.
-            let bounds = if n.kind == "frame"
+            // Likewise, a backdrop-only leaf writes pixels only inside its own
+            // fill/stroke coverage even though its read halo is wider.
+            let tight_output = (n.kind == "frame"
                 && n.clip
                 && !n.mask
                 && n.blend == "normal"
                 && n.effects
                     .iter()
-                    .all(|e| !e.visible || e.zoom_blur.is_some_and(|z| z.is_identity()))
+                    .all(|e| !e.visible || e.zoom_blur.is_some_and(|z| z.is_identity())))
+                || (n.render_children().is_empty()
+                    && !n.mask
+                    && n.backdrop_effect().is_some()
+                    && n.effects
+                        .iter()
+                        .all(|e| !e.visible || matches!(e.kind.as_str(), "background-blur" | "glass")));
+            let bounds = if tight_output
             {
                 let (fill, stroke) = n.paths()?;
                 let padding = (n
@@ -215,7 +226,7 @@ impl Planner<'_> {
                 self.images.insert(id.clone(), plan);
                 output
             } else {
-                foreground_source(n, m, bounds, output)?
+                foreground_source(n, m, bounds, output, self.max_halo)?
             };
             self.include(source)?;
             let (prefix, children_read) = self.siblings(n.render_children(), source)?;
@@ -223,7 +234,7 @@ impl Planner<'_> {
             // Isolated groups terminate that read at their transparent base.
             self.include(prefix)?;
             if let Some(backdrop) = n.backdrop_effect() {
-                let captured = prefix.expand(finite_support(backdrop, m.max_scale())?);
+                let captured = prefix.expand(finite_support(backdrop, m.max_scale(), self.max_halo)?);
                 self.include(captured)?;
                 needed = needed.union(captured);
                 reads_parent = true;
@@ -263,7 +274,7 @@ pub(crate) fn scene_guard_active(doc:&Document,roots:&[String],camera:Transform,
     scene_guard_with_bounds(doc, roots, viewport, &bounds)
 }
 pub(crate) fn scene_guard_with_bounds(doc: &Document, roots: &[String], viewport: Rect, bounds: &ZoomBounds) -> Result<Rect, String> {
-    Ok(scene_plan_with_bounds(doc, roots, viewport, bounds, false)?.extent)
+    Ok(scene_plan_with_bounds(doc, roots, viewport, bounds, false, true)?.extent)
 }
 
 pub(crate) struct ScenePlan {
@@ -272,15 +283,53 @@ pub(crate) struct ScenePlan {
 }
 
 pub(crate) fn scene_plan_with_bounds(doc: &Document, roots: &[String], viewport: Rect,
-    bounds: &ZoomBounds, project_images: bool) -> Result<ScenePlan, String> {
+    bounds: &ZoomBounds, project_images: bool, has_zoom: bool) -> Result<ScenePlan, String> {
     let mut planner = Planner {
         doc,
         bounds,
         extent: viewport,
         viewport,
         project_images,
+        max_halo: if has_zoom { MAX_HALO } else { 4096 },
         images: HashMap::new(),
     };
     planner.siblings(roots, viewport)?;
     Ok(ScenePlan { extent: planner.extent, images: planner.images })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn offscreen_backdrop_leaf_does_not_discard_wide_image_gaussian_projection() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 18,
+            "id": "d",
+            "name": "d",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["img", "lens"]}],
+            "nodes": {
+                "img": {
+                    "id": "img", "kind": "rectangle", "width": 1920, "height": 1080, "blend": "normal",
+                    "fills": [{"kind": "image", "color": "#000000", "image": "data:image/png;base64,AA==", "fit": "cover"}],
+                    "effects": [{"kind": "gaussian-blur", "color": "#000000", "radius": 9.564871788024902}]
+                },
+                "lens": {
+                    "id": "lens", "kind": "rectangle", "width": 440, "height": 38, "blend": "normal",
+                    "transform": [1, 0, 0, 1, 100, -60],
+                    "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+                    "effects": [{"kind": "background-blur", "color": "#000000", "radius": 18.39398384094238}]
+                }
+            }
+        }))
+        .unwrap();
+        let camera = Transform([64., 0., 0., 64., -30_000., -20_000.]);
+        let fonts = Fonts::new();
+        let bounds = crate::dirty_region::render_bounds_map(&doc, &doc.pages[0].children, camera, &fonts).unwrap();
+        let viewport = Rect::new(0, 0, 514, 514);
+        let plan = scene_plan_with_bounds(&doc, &doc.pages[0].children, viewport, &bounds, true, false).unwrap();
+        assert_eq!(plan.extent, viewport);
+        assert!(plan.images.contains_key("img"));
+    }
 }

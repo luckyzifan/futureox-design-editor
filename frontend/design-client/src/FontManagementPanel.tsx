@@ -1,10 +1,24 @@
 import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatus } from './property-interface-messages'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
+import type { DesignDocument } from './model'
+import { documentTransitionNodeIds } from './document-patch'
+import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
 import { applySelectionFont, documentFontChoices, replaceFontReferences, searchFontChoices, unmatchedEditableSourceFonts } from './font-management'
 import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote } from './font-substitution'
+
+function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
+  for (const id of changed) {
+    const a = before.nodes[id], b = after.nodes[id]
+    if (!a || !b) return true
+    if (a.kind !== b.kind || a.locked !== b.locked || a.children !== b.children ||
+        a.styleRefs !== b.styleRefs || a.instance !== b.instance || a.instanceOrigin !== b.instanceOrigin ||
+        a.textStyle !== b.textStyle || a.textRuns !== b.textRuns) return true
+  }
+  return false
+}
 
 /** Metadata-only panel: no eager font loading, glyph previews, or camera subscriptions. */
 export function FontManagementPanel({ editor, ids, includeNative = true, detachSharedStyle, onDetachSharedStyleChange }: { editor: Editor; ids?: string[]; includeNative?: boolean; detachSharedStyle?: boolean; onDetachSharedStyleChange?: (value: boolean) => void }) {
@@ -18,10 +32,27 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const setDetach = onDetachSharedStyleChange || setLocalDetach
   const [message, setMessage] = useState<PropertyStatus>('')
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
+  const missingNamesCache = useRef<{ doc: DesignDocument; names: string[] } | null>(null)
+  const missingNames = useMemo(() => {
+    const prev = missingNamesCache.current
+    if (prev && prev.doc === doc) return prev.names
+    if (prev && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+        prev.doc.id === doc.id && prev.doc.pages === doc.pages && prev.doc.designSystem === doc.designSystem &&
+        immutableDocument(prev.doc) && immutableDocument(doc)) {
+      const changed = documentTransitionNodeIds(prev.doc, doc) ?? documentTransitionNodeIds(doc, prev.doc)
+      if (changed && !hasFontSourceRelevantChange(prev.doc, doc, changed)) {
+        missingNamesCache.current = { doc, names: prev.names }
+        return prev.names
+      }
+    }
+    const names = unmatchedEditableSourceFonts(doc)
+    missingNamesCache.current = { doc, names }
+    return names
+  }, [doc])
   const missing = useMemo(() => {
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
-    return unmatchedEditableSourceFonts(doc).map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
-  }, [choices, doc])
+    return missingNames.map(name => ({ name, suggestion: suggestDocumentFont(name, faces) }))
+  }, [choices, missingNames])
   const confirmMissing = (items: typeof missing) => {
     const result = substituteMissingFonts(editor, items.map(item => ({ name: item.name, fontId: item.suggestion.fontId || 'default' })))
     setMessage(result.status === 'blocked' || result.status === 'rejected' ? result.message : { zh: result.message, en: `Confirmed ${result.changedReferences} missing-font references in ${result.changedNodes} text layers.` })

@@ -268,6 +268,42 @@ test('regional repairs publish only complete old-owner coverage plus a verified 
   f.presenter.release([base.id,changed.id,foreign.id,completed]);f.presenter.dispose()
 })
 
+test('an acknowledged history restore rebinds only raster texels from its original owner', () => {
+  const f = fixture()
+  const original = {}, moving = {}, restored = {}, changed = {}, contract = 'page/SDR'
+  const view = { x:0,y:0,zoom:1 }, rect = { x:0,y:0,w:16,h:16 }
+  const source = f.presenter.capture(16,16,undefined,{owner:original,contract,raster:{view,rect}})
+  const alternate = f.presenter.capture(16,16,undefined,{owner:moving,contract,raster:{view,rect}})
+  f.presenter.tagExactTile(source.id,original,contract,1)
+  f.presenter.tagExactTile(alternate.id,moving,contract,1)
+  f.presenter.forwardPaintDamage(original,moving,{full:false,bounds:[2,2,3,3]})
+  expect(f.presenter.restoreExactRasterOwner(original,restored)).toBe(1)
+  expect(f.presenter.restoreExactRasterOwner(original,changed)).toBe(0)
+  const region = { x:3,y:4,w:2,h:3 }
+  const lease = f.presenter.beginViewportRepair(restored,changed,contract,view,16,16,region,{x:0,y:0},[region],true)
+  expect(lease).toBeDefined()
+  lease?.cancel()
+  f.presenter.dispose()
+})
+
+test('a canonical tile repair covers only its disjoint physical writes', () => {
+  const f = fixture()
+  const view = { x:.25, y:.5, zoom:1 }, contract = 'page/SDR', before = {}, after = {}
+  const tile = { x:0,y:0,w:16,h:16 }
+  const old = f.presenter.capture(16,16,undefined,{owner:before,contract,raster:{view,rect:tile}})
+  f.presenter.tagExactTile(old.id,before,contract,1)
+  const parts = [{ x:2,y:3,w:3,h:2 },{ x:11,y:8,w:3,h:3 }]
+  const union = { x:2,y:3,w:12,h:8 }
+  const patch = f.presenter.capture(16,16,undefined,{owner:after,contract,raster:{view,rect:tile}})
+  f.presenter.tagExactTile(patch.id,after,contract,0)
+  const lease = f.presenter.beginViewportRepair(before,after,contract,view,16,16,union,{x:0,y:0},parts,true)!
+  expect(lease.finish(patch.id)).toBeDefined()
+  expect(f.textureCopies.slice(-2)).toEqual(parts.map(r=>({
+    from:[r.x,r.y],to:[r.x,r.y],size:[r.w,r.h],
+  })))
+  f.presenter.dispose()
+})
+
 test('clipped replay rewrites only the moving pixels and exposed backdrop in the same motion slot', () => {
   const f = fixture()
   const base = f.presenter.capture(16, 16), board = f.presenter.capture(6, 6)

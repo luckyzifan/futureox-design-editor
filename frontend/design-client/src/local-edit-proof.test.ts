@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { emptySystem } from './design-system'
 import { blank, node, defaultLayout, type DesignDocument } from './model'
 import { applyDocumentPatch, documentPatch, produceDocumentDraft, shareDocument } from './document-patch'
 import { proveLocalEdit } from './local-edit-proof'
@@ -135,4 +136,35 @@ test('multi-node scalar proof retains the old compiler wire order and semantics'
     expect(graph.undoDepth()).toBe(1); graph.undo(); expect(graph.documentJson()).toBe(initial)
     graph.redo(); expect(graph.documentJson()).toBe(final)
   } finally { graph.free(); oldGraph.free() }
+})
+
+test('settled design-system bindings admit unbound scalar/reorder edits while rejecting bound-field or unresolved edits', () => {
+  const { doc, frame, child, other } = fixture()
+  doc.designSystem = {
+    ...emptySystem(),
+    collections: { col: { name: 'Tokens', modes: ['Light'], defaultMode: 'Light' } },
+    variables: {
+      fillTok: { name: 'fill', collection: 'col', kind: 'color', values: { Light: '#112233' } },
+      opTok: { name: 'op', collection: 'col', kind: 'number', values: { Light: 0.75 } },
+    },
+    activeModes: { col: 'Light' },
+  }
+  doc.nodes[frame].bindings = { 'fills.0.color': 'fillTok' }
+  doc.nodes[child].opacity = 0.75
+  doc.nodes[child].bindings = { opacity: 'opTok' }
+
+  const reordered = produceDocumentDraft(doc, d => { d.nodes[frame].children = [other, child] })
+  expect(proveLocalEdit(doc, reordered)?.ids).toEqual([frame])
+
+  const moved = produceDocumentDraft(doc, d => { d.nodes[child].transform[4] = 48 })
+  expect(proveLocalEdit(doc, moved)?.ids).toEqual([child])
+
+  // Editing the bound field itself (`opacity`) must decline the local proof.
+  const boundEdited = produceDocumentDraft(doc, d => { d.nodes[child].opacity = 0.25 })
+  expect(proveLocalEdit(doc, boundEdited)).toBeUndefined()
+
+  // Unsettled variable values must also decline the local proof.
+  doc.nodes[child].opacity = 0.5
+  const movedUnsettled = produceDocumentDraft(doc, d => { d.nodes[child].transform[4] = 64 })
+  expect(proveLocalEdit(doc, movedUnsettled)).toBeUndefined()
 })

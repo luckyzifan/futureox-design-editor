@@ -4,7 +4,7 @@ import { HandledTileDeliveryError } from './tile-admission'
 import { FrameMeasurements } from './frame-measurements'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
-import { boundedPatchWire, prepareAuthoredPatchTransition } from './authored-patch-transition'
+import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
 import { bitmapRotationPatch } from './interaction-patch-transforms'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
@@ -246,6 +246,7 @@ export type KernelOptions = {
   interactionBaseFill?: { x:number;y:number;width:number;height:number }
   gpuPageBackground?: boolean;
   gpuAnalyticRegions?: boolean;
+  gpuCullEmptyGaussian?: boolean;
   zoomFocusCapture?: string;
   progressiveBlurRepair?: boolean;
   /** Optional stationary capture to prepare when the blur controls open. */
@@ -292,6 +293,11 @@ export type KernelOptions = {
   interactionFixedMask?: boolean
   /** A local interaction capture may need different pixels at final tile boundaries. */
   interactionLocalFootprint?: boolean
+  interactionLocalIdleCapture?: true
+  interactionColdBootstrap?: true
+  interactionFirstMovedCapture?: true
+  /** The ordinary localized leaf proof owns the entire bounded capture. */
+  interactionBoundedLeaf?: boolean
   /** Ancestors of a moving nested object must remain live compositions. */
   interactionSelection?: string[]
   /** Visible interior of a guarded transient capture, in capture pixels. */
@@ -300,6 +306,8 @@ export type KernelOptions = {
   interactionWindow?: import('./gpu/types').Rect
   previewTileFallback?: boolean
   tileViewport?: RasterTile[]
+  /** Candidate visible canonical tiles for single-round-trip pose repair during sync. */
+  canonicalRepairTiles?: RasterTile[]
   /** Apply an empty canvas plan without producing a replacement viewport. */
   synchronizeCanvasOnly?: true
   /** Optional bounded native display bands for one committed clipped drag. */
@@ -567,6 +575,7 @@ export class KernelClient {
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
   private nativeSubmission: Promise<void> = Promise.resolve()
+  private nativeSubmissionIdle = true
   private previewEpochs = { canvas: 0, interaction: 0 }
   private tileFillEpoch = 0
   private next = 0
@@ -838,6 +847,7 @@ export class KernelClient {
     this.closeNativePreparation = undefined
     this.serializeNative = undefined
     this.nativeSubmission = Promise.resolve()
+    this.nativeSubmissionIdle = true
     this.authoredPreparation.invalidate()
     for (const captured of this.synchronizationInputs.values()) captured.settled?.()
     this.synchronizationInputs.clear()
@@ -1034,8 +1044,21 @@ export class KernelClient {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
               bitmapRotation = !!bitmap
-              patch = bitmap ? JSON.stringify(bitmap) :
-                nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
+              // Small certified leaf writes use the same JSON codec without
+              // waiting for the native serializer's separate IPC turn.
+              const inlineHistory = import.meta.env.VITE_DESIGN_NATIVE_HISTORY_INLINE_PATCH !== '0' &&
+                options.synchronizeCanvasOnly === true &&
+                (transition.canAcknowledge ||
+                  (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+                    supportsExactTransformPatch(snapshot, transition.patch)))
+              const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH !== '0' &&
+                options.renderIntent === 'canvas' && options.tileViewport?.length === 0 &&
+                !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
+                supportsExactTransformPatch(snapshot,transition.patch)
+              const inline = !interaction && !!nativeSerializer && Object.keys(transition.patch.nodes).length === 1 &&
+                (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
+              patch = bitmap ? JSON.stringify(bitmap) : inline && boundedPatchWire(inline)
+                ? inline : nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
           } else serialized = currentPreparedDocumentJson(document) ??
@@ -1142,8 +1165,14 @@ export class KernelClient {
       // Serialize/submit in revision order. Transient and empty-plan canvas
       // mutations release on the real synchronization ACK, not pixel completion.
       if (nativeSerializer) {
-        const pending = this.nativeSubmission.then(prepare)
-        this.nativeSubmission = pending.then(({ synchronized }) => synchronized, () => undefined)
+        const runSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.nativeSubmissionIdle
+        this.nativeSubmissionIdle = false
+        const pending = runSync ? prepare() : this.nativeSubmission.then(prepare)
+        const next = pending.then(({ synchronized }) => synchronized, () => undefined)
+        const tracked = next.finally(() => {
+          if (this.nativeSubmission === tracked) this.nativeSubmissionIdle = true
+        })
+        this.nativeSubmission = tracked
         return pending.then(({ result }) => result)
       }
       return prepare().then(({ result }) => result)

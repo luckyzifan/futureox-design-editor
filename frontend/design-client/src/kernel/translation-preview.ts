@@ -1,11 +1,17 @@
+import { hasInertSettledReferences } from '../local-edit-proof'
 import type { ConstraintAnchor, DesignDocument, DesignNode } from '../model'
 import { connectorIntoSubtree, hasSketchSmartLayout, snapshotParents, snapshotTargets } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
 
-const hasReferences = (node: DesignNode, booleanGeometry = true) =>
+const hasReferences = (
+  doc: DesignDocument,
+  node: DesignNode,
+  booleanGeometry = true,
+  inheritedModes?: Readonly<Record<string, string>>,
+) =>
   !!(node.component || node.componentSet || node.componentKey != null || node.instance ||
-    node.instanceOrigin || (booleanGeometry && node.booleanOperation) || Object.keys(node.bindings || {}).length ||
-    Object.keys(node.styleRefs || {}).length || Object.keys(node.variableModes || {}).length)
+    node.instanceOrigin || (booleanGeometry && node.booleanOperation) ||
+    !hasInertSettledReferences(doc, node, undefined, false, inheritedModes))
 
 const anchors: readonly ConstraintAnchor[] = ['start', 'center', 'end', 'stretch', 'scale']
 function constrainedAxis(position: number, size: number, old: number, next: number, mode: ConstraintAnchor): readonly [number, number] {
@@ -99,25 +105,49 @@ export class PoseTopology implements ReadonlyMap<string, string> {
   nodeParent(id: string) { return this.isRoot(id) ? undefined : this.get(id) }
 }
 
+function allowsHugLeafText(node: DesignNode): boolean {
+  return import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+    node.kind === 'text' && node.children.length === 0 && !node.textPath &&
+    node.sizing?.width !== 'relative' && node.sizing?.height !== 'relative'
+}
+
 /** Internal immutable pointer-transaction plan. Topology/dependency admission
  * is done once; each pose still evaluates the exact constraint fixed point.
  * The Editor owns its base and revokes it on content/font/transaction changes. */
 export class TranslationPreviewPlan {
   private readonly ids:readonly string[]
   private valid=true
+  private hasHugLeafText=false
+  private hasHugWidthLeafText=false
+  private readonly purpose:'pixels'|'document-pose'
   private readonly topology: PoseTopology
   readonly booleanRoots = new Set<string>()
   constructor(readonly base:DesignDocument,ids:readonly string[],topology=new PoseTopology(base),
     purpose:'pixels'|'document-pose'='pixels'){
+    this.purpose=purpose
     this.topology=topology;this.ids=[...ids]
     if(!topology.matches(base)||!topology.permitsPose||base.animations?.length||!ids.length||new Set(ids).size!==ids.length||snapshotTargets(base,ids,topology)||connectorIntoSubtree(base,ids))this.valid=false
-    for(const id of ids){const seen=new Set<string>();let at:string|undefined=id
+    for(const id of ids){const seen=new Set<string>();const chain:string[]=[];let at:string|undefined=id
       let booleanRoot:string|undefined
       const documentLeaf=purpose==='document-pose'&&base.nodes[id]?.children.length===0
       while(at){const n=base.nodes[at]
-        if(seen.has(at)||!n||hasReferences(n,!documentLeaf||at===id)||(at!==id&&hasSketchSmartLayout(base,n))||n.layout&&n.layout.mode!=='none'||n.sizing&&(n.sizing.width!=='fixed'||n.sizing.height!=='fixed')){this.valid=false;break}
+        const nonFixedSizing = !!n?.sizing && (n.sizing.width!=='fixed'||n.sizing.height!=='fixed')
+        const hugTextOk = nonFixedSizing && purpose==='document-pose' && at===id && allowsHugLeafText(n!)
+        if (hugTextOk) {
+          this.hasHugLeafText = true
+          if (n!.sizing?.width === 'hug') this.hasHugWidthLeafText = true
+        }
+        if(seen.has(at)||!n||(at!==id&&hasSketchSmartLayout(base,n))||n.layout&&n.layout.mode!=='none'||(nonFixedSizing&&!hugTextOk)){this.valid=false;break}
         if(n.booleanOperation)booleanRoot=at
+        chain.push(at)
         seen.add(at);at=topology.nodeParent(at)
+      }
+      if(!this.valid)continue
+      let inheritedModes:Record<string,string>|undefined
+      for(let i=chain.length-1;i>=0;i--){
+        const curId=chain[i],n=base.nodes[curId]!
+        if(hasReferences(base,n,!documentLeaf||curId===id,inheritedModes)){this.valid=false;break}
+        if(n.variableModes&&Object.keys(n.variableModes).length)inheritedModes={...inheritedModes,...n.variableModes}
       }
       if(booleanRoot)this.booleanRoots.add(booleanRoot)
     }
@@ -129,7 +159,7 @@ export class TranslationPreviewPlan {
    * still requires fresh native device coverage; it never admits bitmap or
    * translation-only geometry reuse. Constraints use the same exact solver. */
   acceptsAffine(patches:Readonly<Record<string,Partial<DesignNode>>>){
-    return this.acceptsTransform(patches,true)
+    return this.acceptsTransform(patches,!this.hasHugWidthLeafText&&(this.purpose==='document-pose'||!this.hasHugLeafText))
   }
   private acceptsTransform(patches:Readonly<Record<string,Partial<DesignNode>>>,affine:boolean){
     if(!this.valid||Object.keys(patches).length!==this.ids.length)return false
@@ -178,6 +208,7 @@ export function translationOnlyChanges(previous: DesignDocument, next: DesignDoc
   if (snapshotTargets(previous, changed) || connectorIntoSubtree(previous, changed)) return null
   for (const id of changed) {
     const seen = new Set<string>()
+    const chain: string[] = []
     let at: string | undefined = id
     while (at && next.nodes[at]) {
       if (seen.has(at)) return null
@@ -186,11 +217,21 @@ export function translationOnlyChanges(previous: DesignDocument, next: DesignDoc
       const parentId = parents.get(at)
       const parent = parentId ? next.nodes[parentId] : undefined
       if (!node || node.connector || (node.board?.kind === 'code-block' && node.board.language) ||
-        hasReferences(node) || (at !== id && hasSketchSmartLayout(next, node)) ||
+        (at !== id && hasSketchSmartLayout(next, node)) ||
         !fixedConstraints(node, parent, !parent && !!parentId && pages.has(parentId)) ||
         (node.layout && node.layout.mode !== 'none') ||
-        (node.sizing && (node.sizing.width !== 'fixed' || node.sizing.height !== 'fixed'))) return null
+        (node.sizing && (node.sizing.width !== 'fixed' || node.sizing.height !== 'fixed') &&
+          !(at === id && allowsHugLeafText(node)))) return null
+      chain.push(at)
       at = parent ? parentId : undefined
+    }
+    let inheritedModes: Record<string, string> | undefined
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const n = next.nodes[chain[i]]
+      if (hasReferences(next, n, true, inheritedModes)) return null
+      if (n.variableModes && Object.keys(n.variableModes).length) {
+        inheritedModes = { ...inheritedModes, ...n.variableModes }
+      }
     }
   }
   return changed

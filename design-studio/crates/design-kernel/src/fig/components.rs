@@ -1714,6 +1714,7 @@ fn apply_text(
                     let underline = decoration == "UNDERLINE";
                     let run = crate::font::TextRun {
                         variations: None,
+                        features: None,
                         paragraph: None,
                         text_case: None,
                         color: None,
@@ -1797,7 +1798,7 @@ fn apply_export(
     unsupported: &mut BTreeSet<String>,
 ) {
     let Some(source) = ov.get("exportSettings") else { return; };
-    let (settings, incomplete) = super::properties::export_settings(source);
+    let (settings, incomplete) = super::properties::export_settings_scale_only(source);
     if incomplete { unsupported.insert("exportSettings".into()); }
     if !settings.is_empty() || source.as_array().is_some_and(Vec::is_empty) {
         fields.insert("exportSettings".into(), json!(settings));

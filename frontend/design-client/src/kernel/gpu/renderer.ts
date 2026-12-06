@@ -44,7 +44,7 @@ import { exactFilterKey, fullAnalyticCoverage, fullSampleCoverage, HorizontalFil
 import { StaticImageBlurCache, largeStaticImageBlurWindow, type StaticImageBlurSource } from './static-image-blur-cache'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, ZOOM_UNIFORM_BLOCK, ZOOM_UNIFORM_LEAF } from './zoom-focus-mask'
 import { focusClipCovers, focusPrefixWitness, sameFocusPrefix, snapshotFocusPrefix, type FocusPrefixWitness } from './zoom-focus-prefix'
-import { planNestedPrefix, type NestedPrefixPlan } from './nested-prefix-plan'
+import { planAnalyticPrefix, planNestedPrefix, type NestedPrefixPlan } from './nested-prefix-plan'
 import { planDisplayMaterialSource } from './display-material-source'
 import { planSequentialDisplay, type SequentialDisplayPlan } from './sequential-display-plan'
 import { isRecoverablePreviewBudget } from '../preview-budget-recovery'
@@ -93,6 +93,76 @@ import { ImmutableKernelCache, immutableKernelKey } from './immutable-kernel-cac
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { CoefficientByteCache } from './coefficient-byte-cache'
 import { ReverseIndexMap, ReverseIndexSetMap } from './reverse-index-map'
+
+export function computeSuffixRequired(
+  scene: GpuScene,
+  scope: GpuNode,
+  children: readonly string[],
+  prefixCount: number,
+): Uint8Array | undefined {
+  const w = scene.interactionWindow
+  if (!w || !Object.values(w).every(Number.isFinite) || w.w <= 0 || w.h <= 0) return undefined
+  if (scope.passthrough || scope.mask || scope.maskId || scope.effects.some(e => e.visible)) return undefined
+  // Verify no ancestor of scope has effects, passthrough, masks, or following siblings.
+  let cur = scope.id, depth = 0
+  while (!scene.roots.includes(cur)) {
+    if (++depth > 8) return undefined
+    let parent: GpuNode | undefined
+    for (const candidate of Object.values(scene.nodes)) {
+      const idx = candidate.children.indexOf(cur)
+      if (idx >= 0) {
+        if (idx !== candidate.children.length - 1) return undefined
+        parent = candidate
+        break
+      }
+    }
+    if (!parent || parent.passthrough || parent.mask || parent.maskId ||
+        parent.effects.some(e => e.visible)) return undefined
+    cur = parent.id
+  }
+  if (scene.roots[scene.roots.length - 1] !== cur) return undefined
+  // Backwards dependency closure over suffix children [prefixCount .. children.length - 1].
+  // Track independent demand rects (not a single bounding union) so a wide backdrop
+  // capture does not falsely pull in unrelated siblings in empty corners.
+  const needs: Rect[] = [guardedPixelWindow(w)]
+  const touches = (a: Rect, b: Rect) =>
+    !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)
+  const touchesAny = (r: Rect) => needs.some(n => touches(r, n))
+  const required = new Uint8Array(children.length)
+  for (let j = children.length - 1; j >= prefixCount; j--) {
+    const top = scene.nodes[children[j]]
+    if (!top) continue
+    if (top.mask) return undefined
+    if (top.opacity <= 0) continue
+    if (!touchesAny(top.rect)) continue
+    required[j] = 1
+    const added: Rect[] = []
+    const stack = [children[j]], seen = new Set<string>(stack)
+    while (stack.length) {
+      const node = scene.nodes[stack.pop()!]
+      if (!node) continue
+      if (node.captureReplay || node.textureReplay) return undefined
+      for (const e of node.effects) {
+        if (!e.visible) continue
+        if (['shadow', 'inner-shadow', 'blur', 'gaussian-blur', 'color-controls'].includes(e.kind)) continue
+        if (e.kind === 'background-blur' && !e.gradientBlur && !node.rotatedBackdropBounds && Number.isFinite(e.radius)) {
+          const box = e.sketchBackdrop && node.backdropBox
+            ? rect(node.backdropBox[0], node.backdropBox[1], node.backdropBox[2], node.backdropBox[3])
+            : node.rect
+          added.push(guardedPixelWindow(box))
+          continue
+        }
+        return undefined
+      }
+      if (node.maskId && !seen.has(node.maskId)) { seen.add(node.maskId); stack.push(node.maskId) }
+      for (const childId of node.children) {
+        if (!seen.has(childId)) { seen.add(childId); stack.push(childId) }
+      }
+    }
+    for (const box of added) needs.push(box)
+  }
+  return required
+}
 import { solidRgba8 } from './rgba8'
 import { batchableSolid, solidInstances, MAX_SOLID_INSTANCES } from './solid-batch'
 import { displayFilterWeights } from './display-filter'
@@ -361,7 +431,9 @@ export class GpuRenderer {
           try { await this.driver.yieldRasterQueue(force, () => this.checkFrameCurrent()) }
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
-          this.encodeYield.begin()
+          const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+            this.scene.queuedClippedMotion === true ? 1.5 : 4
+          this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
         if(draws<this.progressDraws)this.progressDraws=0
@@ -609,6 +681,43 @@ export class GpuRenderer {
   private nestedPrefixAllowed = true
   private nestedSuffixEnabled = true
   private nestedPrefixPressure = false
+  private analyticPrefixes = new Map<string, { plan: NestedPrefixPlan; policy: string; input: object; pixels: Surface }>()
+  private analyticPrefixInput?: { node: string; target: Surface; witness: object }
+  private readonly transparentPrefixInput = {}
+  private retireAnalyticPrefixes(reason = 0) {
+    if (this.analyticPrefixes.size)
+      recordGpuDiagnostic('cache', { reasonCode: reason, nestedPrefixBytes: this.nestedPrefixBytes })
+    for (const { pixels } of this.analyticPrefixes.values()) this.releaseAnalyticPrefix(pixels)
+    this.analyticPrefixes.clear()
+  }
+  private releaseAnalyticPrefix(pixels: Surface) {
+    this.interactionTextures.delete(pixels.texture)
+    this.interactionBytes -= pixels.texture.bytes
+    this.nestedPrefixBytes -= pixels.texture.bytes
+    this.release(pixels)
+  }
+  private copyAnalyticPrefix(source: Surface) {
+    const out = this.acquire(source.rect)
+    try {
+      this.driver.copyColorRegion!(out.texture, source.texture, rect(0, 0, source.rect.w, source.rect.h), [0, 0])
+      return out
+    } catch (error) { this.release(out); throw error }
+  }
+  private analyticPrefixEligible(target: Surface, clip?: Surface) {
+    return import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && this.optimized &&
+      this.driver.name === 'webgpu' && this.driver.managed && this.driver.copyColorRegion && this.outputFrame?.present &&
+      !this.outputFrame.readback && !this.driver.hdr && !this.driver.displayMath && this.sampleIndex === undefined &&
+      this.scene.interactionRetained && this.scene.nativeInteraction &&
+      (this.scene.interactionLocalFootprint ||
+        import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !!this.scene.interactionLease &&
+        !!this.scene.output && this.scene.output.w * this.scene.output.h <= 524288) &&
+      this.scene.coherentSamples === false &&
+      !this.scene.colorManagement && !this.scene.gestureSoftEffects && !this.scene.displayFilters &&
+      !this.scene.displayImageSource && !this.scene.displayMaterialSource && !this.scene.softwareRaster &&
+      !this.scene.resolve && !this.scene.presentation && !this.painterStagesEnabled() && !this.interactionCapturing &&
+      !target.logicalBounds && exactBlendLattice([target.rect]) &&
+      (!clip || containsRect(clip.rect,target.rect) && containsRect(clip.opaqueInterior,target.rect) && !clip.logicalBounds)
+  }
   private retireNestedPrefix() {
     const old = this.nestedPrefix
     if (!old) return
@@ -632,12 +741,14 @@ export class GpuRenderer {
   }
   private nestedPrefixMatches(plan: NestedPrefixPlan, policy: string) {
     const old = this.nestedPrefix
-    return !!old && old.policy === policy && old.plan.lease === plan.lease &&
-      old.plan.scopeId === plan.scopeId && old.plan.selectedId === plan.selectedId &&
-      old.plan.count === plan.count && old.plan.prefixIds.length === plan.prefixIds.length &&
-      old.plan.prefixIds.every((id, i) => id === plan.prefixIds[i]) &&
-      old.plan.sources.length === plan.sources.length &&
-      old.plan.sources.every((entry, i) => entry.id === plan.sources[i].id && entry.node === plan.sources[i].node)
+    return !!old && old.policy === policy && this.samePrefixPlan(old.plan, plan)
+  }
+  private samePrefixPlan(old: NestedPrefixPlan, plan: NestedPrefixPlan) {
+    return old.lease === plan.lease && old.scopeId === plan.scopeId && old.selectedId === plan.selectedId &&
+      old.count === plan.count && old.prefixIds.length === plan.prefixIds.length &&
+      old.prefixIds.every((id, i) => id === plan.prefixIds[i]) &&
+      old.sources.length === plan.sources.length &&
+      old.sources.every((entry, i) => entry.id === plan.sources[i].id && entry.node === plan.sources[i].node)
   }
   private saveNestedPrefix(plan: NestedPrefixPlan, policy: string, targets: Surface[]) {
     const needed = targets.reduce((bytes, p) => bytes + p.rect.w * p.rect.h * 16, 0)
@@ -1550,6 +1661,15 @@ export class GpuRenderer {
     }
     if (this.workingBytes + required > this.frameBudget && !this.driver.captureDisplay && !this.scene?.interactionRetained && this.interactionRoots.size)
       this.retireInteractionRoots()
+    if (this.workingBytes + required > this.frameBudget && this.analyticPrefixes.size) {
+      const textures = [...this.analyticPrefixes.values()].map(entry => entry.pixels.texture)
+      this.nestedPrefixPressure = true
+      this.retireAnalyticPrefixes(21)
+      for (const texture of textures) {
+        if (this.workingBytes + required <= this.frameBudget) break
+        if (!this.used.has(texture) && !this.freePoolReleasePending(texture)) this.destroyFree(texture)
+      }
+    }
     const exceeded = this.workingBytes + required > this.frameBudget
     if (exceeded)
       this.lastBudgetFailure = sanitizeRenderBudget({ requestedBytes: required, workingBytes: this.workingBytes,
@@ -3588,12 +3708,12 @@ export class GpuRenderer {
     this.setImageGrid(p,sample,surface)
     return this.paint(n,p,mask,undefined,true)
   }
-  private async paintSourceGradientBands(n:GpuNode,p:GpuPaint,mask:Surface):Promise<Surface>{
+  private async paintSourceGradientBands(n:GpuNode,p:GpuPaint,mask:Surface,nativeDemand?:Rect):Promise<Surface>{
     if(!this.driver.uploadParameters)throw Error('Gradient parameter upload unavailable')
     const source=n.previewSource||n,b=n.rect,sample=this.sampleIndex??4
     const paint=JSON.stringify({kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))})
     const original=JSON.stringify(source.rect),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size)
-    const draw=this.drawRegion(b)||rect(0,0,b.w,b.h)
+    const draw=nativeDemand ?? this.drawRegion(b) ?? rect(0,0,b.w,b.h)
     await this.reclaimForSurface(b);this.checkFrameCurrent()
     let output:Surface|undefined=this.acquire(b)
     try{
@@ -3602,6 +3722,7 @@ export class GpuRenderer {
       const rows=Math.max(1,Math.min(128,Math.floor(131072/Math.max(1,draw.w))))
       for(let y=draw.y;draw.w&&y<draw.y+draw.h;y+=rows){
         const band=rect(draw.x,y,draw.w,Math.min(rows,draw.y+draw.h-y)),bytes=band.w*band.h*16
+        if (nativeDemand) this.fastWork.add('gradientWindowBuildPixels',band.w*band.h)
         await this.reclaimForSurface(band);this.checkFrameCurrent()
         const tile=rect(source.rect.x+band.x,source.rect.y+band.y,band.w,band.h)
         const field=this.materialField(['source-gradient-band',source.rect,tile,source.matrix,n.size,paint,sample],tile,
@@ -3733,6 +3854,23 @@ export class GpuRenderer {
   private paint(n: GpuNode, p: GpuPaint, mask: Surface, material: Surface | undefined, admit: true, parameterField?:Surface): Surface | Promise<Surface>
   private paint(n: GpuNode, p: GpuPaint, mask: Surface, material?: Surface, admit = false, parameterField?:Surface): Surface | Promise<Surface> {
     const source = n.previewSource || n
+    if (admit && !parameterField && this.scene.skipInteractionCacheFill && this.poseDemand &&
+        !this.interactionCapturing && !this.driver.hdr && !this.driver.displayMath &&
+        !n.children.length && !n.effects.some(e => e.visible) && !n.clip && !n.mask && !n.passthrough &&
+        !this.fixedUnitGradient(n,p) && ['linear','radial','angular','diamond'].includes(p.kind) &&
+        !this.imageGrids.get(p)?.has(this.sampleIndex??4) && !this.gradientAxisGrid(n,p) &&
+        source.rect.w === n.rect.w && source.rect.h === n.rect.h &&
+        exactBlendLattice([n.rect,source.rect,this.poseDemand])) {
+      // The native pose certificate excludes filtered ancestors and backdrop
+      // reads. This leaf only supplies pointwise paint inside the demanded
+      // region. Preserve the complete target, original coordinate tuples and
+      // texture-clear boundary while encoding only those reads.
+      const wanted = intersect(n.rect,this.poseDemand)
+      const visible = this.drawRegion(n.rect)
+      const limit = visible && intersect(wanted,rect(n.rect.x+visible.x,n.rect.y+visible.y,visible.w,visible.h))
+      if (limit && limit.w > 0 && limit.h > 0 && limit.w*limit.h*2 < n.rect.w*n.rect.h)
+        return this.paintSourceGradientBands(n,p,mask,rect(limit.x-n.rect.x,limit.y-n.rect.y,limit.w,limit.h))
+    }
     if (admit && !parameterField && this.driver.name === 'webgpu' && this.driver.managed &&
         n.rect.w*n.rect.h > SAMPLING_DENSE_PIXEL_LIMIT && ['linear','radial','angular','diamond'].includes(p.kind) &&
         source.rect.w === n.rect.w && source.rect.h === n.rect.h &&
@@ -4239,7 +4377,8 @@ export class GpuRenderer {
     this.focusCompositeOutput = surface
     return surface
   }
-  private async drawList(ids: string[], target: Surface, clip?: Surface, skip?: string, scope?: GpuNode): Promise<Surface> {
+  private async drawList(ids: string[], target: Surface, clip?: Surface, skip?: string, scope?: GpuNode,
+    inputWitness?: object): Promise<Surface> {
     if(import.meta.env.VITE_DESIGN_SOURCE_GROUPS!=='0'&&this.sourceTileOcclusion&&target.texture.transparentZero&&!skip&&!this.interactionCapturing&&
         !this.painterStagesEnabled()&&this.canFlattenWithClip(clip,target.rect))
       ids=sourcePainterOrder(this.scene,ids,target.rect)
@@ -4258,6 +4397,27 @@ export class GpuRenderer {
       if (composed) { this.release(target); return composed }
     }
     let start = !skip&&this.sampleIndex!==undefined?this.opaqueBegin(children,[target],clip?[clip]:undefined):0
+    const initial = inputWitness ?? (target.texture.transparentZero ? this.transparentPrefixInput : undefined)
+    const prefix = scope && initial && !this.scene.skipInteractionCacheFill && this.analyticPrefixEligible(target,clip)
+      ? planAnalyticPrefix(this.scene,scope,children,this.nativeChanging) : undefined
+    const policy = prefix && this.nestedPrefixPolicy(prefix.scopeId,[target])
+    let cached = prefix && this.analyticPrefixes.get(prefix.scopeId)
+    if (cached && prefix && (cached.policy !== policy || cached.input !== initial || !this.samePrefixPlan(cached.plan,prefix))) {
+      recordGpuDiagnostic('cache', { reasonCode: cached.policy !== policy ? 22 : cached.input !== initial ? 23 : 24,
+        nestedPrefixBytes: this.nestedPrefixBytes })
+      this.analyticPrefixes.delete(prefix.scopeId)
+      this.releaseAnalyticPrefix(cached.pixels)
+      cached = undefined
+    }
+    if (cached && prefix && !this.surfaceNeedsAdmission(target.rect)) {
+      this.used.add(cached.pixels.texture)
+      const restored = this.copyAnalyticPrefix(cached.pixels)
+      this.release(target)
+      target = restored
+      start = prefix.count
+      this.prefixHits++
+      recordGpuDiagnostic('cache', { nestedPrefixHits: 1, nestedPrefixBytes: this.nestedPrefixBytes })
+    }
     const repair = this.scene.progressiveBlurRepair
     const repairNode = repair && this.scene.nodes[repair.node], repairOutput = this.scene.output
     const repairIndex = repair && !skip && scope && this.scene.roots.length === 1 && this.scene.roots[0] === scope.id &&
@@ -4318,7 +4478,41 @@ export class GpuRenderer {
         }
       }
     }
+    const previousCapturing = this.interactionCapturing
+    const suffixRequired = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+      prefix && scope && !previousCapturing && this.scene.interactionWindow
+      ? computeSuffixRequired(this.scene, scope, children, prefix.count)
+      : undefined
+    try {
     for (let i = start; i < children.length; ) {
+      // The saved prefix covers the full scope, including the next pose's
+      // scissor. The cache never aliases a later mutable destination.
+      if (prefix) this.interactionCapturing = i < prefix.count || previousCapturing
+      if (prefix && policy && initial && i === prefix.count && !cached) {
+        const wanted = target.texture.bytes
+        if (this.analyticPrefixes.size < 4 && !this.nestedPrefixPressure && this.interactionBytes + wanted <= this.interactionBudget &&
+            wanted <= 32 * 1024 * 1024 && !target.texture.uniformColor && !target.texture.transparentZero &&
+            !target.texture.scalarCoverage && !target.texture.binaryCoverage && !target.logicalBounds &&
+            target.texture.width === target.rect.w && target.texture.height === target.rect.h && !this.overBudget(wanted)) {
+          const pixels = this.copyAnalyticPrefix(target)
+          cached = { plan:prefix, policy, input:initial, pixels }
+          this.analyticPrefixes.set(prefix.scopeId,cached)
+          this.interactionTextures.add(pixels.texture)
+          this.interactionBytes += pixels.texture.bytes
+          this.nestedPrefixBytes += pixels.texture.bytes
+          recordGpuDiagnostic('cache', { nestedPrefixBuilds: 1, nestedPrefixBytes: this.nestedPrefixBytes })
+        }
+      }
+      if (suffixRequired && i >= prefix!.count && !suffixRequired[i]) {
+        i++
+        continue
+      }
+      let endOfPrefix = prefix && i < prefix.count ? prefix.count : children.length
+      if (suffixRequired && i >= prefix!.count) {
+        let limit = i + 1
+        while (limit < endOfPrefix && suffixRequired[limit]) limit++
+        endOfPrefix = limit
+      }
       if (repairPrefix && i === repairIndex) this.stageFocusPrefix(repairPrefix,target)
       if (focus && i === focus.index) {
         this.stageFocusPrefix(focus,target)
@@ -4326,7 +4520,7 @@ export class GpuRenderer {
         if (composed) { this.release(target); return composed }
       }
       if(this.analyticSolidBatchEnabled()){
-        const batch=await this.drawAnalyticSolidRun(children,i,target,clip)
+        const batch=await this.drawAnalyticSolidRun(endOfPrefix === children.length ? children : children.slice(0,endOfPrefix),i,target,clip)
         if(batch){target=batch.target;i=batch.end;continue}
       }
       if(this.sourceSolidLayers&&this.sampleIndex!==undefined){
@@ -4337,7 +4531,7 @@ export class GpuRenderer {
       // Coverage is independent of paint and backdrop. Prepare a consecutive
       // leaf run first so one target render pass can preserve every paint order.
       // Stop at effects, groups or non-normal blends; their dependency order stays intact.
-      while (end < children.length && this.direct(this.scene.nodes[children[end]])) {
+      while (end < endOfPrefix && this.direct(this.scene.nodes[children[end]])) {
         const pause = this.yieldEncoding()
         if (pause) await pause
         const n = this.scene.nodes[children[end]]
@@ -4350,12 +4544,14 @@ export class GpuRenderer {
       while (i < end) {
         const pause = this.yieldEncoding()
         if (pause) await pause
-        const id = children[i++], previous = this.activeNode
+        const id = children[i++], previous = this.activeNode, inherited = this.analyticPrefixInput
         this.activeNode = id
         try {
           const upcoming = this.scene.nodes[id]
           if (upcoming && this.driver.managed && this.scene.interactionRetained && !this.interactionRoots.has(upcoming.previewSource||upcoming))
             await this.reclaimForSurface(upcoming.rect,backdropEffect(upcoming.effects)?3:2)
+          if (cached && prefix?.count === i - 1 && this.analyticPrefixes.get(prefix.scopeId) === cached)
+            this.analyticPrefixInput = { node:id, target, witness:cached }
           target = await this.drawNode(id, target, clip)
           const node = this.scene.nodes[id]
           // Single-sample interaction used to keep every mask alive until
@@ -4365,10 +4561,11 @@ export class GpuRenderer {
             this.retireLeafMasks(node, undefined, clip ? [clip] : undefined, [target], true)
             await this.reclaimScratch()
           }
-        } finally { this.activeNode = previous }
+        } finally { this.activeNode = previous; this.analyticPrefixInput = inherited }
       }
     }
     return target
+    } finally { this.interactionCapturing = previousCapturing }
   }
   private async drawNode(id: string, target: Surface, clip?: Surface): Promise<Surface> {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
@@ -4500,7 +4697,7 @@ export class GpuRenderer {
     // An externally blurred root must resample its backdrop, but its isolated
     // child groups need not repaint hundreds of paths. Cache raw child sources
     // before parent opacity/blend/clip, preserving those live dependencies.
-    const cacheable = !this.hasBlendedOuterShadow(n) && !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
+    const cacheable = !this.scene.skipInteractionCacheFill && !this.hasBlendedOuterShadow(n) && !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
       !this.scene.coherentSamples && !this.interactionCapturing && !sceneIndex(this.scene).roots.has(id) &&
       (n.children.length > 1 || n.fills.some(paint=>paint.kind==='image') ||
         n.effects.some(effect=>effect.visible) || n.rect.w*n.rect.h>=262144&&n.fills.length>0) &&
@@ -8397,15 +8594,36 @@ export class GpuRenderer {
       ? texture_material_field(JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix), JSON.stringify(fx), n.size[0] / 2, n.size[1] / 2)
       : texture_sampling_grid(JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix), fx.amount * fx.opacity * 2), upload)
   }
-  private morphology(input: Surface, r: number, dilate: boolean) {
+  private morphology(input: Surface, r: number, dilate: boolean, boundedSolidMask = false) {
     if (!Number.isInteger(r) || r < 0 || r > 2048) throw new Error('GPU 扩展半径超过 2048 像素')
     // Every tap is an integer texel centre. Alpha is finite/nonnegative, so
     // exact bilinear sampling with zero fractional weights equals textureLoad.
     // The coordinate guard keeps half-pixel centres exactly representable.
     const integerTaps = this.optimized && this.driver.managed &&
       Object.values(input.rect).every(v => Number.isInteger(v) && Math.abs(v) < 1048576)
+    const extrema = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && boundedSolidMask &&
+      r >= 16 && integerTaps && this.driver.scalarMaskExtrema && this.analyticPaintFusionEnabled() &&
+      !this.scene.colorManagement && !input.logicalBounds
     let current = input
     for (const axis of [0, 1]) {
+      if (extrema) {
+        // Three shifted windows cover the next contiguous interval when the
+        // offset is no greater than the previous interval's width. Min/max
+        // are idempotent, so overlapping windows keep the original extrema.
+        // Erosion keeps absorbing zero taps at texture edges. For dilation,
+        // clamping intermediate centres to the edge preserves the original
+        // in-domain maximum when a shifted centre would otherwise be absent.
+        let reach = 0
+        while (reach < r) {
+          const offset = Math.min(reach * 2 + 1, r - reach)
+          const next = this.run(5, input.rect, [current], u =>
+            u.set([offset, axis, dilate ? 1 : 0], 36), 15, undefined, true)
+          if (current !== input) this.release(current)
+          current = next
+          reach += offset
+        }
+        continue
+      }
       const next = this.run(5, input.rect, [current], (u) =>
         u.set([r, axis, dilate ? 1 : 0, integerTaps ? 1 : 0], 36),
       )
@@ -9617,7 +9835,9 @@ export class GpuRenderer {
         layer = fused instanceof Promise ? await fused : fused
         continue
       }
-      const painted = ((pendingSurfaceAdmission = this.paint(n, p, mask, undefined, true), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+      const painted = await (p.kind === 'image' && samplingFieldOverGuard(n.rect)
+        ? this.paintWithBoundedImageFields(n, p, mask)
+        : this.paint(n, p, mask, undefined, true))
       if(this.driver.managed&&(this.scene.interactionRetained||this.surfaceNeedsAdmission(layer.rect)))
         await this.reclaimForSurface(layer.rect)
       const next = this.merge(painted, layer, p.blend)
@@ -9645,11 +9865,14 @@ export class GpuRenderer {
     }
     if (maskSurface) {
       if(n.passthrough&&this.surfaceNeedsAdmission(layer.rect))await this.reclaimForSurface(layer.rect)
+      const inherited = this.analyticPrefixInput
       const content = await this.drawList(
         n.children,
         n.passthrough ? this.copy(layer) : this.empty(n.rect),
         clip,
         maskId,
+        import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' ? n : undefined,
+        n.passthrough && inherited?.node === id && inherited.target === backdrop ? inherited.witness : undefined,
       )
       if(this.surfaceNeedsAdmission(layer.rect))await this.reclaimForSurface(layer.rect)
       const combined = n.passthrough
@@ -9727,16 +9950,24 @@ export class GpuRenderer {
         const shape = cast === undefined ? silhouette
           : this.run(63, n.rect, [silhouette], u => { u[41] = 1 / cast })
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
+        const uniformAlpha = n.uniformInnerShadow === true
+        if (uniformAlpha && (!inner || spreadMesh || cast !== undefined || this.scene.integratedBlur ||
+            this.scene.colorManagement || this.scene.softwareRaster || this.driver.displayMath || this.driver.hdr))
+          throw Error('Invalid uniform inner-shadow support')
         let alpha = shape
-        if (spreadMesh)
+        if (!uniformAlpha && spreadMesh)
           alpha = await this.spreadAlphaSurface(spreadMesh, n.rect)
-        else if (Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx))
+        else if (!uniformAlpha && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx))
           alpha = this.morphology(
             shape,
             Math.round(Math.abs(fx.spread * sc)),
             inner ? fx.spread < 0 : fx.spread > 0,
+            inner && shape === layer && cast === undefined && !n.children.length && !n.strokes.length && !n.clip &&
+              !n.mask && !n.passthrough && !n.tint && n.fills.length === 1 &&
+              n.fills[0].kind === 'solid' && n.fills[0].visible && n.fills[0].blend === 'normal' &&
+              n.effects.filter(effect => effect.visible).length === 1,
           )
-        const blur = cast === undefined
+        const blur = uniformAlpha ? alpha : cast === undefined
           ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
           : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
         const fxBlend = fx.blend ?? 'normal'
@@ -9915,7 +10146,9 @@ export class GpuRenderer {
         fx.visible && ['shadow','inner-shadow','blur','gaussian-blur'].includes(fx.kind)).length || 0), 0) : 0
     this.displayTentRadiusPasses = this.displayTentRadiusPixels = 0
     this.horizontalFilterHits = this.horizontalFilterPixels = this.horizontalFilterRows = 0
-    this.encodeYield.begin()
+    const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+      scene.queuedClippedMotion === true ? 1.5 : 4
+    this.encodeYield.begin(encodeSliceMs)
     this.lastBudgetFailure = undefined
     // Surface storage is RGBA32F in both arithmetic modes. Exact desktop
     // shaders must not silently lose the resident viewport's dynamic budget
@@ -9956,7 +10189,11 @@ export class GpuRenderer {
       for(const id of scene.interactionSelection || []){let parent=index.parents.get(id)
         while(parent){this.nativeChanging.add(parent);parent=index.parents.get(parent)}}
     }
-    const retainRoots = this.optimized && this.driver.managed && scene.interactionRetained === true
+    const retainRoots = this.optimized && this.driver.managed && scene.interactionRetained === true && !scene.skipInteractionCacheFill
+    // The analytic prefix records their own camera, arithmetic and input
+    // witness. An intervening settled tile has no authority over that lease.
+    if (retainRoots && [...this.analyticPrefixes.values()].some(entry => entry.plan.lease !== scene.interactionLease))
+      this.retireAnalyticPrefixes(25)
     const rootBatch = this.interactionRootBatch = retainRoots && scene.nativeInteraction && scene.interactionLease ? {} : undefined
     if (this.interactionInvalid || !retainRoots || this.nestedPrefix?.plan.lease !== scene.interactionLease)
       this.retireNestedPrefix()
@@ -9987,7 +10224,9 @@ export class GpuRenderer {
     this.gradientPhaseDeclined.clear()
     this.fieldHits = this.fieldBuilds = this.fieldBuildMs = this.fieldUploadBytes = 0
     this.scene = scene
-    this.poseDemand = this.optimized && present && !readback && this.driver.name==='webgpu' && !this.driver.hdr ? localPoseDemand(scene) : undefined
+    const analyticPoseDemand = managedDisplay && import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0'
+    this.poseDemand = this.optimized && present && !readback && this.driver.name==='webgpu' && !this.driver.hdr
+      ? localPoseDemand(scene, analyticPoseDemand) : undefined
     this.solidRunsActive=hasOpaqueSolidGroups(scene)
     this.gradientFusionActive=!!this.driver.exactGradientPaintOver&&gradientFusionWorthwhile(scene,this.analyticPaintFusionEnabled())
     this.constantCoverageActive=this.constantCoverageEnabled&&scene.coherentSamples===true&&Object.values(scene.nodes).some(n=>
@@ -10023,7 +10262,7 @@ export class GpuRenderer {
     // Gaussian marker 2 is unchanged and keeps its float selector.
     const exactPolicyOneBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output &&
       scene.coherentSamples === false && !scene.colorManagement && !scene.integratedBlur &&
-      !scene.interactionRetained && !scene.resolve && !scene.presentation && !scene.softwareRaster &&
+      (!scene.interactionRetained || analyticPoseDemand && !!this.poseDemand) && !scene.resolve && !scene.presentation && !scene.softwareRaster &&
       Object.values(scene.nodes).some(node => node.effects.some(effect =>
         effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow' ||
           effect.kind === 'blur' || effect.kind === 'background-blur') &&
@@ -10081,7 +10320,7 @@ export class GpuRenderer {
         target = await this.sequentialViewport(scene, scene.output || rect(0, 0, scene.width, scene.height), readback, present)
       } else {
       let planes: Surface[] = []
-      const rootInput = this.painterStagesEnabled(scene) ? painterStageBox(scene.rootInputBox!, scene.extent) : this.poseDemand && (scene.repairOutput || scene.roots.length===1 && this.nativeChanging.has(scene.roots[0])) ? intersect(scene.extent,this.poseDemand) : scene.extent
+      const rootInput = this.painterStagesEnabled(scene) ? painterStageBox(scene.rootInputBox!, scene.extent) : this.poseDemand && (scene.repairOutput || scene.skipInteractionCacheFill || scene.roots.length===1 && this.nativeChanging.has(scene.roots[0])) ? intersect(scene.extent,this.poseDemand) : scene.extent
       // Managed composition always writes a fresh target (hardware blending is
       // disabled). The initial grid/background has no sample-dependent inputs,
       // so all four planes may borrow one immutable source until composition.
@@ -10285,6 +10524,7 @@ export class GpuRenderer {
         throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
       throw error
     } finally {
+      this.curveBits = new Uint32Array(0)
       if(retainedSamples){this.release(...retainedSamples);retainedSamples=undefined}
       this.release(this.pendingFocusPrefix?.surface)
       this.pendingFocusPrefix = undefined
@@ -10298,6 +10538,8 @@ export class GpuRenderer {
         if (this.displayMaterial && !this.displayMaterial.published) this.retireDisplayMaterial()
         if (this.analyticBackdropBatch && !this.analyticBackdropBatch.published) this.retireAnalyticBackdropBatch()
         this.retireNestedPrefix(); this.retireCoherentSubtrees(); this.horizontalFilters.clear()
+        if (scene.interactionLease && [...this.analyticPrefixes.values()].some(entry => entry.plan.lease === scene.interactionLease))
+          this.retireAnalyticPrefixes(26)
         this.staticImageBlurs.finish(false, this.driver.completedResourceEpoch)
         if (cancelledUploadsComplete && rootBatch && scene.interactionFixedMask) this.coverage.discardFrame()
         else this.coverage.clear()

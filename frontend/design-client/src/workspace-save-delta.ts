@@ -1,19 +1,65 @@
 import { documentPatch, equalValue } from './document-patch'
 import type { WorkspaceSaveDelta } from './desktop'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 
-/** Preserve the exact authored snapshot shape. Structural, resource and
- * unknown property edits continue through the full snapshot codec. */
+const MAX_DELTA_NODES = 512
+const MAX_DELTA_JSON_CHARS = 192 * 1024
+
+export function isEmptyWorkspaceSaveDelta(delta: WorkspaceSaveDelta): boolean {
+  return (
+    !Object.keys(delta.nodes).length &&
+    delta.name === undefined &&
+    delta.schemaVersion === undefined &&
+    delta.pages === undefined &&
+    delta.upsertedNodes === undefined &&
+    delta.deletedNodes === undefined
+  )
+}
+
+/** Preserve the exact authored snapshot shape. Root resource edits (`fonts`,
+ * `designSystem`, `colorManagement`, `prototype`, `animations`) or large bulk
+ * changes continue through the full snapshot codec. */
 export function workspaceSaveDelta(before: DesignDocument, after: DesignDocument): WorkspaceSaveDelta | undefined {
   if (before.id !== after.id) return
   const patch = documentPatch(before, after)
-  if (Object.keys(patch.fields).some(field => field !== 'name') || Object.keys(patch.nodes).length > 128) return
+  if (Object.keys(patch.fields).some(field => field !== 'name' && field !== 'schemaVersion' && field !== 'pages')) return
+  const nodeEntries = Object.entries(patch.nodes)
+  if (nodeEntries.length > MAX_DELTA_NODES) return
+
   const delta: WorkspaceSaveDelta = { nodes: Object.create(null) }
-  if (before.name !== after.name) delta.name = after.name
-  for (const [id, next] of Object.entries(patch.nodes)) {
+  let hasChange = false
+  if (before.name !== after.name) {
+    delta.name = after.name
+    hasChange = true
+  }
+  if (before.schemaVersion !== after.schemaVersion) {
+    delta.schemaVersion = after.schemaVersion
+    hasChange = true
+  }
+  if ('pages' in patch.fields && !equalValue(before.pages, after.pages)) {
+    delta.pages = after.pages
+    hasChange = true
+  }
+
+  let upsertedNodes: Record<string, DesignNode> | undefined
+  let deletedNodes: string[] | undefined
+
+  for (const [id, next] of nodeEntries) {
     const prior = before.nodes[id]
-    if (!prior || !next) return
+    if (!next) {
+      if (prior) {
+        ;(deletedNodes ??= []).push(id)
+        hasChange = true
+      }
+      continue
+    }
+    if (!prior) {
+      ;(upsertedNodes ??= Object.create(null))[id] = next
+      hasChange = true
+      continue
+    }
     const change: WorkspaceSaveDelta['nodes'][string] = {}
+    let scalarOnly = true
     const fields = new Set([...Object.keys(prior), ...Object.keys(next)])
     for (const field of fields) {
       const a = prior[field as keyof typeof prior], b = next[field as keyof typeof next]
@@ -22,10 +68,28 @@ export function workspaceSaveDelta(before: DesignDocument, after: DesignDocument
       else if (field === 'transform' && Array.isArray(b) && b.length === 6) change.transform = next.transform
       else if (field === 'opacity' && typeof b === 'number') change.opacity = b
       else if (field === 'visible' && typeof b === 'boolean') change.visible = b
-      else return
+      else {
+        scalarOnly = false
+        break
+      }
     }
-    if (Object.keys(change).length) delta.nodes[id] = change
+    if (scalarOnly) {
+      if (Object.keys(change).length) {
+        delta.nodes[id] = change
+        hasChange = true
+      }
+    } else {
+      ;(upsertedNodes ??= Object.create(null))[id] = next
+      hasChange = true
+    }
   }
-  // UTF-8 is at most three bytes per UTF-16 unit for this JSON payload.
-  return JSON.stringify(delta).length <= 10 * 1024 ? delta : undefined
+
+  if (upsertedNodes) delta.upsertedNodes = upsertedNodes
+  if (deletedNodes) delta.deletedNodes = deletedNodes
+  if (!hasChange) return delta
+
+  const serialized = JSON.stringify(delta)
+  return serialized.length <= MAX_DELTA_JSON_CHARS && new TextEncoder().encode(serialized).byteLength <= 256 * 1024
+    ? delta
+    : undefined
 }

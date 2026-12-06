@@ -1,5 +1,5 @@
 import { usePropertyText } from './property-interface-messages'
-import { SolidFillColorInput } from './ColorPickerPopover'
+import { InlineColorDialog, SolidFillColorInput } from './ColorPickerPopover'
 import type { PaintColorTarget } from './property-preview'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -35,8 +35,10 @@ function LegacyColorInput({
   const { locale, tr } = usePropertyText()
   const editor = useContext(PendingEditContext),
     current = useRef({ value, onChange }),
+    swatch = useRef<HTMLInputElement>(null),
     controller = useRef<AbortController | null>(null),
     mounted = useRef(true),
+    [pickerOpen, setPickerOpen] = useState(false),
     [error, setError] = useState('')
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.color), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
@@ -116,7 +118,19 @@ function LegacyColorInput({
     >
       {shown ? (
         <>
-          <input aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label} type="color" value={shown.toLowerCase()} onFocus={() => diagnostic.event(InputPhase.focus)} onBlur={() => diagnostic.event(InputPhase.blur)} onChange={(e) => applyColor(e.target.value)} />
+          <input ref={swatch} aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label} type="color" value={shown.toLowerCase()}
+            aria-haspopup="dialog" aria-expanded={pickerOpen}
+            onClick={(e) => {
+              e.preventDefault()
+              if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+              setError('')
+              setPickerOpen(open => !open)
+            }}
+            onFocus={() => diagnostic.event(InputPhase.focus)} onBlur={() => diagnostic.event(InputPhase.blur)} onChange={(e) => applyColor(e.target.value)} />
+          {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()}
+            onCommit={next => { setPickerOpen(false); applyColor(next.toLowerCase()) }}
+            onCancel={() => setPickerOpen(false)}
+            onSample={() => void sample()} />}
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
               value={shown} diagnosticFamily={InputFamily.color} normalize={normalizeHexEntry}

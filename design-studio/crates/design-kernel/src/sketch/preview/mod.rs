@@ -511,6 +511,7 @@ fn visit(
         id.clone(),
         GpuNode {
             analytic_region: None,
+            uniform_inner_shadow: None,
             wide_image_gaussian: None,
             optical_prefix_next: None,
             source_filter_field:None,
@@ -617,6 +618,7 @@ pub fn compile_preview(session: &Session, request: &PreviewRequest) -> Result<Pr
         width: request.width,
         height: request.height,
         extent,
+        pose_leaf_ancestors: None,
         background: "#00000000".into(),
         transparent: true,
         grid: false,
