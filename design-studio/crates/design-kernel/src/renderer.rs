@@ -2855,6 +2855,18 @@ impl Engine {
             Err(error) => Err(error),
         }
     }
+    /// Opt in to retained tiles for an interactive native analytic display.
+    /// Byte exports and readback use the ordinary render entry points.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_display_with_tiles(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+        if options.raster_profile == crate::fidelity::RasterProfile::Analytic
+            && !self.should_budget_display(options)
+            && let Some(bytes) = self.tiled_exact_display(options)?
+        {
+            return Ok(bytes);
+        }
+        self.render(options)
+    }
     fn finish_degraded_display(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         self.display_degrade = true;
         let degraded = self.render_degraded_display(options);
@@ -3030,26 +3042,16 @@ impl Engine {
     /// Byte display. An integer analytic camera used to rebuild world tiles
     /// even when a pan missed most of them. On real 117.sketch that cold batch
     /// disagreed with the exact viewport by one channel, so the exact frame is
-    /// the certified display. Integer analytic cameras at an exact bucket zoom
-    /// now assemble from that same world-tile residency; any tile admission
-    /// refusal returns to the certified viewport below. Recent cameras stay
-    /// cached within one shared byte budget, so a repeat or a reversal copies
-    /// them. A later analytic camera with the same sample phase and an integer
-    /// device-pixel translation reuses that frame and rasters only the exposed
-    /// band plus effect support. Figma subpixel keeps the tiled batch. Export
-    /// profiles and screen-anchored checkerboards keep their own sampling.
-    /// Analytic pressure falls through to that batch.
+    /// the certified display. Recent cameras stay cached within one shared
+    /// byte budget, so a repeat or a reversal copies them. A later analytic
+    /// camera with the same sample phase and an integer device-pixel
+    /// translation reuses that frame and rasters only the exposed band plus
+    /// effect support. Figma subpixel keeps the tiled batch. Export profiles
+    /// and screen-anchored checkerboards keep their own sampling. Analytic
+    /// pressure falls through to that batch.
     pub(crate) fn render_exact(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         if self.analytic_exact_display(options) {
             crate::render_cancellation::checkpoint()?;
-            // World-tile residency can supply this exact device lattice. An
-            // integer pan then rasterises only newly exposed tiles instead of
-            // rebuilding the exposed band. The native CPU frame host already
-            // presents analytic pans this way; anything the tile route refuses
-            // keeps the certified viewport path below.
-            if let Some(bytes) = self.tiled_exact_display(options)? {
-                return Ok(bytes);
-            }
             if let Some(bytes) = self.recall_exact_viewport(options) {
                 crate::render_cancellation::checkpoint()?;
                 // Replaying RGBA bytes does no painter work for this frame.
@@ -3096,13 +3098,12 @@ impl Engine {
     /// frame-size caps, and no file-backed image rows. Unmanaged pages only:
     /// the linear managed pipeline keeps its certified viewport. A page with a
     /// backdrop reader samples the viewport boundary and keeps the exact
-    /// viewport too. Every refusal — a tile or halo budget, an unsupported
-    /// tile mode, a cancelled batch — returns `None` so the caller falls back
-    /// to the certified viewport path. Cancellation is reported, never
-    /// swallowed. Wasm keeps its single-threaded viewport frame contract.
+    /// viewport too. An unavailable complete tile frame returns `None` so
+    /// the caller can paint the certified viewport. Cancellation propagates.
+    #[cfg(not(target_arch = "wasm32"))]
     fn tiled_exact_display(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
-        if cfg!(target_arch = "wasm32")
-            || self.color_settings().is_some()
+        crate::render_cancellation::checkpoint()?;
+        if self.color_settings().is_some()
             || !self.integer_bucket_residency(options)
             || self.analytic_backdrop_requires_viewport(options)?
         {
@@ -3126,7 +3127,7 @@ impl Engine {
                         .and_then(|level| level.addresses_for_world(instruction.viewport).ok())
                         .map(|addresses| addresses.len())
                 });
-                if expected.is_some_and(|expected| expected != frame.visible_tiles) {
+                if expected != Some(frame.visible_tiles) {
                     return Ok(None);
                 }
                 crate::render_cancellation::checkpoint()?;

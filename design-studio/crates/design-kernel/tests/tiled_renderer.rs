@@ -1210,9 +1210,9 @@ fn continuous_zoom_stage_costs_keep_parallel_pixels() {
     }
 }
 
-/// Integer analytic cameras paint the exact viewport instead of opening tile
-/// residency. A repeated camera, including a reversal, copies that frame. The
-/// unretained renderer is the oracle, including after a fill edit.
+/// The opted-in analytic display can reuse tile residency across pans and
+/// edits. The unretained renderer supplies the pixel oracle.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     use futureox_design_kernel::editing::DocumentPatch;
@@ -1229,22 +1229,22 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
         View { x: -40., y: -32., zoom: 1. },
     ];
     let first = frame(views[0], 640, 480);
-    let shown = retained.render(&first).unwrap();
+    let shown = retained.render_display_with_tiles(&first).unwrap();
     assert_eq!(shown, oracle.render_unretained(&first).unwrap(), "pan 0");
     assert!(
         retained.tiled_renderer().is_some(),
         "an integer analytic display assembles from tile residency"
     );
-    assert_eq!(retained.render(&first).unwrap(), shown, "the same camera is the retained frame");
+    assert_eq!(retained.render_display_with_tiles(&first).unwrap(), shown, "the same camera is the retained frame");
     for (index, view) in views.into_iter().enumerate().skip(1) {
         let options = frame(view, 640, 480);
         assert_eq!(
-            retained.render(&options).unwrap(),
+            retained.render_display_with_tiles(&options).unwrap(),
             oracle.render_unretained(&options).unwrap(),
             "pan {index}"
         );
     }
-    assert_eq!(retained.render(&first).unwrap(), shown, "panning back reproduces the recorded frame");
+    assert_eq!(retained.render_display_with_tiles(&first).unwrap(), shown, "panning back reproduces the recorded frame");
 
     for zoom in [0.5, 2.0] {
         let options = frame(View { x: -8., y: -4., zoom }, 320, 240);
@@ -1253,7 +1253,7 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
         shown.load_document(&doc()).unwrap();
         full.load_document(&doc()).unwrap();
         assert_eq!(
-            shown.render(&options).unwrap(),
+            shown.render_display_with_tiles(&options).unwrap(),
             full.render_unretained(&options).unwrap(),
             "zoom {zoom}"
         );
@@ -1264,7 +1264,7 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
     let mut full = Engine::new();
     skipped.load_document(&doc()).unwrap();
     full.load_document(&doc()).unwrap();
-    assert_eq!(skipped.render(&fractional).unwrap(), full.render_unretained(&fractional).unwrap());
+    assert_eq!(skipped.render_display_with_tiles(&fractional).unwrap(), full.render_unretained(&fractional).unwrap());
     assert!(skipped.tiled_renderer().is_none(), "a fractional camera must not open residency");
     fractional.view = View { x: -16., y: 0., zoom: 1. };
     fractional.checkerboard = true;
@@ -1272,7 +1272,7 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
     let mut full = Engine::new();
     skipped.load_document(&doc()).unwrap();
     full.load_document(&doc()).unwrap();
-    assert_eq!(skipped.render(&fractional).unwrap(), full.render_unretained(&fractional).unwrap());
+    assert_eq!(skipped.render_display_with_tiles(&fractional).unwrap(), full.render_unretained(&fractional).unwrap());
     assert!(skipped.tiled_renderer().is_none(), "a checkerboard is screen-anchored");
 
     let mut grid = frame(View { x: -24., y: -8., zoom: 1. }, 160, 120);
@@ -1282,7 +1282,7 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
     let mut full = Engine::new();
     shown.load_document(&doc()).unwrap();
     full.load_document(&doc()).unwrap();
-    assert_eq!(shown.render(&grid).unwrap(), full.render_unretained(&grid).unwrap());
+    assert_eq!(shown.render_display_with_tiles(&grid).unwrap(), full.render_unretained(&grid).unwrap());
 
     for profile in [RasterProfile::Figma, RasterProfile::FigmaSubpixel] {
         let mut options = frame(View { x: -24., y: -8., zoom: 1. }, 160, 120);
@@ -1292,7 +1292,7 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
         shown.load_document(&doc()).unwrap();
         full.load_document(&doc()).unwrap();
         assert_eq!(
-            shown.render(&options).unwrap(),
+            shown.render_display_with_tiles(&options).unwrap(),
             full.render_unretained(&options).unwrap(),
             "{}",
             profile.tag()
@@ -1306,13 +1306,13 @@ fn integer_analytic_display_assembles_from_tile_residency_and_matches_the_exact_
     let mut edited = Engine::new();
     edited.load_document(&serde_json::to_string(&before).unwrap()).unwrap();
     let options = frame(View { x: 0., y: 0., zoom: 1. }, 256, 192);
-    edited.render(&options).unwrap();
+    edited.render_display_with_tiles(&options).unwrap();
     edited
         .apply_document_patch(&DocumentPatch::between(&before, &after).unwrap())
         .unwrap();
     let mut fresh = Engine::new();
     fresh.load_document(&serde_json::to_string(&after).unwrap()).unwrap();
-    assert_eq!(edited.render(&options).unwrap(), fresh.render_unretained(&options).unwrap());
+    assert_eq!(edited.render_display_with_tiles(&options).unwrap(), fresh.render_unretained(&options).unwrap());
 }
 
 fn populated(board_x: f64, mark_x: f64) -> futureox_design_kernel::scene::Document {
@@ -1417,8 +1417,9 @@ fn clipped_frame_translation_matches_fresh_pixels() {
     }
 }
 
-/// An integer analytic pan assembles from tile residency and stays byte-exact
+/// The opted-in analytic pan assembles from tile residency and stays byte-exact
 /// against the unretained oracle. Figma subpixel keeps its tiled batch.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     let doc = json!({
@@ -1442,18 +1443,18 @@ fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     let mut oracle = Engine::new();
     oracle.load_document(&doc).unwrap();
     let first = frame(0.);
-    let shown = engine.render(&first).unwrap();
+    let shown = engine.render_display_with_tiles(&first).unwrap();
     assert_eq!(shown, oracle.render_unretained(&first).unwrap());
     assert!(
         engine.tiled_renderer().is_some(),
         "an integer analytic pan assembles from tile residency"
     );
-    assert_eq!(engine.render(&first).unwrap(), shown);
+    assert_eq!(engine.render_display_with_tiles(&first).unwrap(), shown);
     let panned = frame(-96.);
-    let moved = engine.render(&panned).unwrap();
+    let moved = engine.render_display_with_tiles(&panned).unwrap();
     assert_eq!(moved, oracle.render_unretained(&panned).unwrap());
     assert_ne!(moved, shown);
-    assert_eq!(engine.render(&first).unwrap(), shown);
+    assert_eq!(engine.render_display_with_tiles(&first).unwrap(), shown);
     let mut subpixel = first.clone();
     subpixel.raster_profile = futureox_design_kernel::fidelity::RasterProfile::FigmaSubpixel;
     let mut sub = Engine::new();

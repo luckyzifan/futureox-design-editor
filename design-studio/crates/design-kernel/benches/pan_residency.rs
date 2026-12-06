@@ -4,6 +4,7 @@
 //! keep world-anchored tiles and assemble them. The bench reports wall time,
 //! newly rasterised tiles, and whether those bytes match the unretained frame.
 //! `PAN_PROFILE=display|full` repeats one path for a sampler.
+//! `PAN_TILED_DISPLAY=1` opts the display measurements into analytic residency.
 use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::tiled_renderer::RenderFeatureFlags;
 use futureox_design_kernel::{Engine, RenderOptions, View};
@@ -121,8 +122,9 @@ fn parity(label: &str, profile: RasterProfile, view: View, grid: bool, checkerbo
     let options = options(profile, view, grid, checkerboard);
     let mut full = engine();
     let mut tiled = engine();
-    let a = full.render(&options).expect("oracle");
+    let a = full.render_unretained(&options).expect("oracle");
     let b = tiled.render_tiled_frame(&options, None).expect("tiled").rgba;
+    assert_eq!(a.len(), b.len());
     let pixels = differs(&a, &b);
     println!(
         "parity {label}: bytes={} different_pixels={} match={}",
@@ -143,14 +145,16 @@ fn report(label: &str, samples: &[f64]) {
     );
 }
 
-fn repeat(kind: &str, times: usize) {
+fn repeat(kind: &str, times: usize, tiled_display: bool) {
     let profile = RasterProfile::Analytic;
     let mut engine = engine();
     let cycle = views();
     for i in 0..times {
         let view = cycle[i % cycle.len()];
         let options = options(profile, view, false, false);
-        let frame = if kind == "display" {
+        let frame = if kind == "display" && tiled_display {
+            engine.render_display_with_tiles(&options).expect("tiled display")
+        } else if kind == "display" {
             engine.render(&options).expect("display")
         } else {
             engine.render_unretained(&options).expect("full")
@@ -160,9 +164,10 @@ fn repeat(kind: &str, times: usize) {
 }
 
 fn main() {
+    let tiled_display = std::env::var("PAN_TILED_DISPLAY").as_deref() == Ok("1");
     if let Ok(kind) = std::env::var("PAN_PROFILE") {
         let times: usize = std::env::var("PAN_TIMES").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
-        repeat(&kind, times);
+        repeat(&kind, times, tiled_display);
         return;
     }
     let profile = RasterProfile::Analytic;
@@ -182,7 +187,12 @@ fn main() {
     for view in views() {
         let options = options(profile, view, false, false);
         let started = Instant::now();
-        black_box(display_engine.render(&options).expect("display"));
+        let pixels = if tiled_display {
+            display_engine.render_display_with_tiles(&options)
+        } else {
+            display_engine.render(&options)
+        };
+        black_box(pixels.expect("display"));
         display.push(started.elapsed().as_secs_f64() * 1000.);
     }
     println!(
