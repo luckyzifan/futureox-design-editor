@@ -456,7 +456,12 @@ async fn serve(a: Args) -> Result<(), String> {
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
     // A single bounded blocking task owns the engine, the device and the
     // protocol loop, exactly like the batch mode's worker.
-    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, a.serve_protocol))
+    // Frame-time fallback is only for `auto`: a driver that passes bring-up
+    // but cannot compile or run the exact byte program (e.g. legacy FXC on
+    // Windows) must not leave the session serving only errors. An explicitly
+    // named backend keeps reporting its failures.
+    let auto_fallback = a.backend == "auto";
+    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, auto_fallback, a.serve_protocol))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -473,11 +478,12 @@ struct NativeServeTiles {
 fn serve_loop(
     mut gpu: Option<NativeGpu>,
     font: Option<Vec<u8>>,
-    cpu_tiled: bool,
+    mut cpu_tiled: bool,
+    auto_fallback: bool,
     protocol: Protocol,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
-    let backend = gpu.as_ref().map(|g| g.description().backend.clone());
+    let mut backend = gpu.as_ref().map(|g| g.description().backend.clone());
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -534,16 +540,51 @@ fn serve_loop(
                     native_tiles.cache.clear();
                     Reply::control(json!({"type":"loaded"}))
                 }),
-            Some("frame") => serve_frame(
-                &message,
-                engine.as_mut(),
-                host.as_mut(),
-                gpu.as_mut(),
-                backend.as_deref(),
-                &mut native_tiles,
-                &mut frames,
-                &mut total_render_ms,
-            ),
+            Some("frame") => {
+                let attempt = serve_frame(
+                    &message,
+                    engine.as_mut(),
+                    host.as_mut(),
+                    gpu.as_mut(),
+                    backend.as_deref(),
+                    &mut native_tiles,
+                    &mut frames,
+                    &mut total_render_ms,
+                );
+                match attempt {
+                    Err(error) if auto_fallback && gpu.is_some() && host.is_none() => {
+                        // The device itself is unusable for this frame; drop it
+                        // and continue on the exact CPU tiled renderer so the
+                        // session keeps presenting. Late GPU caches belong to
+                        // a backend this session no longer uses.
+                        eprintln!(
+                            "Native GPU frame failed ({error}); switching to CPU tiled renderer"
+                        );
+                        gpu = None;
+                        cpu_tiled = true;
+                        backend = Some("cpu".to_owned());
+                        native_tiles.cache.clear();
+                        if let Some(engine) = engine.as_mut() {
+                            engine.tiled_renderer_mut().set_flags(RenderFeatureFlags {
+                                rasterize_concurrently: true,
+                                ..RenderFeatureFlags::default()
+                            });
+                        }
+                        host = Some(TiledFrameHost::new());
+                        serve_frame(
+                            &message,
+                            engine.as_mut(),
+                            host.as_mut(),
+                            None,
+                            backend.as_deref(),
+                            &mut native_tiles,
+                            &mut frames,
+                            &mut total_render_ms,
+                        )
+                    }
+                    other => other,
+                }
+            }
             Some("stats") => match &engine {
                 Some(engine) => serde_json::to_value(engine.gpu_memory_breakdown())
                     .map(|gpu_memory| Reply::control(json!({"type":"stats","stats":{"gpu_memory":gpu_memory}})))
