@@ -27,7 +27,7 @@ function textLayerTitle(text: string) {
 }
 
 function updateTextLayerTitle(node: DesignNode, value: string) {
-  if (interfacePreference.getSnapshot().uiMode !== 'figma' || node.text === value) return
+  if (node.text === value) return
   const placeholder = node.name === '文字' && (!node.text || node.text === '双击编辑文字')
   if (placeholder || node.name === textLayerTitle(node.text)) node.name = textLayerTitle(value) || '文字'
 }
@@ -162,7 +162,7 @@ export function TextInput({
         if (e.nativeEvent.isComposing || composing.current) return
         if (e.key === 'Escape') {
           e.preventDefault()
-          const cancel = !canvas || interfacePreference.getSnapshot().uiMode !== 'figma'
+          const cancel = !canvas
           if (cancel) {
             input.current!.value = original.current
             value.current = original.current
@@ -974,8 +974,7 @@ export function CanvasTextEditor({
           navigate(e)
           if (e.key === 'Escape') {
             e.preventDefault()
-            const cancel = interfacePreference.getSnapshot().uiMode !== 'figma'
-            if (!finish(cancel, true) && !cancel && !pendingFont.current) finish(true, true)
+            if (!finish(false, true) && !pendingFont.current) finish(true, true)
           }
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             e.preventDefault()
