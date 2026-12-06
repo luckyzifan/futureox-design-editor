@@ -338,7 +338,8 @@ export interface Driver {
   sourceProgramOffset?(path:PathMesh):number|undefined
   prepareOpaqueSolids?(nodes:readonly {path:PathMesh;bounds:Rect}[],target:Rect,color:readonly number[],region?:Rect):OpaqueSolidBatch|undefined
   drawOpaqueSolids?(batch:OpaqueSolidBatch,target:Texture,sample:number):boolean
-  /** Analytic area/rect coverage fused into exact solid paint-over. One draw. */
+  /** Analytic area/rect coverage fused into exact solid paint-over. One draw.
+   * False until the device's program exists; fixed for a frame at its start. */
   readonly analyticSolidsReady?: boolean
   analyticSolidRemaining?(): number
   relocateCoverageProgram?(first: number): number | undefined
@@ -424,6 +425,8 @@ export interface Driver {
    * allocation uses the pre-admitted physical row layout, not logical bytes. */
   uploadExactFilterPacket?(bytes: Uint8Array, width: number, height: number): Texture
   readonly innerShadowPaintOver?: boolean
+  /** Fused shadow-over pass. False until the device's program exists and fixed
+   * for a frame at its start; a driver without it composites shadows step by step. */
   readonly exactShadowOver?: boolean
   readonly scratchBytes?: number
   /** Logically retired table storage still owned until a real completion. */

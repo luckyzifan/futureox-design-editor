@@ -45,7 +45,7 @@ struct Args {
     serve: bool,
     serve_protocol: Protocol,
 }
-fn args() -> Result<Args, String> {
+fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut input: Option<PathBuf> = None;
     let mut output = None;
     let mut font = None;
@@ -62,12 +62,12 @@ fn args() -> Result<Args, String> {
     let mut pan_step: Option<f64> = None;
     let mut serve = false;
     let mut serve_protocol = Protocol::Json;
-    let mut args = std::env::args().skip(1);
     while let Some(key) = args.next() {
         if key == "--help" || key == "-h" {
             println!(
                 "design-render --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100] [--linear result.f32] [--color-output srgb|display-p3|rec2100-pq|rec2100-hlg] [--tone-map clip|reinhard|none] [--no-tile-cache] [--image-mips] [--cpu-tiled]\ndesign-render --serve [--serve-protocol json|frb1] [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--cpu-tiled]\nInput JSON: {{\"document\": <design document>, \"options\": <RenderOptions>}}. Native GPU supports analytic, figma, figmaSubpixel and figmaSoftware. GPU errors are reported; CPU is an explicit backend. Repeated renders reuse the dirty tile cache (byte-identical, falls back to full frames on rejection); --image-mips enables level-selected image sampling on both engines. --cpu-tiled routes frames through the kernel's Sketch-parity CPU tiled renderer (bucket-snapped zooms assemble tile residency byte-identically; other conditions fall back to full frames and are reported).\nServe mode speaks stdin/stdout JSON lines (the Electron native render bridge protocol): {{\"cmd\":\"load\",\"document\":\"<json>\",\"font\":\"<base64, optional>\"}} -> {{\"type\":\"loaded\"}}, {{\"cmd\":\"frame\",\"options\":<RenderOptions>,\"damage\":null|[[x,y,w,h]...],\"pan\":0}} -> {{\"type\":\"frame\",\"width\":W,\"height\":H,\"rgba\":\"<base64>\",\"stats\":{{...,\"gpu_memory\":<four-bucket breakdown>}}}}, {{\"cmd\":\"stats\"}} -> {{\"type\":\"stats\",\"stats\":{{\"gpu_memory\":...}}}}, {{\"cmd\":\"stop\"}} exits; errors answer {{\"type\":\"error\",\"message\":\"...\"}} and keep the loop alive. The default serve backend is the native GPU (Metal on macOS) with the kernel's four-bucket memory ledger installed into the device; --backend cpu forces the CPU tiled host for debugging."
             );
+            println!("--cpu-tiled selects CPU before device initialization and requires --backend auto or cpu.");
             std::process::exit(0);
         }
         if key == "--compare-cpu" {
@@ -121,9 +121,25 @@ fn args() -> Result<Args, String> {
     if !(1..=100).contains(&repeat) {
         return Err("Repeat must be 1..100".into());
     }
+    if cpu_tiled {
+        match backend.as_str() {
+            "auto" => backend = "cpu".into(),
+            "cpu" => {}
+            "metal" | "vulkan" | "dx12" => {
+                return Err("--cpu-tiled requires --backend auto or cpu".into());
+            }
+            _ => return Err("Unknown backend".into()),
+        }
+    }
+    if compare && backend == "cpu" {
+        return Err("--compare-cpu requires a GPU backend".into());
+    }
     // `--input -` is the bridge's stdin marker; it implies serve mode.
     serve = serve || input.as_ref().is_some_and(|path| path.as_os_str() == "-");
     if serve {
+        if compare {
+            return Err("--compare-cpu requires a batch render".into());
+        }
         return Ok(Args{pan_step,input:PathBuf::new(),output:PathBuf::new(),font,rgba:None,linear:None,color_output:None,backend,compare:false,repeat:1,tile_cache,image_mips,cpu_tiled,serve:true,serve_protocol});
     }
     let color_output = if color_space.is_some() || tone_map.is_some() {
@@ -152,6 +168,50 @@ async fn read(path: &PathBuf, limit: u64) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod cli_tests {
+    use super::args;
+
+    #[test]
+    fn cpu_tiled_selects_cpu_in_batch_and_serve_modes() {
+        let batch = args(
+            ["--input", "fixture.json", "--output", "frame.png", "--cpu-tiled"]
+                .into_iter().map(str::to_owned),
+        ).unwrap();
+        assert!(!batch.serve);
+        assert!(batch.cpu_tiled);
+        assert_eq!(batch.backend, "cpu");
+
+        let serve = args(
+            ["--serve", "--cpu-tiled", "--backend", "auto"].into_iter().map(str::to_owned),
+        ).unwrap();
+        assert!(serve.serve);
+        assert!(serve.cpu_tiled);
+        assert_eq!(serve.backend, "cpu");
+    }
+
+    #[test]
+    fn cpu_tiled_rejects_an_explicit_gpu_or_a_gpu_comparison() {
+        let backend = args(
+            ["--serve", "--cpu-tiled", "--backend", "dx12"].into_iter().map(str::to_owned),
+        );
+        assert_eq!(backend.err().as_deref(), Some("--cpu-tiled requires --backend auto or cpu"));
+
+        let compare = args(
+            ["--input", "fixture.json", "--output", "frame.png", "--cpu-tiled", "--compare-cpu"]
+                .into_iter().map(str::to_owned),
+        );
+        assert_eq!(compare.err().as_deref(), Some("--compare-cpu requires a GPU backend"));
+    }
+
+    #[test]
+    fn gpu_comparison_is_batch_only() {
+        let result = args(["--input", "-", "--compare-cpu"].into_iter().map(str::to_owned));
+        assert_eq!(result.err().as_deref(), Some("--compare-cpu requires a batch render"));
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     if let Err(e) = run().await {
@@ -160,7 +220,7 @@ async fn main() {
     }
 }
 async fn run() -> Result<(), String> {
-    let a = args()?;
+    let a = args(std::env::args().skip(1))?;
     if a.serve {
         return serve(a).await;
     }
@@ -179,7 +239,7 @@ async fn run() -> Result<(), String> {
         _ => return Err("Unknown backend".into()),
     };
     #[cfg(windows)]
-    let mut gpu = acquire_gpu(backends, a.backend == "auto")?;
+    let mut gpu = acquire_gpu(backends, a.backend == "auto" && !a.compare)?;
     #[cfg(not(windows))]
     let mut gpu = if backends.is_empty() {
         None

@@ -329,7 +329,20 @@ export class WebGpuDriver implements Driver {
     this.presenter?.cancelQueuedPoseRepaint(frame,slot,owner,sequence)
   }
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
-  presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame) }
+  presentFrame(frame: ResidentFrame) {
+    this.presenter?.draw(frame)
+    // The first presented frame of a scene that draws something asks for the
+    // two programs later frames may adopt: none of them competed with the
+    // programs a first frame waited for, and a blank canvas never needs them.
+    if (this.displayUpgradesWanted && !this.displayUpgrades) void this.requestDisplayUpgrades().catch(() => {})
+  }
+  /** Both programs a displayed frame may run ahead of, once per device. The
+   * registry keeps a failed build, and so does the device: a frame that
+   * follows it rejects with that error instead of drawing without it. */
+  private requestDisplayUpgrades() {
+    return this.displayUpgrades ??= this.pipelines.prepare(['shadow-over', 'analytic-solid']).then(
+      () => {}, error => { this.displayUpgradeFailure = { error }; throw error })
+  }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
   replacePresented(slot:number,next:number){this.presenter?.replace(slot,next)}
   snapshotExactClippedViewport(...args: Parameters<ResidentPresenter['snapshotExactClippedViewport']>) { return this.presenter?.snapshotExactClippedViewport(...args) }
@@ -374,7 +387,10 @@ export class WebGpuDriver implements Driver {
   displayImageSourcePasses = 0
   readonly scalarAlphaFilter = true
   readonly innerShadowPaintOver = true
-  readonly exactShadowOver = true
+  // Decided once per frame in begin(). Until its program exists the renderer
+  // composites shadows through the path of a driver without this property.
+  private frameExactShadowOver = false
+  get exactShadowOver(){return this.frameExactShadowOver}
   private displayFilters = false
   private displayFilterRadiusLimit?: number
   private boundedDisplayFilterFailed = false
@@ -653,6 +669,13 @@ private queuedNativeInteractionPresentation = false
   private exactMotionModule?: GPUShaderModule
   private requiresExactBoxFilters = false
   private modePipelines = new Map<number, GPURenderPipeline>()
+  // The two programs a displayed frame may run ahead of (see exactShadowOver
+  // and analyticSolidsReady). Nothing requests them before a scene that draws
+  // something is presented; a failed build is kept and fails every later frame
+  // of the device, as a failed compose program does.
+  private displayUpgradesWanted = false
+  private displayUpgrades?: Promise<void>
+  private displayUpgradeFailure?: { error: unknown }
   private filterPipelines: GPURenderPipeline[] = []
   private smallExactBoxPipeline?: GPURenderPipeline
   private smallExactBoxBuild?: Promise<void>
@@ -1157,13 +1180,14 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       primitive: { topology: 'triangle-list' },
     })
     })
+    const make = (entryPoint: string) => this.device.createRenderPipelineAsync({ layout,
+      vertex: { module, entryPoint: 'quad' }, fragment: { ...this.compositorStage(module, entryPoint), targets: [{ format: this.layerFormat }] },
+      primitive: { topology: 'triangle-list' } })
     if (this.managed && this.emptySceneComposeEnabled) this.registerManagedComposePipelines(layout, module)
-    else register('compose', async () => {
+    else {
+    register('compose', async () => {
     if (this.managed) {
-      const make = (entryPoint: string) => this.device.createRenderPipelineAsync({ layout,
-        vertex: { module, entryPoint: 'quad' }, fragment: { ...this.compositorStage(module, entryPoint), targets: [{ format: this.layerFormat }] },
-        primitive: { topology: 'triangle-list' } })
-      ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactShadowOver'), make('exactImageResolveStep')])
+      ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.imageResolveStepPipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactImageResolveStep')])
       this.alphaResolvePipeline = await this.device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' }, fragment: { ...this.compositorStage(module, 'exactAlphaResolve'), targets: [{ format: 'r32float' }] },
         primitive: { topology: 'triangle-list' } })
@@ -1191,6 +1215,11 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
     }
     })
+    // Not part of the group: it is requested by the first presented frame
+    // (presentFrame), and a displayed frame composites shadows step by step
+    // until it exists (see exactShadowOver).
+    if (this.managed) register('shadow-over', async () => { this.shadowOverPipeline = await make('exactShadowOver') })
+    }
     this.solidLayout = this.device.createBindGroupLayout({
       entries: [
         {
@@ -1227,12 +1256,40 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
       primitive: { topology: 'triangle-list' },
     })
+    if (this.managed) return
     this.analyticSolidPipeline = await this.device.createRenderPipelineAsync({
       layout: solidPipelineLayout,
       vertex: { module: analyticModule, entryPoint: 'quad' },
       fragment: { module: analyticModule, entryPoint: 'analyticSolidFragment', targets: [{ format: this.layerFormat }] },
       primitive: { topology: 'triangle-list' },
     })
+    })
+    // Not part of the managed solid group: it is requested by the first
+    // presented frame (presentFrame), and a displayed frame keeps the sampled
+    // batch until it exists (see analyticSolidsReady). The group still
+    // validates the module, so a broken shader fails the first frame as before.
+    if (this.managed) register('analytic-solid', async () => {
+    const device = this.device
+    const module = device.createShaderModule({
+      code: analyticSolidBatchWgsl(
+        this.managed,
+        this.displayMath,
+        import.meta.env.VITE_DESIGN_EXACT_IDENTITIES === '1',
+        import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0',
+      ),
+      label: 'Analytic solid and gradient batch',
+    })
+    const errors = (await module.getCompilationInfo()).messages.filter((msg) => msg.type === 'error')
+    if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
+    this.assertPipelinePublicationOwner(device)
+    const pipeline = await device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout, this.solidLayout] }),
+      vertex: { module, entryPoint: 'quad' },
+      fragment: { module, entryPoint: 'analyticSolidFragment', targets: [{ format: this.layerFormat }] },
+      primitive: { topology: 'triangle-list' },
+    })
+    this.assertPipelinePublicationOwner(device)
+    this.analyticSolidPipeline = pipeline
     })
     this.pipelines.register('opaque-solid', async () => {
       const module=this.device.createShaderModule({code:opaqueSolidShader,label:'Exact opaque four-sample group'})
@@ -1373,6 +1430,9 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         primitive: { topology: 'triangle-list' } })
       fulfilled.set(entryPoint, pipeline)
     }, false)
+    // Under this opt-in the compose group still builds exactShadowOver itself;
+    // the name the first presented frame asks for resolves to that job.
+    registry.register('shadow-over', async () => { await registry.prepare([key('exactShadowOver')]) }, false)
     registry.register('compose:empty-copy', async () => {
       await registry.prepare([key('exactPresent'), key('exactCopyCorner')])
       this.copyPipeline = fulfilled.get('exactPresent')!
@@ -1519,7 +1579,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
+    if (displayOnly && this.managed && scene.roots?.length) this.displayUpgradesWanted = true
     await this.pipelines.prepare(required)
+    // A program a displayed frame may run ahead of failed to build: nothing
+    // more is drawn with this device. An export or a readback is not a
+    // displayed frame and waits for both programs.
+    if (this.displayUpgradeFailure) throw this.displayUpgradeFailure.error
+    if (!displayOnly && this.managed) await this.requestDisplayUpgrades()
     if (this.sampleOnlyRequested && required.has('area')) {
       await this.prepareSampleOnlyCoverage()
       if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
@@ -2234,6 +2300,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
     this.sampleOnlyPrograms.resetFrame(); this.sampleOnlyDispatch = undefined
     this.sampleOnlyCoveragePasses = this.sampleOnlyCoveragePixels = this.packedCoverageFramePasses = 0
+    // Decided here, not at a draw: neither program can change the paths of a
+    // frame that has already started encoding.
+    this.frameAnalyticSolidsReady = !!this.analyticSolidPipeline
+    this.frameExactShadowOver = !!this.shadowOverPipeline
     this.discardByteTentEncoder(this.encoder)
     this.geometryUploadBytes = 0
     this.uniformUploadBytes = 0
@@ -3547,7 +3617,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.noteDraw(64)
     this.triangles += count * 2
   }
-  get analyticSolidsReady(){return !!this.analyticSolidPipeline}
+  // Decided once per frame in begin(): the program may finish at any await.
+  private frameAnalyticSolidsReady = false
+  get analyticSolidsReady(){return this.frameAnalyticSolidsReady}
   analyticSolidRemaining() {
     return Math.floor((this.solidData.length - this.solidOffset) / ANALYTIC_SOLID_FLOATS)
   }

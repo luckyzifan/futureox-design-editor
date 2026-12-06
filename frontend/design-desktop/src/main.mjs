@@ -60,7 +60,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference } from './gpu-preference.mjs'
+import { gpuPreferenceSwitches, mergedChromiumFeatures, selectGpuColdStartFallbackMs, selectGpuPreference, selectGpuShaderCacheFeatures } from './gpu-preference.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -92,12 +92,15 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+const gpuShaderCacheFeatures = selectGpuShaderCacheFeatures(process.env.CORE_GPU_SHADER_CACHE_LIMITS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
   app.commandLine.appendSwitch('disable-gpu')
   app.commandLine.appendSwitch('disable-software-rasterizer')
 } else {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
+  if (gpuShaderCacheFeatures.length)
+    app.commandLine.appendSwitch('enable-features', mergedChromiumFeatures(app.commandLine.getSwitchValue('enable-features'), gpuShaderCacheFeatures))
 }
 const applicationName = app.isPackaged ? app.getName() : 'futureox-desgin'
 app.setName(applicationName)
