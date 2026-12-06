@@ -430,6 +430,8 @@ fn dx12_shader_compiler() -> wgpu::Dx12Compiler {
     let compiler = match value.trim() {
         "" | "auto" => DEFAULT_DX12_COMPILER,
         "fxc" => wgpu::Dx12Compiler::Fxc,
+        // Requires a build with `--features design-gpu/static-dxc`; without
+        // it wgpu reports the compiler as unavailable at device creation.
         "static" | "static-dxc" => wgpu::Dx12Compiler::StaticDxc,
         "dxc" => wgpu::Dx12Compiler::DynamicDxc {
             dxc_path: "dxcompiler.dll".into(),

@@ -8,6 +8,9 @@ license.workspace = true
 [features]
 default = []
 hardware-tests = []
+# Windows-msvc only: link the DirectX Shader Compiler so the DX12 backend can
+# compile programs the legacy FXC cannot (see device.rs DEFAULT_DX12_COMPILER).
+static-dxc = ["wgpu/static-dxc"]
 
 [dependencies]
 futureox-design-kernel = { path = "../design-kernel" }
