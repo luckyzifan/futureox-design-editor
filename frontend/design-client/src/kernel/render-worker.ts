@@ -10,6 +10,7 @@ import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import { initializeKernelModule } from './module'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
 import { setDeviceDiagnosticRequestContext, beginDeviceRecovery, deviceDiagnosticFields, deviceLifecyclePhase, type DeviceDiagnosticFields } from './gpu/device-lifecycle-diagnostics'
+import { programBuildsSettled } from './gpu/program-builds'
 import { GridMeasurements } from './grid-measurements'
 import { RenderFailureAttempts, renderFailureFields, withRenderFailureStage } from './render-failure-telemetry'
 import { boundedPatchWire, supportsAcknowledgedPropertyPatch } from './authored-patch-transition'
@@ -1503,6 +1504,19 @@ self.onmessage = (e) => {
   }
   if (request.command === 'prepare-port') {
     if (!preparation && !laneState.enginePromise && request.port instanceof MessagePort) preparation = new PreparationChannel(request.port, { enabled: () => terminalDiagnostics.enabled, owner: () => diagnosticRequestId, record: (event, fields) => terminalDiagnostics.record(event, fields) }, request.hostFonts === true)
+    return
+  }
+  if (request.command === 'quiesce') {
+    // The client gave this worker up (a display that fell back to CPU) and
+    // sends nothing more. Last in the serialized queue, it ends the worker
+    // once no program build is in flight: a device dropped with builds still
+    // running makes Chromium's GPU process wait for them on the thread that
+    // presents every frame, so the CPU picture replacing that display could
+    // not appear until they ended.
+    void queue.run(async () => {
+      await programBuildsSettled()
+      self.close()
+    })
     return
   }
   const channel = request.channel === 'interaction' ? 'interaction' : 'canvas'

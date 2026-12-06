@@ -31,6 +31,7 @@ import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-ba
 import { compositorSpecialization, type WgslStageEntry } from './wgsl-specialization'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
+import { trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import { linearRetainedCaptureWgsl } from './linear-retained-capture'
 import { emptyManagedComposeScene } from './empty-scene-compose'
@@ -861,15 +862,15 @@ private queuedNativeInteractionPresentation = false
     if (timing && !adapter.features.has('timestamp-query')) throw new Error('GPU timestamp queries unavailable')
     const requiredFeatures: GPUFeatureName[] = timing ? ['timestamp-query'] : []
     if (adapter.features.has('float32-filterable')) requiredFeatures.push('float32-filterable')
-    this.device = await adapter.requestDevice({ requiredFeatures })
-      .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) })
+    this.device = trackProgramBuilds(await adapter.requestDevice({ requiredFeatures })
+      .catch(error => { throw new Error(`GPU_UNAVAILABLE: ${String(error)}`, { cause: error }) }))
     if(!this.hdr&&import.meta.env.VITE_DESIGN_SEPARATE_PRESENT_DEVICE==='1'){
       // GPUAdapter is single-use on current Chromium. The same hardware class
       // supplies a presentation-only queue; all document pixel work stays on
       // this existing renderer and its unchanged working-resource budget.
       const displayAdapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
       if(!displayAdapter||displayAdapter.info.isFallbackAdapter)throw Error('Hardware presentation adapter unavailable')
-      this.presentationDevice=await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}})
+      this.presentationDevice=trackProgramBuilds(await displayAdapter.requestDevice({requiredLimits:{maxTextureDimension2D:this.device.limits.maxTextureDimension2D}}))
       this.presentationDevice.lost.then(info=>{
         if(this.terminal)return
         this.terminal=true

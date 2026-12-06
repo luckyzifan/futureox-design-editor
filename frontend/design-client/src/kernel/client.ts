@@ -28,6 +28,7 @@ import { interactionDocumentSource } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { retireWorker } from './retired-worker'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -563,6 +564,9 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
+  /** Set once this worker announced GPU program construction. From then on the
+   * client never ends it, only asks it to end itself (see reset). */
+  private workerBuildsPrograms = false
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -616,6 +620,7 @@ export class KernelClient {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
+    this.workerBuildsPrograms = false
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
@@ -716,6 +721,9 @@ export class KernelClient {
         }
         return
       }
+      // Announced before every device creation, for any request: the worker may
+      // hold GPU programs from here on, whatever becomes of that request.
+      if (e.data.gpuBuild !== undefined) this.workerBuildsPrograms = true
       const p = this.pending.get(e.data.id)
       if (!p) {
         this.terminalDiagnostics.record('stale-drop',{requestId:e.data.id,reasonCode:1})
@@ -827,11 +835,16 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
+    // This client no longer uses its worker: release the page GPU slot and hand
+    // it to the next queued client.
     this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const worker = this.worker
     this.worker = undefined
+    // A worker that started constructing GPU programs may still be doing so,
+    // and a device dropped with builds in flight stalls every later frame: it
+    // is asked to finish and end itself, this client closing or not. Any other
+    // worker is ended.
+    if (worker) { if (this.workerBuildsPrograms) retireWorker(worker); else worker.terminate() }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
