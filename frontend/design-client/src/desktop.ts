@@ -402,6 +402,7 @@ export interface DesktopBridge {
   readonly documentCodec?: { readonly decoding?: 'json-parse-v1'; readonly encoding?: 'json-stringify-v1'; encode(document: unknown): Promise<string>; decode(json: string): Promise<unknown>; encodeIncremental?(request: import('./resident-document-encoder').CodecDelta): Promise<import('./resident-document-encoder').CodecReceipt> }
   readonly preparation?: {
     readonly terminalPortV1?: boolean
+    readonly canvasPatchPortV1?: boolean
     cancel?(session: string, cancellationId: number): Promise<void>
     open(): Promise<string>
     request(session: string, request: { lane: string; method: string; args: unknown[]; cancellationId?: number; diagnostics?: { originChannelId: number; requestId: number; preparationId: number } }): Promise<import('./kernel/preparation-channel').PreparationReply>

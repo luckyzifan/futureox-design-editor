@@ -1428,3 +1428,63 @@ fn a_nested_boolean_or_a_moved_operand_does_not_keep_the_group_pose() {
     let operand = std::collections::BTreeMap::from([("b".into(), Transform([1., 0., 0., 1., 120., 40.]))]);
     assert!(!engine.apply_interaction_transforms(&operand).unwrap());
 }
+
+#[test]
+fn rigid_hug_text_leaf_pose_preserves_anchor_shift_and_matches_fresh_engine() {
+    for align in ["start", "center", "end"] {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 21, "id": "hug-text-render", "name": "hug text render",
+            "pages": [{"id": "p", "name": "page", "children": ["board"], "background": "#ffffff"}],
+            "nodes": {
+                "board": {"id": "board", "kind": "frame", "width": 320, "height": 220, "children": ["label"],
+                    "fills": [{"kind": "solid", "color": "#f8fafc"}]},
+                "label": {
+                    "id": "label", "kind": "text", "text": "87,859", "width": 156, "height": 52,
+                    "transform": [1, 0, 0, 1, 38.5, 13],
+                    "sizing": {"width": "hug", "height": "hug"},
+                    "textStyle": {"fontSize": 28, "align": align},
+                    "fills": [{"kind": "solid", "color": "#111827"}]
+                }
+            }
+        })).unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 320, "height": 220, "view": {"x": 0, "y": 0, "zoom": 1}
+        })).unwrap();
+        let font_bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+        let mut engine = Engine::new();
+        engine.load_font(&font_bytes).unwrap();
+        engine.install_document(doc).unwrap();
+        engine.compile_gpu(&options).unwrap();
+        let pose = std::collections::BTreeMap::from([("label".into(), Transform([1., 0., 0., 1., 92.25, 64.5]))]);
+        let damage = engine.interaction_pose_damage(&pose).unwrap().expect("hug text pose damage");
+        assert!(!damage.full);
+        assert_eq!(damage.translation_only, Some(true));
+        assert!(engine.apply_interaction_transforms(&pose).unwrap(), "align={align} hug text must retain pose");
+        assert!(!engine.layout_dirty);
+        let mut fresh = Engine::new();
+        fresh.load_font(&font_bytes).unwrap();
+        fresh.install_document(engine.source_doc.as_ref().unwrap().clone()).unwrap();
+        let fresh_packet = fresh.compile_gpu(&options).unwrap().into_packet().unwrap();
+        assert_eq!(
+            engine.doc.as_ref().unwrap().nodes["label"].transform.0.map(f64::to_bits),
+            fresh.doc.as_ref().unwrap().nodes["label"].transform.0.map(f64::to_bits),
+            "resolved transform bits must match full layout for align={align}"
+        );
+        assert_eq!(engine.compile_gpu(&options).unwrap().into_packet().unwrap(), fresh_packet);
+        assert_eq!(engine.render(&options).unwrap(), fresh.render(&options).unwrap());
+        // Committed patch + undo return must also retain pose and match fresh pixels.
+        let mut moved_node = engine.source_doc.as_ref().unwrap().nodes["label"].clone();
+        moved_node.transform = Transform([1., 0., 0., 1., 38.5, 13.]);
+        let undo_patch = crate::editing::DocumentPatch {
+            nodes: std::collections::BTreeMap::from([("label".into(), Some(moved_node))]),
+            fields: Default::default(),
+        };
+        let undo_damage = engine.apply_document_patch_with_damage(&undo_patch).unwrap();
+        assert!(!undo_damage.full);
+        assert_eq!(undo_damage.translation_only, Some(true));
+        let mut fresh_undo = Engine::new();
+        fresh_undo.load_font(&font_bytes).unwrap();
+        fresh_undo.install_document(engine.source_doc.as_ref().unwrap().clone()).unwrap();
+        assert_eq!(engine.render(&options).unwrap(), fresh_undo.render(&options).unwrap());
+    }
+}

@@ -76,6 +76,7 @@ type IdleWarmContext = {
   epoch: number; generation: number; viewportRevision: number
   view: CanvasCamera; width: number; height: number; dpr: number
   profile: KernelOptions['rasterProfile']; backend: BackendPreference | undefined
+  prepareBeforeFrame?: true
 }
 
 function exactInnerShadowGesture(r: ResidentInteraction) {
@@ -91,6 +92,15 @@ export class InteractionRenderer {
   private client: KernelClient | null = null
   private readonly interactionOwner = ++nextInteractionOwner
   private generation = 0
+  private focusStandbyRequested = false
+  private presentedOverview?: {
+    document: DesignDocument; pageId: string; epoch: number; view: CanvasCamera
+    width: number; height: number; dpr: number
+  }
+  private viewportStandby?: {
+    document: DesignDocument; pageId: string; epoch: number; view: CanvasCamera
+    width: number; height: number; dpr: number; id?: string
+  }
   private captureAbort = new AbortController()
   private poseCaptureAbort?: AbortController
   private nextGeneration() {
@@ -278,6 +288,7 @@ export class InteractionRenderer {
    * transfers to exact canvas tiles, without starting another tiled capture. */
   private handoff?: {
     resident: ResidentInteraction; document: DesignDocument; previousDocument: DesignDocument; epoch: number; viewportRevision: number
+    settled?: true
   }
   error = ''
   warming = false
@@ -294,6 +305,7 @@ export class InteractionRenderer {
   get tracing() { return import.meta.env.DEV || this.poseLog.enabled }
   readonly sampleTrace: { phaseReplay?:boolean; documentForks?:number; total: number; prepare: number; load: number; compile: number; graph: number; finish: number; reused: boolean; active: boolean; backend?:string; reason?:string; scale?:number; pixels?:number;sceneUpdateBytes?:number;geometryUploadBytes?:number;residentProgramHits?:number;residentProgramHitBytes?:number;posePrepareMs?:number;documentMs?:number;translationMs?:number;patchSession?:boolean;affectedNodes?:number;passTimings?:unknown[];compileStats?:Record<string,unknown>;fieldUploadBytes?:number;groupBytes?:number;prefixHits?:number;fieldHits?:number;checkpointMs?:number;fieldMs?:number;drawCalls?:number;passPixels?:number;textureBytes?:number }[] = []
   readonly control: GpuMoveControl
+  private releasingForCommit = false
   onUnreadyTranslation?: (
     document: DesignDocument,
     patches: Parameters<GpuMoveControl['apply']>[1],
@@ -311,11 +323,13 @@ export class InteractionRenderer {
       releaseInput:gesture=>{
         const r=this.resident
         if(gesture==='rotate' && !r?.affine)return
+        if(r && this.usesCanonicalOpticalRelease(r))return
         if(r?.active&&r.live&&r.workerPoses&&!this.error&&!this.inlineDisabled&&r.tiles[0]?.gpuTile) {
           if(r.containedForeground&&!exactInnerShadowGesture(r))this.sharedClient?.stopResidentInteraction(r.tiles[0].gpuTile)
           else this.sharedClient?.settleResidentInteraction(r.tiles[0].gpuTile,this.lastInput.sequence)
         }
       },
+      setReleasingForCommit: releasing => { this.releasingForCommit = releasing },
       isActive: () => !!this.resident?.active,
       guidesInSurface: () => !!this.sharedClient,
       blocksCanvasRefinement:(document,ids,view)=>{
@@ -409,7 +423,8 @@ export class InteractionRenderer {
         if(this.latestCandidate)this.inputs.set(this.latestCandidate,this.lastInput)
         if (!r.live && !retainedRebase) this.lastPresentedInput = this.lastInput
         if (!affine && !this.ready) this.onUnreadyTranslation?.(document, patches, guides)
-        this.changed()
+        if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.releasingForCommit &&
+            r.live && r.workerPoses && !this.inlineDisabled && r.tiles[0]?.gpuTile)) this.changed()
         if (newGesture) this.props?.onReady()
         if (retainedRebase) {
           if (r.tiles.length) this.promoteRetained(this.candidateDocument()!)
@@ -529,7 +544,10 @@ export class InteractionRenderer {
         if (offsets) r.offsets = offsets
         const interruptedBitmapMove = !!offsets && !r.affine && this.overviewImagePose(r) &&
           (this.inlineDisabled || this.liveRunning || !!this.livePending)
-        if(!interruptedBitmapMove&&(!r.containedForeground||exactInnerShadowGesture(r))&&r.live&&r.active&&(offsets||affine)&&r.workerPoses&&this.sharedClient&&!this.liveRunning&&!this.livePending&&r.tiles[0]?.gpuTile){
+        const opticalRelease = !!offsets && this.endedMove && this.usesCanonicalOpticalRelease(r)
+        const retainOpticalPose = opticalRelease && import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE === '1' &&
+          import.meta.env.VITE_DESIGN_CANONICAL_TILE_SCISSOR === '1'
+        if((!opticalRelease||retainOpticalPose)&&!interruptedBitmapMove&&(!r.containedForeground||exactInnerShadowGesture(r))&&r.live&&r.active&&(offsets||affine)&&r.workerPoses&&this.sharedClient&&!this.liveRunning&&!this.livePending&&r.tiles[0]?.gpuTile){
           // Finish the gesture through the already compiled pose session.
           // The settled document lane will apply its own patch; it must not
           // wait behind a redundant whole-viewport interaction render. Both
@@ -543,12 +561,13 @@ export class InteractionRenderer {
           this.handoff = this.props && this.viewport && this.sessionEpoch !== undefined ? {
             resident: r, document, previousDocument: this.props.document, epoch: this.sessionEpoch, viewportRevision: this.viewportRevision,
           } : undefined
-          this.changed();return
+          if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && this.releasingForCommit)) this.changed()
+          return
         }
         const contentRelease = this.props?.active && this.props.gestureKind === 'resize'
         const sketchTranslationRelease = this.props?.figmaBoardPreview === false && this.endedMove && !!offsets && !r.affine
         if (this.sharedClient && r.live && (r.active || contentRelease) &&
-            (contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || offsets && !r.workerPoses || affine) &&
+            (opticalRelease || contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || offsets && !r.workerPoses || affine) &&
             this.viewport && this.props && this.sessionEpoch !== undefined && this.props.epoch === this.sessionEpoch &&
             document.id === r.plan.document.id && this.props.document.id === document.id &&
             this.sameIds(this.props.selection) && document.pages.some(page => page.id === r.plan.pageId) &&
@@ -572,7 +591,7 @@ export class InteractionRenderer {
           // r.active describes visible preview ownership, not permission to
           // enqueue more work. Hiding it here would jump back to old page pixels.
           r.active = !contentRelease || r.tiles.length > 0
-          if (contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || (affine && this.liveRunning)) {
+          if (opticalRelease || contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || (affine && this.liveRunning)) {
             // Keep the completed preview visible while ordinary page tiles
             // repair the released document, without queuing another preview.
             if (r.tiles[0]?.gpuTile) this.sharedClient.stopResidentInteraction(r.tiles[0].gpuTile)
@@ -603,6 +622,22 @@ export class InteractionRenderer {
     if (this.profile !== 'analytic' || !this.viewport || !this.sharedClient ||
         !allowsReducedSampling(this.qualityZoom) || resident.plan.ids.length !== 1) return false
     return isBitmapPoseLayer(resident.plan.document.nodes[resident.plan.ids[0]])
+  }
+
+  private waitForColdInnerShadowPose(resident: ResidentInteraction) {
+    // The exact viewport already supplies the unmodified placement. Queuing
+    // another authored capture here would put the first moved pose behind it.
+    const viewport = this.viewport
+    return import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE === '1' && !!viewport &&
+      this.profile === 'analytic' && viewport.view.zoom >= 2 && exactInnerShadowGesture(resident) &&
+      !resident.affine && !resident.tiles.length && this.settledViewportMatches(resident.plan.document, viewport.view)
+  }
+
+  private usesCanonicalOpticalRelease(resident: ResidentInteraction) {
+    if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE !== '1' || this.profile !== 'analytic' ||
+        resident.affine || resident.plan.ids.length !== 1 || !resident.foregroundExclusions?.length) return false
+    const layer = resident.plan.document.nodes[resident.plan.ids[0]]
+    return layer?.kind === 'vector' && !layer.children.length && layer.effects.every(effect => !effect.visible)
   }
 
   private retainedOffsetsReusable(r: ResidentInteraction, offsets: Map<string, { x: number; y: number }>) {
@@ -651,7 +686,9 @@ export class InteractionRenderer {
   private foregroundSafeFor(r:ResidentInteraction,transforms:Readonly<Record<string,Matrix>>,offsets:ReturnType<typeof interactionOffsets>) {
     if(r.foregroundExclusions&&r.affine&&import.meta.env.VITE_DESIGN_GUARDED_ROTATION_CAPTURE!=='0')
       return !!rigidInteractionCapture(r.plan,transforms,r.rootBounds,r.localizedBounds,r.fixedBounds,r.parentMatrices,r.scale,r.foregroundExclusions)
-    return guardedForegroundSafe(r.foregroundExclusions,r.rootBounds,r.plan.ids,offsets,r.parentLinear,r.scale)
+    const preciseSweep = import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_DIAGONAL_SWEEP === '1' &&
+      r.scale < 2 && this.usesCanonicalOpticalRelease(r)
+    return guardedForegroundSafe(r.foregroundExclusions,r.rootBounds,r.plan.ids,offsets,r.parentLinear,r.scale,preciseSweep)
   }
 
   private readonly planSelections = new WeakMap<InteractionPlan, ReadonlySet<string>>()
@@ -735,10 +772,28 @@ export class InteractionRenderer {
       this.profile === 'figmaSubpixel'
     const warmClipped = (props?.retainedBoardStandby || import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE === '1') &&
       !!props?.clippedBoardHandoff && !!resident && this.useClippedPoseStartup(resident)
-    if ((!warmMask && !legacyWarm && !warmClipped) || !this.sharedClient || this.backend !== 'webgpu' && this.backend !== 'auto' ||
+    const warmAnalytic = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' && this.allowIdleWarm &&
+      this.profile === 'analytic' && !!viewport && !!resident && !resident.affine &&
+      exactInnerShadowGesture(resident) && viewport.view.zoom >= 2 && !props?.navigating &&
+      (import.meta.env.VITE_DESIGN_COLD_INNER_SHADOW_SCOPE !== '1' || this.focusStandbyRequested)
+    const selected = resident && resident.plan.document.nodes[resident.plan.ids[0]]
+    const presented = this.presentedOverview
+    const overviewReady = import.meta.env.VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT !== '1' ||
+      !!presented && !!viewport && !!props && presented.document === props.document &&
+      presented.pageId === resident?.plan.pageId && presented.epoch === props.epoch &&
+      presented.view.x === viewport.view.x && presented.view.y === viewport.view.y &&
+      presented.view.zoom === viewport.view.zoom && presented.width === viewport.width &&
+      presented.height === viewport.height && presented.dpr === viewport.dpr
+    const warmOverviewLeaf = ((overviewReady && selected?.kind === 'vector' && import.meta.env.VITE_DESIGN_VECTOR_SELECTION_WARM === '1') ||
+      (selected?.kind === 'text' && import.meta.env.VITE_DESIGN_TEXT_SELECTION_WARM === '1')) && this.allowIdleWarm &&
+      this.profile === 'analytic' && !!viewport && viewport.view.zoom*viewport.dpr < 2 && !!resident &&
+      !resident.affine && resident.plan.ids.length === 1 && resident.shortTravelBounds?.has(resident.plan.ids[0]) &&
+      selected.effects.every(effect=>!effect.visible) && !props?.navigating &&
+      this.settledViewportMatches(resident.plan.document,viewport.view)
+    if ((!warmMask && !legacyWarm && !warmClipped && !warmAnalytic && !warmOverviewLeaf) || !this.sharedClient || this.backend !== 'webgpu' && this.backend !== 'auto' ||
         !props || !resident?.live || !viewport || this.disposed ||
         props.active || resident.active || this.handoff || this.error || this.liveRunning || this.livePending ||
-        this.lastSettledDocument !== props.document || resident.plan.document !== props.document ||
+        (!warmAnalytic && this.lastSettledDocument !== props.document) || resident.plan.document !== props.document ||
         this.sessionEpoch !== props.epoch || !this.sameIds(props.selection) ||
         resident.tiles.length > 0 && !this.inlineDisabled) return
     const page = props.document.pages.find(page => page.id === resident.plan.pageId)
@@ -752,13 +807,14 @@ export class InteractionRenderer {
     const context: IdleWarmContext = { resident, document: props.document, pageId: resident.plan.pageId,
       ids: [...props.selection], epoch: props.epoch, generation: this.generation, viewportRevision: this.viewportRevision,
       view: { ...viewport.view }, width: viewport.width, height: viewport.height, dpr: viewport.dpr,
-      profile: this.profile, backend: this.backend }
+      profile: this.profile, backend: this.backend, ...(warmAnalytic ? { prepareBeforeFrame: true } : {}) }
     this.idleWarmWaiting = context
     this.idleWarmTimer = setTimeout(() => {
       if (this.idleWarmWaiting !== context) return
       this.idleWarmTimer = undefined; this.idleWarmWaiting = undefined
       if (!this.sameIdleWarmContext(context, this.props, context.pageId, this.profile, this.backend) ||
-          this.lastSettledDocument !== context.document || this.props!.active || resident.active ||
+          (!context.prepareBeforeFrame && this.lastSettledDocument !== context.document) ||
+          this.props!.active || this.props!.navigating || resident.active ||
           this.liveRunning || this.livePending || this.handoff || this.error ||
           resident.tiles.length > 0 && !this.inlineDisabled) return
       // One attempt per stable context, including failures. This moves work to
@@ -767,21 +823,79 @@ export class InteractionRenderer {
         resident.affine = true
         resident.maskWarmOnly = true
       }
-      else if (!legacyWarm && !(warmClipped && this.settledViewportMatches(context.document, context.view))) return
+      else if (!legacyWarm && !context.prepareBeforeFrame &&
+          !((warmClipped || warmAnalytic || warmOverviewLeaf) && this.settledViewportMatches(context.document, context.view))) return
       this.idleWarmAttempt = context; this.idleWarmCapture = context; this.idleWarmFailed = undefined
       this.renderLive(context.document)
-    }, 150)
+    }, warmAnalytic || warmOverviewLeaf ? 0 : 150)
+  }
+
+  acknowledgeOverview(acknowledged: NonNullable<InteractionRenderer['presentedOverview']>) {
+    if (import.meta.env.VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT !== '1' ||
+        !this.viewport || this.viewport.view.zoom * this.viewport.dpr >= 2) return
+    this.presentedOverview = acknowledged
+    this.scheduleIdleWarm()
   }
 
   prepare(props: InteractionProps | undefined, pageId: string, view: CanvasCamera, dpr: number,
     profile: KernelOptions['rasterProfile'], backend: BackendPreference, settledDocument?: DesignDocument,
     size?: { width: number; height: number }, overlay?: SurfaceProps['overlay']) {
+    const previous = this.presentedOverview
+    if (previous && (!props || view.zoom * dpr >= 2 || previous.document.id !== props.document.id ||
+        previous.pageId !== pageId || previous.epoch !== props.epoch)) this.presentedOverview = undefined
+    const standby = this.viewportStandbyProps(props,pageId,view,dpr,profile,backend,settledDocument,size)
+    this.focusStandbyRequested = standby !== props
+    props = standby
     this.prepareCurrent(props,pageId,view,dpr,profile,backend,settledDocument,size,overlay)
     if (this.resident && props && !props.active && settledDocument === props.document) this.resident.repairBounds = undefined
     // Selection/capture replacement can close residents without replacing the
     // complete page. Publish this proof only after the new context is installed.
     if(props&&size&&this.props===props&&settledDocument===props.document)this.settledViewport={document:settledDocument,pageId,epoch:props.epoch,
       view:{...view},dpr,...size,profile,backend}
+  }
+  /** While a high-density frame is already refining, prepare one local pose
+   * at its focus. Selection and presentation still belong to real inputs. */
+  private viewportStandbyProps(props: InteractionProps | undefined, pageId: string, view: CanvasCamera, dpr: number,
+    profile: KernelOptions['rasterProfile'], backend: BackendPreference, settledDocument?: DesignDocument,
+    size?: { width: number; height: number }) {
+    if (import.meta.env.VITE_DESIGN_VIEWPORT_POSE_WARM !== '1' ||
+        !this.allowIdleWarm || !this.sharedClient || !props || props.active || props.selection.length ||
+        props.navigating || !size || profile !== 'analytic' || backend !== 'webgpu' || view.zoom < 2)
+      return props
+    const old = this.viewportStandby
+    if (old && old.document === props.document && old.pageId === pageId && old.epoch === props.epoch &&
+        old.view.x === view.x && old.view.y === view.y && old.view.zoom === view.zoom &&
+        old.dpr === dpr && old.width === size.width && old.height === size.height)
+      return old.id ? { ...props, selection:[old.id] } : props
+    if (settledDocument === props.document) {
+      const ready = this.resident
+      if (!ready || ready.active || ready.held || ready.affine || this.inlineDisabled || this.handoff ||
+          !ready.workerPoses || !ready.tiles[0]?.gpuTile || ready.plan.document !== props.document ||
+          ready.plan.pageId !== pageId || !exactInnerShadowGesture(ready) ||
+          !this.settledViewportMatches(props.document,view)) return props
+      const id=ready.plan.ids[0], transform=props.document.nodes[id].transform
+      if (!ready.displayedTransforms?.[id]?.every((value,i)=>Object.is(value,transform[i]))) return props
+      this.viewportStandby={ document:props.document, pageId, epoch:props.epoch, view:{...view}, dpr,...size,id }
+      return { ...props, selection:[id] }
+    }
+
+    const entries = props.scene?.entriesFor(props.document,pageId,props.epoch) ?? scene(props.document,pageId)
+    const focusX = (size.width/2-view.x)/view.zoom, focusY = (size.height/2-view.y)/view.zoom
+    const radius = 80/view.zoom
+    const density = view.zoom*dpr
+    const nearby = entries.flatMap(entry => {
+      const b=entry.bounds, node=props.document.nodes[entry.id]
+      if (!entry.ancestors.length || entry.hidden || entry.locked || !isInnerShadowFill(node) ||
+          b.width <= 0 || b.height <= 0 || Math.max(b.width,b.height)*density > 384)
+        return []
+      const distance=Math.hypot(b.x+b.width/2-focusX,b.y+b.height/2-focusY)
+      return distance <= radius ? [{ id:entry.id, distance }] : []
+    }).sort((a,b)=>a.distance-b.distance)
+    const matched=nearby.slice(0,4).find(({id})=>buildInteractionDependencyScope(
+      props.document,pageId,entries,[id],{zoom:view.zoom,dpr,allowFixedBackdrop:false}).containedForeground)
+    const id=matched?.id
+    this.viewportStandby={document:props.document,pageId,epoch:props.epoch,view:{...view},dpr,...size,id}
+    return id ? { ...props, selection:[id] } : props
   }
   private prepareCurrent(props: InteractionProps | undefined, pageId: string, view: CanvasCamera, dpr: number,
     profile: KernelOptions['rasterProfile'], backend: BackendPreference, settledDocument?: DesignDocument,
@@ -820,7 +934,7 @@ export class InteractionRenderer {
     }
     const idleWarm = this.idleWarmCapture || this.idleWarmWaiting
     if (idleWarm && (!this.sameIdleWarmContext(idleWarm, props, pageId, profile, backend) ||
-        !props?.active && !this.resident?.active && settledDocument !== idleWarm.document)) {
+        !props?.active && !this.resident?.active && !idleWarm.prepareBeforeFrame && settledDocument !== idleWarm.document)) {
       const capture = this.idleWarmCapture
       this.cancelIdleWarmTimer()
       if (capture) {
@@ -902,7 +1016,8 @@ export class InteractionRenderer {
         this.livePending=this.liveRequested=undefined;this.closeResidents();this.warming=false
       }
     }
-    const r = this.resident, key = props.selection.join(',')
+    let r = this.resident
+    const key = props.selection.join(',')
     const samePolicy = profile === this.profile && backend === this.backend
     const handoff = this.handoff
     if (handoff) {
@@ -911,15 +1026,34 @@ export class InteractionRenderer {
       if (props.document === handoff.previousDocument && props.document !== handoff.document &&
           props.epoch === handoff.epoch && r === handoff.resident && r.plan.pageId === pageId &&
           this.sameIds(props.selection) && samePolicy && !!this.viewport && !cameraChanged &&
-          this.viewportRevision === handoff.viewportRevision) return
+          this.viewportRevision === handoff.viewportRevision) {
+        const leaf = r.plan.ids.length === 1 && props.document.nodes[r.plan.ids[0]]
+        const restoredLeaf = leaf &&
+          ((leaf.kind === 'vector' && import.meta.env.VITE_DESIGN_VECTOR_SELECTION_WARM === '1') ||
+            (leaf.kind === 'text' && import.meta.env.VITE_DESIGN_TEXT_SELECTION_WARM === '1')) &&
+          handoff.settled && settledDocument === props.document && !props.active &&
+          r.shortTravelBounds?.has(leaf.id) &&
+          leaf.effects.every(effect => !effect.visible) && profile === 'analytic' && view.zoom*dpr < 2
+        if (!restoredLeaf) return
+        // Undo can restore the exact object reference that preceded commit.
+        // Once the committed frame has settled, that reference represents a
+        // new gesture base, and its warmed native crop needs a fresh origin.
+        this.nextGeneration()
+        this.closeResidents()
+        this.pending = undefined
+        this.pendingDensity = undefined
+        this.livePending = this.liveRequested = undefined
+        r = undefined
+      }
       const sameHandoff = !!r && r === handoff.resident && props.document === handoff.document &&
         props.epoch === handoff.epoch && r.plan.pageId === pageId && this.sameIds(props.selection) &&
         !!this.viewport && samePolicy && !cameraChanged && this.viewportRevision === handoff.viewportRevision
       if (r && sameHandoff) {
         // ProgressiveSurface supplies fullPlanReady here. Waiting for a later
         // presentation ACK would keep the interaction layer covering that frame.
-        if (settledDocument === props.document && r.active) {
-          r.active = false; props.onReady()
+        if (settledDocument === props.document) {
+          handoff.settled = true
+          if (r.active) { r.active = false; props.onReady() }
         }
         // Retain the ownership fence across idle React updates, even after
         // preview retirement. A real apply(), changed authored snapshot or
@@ -963,6 +1097,7 @@ export class InteractionRenderer {
       r.active = true
       this.liveAuthored = props.document
       const candidate = this.latestPatch?.document === props.document ? this.candidateDocument() : undefined
+      if (!candidate && this.waitForColdInnerShadowPose(r)) return
       this.renderLive(candidate || props.document)
       return
     }
@@ -1156,7 +1291,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                   this.props?.document === props.document && this.props.active &&
                   !this.endedDocument && !this.liveRunning && !this.livePending) this.renderLive(props.document)
             })
-          } else this.renderLive(props.document)
+          } else if (!this.waitForColdInnerShadowPose(this.resident)) this.renderLive(props.document)
         } else { this.liveDeferred = true; this.scheduleIdleWarm() }
       } else { this.releaseClient() }
       props.onReady(); this.changed(); return
@@ -1545,21 +1680,30 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           captureSerial = this.recoverySerial; captureHadScope = !!this.recoveryScope
           const started = performance.now()
           const viewportRevision = this.viewportRevision
-          const document = this.pendingLiveDocument()!, sampleOrder = this.livePendingOrder; this.livePending = undefined
+          let document = this.pendingLiveDocument()!
+          const sampleOrder = this.livePendingOrder
+          this.livePending = undefined
           this.traceHandoff(3,0,sampleOrder,token)
           // A capture of an authored baseline is not the latest pointer pose.
           // Never acknowledge a newer input that merely arrived during setup.
-          const input = this.inputs.get(document) || { sequence: 0, at: 0 }
+          let input = this.inputs.get(document) || { sequence: 0, at: 0 }
           // Freeze the actual consumed input before any preparation or await.
           captureCause=this.poseLog.enabled?captureFailureCause(input.sequence,token,this.props?.epoch??0,this.poseActions.fields(input.sequence)):undefined
           causePhase=1;causeAttempt=0;causeBranch=0
           const offsets = interactionOffsets(resident.plan, document)
-          const capturedCommands=this.captureMoveOverlay(document,resident,offsets)
+          let sampledOffsets = offsets
+          let capturedCommands = this.captureMoveOverlay(document,resident,offsets)
           const roots = resident.rootBounds
           const transforms=resident.affine
             ? Object.fromEntries(resident.plan.ids.map(id=>[id,document.nodes[id]?.transform]))
             : {}
           const foregroundSafe = this.foregroundSafeFor(resident,transforms,offsets)
+          const boundedAnalyticLeaf = import.meta.env.VITE_DESIGN_BOUNDED_ANALYTIC_LEAF === '1' &&
+            this.profile === 'analytic' && !!this.sharedClient && !!this.viewport && !!offsets &&
+            foregroundSafe && !resident.affine && resident.plan.ids.length === 1 &&
+            resident.shortTravelBounds?.has(resident.plan.ids[0]) === true &&
+            !resident.fixedBounds?.has(resident.plan.ids[0])
+          const coldInnerShadow = boundedAnalyticLeaf && this.waitForColdInnerShadowPose(resident)
           this.liveCapture={resident,generation:token,foreground:foregroundSafe}
           if (resident.foregroundExclusions && foregroundSafe !== resident.foregroundCaptureBounds) {
             resident.captureBounds = undefined; resident.foregroundCaptureBounds = foregroundSafe
@@ -1569,7 +1713,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             height: this.viewport.height / this.viewport.view.zoom } : offsets && roots && resident.plan.ids.every(id => roots.has(id))
             ? unionBounds([...roots].map(([id, b]) => ({ ...b, x: b.x + (offsets.get(id)?.x || 0), y: b.y + (offsets.get(id)?.y || 0) })))
             : unionBounds(scene(document, resident.plan.pageId).map(e => e.bounds))
-          const pad = this.viewport ? 16 : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
+          const pad = this.viewport ? (coldInnerShadow ? 4 : 16) : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
             .map(e => e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))))
           const paddedWidth = Math.ceil((bounds.width + 2 * pad) * resident.scale) + 1
           const paddedHeight = Math.ceil((bounds.height + 2 * pad) * resident.scale) + 1
@@ -1708,6 +1852,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             const shortTravel = this.profile === 'analytic' && resident.plan.ids.every(id => resident.shortTravelBounds?.has(id))
             let guard = maskedRotation || bitmapViewport ? pad :
               localizedContentEdit && this.viewport ? pad + Math.max(24 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
+              coldInnerShadow && this.viewport ? pad + 4 / this.viewport.view.zoom :
+              boundedAnalyticLeaf && this.viewport ? pad + Math.max(96 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               shortTravel && this.viewport ? pad + Math.max(16 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
@@ -1718,7 +1864,43 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               if ((bounds.width + 2 * travelGuard) * (bounds.height + 2 * travelGuard) * resident.scale ** 2 <= 4_194_304)
                 guard = travelGuard
             }
-            b = resident.captureBounds = expandedInteractionCapture(b, { x: bounds.x - guard, y: bounds.y - guard, width: bounds.width + guard * 2, height: bounds.height + guard * 2 }, resident.scale)
+            if (import.meta.env.VITE_DESIGN_CANONICAL_VECTOR_TRAVEL === '1' && boundedAnalyticLeaf &&
+                this.viewport && resident.scale < 2 && this.usesCanonicalOpticalRelease(resident)) {
+              // A bounded vector can keep its native lease through a larger
+              // change of direction at overview zoom. The expanded window
+              // must fit the existing queued-gesture surface limit.
+              const travel = pad + 120 / this.viewport.view.zoom
+              const rasterWidth = Math.ceil((bounds.width + travel * 2) * resident.scale) + 1
+              const rasterHeight = Math.ceil((bounds.height + travel * 2) * resident.scale) + 1
+              if (travel > guard && rasterWidth * rasterHeight <= 524288) guard = travel
+            }
+            let capture = { x:bounds.x-guard,y:bounds.y-guard,width:bounds.width+guard*2,height:bounds.height+guard*2 }
+            const local = offsets?.get(resident.plan.ids[0])
+            if (!b && coldInnerShadow && local && this.viewport && input.sequence > 0 &&
+                import.meta.env.VITE_DESIGN_COLD_DIRECTIONAL_CAPTURE === '1') {
+              // Reserve one continuation in the actual first input's direction.
+              // The visible window remains the old and moved paint footprint.
+              const [a,b,c,d] = resident.parentLinear?.get(resident.plan.ids[0]) ?? [1,0,0,1]
+              const reserve = 72 / this.viewport.view.zoom
+              const dx = a * local.x + c * local.y, dy = b * local.x + d * local.y
+              const x = Math.sign(dx) * reserve, y = Math.sign(dy) * reserve
+              const ahead = { x:capture.x+Math.min(0,x),y:capture.y+Math.min(0,y),
+                width:capture.width+Math.abs(x),height:capture.height+Math.abs(y) }
+              if (Math.ceil(ahead.width*resident.scale)*Math.ceil(ahead.height*resident.scale) <= 262144)
+                capture = ahead
+              if (import.meta.env.VITE_DESIGN_COLD_BIDIRECTIONAL_CAPTURE === '1') {
+                // The padded footprint already covers the shape and its effect.
+                // Use the travel reserve as the outer margin on both sides.
+                const margin = Math.max(guard, reserve)
+                const bidirectional = { x: bounds.x-margin, y: bounds.y-margin,
+                  width: bounds.width+margin*2, height: bounds.height+margin*2 }
+                const scale = resident.scale
+                const width = Math.ceil((bidirectional.x+bidirectional.width)*scale)-Math.floor(bidirectional.x*scale)
+                const height = Math.ceil((bidirectional.y+bidirectional.height)*scale)-Math.floor(bidirectional.y*scale)
+                if (width * height <= 262144) capture = bidirectional
+              }
+            }
+            b = resident.captureBounds = expandedInteractionCapture(b, capture, resident.scale)
           }
           const reduced=allowsReducedSampling(this.qualityZoom)
           // Gesture-time adaptive density (strict opt-in): a still-moving
@@ -1797,9 +1979,12 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 import.meta.env.VITE_DESIGN_LOW_ZOOM_NATIVE_POSE !== '0'
               const canonical=this.viewport?canvasRasterPlan(this.viewport.view,scale/this.viewport.view.zoom,
                 this.viewport.width,this.viewport.height,{rasterProfile:this.profile,samplingScale:scale,exactPhase:nativeDensity}):undefined
+              const nativeRegionalCapture = import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS === '1' &&
+                this.profile === 'analytic' && nativeDensity && scale >= 2 && !!this.sharedClient && !!offsets && !resident.affine
               const worldCapture=!!this.sharedClient && !reduced && this.profile!=='figma' && this.profile!=='figmaSoftware' &&
                 canonical?.camera.x===0 && canonical?.camera.y===0
-              const canonicalCapture = !!((maskedRotation && nativeDensity || nativeImagePose) && canonical) ||
+              const canonicalCapture = !!((maskedRotation && nativeDensity || nativeImagePose ||
+                boundedAnalyticLeaf && nativeDensity || nativeRegionalCapture) && canonical) ||
                 (import.meta.env.VITE_DESIGN_CANONICAL_CAPTURE==='1'||exactInnerShadowGesture(resident)||!!resident.foregroundExclusions&&foregroundSafe&&!resident.affine)&&this.allowIdleWarm&&!!this.sharedClient&&nativeDensity&&
                 this.profile==='figmaSubpixel'&&!!canonical
               phaseX = canonical?.phase.x || 0; phaseY = canonical?.phase.y || 0
@@ -1837,13 +2022,19 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 }
               }
               causePhase=2;causeBranch=3
-              result = await client.render(document, { pageId: resident.plan.pageId, width, height,
-                view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)?{checkerboard:false}:{}),
+              const firstMovedCapture = import.meta.env.VITE_DESIGN_COLD_FIRST_MOVED_CAPTURE === '1' &&
+                coldInnerShadow && nativeDensity && !!captureViewport && input.sequence > 0 && !resident.held
+              const options: KernelOptions = { pageId: resident.plan.pageId, width, height,
+                view:captureCamera,transparent:false,grid:false,...(bitmapViewport||exactInnerShadowGesture(resident)||boundedAnalyticLeaf?{checkerboard:false}:{}),
                 ...(captureViewport?{captureViewport}:{}),
                 interactionOwner: this.interactionOwner, interactionGeneration: token, interactionBranch: 3,
                 rasterProfile: this.profile, livePreview: true, retainInteractionGraph: true, interactionSelection: resident.plan.ids,
                 interactionNative: !!resident.affine || !reduced || localNativePose || nativeImagePose,
                 interactionAffine: !!resident.affine, interactionLocalFootprint: resident.containedForeground,
+                ...(firstMovedCapture ? { interactionFirstMovedCapture: true } : {}),
+                ...(exactInnerShadowGesture(resident) && this.idleWarmCapture?.prepareBeforeFrame && this.idleWarmCapture.resident === resident &&
+                  !resident.active ? { interactionLocalIdleCapture: true } : {}),
+                ...(boundedAnalyticLeaf && nativeDensity && captureViewport ? { interactionBoundedLeaf: true } : {}),
                 ...(clippedBoard ? { interactionClippedBoard: true } : {}),
                 ...(fixedClippedViewport && this.idleWarmCapture?.resident===resident && !resident.active
                   ? { interactionClippedIdleCapture: true, interactionRetainedBoardStandby: this.isRetainedBoardStandby } : {}),
@@ -1854,7 +2045,28 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 ...(fixedClippedViewport ? { interactionWindow: captureViewport } :
                   this.viewport ? { interactionWindow: { x: bounds.x*scale+captureCamera.x,
                   y:bounds.y*scale+captureCamera.y,
-                  w: bounds.width * scale, h: bounds.height * scale } } : {}) }, false, this.backend, false, false, undefined, undefined, signal)
+                  w: bounds.width * scale, h: bounds.height * scale } } : {}) }
+              if (!firstMovedCapture && import.meta.env.VITE_DESIGN_COLD_POSE_BOOTSTRAP === '1' && coldInnerShadow &&
+                  nativeDensity && captureViewport && input.sequence > 0 && !resident.held) {
+                try {
+                  result = await client.render(resident.plan.document, { ...options, interactionColdBootstrap:true },
+                    false, this.backend, false, false, undefined, undefined, signal)
+                  // The borrowed texture contains the authored pose. Publish
+                  // it with sequence zero and forward only the newest input
+                  // to the native lease once ownership is established.
+                  if (current() && !this.livePending) {
+                    this.livePending = document
+                    this.livePendingOrder = sampleOrder
+                  }
+                  document = resident.plan.document
+                  input = { sequence:0, at:0 }
+                  sampledOffsets = interactionOffsets(resident.plan, document)
+                  capturedCommands = this.captureMoveOverlay(document, resident, sampledOffsets)
+                } catch (error) {
+                  if (!String(error).includes('LOCAL_BOOTSTRAP_UNAVAILABLE') || !current()) throw error
+                }
+              }
+              result ??= await client.render(document, options, false, this.backend, false, false, undefined, undefined, signal)
               causePhase=3
               break
             } catch (error) {
@@ -1885,7 +2097,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             continue
           }
           if (!result || !capturedTiles && !result.gpuTile && !result.bitmap && result.bytes.length !== width * height * 4) throw Error('交互场景像素不完整')
-          let completedOffsets=offsets
+          let completedOffsets = sampledOffsets
           if(!interactionTransformsOnly(resident.plan,document)){
             // A reparent/content preview has now produced a complete kernel
             // capture. Only this completion may become the new pose baseline;

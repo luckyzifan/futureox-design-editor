@@ -54,3 +54,21 @@ test('separate still-current jobs retain FIFO order without being coalesced away
   expect(await Promise.all(work)).toEqual([1, 2, 3])
   expect(calls).toEqual([1, 2, 3])
 })
+
+test('runImmediate starts synchronously when idle and still serializes behind running work', async () => {
+  const mailbox = new RenderMailbox(), calls: string[] = []
+  let releaseFirst!: () => void
+  const first = mailbox.runImmediate(() => true, async () => {
+    calls.push('immediate-start')
+    await new Promise<void>(resolve => { releaseFirst = resolve })
+    calls.push('immediate-end')
+    return 'ok'
+  })
+  // Synchronous start before any microtask turn.
+  expect(calls).toEqual(['immediate-start'])
+  const queued = mailbox.runImmediate(() => true, async () => { calls.push('second'); return 'two' })
+  expect(calls).toEqual(['immediate-start'])
+  releaseFirst()
+  expect(await Promise.all([first, queued])).toEqual(['ok', 'two'])
+  expect(calls).toEqual(['immediate-start', 'immediate-end', 'second'])
+})

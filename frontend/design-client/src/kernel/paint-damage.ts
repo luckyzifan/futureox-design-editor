@@ -1,5 +1,50 @@
 export type PaintRect = [number, number, number, number]
-export type PaintDamage = { full: boolean; translationOnly?: boolean; bounds?: PaintRect; rects?: PaintRect[]; reason?: string }
+export type PaintDamage = {
+  full: boolean; translationOnly?: boolean; bounds?: PaintRect; rects?: PaintRect[]; reason?: string
+  nativeDisplay?: { x: number; y: number; zoom: number; rects: PaintRect[] }
+}
+export type AnalyticBackdropRead = { bounds: PaintRect; reach: number }
+
+/** Propagate the native leaf's two footprints through stationary Gaussian
+ * readers in painter order. The shareable world certificate remains intact.
+ * Eight device texels cover box-radius rounding and adjacent sample reads. */
+export function analyticDisplayDamage(direct: PaintRect[], reads: AnalyticBackdropRead[],
+  view: { x: number; y: number; zoom: number }): PaintDamage['nativeDisplay'] {
+  if (direct.length !== 2 || direct.some(r => !finitePaintRect(r)) || reads.length > 12 ||
+      ![view.x, view.y, view.zoom].every(Number.isFinite) || view.zoom < .5 || view.zoom > 2) return
+  const rects = [...direct]
+  for (const { bounds: b, reach } of reads) {
+    if (!finitePaintRect(b) || !Number.isFinite(reach) || reach < 0 || reach > 128) return
+    const support = reach + 8 / view.zoom
+    const before = rects.length
+    for (let i = 0; i < before; i++) {
+      const [x, y, w, h] = rects[i]
+      const px = Math.max(x - support, b[0]), py = Math.max(y - support, b[1])
+      const right = Math.min(x + w + support, b[0] + b[2])
+      const bottom = Math.min(y + h + support, b[1] + b[3])
+      if (right <= px || bottom <= py) continue
+      if (rects.length >= 64) return
+      rects.push([px, py, right - px, bottom - py])
+    }
+  }
+  return { ...view, rects }
+}
+
+function finitePaintRect(r: PaintRect) {
+  return Array.isArray(r) && r.length === 4 && r.every(v => Number.isFinite(v) && Math.abs(v) <= 1_000_000) &&
+    r[2] >= 0 && r[3] >= 0
+}
+
+/** A native local raster can borrow the stationary old pixels when the
+ * edited ink cannot change or overlap any sampled/filtered paint output. */
+export function disjointNativeRepair(damage: PaintDamage['nativeDisplay'], blockers: PaintRect[] | undefined) {
+  if (!damage || damage.rects.length !== 2 || !Array.isArray(blockers) || blockers.length > 128 ||
+      blockers.some(rect => !finitePaintRect(rect))) return false
+  const guard = 4 / damage.zoom
+  const stationary: PaintDamage = { full: false, rects: blockers }
+  return damage.rects.every(([x, y, w, h]) =>
+    !paintDamageIntersects(stationary, [x - guard, y - guard, w + guard * 2, h + guard * 2]))
+}
 
 /** Rectangles are the kernel's conservative paint certificate. The legacy
  * union remains a fallback for older kernels, never a replacement for gaps. */

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { GpuNode, GpuScene } from './types'
-import { capturePoseOrigins, residentPoseShift, type ResidentPoseOrigin } from './resident-pose-origin'
+import { capturePoseOrigins, captureTranslationBasis, residentPoseShift, type ResidentPoseOrigin } from './resident-pose-origin'
 import { previewTranslationDelta } from './translated-scene'
 
 const matrix = (x: number, y: number): number[] => [1, 0, 0, 1, x, y]
@@ -58,6 +58,19 @@ test('sub-ulp deltas retain the original add-then-subtract order rather than alg
   expect(actual.x).toBe(current[4] + delta[0] - anchor)
   expect(actual.x).not.toBe((current[4] - anchor) + delta[0])
   expect(actual.y).toBe(current[5] + delta[1] + anchor)
+})
+
+test('a bounded vector uses the authored capture basis across opposite moves and a recentered parent', () => {
+  const initial = scene({
+    parent: { id:'parent', matrix:[0,2,-3,0,500,400], children:['moving'] },
+    moving: { id:'moving', matrix:matrix(488,406) },
+  })
+  const authored: [number,number,number,number,number,number] = [1,0,0,1,3,4]
+  const basis = captureTranslationBasis(initial,'moving',authored)!
+  initial.nodes.parent.matrix[4] = 600
+  authored[4] = 200
+  expect(basis([1,0,0,1,8,11])).toEqual({x:-21,y:10})
+  expect(basis([1,0,0,1,-2,-3])).toEqual({x:21,y:-10})
 })
 
 test('unknown, duplicate, empty and malformed origins cannot authorize a pose window', () => {

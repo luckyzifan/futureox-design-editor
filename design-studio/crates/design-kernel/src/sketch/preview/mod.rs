@@ -511,6 +511,7 @@ fn visit(
         id.clone(),
         GpuNode {
             analytic_region: None,
+            uniform_inner_shadow: None,
             wide_image_gaussian: None,
             optical_prefix_next: None,
             source_filter_field:None,

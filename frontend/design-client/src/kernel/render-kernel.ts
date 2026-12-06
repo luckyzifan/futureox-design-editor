@@ -241,16 +241,19 @@ export class RenderKernel {
     }finally{this.pendingMutations--}
   }
   async apply_document_patch_with_damage(value: string, expectedBaseReceipt?: PreparationStateReceiptV1,
-    expandedBitmapPatch?: DocumentPatch) {
+    expandedBitmapPatch?: DocumentPatch, requestAnalyticScale?: number) {
     if (expectedBaseReceipt && !await this.supportsAcknowledgedPatches()) throw Error('PATCH_GUARD_UNSUPPORTED')
     const compact = !!expandedBitmapPatch && !!await this.preparation?.supportsBitmapRotationPatch()
     const patch = expandedBitmapPatch && !compact ? JSON.stringify(expandedBitmapPatch) : value
-    const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}), ...(compact ? { bitmapRotation: true } : {}) }
+    const analyticDisplayDamage = this.preparation && !expandedBitmapPatch ? requestAnalyticScale : undefined
+    const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}), ...(compact ? { bitmapRotation: true } : {}),
+      ...(analyticDisplayDamage ? { analyticDisplayDamage } : {}) }
     const previousPixelOwner=this.contentOwner
     this.contentOwner={}; this.revision++; this.pendingMutations++; this.pendingPackets.clear(); this.resources.invalidate()
     const mutationRevision=this.revision
     try {
-      const result = await this.call<string>('apply_document_patch_with_damage', expectedBaseReceipt || compact ? [patch, options] : [patch])
+      const result = await this.call<string>('apply_document_patch_with_damage',
+        expectedBaseReceipt || compact || analyticDisplayDamage ? [patch, options] : [patch])
       let samePixels=false
       try{
         const damage=JSON.parse(result) as PaintDamage
