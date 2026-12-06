@@ -2377,7 +2377,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return
       }
-      if (e.key === 'Tab' && !mod && !e.altKey && e.target === host.current) {
+      const tabTarget = e.target
+      const allowsSiblingTab =
+        !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') && (
+          tabTarget === host.current ||
+          tabTarget === document.body ||
+          tabTarget === document.documentElement ||
+          (tabTarget instanceof Element &&
+            !tabTarget.closest('input, textarea, select, button, a[href], summary, [contenteditable], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]') &&
+            !!tabTarget.closest('.layer-row'))
+        )
+      if (e.key === 'Tab' && !mod && !e.altKey && allowsSiblingTab) {
         const hasSelection = editor.state.selection.length > 0
         if (!hasSelection && (mode !== 'sketch' || editor.state.tool !== 'select' || drag.current || editor.state.busy)) return
         if (penRef.current) { e.preventDefault(); finishPen(); return }
@@ -4550,9 +4560,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (!host.current?.contains(e.target as Node)) return
         if (shortcutTargetOwnsKeyboard(e.target)) return
         e.preventDefault()
-        if (devInspect || drag.current || pencil.current || !geometryReady || !displayedSnapshot) return
+        if (devInspect || drag.current || pencil.current || editor.interactionActive || !geometryReady || !displayedSnapshot) return
+        if (!commitPendingEdits(editor)) return
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) return
+        if (document.activeElement instanceof HTMLElement && document.activeElement !== host.current) {
+          document.activeElement.blur()
+        }
         host.current?.focus({ preventScroll: true })
         const point = world(e)
         const shown = displayedSnapshot.document, parents = editor.parentMap(), shownParents = editor.parentMap(shown)

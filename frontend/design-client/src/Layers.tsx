@@ -12,7 +12,10 @@ import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
 import { memo, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import {
-  ChevronsDownUp, List, ListFilter, SquareDashed, Box, Component as VariantsIcon,
+  ChevronsDownUp, List, ListFilter,
+  SquareDashed as SquareDashedGlyph,
+  Box as BoxGlyph,
+  Component as VariantsGlyph,
   Plus as PlusGlyph,
   ChevronDown as ChevronDownGlyph,
   ChevronRight as ChevronRightGlyph,
@@ -23,6 +26,16 @@ import {
   Frame as FrameGlyph,
   Layers as LayersGlyph,
   Square as SquareGlyph,
+  Circle as CircleGlyph,
+  Slash as SlashGlyph,
+  Triangle as TriangleGlyph,
+  Star as StarGlyph,
+  Scissors as ScissorsGlyph,
+  Image as ImageGlyph,
+  Columns2 as Columns2Glyph,
+  Rows2 as Rows2Glyph,
+  LayoutGrid as LayoutGridGlyph,
+  Combine as CombineGlyph,
   Type as TypeGlyph,
   PenTool as PenToolGlyph,
   Search as SearchGlyph,
@@ -31,6 +44,9 @@ import {
 } from 'lucide-react'
 // Layer hover/property publications do not change most glyph props. Keep
 // Lucide path construction out of those measured React hot updates.
+const SquareDashed = memo(SquareDashedGlyph)
+const Box = memo(BoxGlyph)
+const VariantsIcon = memo(VariantsGlyph)
 const Plus = memo(PlusGlyph)
 const ChevronDown = memo(ChevronDownGlyph)
 const ChevronRight = memo(ChevronRightGlyph)
@@ -41,6 +57,16 @@ const Unlock = memo(UnlockGlyph)
 const Frame = memo(FrameGlyph)
 const LayersIcon = memo(LayersGlyph)
 const Square = memo(SquareGlyph)
+const Circle = memo(CircleGlyph)
+const Slash = memo(SlashGlyph)
+const Triangle = memo(TriangleGlyph)
+const Star = memo(StarGlyph)
+const Scissors = memo(ScissorsGlyph)
+const ImageIcon = memo(ImageGlyph)
+const Columns2 = memo(Columns2Glyph)
+const Rows2 = memo(Rows2Glyph)
+const LayoutGrid = memo(LayoutGridGlyph)
+const Combine = memo(CombineGlyph)
 const Type = memo(TypeGlyph)
 const PenTool = memo(PenToolGlyph)
 const Search = memo(SearchGlyph)
@@ -84,6 +110,36 @@ const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
 
 function isImageLayer(node: DesignNode): boolean {
   return node.fills.some(fill => fill.kind === 'image' || !!fill.image || !!fill.video)
+}
+
+function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
+  if (sketchSet) return { Icon: VariantsIcon, kind: 'variant-set' }
+  if (n.component || n.componentSet) {
+    return {
+      Icon: uiMode === 'figma' ? VariantsIcon : Diamond,
+      kind: n.componentSet ? 'component-set' : 'component',
+    }
+  }
+  if (n.instance) return { Icon: Diamond, kind: 'instance' }
+  if (n.booleanOperation) return { Icon: Combine, kind: 'boolean' }
+  if (container(n)) {
+    if (n.kind === 'group') return { Icon: uiMode === 'sketch' ? Folder : LayersIcon, kind: 'group' }
+    if (n.graphic) return { Icon: uiMode === 'sketch' ? Box : Square, kind: 'graphic' }
+    if (n.kind === 'section') return { Icon: SquareDashed, kind: 'section' }
+    if (n.layout?.mode === 'horizontal') return { Icon: Columns2, kind: 'auto-layout-horizontal' }
+    if (n.layout?.mode === 'vertical') return { Icon: Rows2, kind: 'auto-layout-vertical' }
+    if (n.layout?.mode === 'grid') return { Icon: LayoutGrid, kind: 'auto-layout-grid' }
+    return { Icon: Frame, kind: 'frame' }
+  }
+  if (n.kind === 'text') return { Icon: Type, kind: 'text' }
+  if (n.kind === 'slice') return { Icon: Scissors, kind: 'slice' }
+  if (isImageLayer(n)) return { Icon: ImageIcon, kind: 'image' }
+  if (n.kind === 'ellipse') return { Icon: Circle, kind: 'ellipse' }
+  if (n.kind === 'line') return { Icon: Slash, kind: 'line' }
+  if (n.kind === 'polygon') return { Icon: Triangle, kind: 'polygon' }
+  if (n.kind === 'star') return { Icon: Star, kind: 'star' }
+  if (n.kind === 'vector') return { Icon: PenTool, kind: 'vector' }
+  return { Icon: Square, kind: 'rectangle' }
 }
 
 function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: SketchLayerFilter): boolean {
@@ -184,6 +240,14 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   }
   const list = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null)
   const renaming = s.renamingLayer, setRenaming = (id: string | null) => editor.set({ renamingLayer: id })
+  const restoreFocusAfterRename = (targetId: string) => {
+    requestAnimationFrame(() => {
+      if (document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement) return
+      const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+      if (canvas) { canvas.focus({ preventScroll: true }); return }
+      list.current?.querySelector<HTMLElement>(`[data-testid="layer-${targetId}"]`)?.focus({ preventScroll: true })
+    })
+  }
   const [context, setContext] = useState<{ x: number; y: number; id: string } | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string | null; position: LayerDropPosition } | null>(null)
@@ -602,18 +666,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               selected = s.selection.includes(id),
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
-              Icon = sketchSet ? VariantsIcon :
-                n.component || n.instance || n.componentSet
-                  ? Diamond
-                  : container(n)
-                    ? n.kind === 'group'
-                      ? uiMode === 'sketch' ? Folder : LayersIcon
-                      : n.graphic ? uiMode === 'sketch' ? Box : Square : n.kind === 'section' && uiMode === 'sketch' ? SquareDashed : Frame
-                    : n.kind === 'text'
-                      ? Type
-                      : n.kind === 'vector'
-                        ? PenTool
-                        : Square
+              figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
+              { Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet)
             return (
               <div
                 key={id}
@@ -686,6 +740,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
                 data-sketch-variant-set={sketchSet || undefined}
+                data-figma-component={figmaComponent || undefined}
                 data-sketch-template={uiMode === 'sketch' && n.sketchTemplate || undefined}
                 aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
                   ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
@@ -778,18 +833,19 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   ) : null}
                 </button>
                 {uiMode === 'sketch' && sketchLayerGlyph(n) ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer aspect={n.height > 0 ? n.width / n.height : 1} /> :
-                drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon size={13} />} /> : <Icon
+                drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon data-layer-icon-kind={iconKind} size={13} />} /> : <Icon
                   data-layer-type-icon=""
+                  data-layer-icon-kind={iconKind}
                   size={13}
-                  color={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
+                  color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
                 />}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') setRenaming(null) }}
+                  onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { setRenaming(null); restoreFocusAfterRename(id) } }}
                   onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) setRenaming(null) }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
-                    onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null) }} />
+                    onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
                 </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
