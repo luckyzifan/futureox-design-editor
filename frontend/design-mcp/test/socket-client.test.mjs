@@ -78,7 +78,10 @@ test('malformed peer output fails all pending work and closes connection', async
   assert.equal(f.backend.closed, true)
 })
 test('client rejects nonlocal endpoints and invalid configuration before connection', async () => {
-  await assert.rejects(validateEndpoint('http://127.0.0.1:1234'), /absolute/)
+  const url = 'http://127.0.0.1:1234'
+  await assert.rejects(validateEndpoint(url, 'linux'), /absolute/)
+  await assert.rejects(validateEndpoint(url, 'win32'), /Windows named pipe/)
+  await assert.rejects(validateEndpoint('\\\\remote\\pipe\\futureox-design-abc_123', 'win32'), /Windows named pipe/)
   await assert.rejects(validateEndpoint('\\\\.\\pipe\\untrusted', 'win32'), /Futureox/)
   await validateEndpoint('\\\\.\\pipe\\futureox-design-abc_123', 'win32')
   assert.throws(() => new SocketDesignBackend({ endpoint: '/socket', sessionId: '', token }), /session/)
