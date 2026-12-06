@@ -1,47 +1,116 @@
 //! Specialize the shared compositor before the driver sees its control flow.
 use naga::valid::{Capabilities, ValidationFlags, Validator};
-use naga::{Arena, Block, Constant, Expression, Handle, Literal, Module, Statement};
+use naga::{
+    Arena, BinaryOperator, Block, Constant, Expression, Handle, Literal, Module, Scalar, Span,
+    Statement, Type, TypeInner, UnaryOperator,
+};
+use std::{cmp::Ordering, collections::HashMap};
 
 const MODE_OVERRIDE: &str = "override COMPOSITOR_MODE:i32=-1;";
 const MODE_EXPRESSION: &str = "let mode=select(i32(u(4).x),COMPOSITOR_MODE,COMPOSITOR_MODE>=0);";
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VectorSpecialization {
+    pub mode: usize,
+    pub floating: bool,
+    pub dx12: bool,
+    pub paint_kind: Option<usize>,
+    pub normal_blend: bool,
+}
+
 pub(crate) fn vector_shader(
     source: &str,
-    mode: usize,
-    floating: bool,
+    settings: VectorSpecialization,
     fragment: &str,
 ) -> Result<String, String> {
-    let module = vector_module(source, mode, floating, fragment)?;
+    let mut module = vector_module(source, settings, fragment)?;
+    if settings.dx12 {
+        bind_f32_constants(&mut module);
+    }
+    emit_shader(&module)
+}
+
+fn emit_shader(module: &Module) -> Result<String, String> {
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
-        .validate(&module)
+        .validate(module)
         .map_err(|error| format!("Invalid specialized native compositor: {error}"))?;
-    naga::back::wgsl::write_string(
-        &module,
-        &info,
-        naga::back::wgsl::WriterFlags::EXPLICIT_TYPES,
-    )
-    .map_err(|error| format!("Could not emit specialized native compositor: {error}"))
+    naga::back::wgsl::write_string(module, &info, naga::back::wgsl::WriterFlags::EXPLICIT_TYPES)
+        .map_err(|error| format!("Could not emit specialized native compositor: {error}"))
+}
+
+/// Naga 30 emits unsuffixed HLSL literals. DXC can promote their surrounding
+/// arithmetic to double, which makes the resulting shader invalid on
+/// GPUs without FP64. Named f32 constants survive the WGSL round trip
+/// and give the HLSL operands an explicit type without changing their bits.
+fn bind_f32_constants(module: &mut Module) {
+    let ty = module.types.insert(
+        Type {
+            name: None,
+            inner: TypeInner::Scalar(Scalar::F32),
+        },
+        Span::UNDEFINED,
+    );
+    let mut names = HashMap::new();
+    let functions = module
+        .functions
+        .iter_mut()
+        .map(|(_, function)| function)
+        .chain(
+            module
+                .entry_points
+                .iter_mut()
+                .map(|entry| &mut entry.function),
+        );
+    for function in functions {
+        for (_, expression) in function.expressions.iter_mut() {
+            if let Expression::Literal(Literal::F32(value)) = *expression {
+                let bits = value.to_bits();
+                let constant = names.entry(bits).or_insert_with(|| {
+                    let init = module
+                        .global_expressions
+                        .append(Expression::Literal(Literal::F32(value)), Span::UNDEFINED);
+                    module.constants.append(
+                        Constant {
+                            name: Some(format!("dx12_f32_{bits:08x}")),
+                            ty,
+                            init,
+                        },
+                        Span::UNDEFINED,
+                    )
+                });
+                *expression = Expression::Constant(*constant);
+            }
+        }
+    }
 }
 
 fn vector_module(
     source: &str,
-    mode: usize,
-    floating: bool,
+    settings: VectorSpecialization,
     fragment: &str,
 ) -> Result<Module, String> {
     if source.matches(MODE_OVERRIDE).count() != 1 || source.matches(MODE_EXPRESSION).count() != 1 {
         return Err("Unrecognized native compositor shader".into());
     }
-    let source = source
+    let mut source = source
         .replacen(
             MODE_OVERRIDE,
-            &format!("const COMPOSITOR_MODE:i32={mode};"),
+            &format!("const COMPOSITOR_MODE:i32={};", settings.mode),
             1,
         )
         .replacen(MODE_EXPRESSION, "const mode=COMPOSITOR_MODE;", 1)
+        .replace("i32(u(4).x)", "COMPOSITOR_MODE")
         // The native frame sets this uniform from its floating surface flag
         // before every draw, including byte motion/zoom using VECTOR_SHADER.
-        .replace("u(60).x", if floating { "1.0f" } else { "0.0f" });
+        .replace("u(60).x", if settings.floating { "1.0f" } else { "0.0f" });
+    // These values are invariant for this native draw and are part of its
+    // pipeline cache key. All compositing and rounding expressions are shared.
+    if let Some(kind) = settings.paint_kind {
+        source = source.replace("i32(u(7).x)", &format!("{kind}i"));
+    }
+    if settings.normal_blend {
+        source = source.replace("u(4).y", "0.0f");
+    }
     let mut module = naga::front::wgsl::parse_str(&source)
         .map_err(|error| format!("Could not specialize native compositor: {error}"))?;
     module
@@ -87,14 +156,53 @@ struct BranchPruner<'a> {
 }
 
 impl BranchPruner<'_> {
-    fn value(&self, facts: &Facts, handle: Handle<Expression>) -> Option<bool> {
+    fn literal(&self, handle: Handle<Expression>) -> Option<Literal> {
         match self.expressions[handle] {
-            Expression::Literal(Literal::Bool(value)) => Some(value),
+            Expression::Literal(value) => Some(value),
             Expression::Constant(constant) => match self.globals[self.constants[constant].init] {
-                Expression::Literal(Literal::Bool(value)) => Some(value),
+                Expression::Literal(value) => Some(value),
                 _ => None,
             },
+            _ => None,
+        }
+    }
+
+    fn value(&self, facts: &Facts, handle: Handle<Expression>) -> Option<bool> {
+        match self.literal(handle) {
+            Some(Literal::Bool(value)) => Some(value),
             _ => facts.emitted[handle.index()],
+        }
+    }
+
+    fn emitted_value(&self, facts: &Facts, handle: Handle<Expression>) -> Option<bool> {
+        match self.expressions[handle] {
+            Expression::Load { pointer } => {
+                self.local(pointer).and_then(|local| facts.locals[local])
+            }
+            Expression::Unary {
+                op: UnaryOperator::LogicalNot,
+                expr,
+            } => self.value(facts, expr).map(|value| !value),
+            Expression::Binary { op, left, right } => {
+                let order = match (self.literal(left)?, self.literal(right)?) {
+                    (Literal::Bool(left), Literal::Bool(right)) => left.cmp(&right),
+                    (Literal::I32(left), Literal::I32(right)) => left.cmp(&right),
+                    (Literal::U32(left), Literal::U32(right)) => left.cmp(&right),
+                    (Literal::F32(left), Literal::F32(right)) => left.partial_cmp(&right)?,
+                    _ => return None,
+                };
+                use BinaryOperator::*;
+                Some(match op {
+                    Equal => order == Ordering::Equal,
+                    NotEqual => order != Ordering::Equal,
+                    Less => order == Ordering::Less,
+                    LessEqual => order != Ordering::Greater,
+                    Greater => order == Ordering::Greater,
+                    GreaterEqual => order != Ordering::Less,
+                    _ => return None,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -113,10 +221,7 @@ impl BranchPruner<'_> {
                     // A load sees the value when Naga emits it, even if a
                     // later statement stores a different value to the local.
                     for handle in range.clone() {
-                        if let Expression::Load { pointer } = self.expressions[handle] {
-                            facts.emitted[handle.index()] =
-                                self.local(pointer).and_then(|local| facts.locals[local]);
-                        }
+                        facts.emitted[handle.index()] = self.emitted_value(facts, handle);
                     }
                     false
                 }
@@ -211,7 +316,11 @@ mod tests {
 
     #[test]
     fn background_compiles_without_unrelated_effects() {
-        let module = vector_module(BYTE_VECTOR_SHADER, 12, false, "fragmentPlanes").unwrap();
+        let settings = VectorSpecialization {
+            mode: 12,
+            ..Default::default()
+        };
+        let module = vector_module(BYTE_VECTOR_SHADER, settings, "fragmentPlanes").unwrap();
         validate(&module);
         assert!(!module.functions.iter().any(|(_, function)| {
             matches!(
@@ -229,7 +338,54 @@ mod tests {
             (VECTOR_SHADER, 61, false),
             (VECTOR_SHADER, 61, true),
         ] {
-            validate(&vector_module(source, mode, floating, "fragment").unwrap());
+            let settings = VectorSpecialization {
+                mode,
+                floating,
+                ..Default::default()
+            };
+            validate(&vector_module(source, settings, "fragment").unwrap());
         }
+    }
+
+    #[test]
+    fn solid_paint_does_not_compile_gradient_or_image_code() {
+        let settings = VectorSpecialization {
+            mode: 2,
+            paint_kind: Some(0),
+            ..Default::default()
+        };
+        let module = vector_module(BYTE_VECTOR_SHADER, settings, "fragment").unwrap();
+        validate(&module);
+        assert!(!module.functions.iter().any(|(_, function)| matches!(
+            function.name.as_deref(),
+            Some("sketchGradientPaint" | "linearGradient" | "halfScaleStretch")
+        )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dx12_f32_operands_stay_typed_after_the_wgsl_round_trip() {
+        use naga::back::hlsl;
+        let mut module = naga::front::wgsl::parse_str(
+            "@fragment fn test(@builtin(position) p: vec4f) -> @location(0) vec4f {
+                return vec4f(max(p.x, 0.0) * 0.5, 0.0, 0.0, 1.0);
+            }",
+        )
+        .unwrap();
+        bind_f32_constants(&mut module);
+        let module = naga::front::wgsl::parse_str(&emit_shader(&module).unwrap()).unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let mut text = String::new();
+        hlsl::Writer::new(
+            &mut text,
+            &hlsl::Options::default(),
+            &hlsl::PipelineOptions::default(),
+        )
+        .write(&module, &info, None)
+        .unwrap();
+        assert!(text.contains("static const float dx12_f32_3f000000"));
+        assert!(text.contains("* dx12_f32_3f000000"));
     }
 }

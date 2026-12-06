@@ -1,3 +1,4 @@
+use crate::shader_specialization::VectorSpecialization;
 use futureox_design_kernel::{
     gpu::{BYTE_VECTOR_SHADER, GpuScene, SOLID_BATCH_SHADER, VECTOR_SHADER, exact_filter_shader},
     math::Rect,
@@ -153,7 +154,30 @@ const FLOAT_PAINT_OPTIONS: VectorPipelineOptions = VectorPipelineOptions {
     exact_mode: None,
 };
 
-type ModeCache = Box<[OnceCell<wgpu::RenderPipeline>; MAX_FLOAT_PAINT_MODE + 1]>;
+const PAINT_KIND_COUNT: usize = 6;
+const FIRST_PAINT_VARIANT: usize = MAX_FLOAT_PAINT_MODE + 1;
+const NORMAL_BLEND_VARIANT: usize = FIRST_PAINT_VARIANT + 2 * PAINT_KIND_COUNT;
+type ModeCache = Box<[OnceCell<wgpu::RenderPipeline>; NORMAL_BLEND_VARIANT + 1]>;
+
+fn specialized_draw(
+    uniforms: &[f32; 256],
+    floating: bool,
+    dx12: bool,
+) -> Result<(usize, VectorSpecialization), String> {
+    let mode = float_paint_mode(uniforms[16])?;
+    let paint = uniforms[28] as usize;
+    let paint_kind = (dx12 && matches!(mode, 2 | 16) && paint < PAINT_KIND_COUNT
+        && uniforms[28] == paint as f32).then_some(paint);
+    let normal_blend = dx12 && mode == 3 && uniforms[17] == 0.;
+    let slot = if let Some(kind) = paint_kind {
+        FIRST_PAINT_VARIANT + usize::from(mode == 16) * PAINT_KIND_COUNT + kind
+    } else if normal_blend {
+        NORMAL_BLEND_VARIANT
+    } else {
+        mode
+    };
+    Ok((slot, VectorSpecialization { mode, floating, dx12, paint_kind, normal_blend }))
+}
 
 #[derive(Clone, Copy)]
 enum ProgramKind {
@@ -187,6 +211,7 @@ struct SpecializedProgram {
     layout: wgpu::PipelineLayout,
     options: VectorPipelineOptions,
     by_mode: ModeCache,
+    dx12: bool,
 }
 
 enum RenderProgram {
@@ -219,11 +244,10 @@ impl RenderProgram {
 fn specialized_module(
     device: &wgpu::Device,
     source: &str,
-    mode: usize,
-    floating: bool,
+    settings: VectorSpecialization,
     fragment: &str,
 ) -> Result<wgpu::ShaderModule, String> {
-    let source = crate::shader_specialization::vector_shader(source, mode, floating, fragment)?;
+    let source = crate::shader_specialization::vector_shader(source, settings, fragment)?;
     Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Specialized native vector compositor"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -375,7 +399,7 @@ impl NativeGpu {
             && std::env::var("CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION").as_deref() == Ok("1");
         #[cfg(windows)]
         {
-            let candidates = crate::windows_adapter::candidates(&instance, backends, specialize).await?;
+            let candidates = crate::windows_adapter::candidates(&instance, backends).await?;
             let mut failure = "No native Windows GPU adapter".to_owned();
             for candidate in candidates {
                 match Self::from_adapter(candidate.adapter, specialize, candidate.dedicated_bytes).await {
@@ -406,6 +430,7 @@ impl NativeGpu {
         #[cfg(windows)] dedicated_video_memory_bytes: Option<u64>,
     ) -> Result<Self, String> {
         let info = adapter.get_info();
+        let dx12 = cfg!(windows) && info.backend == wgpu::Backend::Dx12;
         let specialize = specialize && matches!(info.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -537,6 +562,7 @@ impl NativeGpu {
                     layout: pipeline_layout,
                     options,
                     by_mode: Box::new(std::array::from_fn(|_| OnceCell::new())),
+                    dx12,
                 }))
             } else {
                 RenderProgram::fixed(&device, module, pipeline_layout, ProgramKind::Vector(options), specialize)
@@ -560,7 +586,8 @@ impl NativeGpu {
             ..Default::default()
         });
         let planes_paint = if specialize {
-            let seed = specialized_module(&device, BYTE_VECTOR_SHADER, 12, false, "fragmentPlanes")?;
+            let settings = VectorSpecialization { mode: 12, dx12, ..Default::default() };
+            let seed = specialized_module(&device, BYTE_VECTOR_SHADER, settings, "fragmentPlanes")?;
             create_planes_pipeline(&device, &seed, &paint_layout, false)
         } else {
             create_planes_pipeline(&device, &byte_module, &paint_layout, false)
@@ -704,15 +731,15 @@ impl NativeGpu {
         self.check_errors()?;
         Ok(self.float_filter.get_or_init(|| pipeline))
     }
-    fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
+    fn float_paint_pipeline(&self, uniforms: &[f32; 256]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
-            FloatPaintPipelines::Generic(pipeline) => self.resolve_program(pipeline, raw_mode),
+            FloatPaintPipelines::Generic(pipeline) => self.resolve_program(pipeline, uniforms),
             FloatPaintPipelines::Metal {
                 module,
                 layout,
                 by_mode,
             } => {
-                let mode = float_paint_mode(raw_mode)?;
+                let mode = float_paint_mode(uniforms[16])?;
                 let slot = &by_mode[mode];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
@@ -737,7 +764,7 @@ impl NativeGpu {
     fn resolve_program<'a>(
         &self,
         program: &'a RenderProgram,
-        raw_mode: f32,
+        uniforms: &[f32; 256],
     ) -> Result<&'a wgpu::RenderPipeline, String> {
         match program {
             RenderProgram::Ready(pipeline) => Ok(pipeline),
@@ -750,16 +777,16 @@ impl NativeGpu {
                 Ok(program.compiled.get_or_init(|| pipeline))
             }
             RenderProgram::Specialized(program) => {
-                let mode = float_paint_mode(raw_mode)?;
-                let slot = &program.by_mode[mode];
+                let floating = program.options.format == wgpu::TextureFormat::Rgba32Float;
+                let (slot, settings) = specialized_draw(uniforms, floating, program.dx12)?;
+                let slot = &program.by_mode[slot];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
-                let floating = program.options.format == wgpu::TextureFormat::Rgba32Float;
-                let module = specialized_module(&self.device, program.source, mode, floating, "fragment")?;
+                let module = specialized_module(&self.device, program.source, settings, "fragment")?;
                 let options = VectorPipelineOptions { exact_mode: None, ..program.options };
                 let pipeline = create_vector_pipeline(&self.device, &module, &program.layout, options);
-                self.check_errors().map_err(|error| format!("Native compositor mode {mode}: {error}"))?;
+                self.check_errors().map_err(|error| format!("Native compositor mode {}: {error}", settings.mode))?;
                 Ok(slot.get_or_init(|| pipeline))
             }
         }
@@ -1957,26 +1984,26 @@ impl<'a> Frame<'a> {
         }
         let pipeline = if u[16] == 31. {
             if self.floating {
-                self.gpu.resolve_program(&self.gpu.area, u[16])?
+                self.gpu.resolve_program(&self.gpu.area, &u)?
             } else {
-                self.gpu.resolve_program(&self.gpu.byte_area, u[16])?
+                self.gpu.resolve_program(&self.gpu.byte_area, &u)?
             }
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
-            self.gpu.float_paint_pipeline(u[16])?
+            self.gpu.float_paint_pipeline(&u)?
         } else if u[16] == 61. {
-            self.gpu.resolve_program(&self.gpu.byte_motion, u[16])?
+            self.gpu.resolve_program(&self.gpu.byte_motion, &u)?
         } else if u[16] == 62. {
-            self.gpu.resolve_program(&self.gpu.byte_zoom, u[16])?
+            self.gpu.resolve_program(&self.gpu.byte_zoom, &u)?
         } else if instances.is_some() && over {
-            self.gpu.resolve_program(&self.gpu.solid_over, u[16])?
+            self.gpu.resolve_program(&self.gpu.solid_over, &u)?
         } else if instances.is_some() {
-            self.gpu.resolve_program(&self.gpu.solid, u[16])?
+            self.gpu.resolve_program(&self.gpu.solid, &u)?
         } else if over {
-            self.gpu.resolve_program(&self.gpu.over, u[16])?
+            self.gpu.resolve_program(&self.gpu.over, &u)?
         } else {
-            self.gpu.resolve_program(&self.gpu.paint, u[16])?
+            self.gpu.resolve_program(&self.gpu.paint, &u)?
         };
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
             || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
@@ -2029,7 +2056,7 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        let pipeline = gpu.resolve_program(&gpu.solid_planes, u[16])?;
+        let pipeline = gpu.resolve_program(&gpu.solid_planes, &u)?;
         self.draw_planes(targets, u, inputs, Some(instances), pipeline)
     }
     /// Seed all four coherent sample planes with the same background content in

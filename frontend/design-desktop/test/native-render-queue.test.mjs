@@ -1,9 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING } from '../src/native-render.mjs'
+import { NativeRenderProcess, NATIVE_RENDER_MAX_PENDING, windowsNativeRenderEnvironment } from '../src/native-render.mjs'
 import { MAX_FRAME_BYTES } from '../src/security.mjs'
+
+test('opted-in Windows renderer finds the installed DXC and validator before inherited DLL paths', () => {
+  const runtime = path.resolve('test-electron-runtime')
+  const executable = path.join(runtime, 'electron.exe')
+  const inherited = { Path: path.resolve('test-existing-path'), CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION: '1' }
+  const files = new Set(['dxcompiler.dll', 'dxil.dll'].map(name => path.join(runtime, name)))
+  const child = windowsNativeRenderEnvironment(inherited, executable, file => files.has(file))
+  assert.deepEqual(child.Path.split(path.delimiter), [runtime, inherited.Path])
+  assert.equal(child.CORE_DOCUMENT_MEMORY_INHERITED, '1')
+  assert.notEqual(child.Path, inherited.Path)
+  assert.equal(windowsNativeRenderEnvironment(inherited, executable, file => file.endsWith('dxcompiler.dll')).Path, inherited.Path)
+  assert.equal(windowsNativeRenderEnvironment({ ...inherited, CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION: '0' }, executable, () => true).Path, inherited.Path)
+})
 
 function fixture(t, options = {}) {
   const child = Object.assign(new EventEmitter(), {

@@ -22,6 +22,17 @@ export function nativeRenderPaths(resourcesRoot) {
   }
 }
 
+export function windowsNativeRenderEnvironment(env, electronExecutable, hasFile = existsSync) {
+  const child = documentChildEnvironment(env)
+  if (!electronExecutable || child.CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION !== '1') return child
+  const runtime = path.dirname(electronExecutable)
+  if (!hasFile(path.join(runtime, 'dxcompiler.dll')) || !hasFile(path.join(runtime, 'dxil.dll'))) return child
+  // DXC and its validator are installed beside the trusted Electron executable.
+  const pathKey = Object.keys(child).find(key => key.toUpperCase() === 'PATH') ?? 'Path'
+  child[pathKey] = child[pathKey] ? [runtime, child[pathKey]].join(path.delimiter) : runtime
+  return child
+}
+
 export class NativeRenderProcess {
   constructor(binaryPath, fontPath, backend, { timeoutMs = 120_000, spawnProcess = spawn, protocol = 'json' } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
@@ -59,7 +70,7 @@ export class NativeRenderProcess {
       stdio: ['pipe', 'pipe', 'pipe'],
       ...(process.platform === 'win32' ? {
         windowsHide: true,
-        env: documentChildEnvironment(process.env),
+        env: windowsNativeRenderEnvironment(process.env, process.versions.electron ? process.execPath : undefined),
       } : {}),
     })
     const fail = error => { void this.stop(error) }
