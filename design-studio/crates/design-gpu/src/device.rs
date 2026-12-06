@@ -220,9 +220,10 @@ fn specialized_module(
     device: &wgpu::Device,
     source: &str,
     mode: usize,
+    floating: bool,
     fragment: &str,
 ) -> Result<wgpu::ShaderModule, String> {
-    let source = crate::shader_specialization::vector_shader(source, mode, fragment)?;
+    let source = crate::shader_specialization::vector_shader(source, mode, floating, fragment)?;
     Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Specialized native vector compositor"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -558,7 +559,7 @@ impl NativeGpu {
             ..Default::default()
         });
         let planes_paint = if specialize {
-            let seed = specialized_module(&device, BYTE_VECTOR_SHADER, 12, "fragmentPlanes")?;
+            let seed = specialized_module(&device, BYTE_VECTOR_SHADER, 12, false, "fragmentPlanes")?;
             create_planes_pipeline(&device, &seed, &paint_layout, false)
         } else {
             create_planes_pipeline(&device, &byte_module, &paint_layout, false)
@@ -753,10 +754,11 @@ impl NativeGpu {
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
                 }
-                let module = specialized_module(&self.device, program.source, mode, "fragment")?;
+                let floating = program.options.format == wgpu::TextureFormat::Rgba32Float;
+                let module = specialized_module(&self.device, program.source, mode, floating, "fragment")?;
                 let options = VectorPipelineOptions { exact_mode: None, ..program.options };
                 let pipeline = create_vector_pipeline(&self.device, &module, &program.layout, options);
-                self.check_errors()?;
+                self.check_errors().map_err(|error| format!("Native compositor mode {mode}: {error}"))?;
                 Ok(slot.get_or_init(|| pipeline))
             }
         }
