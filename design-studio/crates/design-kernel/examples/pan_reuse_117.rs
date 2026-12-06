@@ -1,6 +1,7 @@
 //! Integer-pan cost of the exact viewport versus a full unretained frame.
 //! Not a product entry point.
 //! PAN_REUSE_117=1 cargo run --release -p futureox-design-kernel --example pan_reuse_117
+//! PAN_TILED_DISPLAY=1 selects the opt-in native display route.
 use futureox_design_kernel::scene::Document;
 use futureox_design_kernel::{Engine, RenderOptions};
 use serde_json::json;
@@ -100,6 +101,14 @@ fn percentile(samples: &[f64], q: f64) -> f64 {
 }
 
 fn measure(json: &str, font: &[u8], page: &str, bx: f64, by: f64, steps: usize, dx: f64) {
+    let tiled_display = std::env::var("PAN_TILED_DISPLAY").as_deref() == Ok("1");
+    let render_display = |engine: &mut Engine, options: &RenderOptions| {
+        if tiled_display {
+            engine.render_display_with_tiles(options)
+        } else {
+            engine.render(options)
+        }
+    };
     let mut shifted = Engine::new();
     shifted.load_font(font).unwrap();
     shifted.load_document(json).unwrap();
@@ -112,7 +121,7 @@ fn measure(json: &str, font: &[u8], page: &str, bx: f64, by: f64, steps: usize, 
         .expect("halo");
     eprintln!("pan_halo_px={halo:?}");
     let warm_shifted = Instant::now();
-    let first = shifted.render(&origin).expect("warm shift path");
+    let first = render_display(&mut shifted, &origin).expect("warm display");
     let warm_shift_ms = warm_shifted.elapsed().as_secs_f64() * 1000.;
     let warm_full = Instant::now();
     let first_full = full.render_unretained(&origin).expect("warm full path");
@@ -123,7 +132,7 @@ fn measure(json: &str, font: &[u8], page: &str, bx: f64, by: f64, steps: usize, 
     for step in 1..=steps {
         let view = options(page, -bx + dx * step as f64, -by);
         let started = Instant::now();
-        let actual = shifted.render(&view).expect("shifted pan");
+        let actual = render_display(&mut shifted, &view).expect("display pan");
         let shift_ms = started.elapsed().as_secs_f64() * 1000.;
         shift_samples.push(shift_ms);
         let started = Instant::now();
@@ -131,6 +140,7 @@ fn measure(json: &str, font: &[u8], page: &str, bx: f64, by: f64, steps: usize, 
         let full_ms = started.elapsed().as_secs_f64() * 1000.;
         full_samples.push(full_ms);
         eprintln!("step={step} shift_ms={shift_ms:.2} full_ms={full_ms:.2}");
+        assert_eq!(actual.len(), expected.len());
         let different = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
         if different != 0 {
             let max = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);

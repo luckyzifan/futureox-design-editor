@@ -2855,6 +2855,18 @@ impl Engine {
             Err(error) => Err(error),
         }
     }
+    /// Opt in to retained tiles for an interactive native analytic display.
+    /// Byte exports and readback use the ordinary render entry points.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_display_with_tiles(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+        if options.raster_profile == crate::fidelity::RasterProfile::Analytic
+            && !self.should_budget_display(options)
+            && let Some(bytes) = self.tiled_exact_display(options)?
+        {
+            return Ok(bytes);
+        }
+        self.render(options)
+    }
     fn finish_degraded_display(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
         self.display_degrade = true;
         let degraded = self.render_degraded_display(options);
@@ -3077,6 +3089,53 @@ impl Engine {
             }
         }
         self.render_unretained(options)
+    }
+    /// Assemble one exact device frame from world-tile residency.
+    ///
+    /// Admission is the same fail-closed gate the non-analytic profiles use:
+    /// an integer camera at an exact bucket zoom, no checkerboard, animation,
+    /// pixel preview, interactive effect tier or degraded display, within the
+    /// frame-size caps, and no file-backed image rows. Unmanaged pages only:
+    /// the linear managed pipeline keeps its certified viewport. A page with a
+    /// backdrop reader samples the viewport boundary and keeps the exact
+    /// viewport too. An unavailable complete tile frame returns `None` so
+    /// the caller can paint the certified viewport. Cancellation propagates.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn tiled_exact_display(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
+        crate::render_cancellation::checkpoint()?;
+        if self.color_settings().is_some()
+            || !self.integer_bucket_residency(options)
+            || self.analytic_backdrop_requires_viewport(options)?
+        {
+            return Ok(None);
+        }
+        match self.assemble_tiled_frame(options, None, TiledAssembly::Exact) {
+            Ok(frame) => {
+                if frame.exact_viewport {
+                    return Ok(None);
+                }
+                // Completeness: a level that cannot hold every visible
+                // address would assemble transparent holes. Compare the
+                // composed tile count with the addresses this viewport needs
+                // and keep the certified viewport when they disagree.
+                let expected = self.render_instruction_for(options).ok().and_then(|instruction| {
+                    self.tiled_renderer()
+                        .and_then(|renderer| {
+                            renderer
+                                .level(crate::tiled_renderer::level_index_for_scale(instruction.level_scale))
+                        })
+                        .and_then(|level| level.addresses_for_world(instruction.viewport).ok())
+                        .map(|addresses| addresses.len())
+                });
+                if expected != Some(frame.visible_tiles) {
+                    return Ok(None);
+                }
+                crate::render_cancellation::checkpoint()?;
+                Ok(Some(frame.rgba))
+            }
+            Err(error) if error == "PREVIEW_CANCELLED" => Err(error),
+            Err(_) => Ok(None),
+        }
     }
     fn recall_exact_viewport(&self, options: &RenderOptions) -> Option<Vec<u8>> {
         let key = ExactViewportKey::from_options(self.content_revision(), options)?;

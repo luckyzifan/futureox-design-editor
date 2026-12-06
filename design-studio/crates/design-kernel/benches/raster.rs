@@ -2,6 +2,7 @@ use futureox_design_kernel::{Engine, RenderOptions, View};
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
 fn main() {
+    let tiled_display = std::env::var("PAN_TILED_DISPLAY").as_deref() == Ok("1");
     for count in [100, 1000, 10000] {
         let mut nodes = serde_json::Map::new();
         let mut roots = Vec::new();
@@ -34,7 +35,12 @@ fn main() {
         for i in 0..103 {
             options.view.x = -(i as f64);
             let start = Instant::now();
-            black_box(engine.render(&options).unwrap());
+            let pixels = if tiled_display {
+                engine.render_display_with_tiles(&options)
+            } else {
+                engine.render(&options)
+            };
+            black_box(pixels.unwrap());
             if i >= 3 {
                 samples.push(start.elapsed().as_secs_f64() * 1000.);
             }

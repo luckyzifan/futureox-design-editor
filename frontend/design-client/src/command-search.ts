@@ -598,14 +598,19 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
 }
 
 /** Executes one admitted row. Disabled rows and failed pending drafts do not publish a search step. */
-export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext): Promise<void> {
+export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string): Promise<void> {
   if (entry.disabled) return
   recordCommandSearchUse(entry.id)
   if (entry.action.kind==='find-color') {requestFindColor(editor);return}
   if (entry.action.kind === 'insert-component') {
     const { id, page, session } = entry.action
-    if (editor.sessionGeneration === session && editor.state.page === page && editor.state.doc.nodes[id]?.component &&
-        !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) editor.insertComponent(id)
+    if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component ||
+        editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component) return
+    if (swapTarget) {
+      if (interfacePreference.getSnapshot().uiMode === 'figma' && quickInsertSwapTarget(editor) === swapTarget)
+        editor.swapInstance(swapTarget,id)
+    } else editor.insertComponent(id)
     return
   }
   if (entry.action.kind === 'command') {
@@ -621,4 +626,11 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   }
   if (!commitPendingEdits(editor)) return
   await editor.geometry(entry.action.operation)
+}
+
+export function quickInsertSwapTarget(editor: Editor) {
+  if (editor.state.selection.length !== 1) return
+  const id = editor.state.selection[0]
+  const instance = editor.state.doc.nodes[id]
+  if (instance?.instance && !lockedSelectionIds(editor).length) return id
 }

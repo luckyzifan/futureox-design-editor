@@ -90,6 +90,27 @@ fn viewport_engine() -> Engine {
 }
 
 #[test]
+fn small_analytic_png_keeps_the_exact_viewport() {
+    let options = analytic(-12., 128, 96);
+    let mut engine = viewport_engine();
+    let oracle = viewport_engine().render_unretained(&options).unwrap();
+    let png = engine.render_png(&options).unwrap();
+    assert_eq!(png, crate::export::encode_rgba(options.width, options.height, &oracle).unwrap());
+    assert!(engine.tiled_renderer().is_none(), "PNG export must keep the viewport path");
+
+    let mut engine = viewport_engine();
+    assert_eq!(engine.render(&options).unwrap(), oracle);
+    assert!(engine.tiled_renderer().is_none(), "display tiling requires an explicit opt-in");
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert_eq!(engine.render_display_with_tiles(&options).unwrap(), oracle);
+        assert!(engine.tiled_renderer().is_some());
+        assert_eq!(engine.render_png(&options).unwrap(), png);
+    }
+}
+
+#[test]
 fn backdrop_viewport_matches_full_render_and_cancel_keeps_the_last_frame() {
     let mut engine = Engine::new();
     engine.load_document(&json!({
