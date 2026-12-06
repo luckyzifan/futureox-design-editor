@@ -118,7 +118,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   useLayoutEffect(() => {
     const menu = root.current
     if (!menu) return
-    const next = clampContextMenu({ x, y }, menu.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight })
+    const rect = menu.getBoundingClientRect()
+    const size = { width: Math.max(rect.width, menu.scrollWidth), height: Math.max(rect.height, menu.scrollHeight) }
+    const next = clampContextMenu({ x, y }, size, { width: window.innerWidth, height: window.innerHeight })
     setPosition((old) => old.x === next.x && old.y === next.y ? old : next)
   }, [x, y, primaryBranch, plugins ? pluginRows.length : 0, locale])
   useLayoutEffect(() => {
@@ -307,7 +309,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   let previousGroup = ''
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
-      data-ui-mode={uiMode} style={{ left: position.x, top: position.y }} tabIndex={-1}
+      data-ui-mode={uiMode} style={{ left: position.x, top: position.y, maxHeight: Math.max(160, window.innerHeight - position.y - 8) }} tabIndex={-1}
       onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
@@ -359,7 +361,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     </div>
     {flyout && <div ref={submenu} id={submenuId} role="menu" tabIndex={-1} aria-label={labels[flyout.name]}
       className="canvas-context-menu canvas-context-submenu" data-ui-mode={uiMode}
-      style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000 }}
+      style={{ left: childPosition?.x ?? -1000, top: childPosition?.y ?? -1000, maxHeight: childPosition ? Math.max(160, window.innerHeight - childPosition.y - 8) : undefined }}
       onPointerEnter={() => window.clearTimeout(hoverClose.current)} onPointerLeave={() => onLayerPreview?.(null)}
       onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}

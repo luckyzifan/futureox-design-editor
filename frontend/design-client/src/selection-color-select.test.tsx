@@ -343,3 +343,32 @@ test('Sketch colors rank by frequency, preview all matches, and leave selection 
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(history)
 })
+
+test('clicking a selection color swatch opens the viewport-clamped custom color popover instead of an unpositioned native picker (#1833)', async () => {
+  const { solid } = fixture()
+  editor.select([solid.id])
+  interfacePreference.set({ uiMode: 'figma' })
+  await render()
+  const swatch = mount.querySelector<HTMLInputElement>('input[type="color"][aria-label="选区颜色 1 色板"]')!
+  expect(swatch).not.toBeNull()
+  Object.defineProperty(swatch, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({ left: 1360, top: 640, width: 24, height: 24, right: 1384, bottom: 664, x: 1360, y: 640, toJSON() {} }),
+  })
+  const click = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })
+  await act(async () => { swatch.dispatchEvent(click) })
+  expect(click.defaultPrevented).toBe(true)
+  const popover = document.querySelector<HTMLElement>('.property-color-popover')
+  expect(popover).not.toBeNull()
+  const left = Number.parseFloat(popover!.style.left)
+  expect(left).toBeGreaterThanOrEqual(8)
+  expect(left + 252).toBeLessThanOrEqual(window.innerWidth - 8)
+  const hexField = popover!.querySelector<HTMLInputElement>('input[aria-label="填充颜色值"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(hexField, '#12ab34')
+    hexField.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  await act(async () => { hexField.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('.property-color-popover')).toBeNull()
+  expect(editor.state.doc.nodes[solid.id].fills[0].color).toBe('#12ab34')
+})
