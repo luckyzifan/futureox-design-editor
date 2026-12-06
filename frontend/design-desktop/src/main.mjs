@@ -63,7 +63,7 @@ import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
 import {
   GPU_PROBE_TIMEOUT_MS, formatGpuProbe, gpuProbeRequested, hardwareAcceleration, hostGpuSwitches,
-  sanitizeGpuFeatureStatus, summarizeGpuProbe,
+  sanitizeGpuFeatureStatus, summarizeGpuProbe, waitForGpuInfoUpdate,
 } from './gpu-probe.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
@@ -88,6 +88,13 @@ const smoke = process.argv.includes('--desktop-smoke')
 // A diagnostic launch, not a runtime mode: it owns no window, profile, lock
 // or renderer request, and exits after printing the GPU process it got.
 const gpuProbe = gpuProbeRequested(process.argv)
+// Chromium publishes a collected feature status only with `gpu-info-update`.
+// Reading it earlier returns the pre-collection default (everything disabled)
+// and would misreport a working GPU as software, so both the probe and the
+// render-check verdict stay `unknown` until that publication arrives.
+let gpuInfoPublished = false
+app.once('gpu-info-update', () => { gpuInfoPublished = true })
+const gpuInfoReady = gpuProbe ? waitForGpuInfoUpdate(app, GPU_PROBE_TIMEOUT_MS) : undefined
 const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
@@ -186,8 +193,9 @@ const renderCheckOutput = path.join(app.getPath('userData'), 'render-check')
 const serveRenderCheck = renderCheckHandler(renderCheck, renderCheckOutput, () => {
   // Render checks record the GPU process this launch actually got. A Windows
   // remote/hybrid session that fell to SwiftShader must not be reported as a
-  // hardware-accelerated acceptance run.
-  const gpuFeatureStatus = app.getGPUFeatureStatus()
+  // hardware-accelerated acceptance run — and an unpublished pre-collection
+  // status must not be reported as software either.
+  const gpuFeatureStatus = gpuInfoPublished ? app.getGPUFeatureStatus() : null
   return {
     host: 'electron', electron: process.versions.electron, chromium: process.versions.chrome,
     platform: process.platform, arch: process.arch, cpuOnly,
@@ -2305,18 +2313,22 @@ async function shutdown() {
 
 // `app.getGPUInfo` waits on the GPU process. A wedged driver (remote sessions,
 // hybrid adapters) must not turn the diagnostic into a hang, so the adapter
-// numbers are optional and the feature states always print.
+// numbers are optional and the feature states always print. `complete` is
+// required for the `active` flag: `basic` reports every adapter inactive.
 function gpuInfoWithin(ms) {
   let timer
   const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(undefined), ms); timer.unref?.() })
-  return Promise.race([Promise.resolve().then(() => app.getGPUInfo('basic')).catch(() => undefined), timeout])
+  return Promise.race([Promise.resolve().then(() => app.getGPUInfo('complete')).catch(() => undefined), timeout])
     .finally(() => clearTimeout(timer))
 }
 
 async function runGpuProbe() {
-  const info = await gpuInfoWithin(GPU_PROBE_TIMEOUT_MS)
+  // Wait for Chromium's own publication before reading feature state; a
+  // pre-publication read would call a working GPU software. If it never
+  // arrives the report stays `unknown` rather than claiming a fallback.
+  const [info, updated] = await Promise.all([gpuInfoWithin(GPU_PROBE_TIMEOUT_MS), gpuInfoReady])
   const report = summarizeGpuProbe({
-    featureStatus: app.getGPUFeatureStatus(),
+    featureStatus: updated ? app.getGPUFeatureStatus() : undefined,
     info,
     platform: process.platform,
     cpuOnly,

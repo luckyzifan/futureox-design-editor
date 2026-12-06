@@ -3,10 +3,15 @@
 //
 // `--desktop-gpu-probe` prints the GPU process Chromium actually launched with
 // this launch's switches: `app.getGPUFeatureStatus()` and the adapter numbers
-// from `app.getGPUInfo('basic')`. The report carries enumerated feature states,
+// from `app.getGPUInfo('complete')` (`basic` never marks an adapter active). The report carries enumerated feature states,
 // adapter numbers and the host's own switch names only — never a document or
 // node identifier, path, payload, driver string or raw error text — and it is
 // bounded so a wedged GPU process cannot flood the terminal.
+//
+// Chromium's feature status is only meaningful after its `gpu-info-update`
+// event. Before that publication `app.getGPUFeatureStatus()` returns the
+// pre-collection default — everything `disabled_software` — which would
+// misreport a working GPU as software, so callers wait for that event.
 //
 // The probe is a diagnostic: it selects no renderer, changes no policy and
 // never widens an execution budget.
@@ -37,6 +42,25 @@ export function gpuProbeRequested(argv) {
   return Array.isArray(argv) && argv.includes(GPU_PROBE_FLAG)
 }
 
+/** Resolves true once Chromium has published collected GPU info. Resolves
+ * false on timeout after removing its listener, so a wedged GPU process still
+ * produces a bounded report. Must be registered before the event fires. */
+export function waitForGpuInfoUpdate(appLike, timeoutMs) {
+  return new Promise(resolve => {
+    let timer
+    const onUpdate = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    appLike.once('gpu-info-update', onUpdate)
+    timer = setTimeout(() => {
+      appLike.removeListener('gpu-info-update', onUpdate)
+      resolve(false)
+    }, timeoutMs)
+    timer.unref?.()
+  })
+}
+
 /** Chromium feature states only. Unknown keys and malformed values are
  * dropped instead of forwarded: a diagnostic never echoes driver text. */
 export function sanitizeGpuFeatureStatus(status) {
@@ -65,7 +89,7 @@ function safeAdapterId(value) {
   return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : 0
 }
 
-/** `app.getGPUInfo('basic')` device facts reduced to bounded numbers. */
+/** `app.getGPUInfo('complete')` device facts reduced to bounded numbers. */
 export function sanitizeGpuDevices(info) {
   const devices = info && typeof info === 'object' && Array.isArray(info.gpuDevice) ? info.gpuDevice : []
   return devices.slice(0, MAX_DEVICES).map(device => ({

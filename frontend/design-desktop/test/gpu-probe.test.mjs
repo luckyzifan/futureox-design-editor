@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import {
   GPU_PROBE_FLAG, GPU_PROBE_PREFIX, MAX_GPU_PROBE_BYTES, formatGpuProbe, gpuProbeRequested,
   hardwareAcceleration, hostGpuSwitches, sanitizeGpuDevices, sanitizeGpuFeatureStatus, summarizeGpuProbe,
+  waitForGpuInfoUpdate,
 } from '../src/gpu-probe.mjs'
 
 test('only the explicit probe flag selects the diagnostic launch', () => {
@@ -67,6 +69,18 @@ test('reported switches are the host launch decisions, never inferred from argv'
     ['disable-gpu'])
 })
 
+test('the probe waits for the GPU info publication instead of reading the pre-collection default', async () => {
+  const emitter = new EventEmitter()
+  const pending = waitForGpuInfoUpdate(emitter, 1_000)
+  emitter.emit('gpu-info-update')
+  assert.equal(await pending, true)
+  assert.equal(emitter.listenerCount('gpu-info-update'), 0)
+  // A publication that never arrives is bounded and leaves no listener behind.
+  const silent = new EventEmitter()
+  assert.equal(await waitForGpuInfoUpdate(silent, 20), false)
+  assert.equal(silent.listenerCount('gpu-info-update'), 0)
+})
+
 test('the report is content-free and bounded', () => {
   const report = summarizeGpuProbe({
     featureStatus: { gpu_compositing: 'enabled', webgl: 'enabled', webgl2: 'enabled', webgpu: 'enabled' },
@@ -93,9 +107,16 @@ test('the host launches the probe before the lock and never creates a window for
     'A diagnostic must not take the editor single-instance lock')
   assert.ok(main.indexOf('if (gpuProbe) {') < main.indexOf('async function runGpuProbe()'),
     'The branch precedes its implementation')
-  assert.match(main, /app\.getGPUInfo\('basic'\)/)
-  assert.match(main, /featureStatus: app\.getGPUFeatureStatus\(\)/)
+  assert.match(main, /app\.getGPUInfo\('complete'\)/)
+  // Feature state is only read after Chromium publishes collected GPU info;
+  // an earlier read reports the pre-collection default and would mislabel a
+  // working GPU as software.
+  assert.match(main, /const gpuInfoReady = gpuProbe \? waitForGpuInfoUpdate\(app, GPU_PROBE_TIMEOUT_MS\) : undefined/)
+  assert.match(main, /app\.once\('gpu-info-update'/)
+  assert.match(main, /featureStatus: updated \? app\.getGPUFeatureStatus\(\) : undefined/)
   // Render-check acceptance carries the same verdict instead of claiming
-  // hardware acceleration for a software fallback.
+  // hardware acceleration for a software fallback — or software for an
+  // unpublished status.
+  assert.match(main, /const gpuFeatureStatus = gpuInfoPublished \? app\.getGPUFeatureStatus\(\) : null/)
   assert.match(main, /hardwareAcceleration: hardwareAcceleration\(sanitizeGpuFeatureStatus\(gpuFeatureStatus\), \{ cpuOnly \}\)/)
 })

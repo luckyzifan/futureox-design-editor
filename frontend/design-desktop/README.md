@@ -189,7 +189,7 @@ the Windows CPU fallback runs the same `TiledFrameHost`.
 The canvas presents through Electron's own Chromium GPU/WebGPU process; the
 sidecar above is diagnostic. `--desktop-gpu-probe` reports the GPU process the
 current launch's switches produced — `app.getGPUFeatureStatus()` plus adapter
-numbers from `app.getGPUInfo('basic')` — and exits without a window, profile,
+numbers from `app.getGPUInfo('complete')` — and exits without a window, profile,
 single-instance lock or renderer request:
 
 ```sh
@@ -206,16 +206,24 @@ SwiftShader), `unavailable`, `disabled` (this launch is `--core-cpu-only`) or
 `unknown`; isolated render-check environments carry the same verdict, so a
 software session cannot be recorded as an accelerated acceptance run.
 
-A Windows 11 remote/hybrid session measured here (Electron 44.7.0) reports:
+Feature status is only reported after Chromium publishes collected GPU info
+(`gpu-info-update`). Reading it earlier returns the pre-collection default —
+everything `disabled_software` — so the probe waits for that publication and
+stays `unknown` if it never arrives, instead of turning the default into a
+false software verdict. `complete` is also required for the `active` flag:
+`basic` reports every adapter inactive.
+
+A Windows 11 remote/hybrid session measured here (Electron 44.7.0, Oray Idd
+virtual display) reports:
 
 ```text
-DESKTOP_GPU software gpu_compositing=disabled_software webgl=disabled_off webgl2=unreported devices=4
+DESKTOP_GPU active gpu_compositing=enabled webgl=enabled webgl2=unreported devices=4
 ```
 
-Four adapters are enumerated yet none is active, and `webgpu=disabled_off` means
-`navigator.gpu` cannot hand the worker a device, so that session takes the exact
-CPU canvas for its whole lifetime. The probe makes that state visible instead of
-inferred; it never changes which renderer a launch selects.
+ANGLE/D3D11 composites on the Intel Iris Xe adapter (marked `active`), and
+`webgpu=enabled` matches a working hardware adapter — `requestAdapter()` and
+`requestDevice()` both succeed on the same launch. The probe makes that state
+visible instead of inferred; it never changes which renderer a launch selects.
 
 Isolated shared-renderer checks can be built and opened without a remote debugger:
 
