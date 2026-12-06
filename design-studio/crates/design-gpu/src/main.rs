@@ -360,12 +360,12 @@ async fn run() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 // Some Windows driver stacks (hybrid GPUs, remote or virtual displays) block
-// bring-up indefinitely, and the legacy FXC DX12 compiler that ships with
-// Windows needs tens of seconds for this renderer's large vector programs on
-// some machines. `auto` falls back to the exact CPU tiled renderer instead of
-// stalling the first frame; an explicitly named backend keeps reporting the
-// failure. The budget is host configuration, never a request field:
-// FUTUREOX_GPU_INIT_SECONDS (1..=600) raises or lowers it.
+// bring-up indefinitely, and the first render pipeline needs the driver to
+// JIT-compile this renderer's large vector programs, which can outlast any
+// interactive startup window. `auto` falls back to the exact CPU tiled
+// renderer instead of stalling the first frame; an explicitly named backend
+// keeps reporting the failure. The budget is host configuration, never a
+// request field: FUTUREOX_GPU_INIT_SECONDS (1..=600) raises or lowers it.
 #[cfg(windows)]
 const GPU_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 

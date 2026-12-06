@@ -387,23 +387,50 @@ fn best_adapter(adapters: Vec<wgpu::Adapter>) -> Option<wgpu::Adapter> {
         .min_by_key(|adapter| rank(adapter.get_info().device_type))
 }
 
+/// Default DX12 shader compiler for this build target.
+///
+/// Windows MSVC builds can link DXC statically (`static-dxc` in the workspace
+/// wgpu feature list) and select it with `FUTUREOX_DX12_COMPILER=static`, but
+/// it is not the default. Measured with this renderer's programs on the
+/// development machine, wgpu's statically linked DXC 2026 front end did not
+/// finish the shared float vector pipeline within ten minutes on either the
+/// discrete or the integrated adapter (shader modules were created in
+/// milliseconds; the block starts inside the first `pipeline: paint`
+/// creation). The legacy
+/// FXC compiler that ships with Windows builds every float pipeline in a few
+/// seconds but rejects the byte-surface program's runtime-indexed array
+/// writes ("X3500: array reference cannot be used as an l-value; not natively
+/// addressable" followed by "X3511: forced to unroll loop, but unrolling
+/// failed") when the exact byte pipelines are created for a frame.
+///
+/// FXC also preserves the behavior `Auto` had before the `static-dxc` feature
+/// existed (dynamic DXC when `dxcompiler.dll` is installed, otherwise FXC):
+/// with the feature compiled in, `Auto` would now prefer the statically linked
+/// DXC on Windows. Choosing a compiler changes only which HLSL compiler wgpu
+/// invokes; the WGSL, the pipeline layout, validation and device limits are
+/// unchanged.
+#[cfg(all(windows, not(target_arch = "aarch64"), target_env = "msvc"))]
+const DEFAULT_DX12_COMPILER: wgpu::Dx12Compiler = wgpu::Dx12Compiler::Fxc;
+#[cfg(not(all(windows, not(target_arch = "aarch64"), target_env = "msvc")))]
+const DEFAULT_DX12_COMPILER: wgpu::Dx12Compiler = wgpu::Dx12Compiler::Auto;
+
 /// DX12 shader compiler selection.
 ///
-/// wgpu's default is the legacy FXC compiler that ships with Windows. The
-/// vector programs are large (the shared WGSL is ~117 KB), and FXC needs
-/// minutes to compile the exact-mode entry points on some machines, which
-/// reads as a startup stall. DXC is far faster for the same HLSL but needs
-/// `dxcompiler.dll`, so it stays an explicit host choice:
-/// `FUTUREOX_DX12_COMPILER=fxc` forces the legacy compiler, `dxc` loads
-/// `dxcompiler.dll` from the default search path, and `dxc:<path>` names a
-/// specific DLL. Anything else keeps wgpu's automatic choice.
+/// Windows builds default to the legacy FXC compiler and other platforms keep
+/// wgpu's default; see [`DEFAULT_DX12_COMPILER`] for why the statically linked
+/// DXC stays an explicit host choice. `FUTUREOX_DX12_COMPILER` pins the
+/// choice: `fxc` forces the legacy compiler, `static` forces the statically
+/// linked DXC (Windows MSVC builds only), `dxc` loads `dxcompiler.dll` from the
+/// default search path, and any other value is treated as a path to a specific
+/// DLL. `auto` keeps the built-in default.
 fn dx12_shader_compiler() -> wgpu::Dx12Compiler {
     let Ok(value) = std::env::var("FUTUREOX_DX12_COMPILER") else {
-        return wgpu::Dx12Compiler::Auto;
+        return DEFAULT_DX12_COMPILER;
     };
     let compiler = match value.trim() {
-        "" | "auto" => wgpu::Dx12Compiler::Auto,
+        "" | "auto" => DEFAULT_DX12_COMPILER,
         "fxc" => wgpu::Dx12Compiler::Fxc,
+        "static" | "static-dxc" => wgpu::Dx12Compiler::StaticDxc,
         "dxc" => wgpu::Dx12Compiler::DynamicDxc {
             dxc_path: "dxcompiler.dll".into(),
         },
