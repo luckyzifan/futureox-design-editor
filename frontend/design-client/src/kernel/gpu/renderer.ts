@@ -93,6 +93,76 @@ import { ImmutableKernelCache, immutableKernelKey } from './immutable-kernel-cac
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { CoefficientByteCache } from './coefficient-byte-cache'
 import { ReverseIndexMap, ReverseIndexSetMap } from './reverse-index-map'
+
+export function computeSuffixRequired(
+  scene: GpuScene,
+  scope: GpuNode,
+  children: readonly string[],
+  prefixCount: number,
+): Uint8Array | undefined {
+  const w = scene.interactionWindow
+  if (!w || !Object.values(w).every(Number.isFinite) || w.w <= 0 || w.h <= 0) return undefined
+  if (scope.passthrough || scope.mask || scope.maskId || scope.effects.some(e => e.visible)) return undefined
+  // Verify no ancestor of scope has effects, passthrough, masks, or following siblings.
+  let cur = scope.id, depth = 0
+  while (!scene.roots.includes(cur)) {
+    if (++depth > 8) return undefined
+    let parent: GpuNode | undefined
+    for (const candidate of Object.values(scene.nodes)) {
+      const idx = candidate.children.indexOf(cur)
+      if (idx >= 0) {
+        if (idx !== candidate.children.length - 1) return undefined
+        parent = candidate
+        break
+      }
+    }
+    if (!parent || parent.passthrough || parent.mask || parent.maskId ||
+        parent.effects.some(e => e.visible)) return undefined
+    cur = parent.id
+  }
+  if (scene.roots[scene.roots.length - 1] !== cur) return undefined
+  // Backwards dependency closure over suffix children [prefixCount .. children.length - 1].
+  // Track independent demand rects (not a single bounding union) so a wide backdrop
+  // capture does not falsely pull in unrelated siblings in empty corners.
+  const needs: Rect[] = [guardedPixelWindow(w)]
+  const touches = (a: Rect, b: Rect) =>
+    !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)
+  const touchesAny = (r: Rect) => needs.some(n => touches(r, n))
+  const required = new Uint8Array(children.length)
+  for (let j = children.length - 1; j >= prefixCount; j--) {
+    const top = scene.nodes[children[j]]
+    if (!top) continue
+    if (top.mask) return undefined
+    if (top.opacity <= 0) continue
+    if (!touchesAny(top.rect)) continue
+    required[j] = 1
+    const added: Rect[] = []
+    const stack = [children[j]], seen = new Set<string>(stack)
+    while (stack.length) {
+      const node = scene.nodes[stack.pop()!]
+      if (!node) continue
+      if (node.captureReplay || node.textureReplay) return undefined
+      for (const e of node.effects) {
+        if (!e.visible) continue
+        if (['shadow', 'inner-shadow', 'blur', 'gaussian-blur', 'color-controls'].includes(e.kind)) continue
+        if (e.kind === 'background-blur' && !e.gradientBlur && !node.rotatedBackdropBounds && Number.isFinite(e.radius)) {
+          const box = e.sketchBackdrop && node.backdropBox
+            ? rect(node.backdropBox[0], node.backdropBox[1], node.backdropBox[2], node.backdropBox[3])
+            : node.rect
+          added.push(guardedPixelWindow(box))
+          continue
+        }
+        return undefined
+      }
+      if (node.maskId && !seen.has(node.maskId)) { seen.add(node.maskId); stack.push(node.maskId) }
+      for (const childId of node.children) {
+        if (!seen.has(childId)) { seen.add(childId); stack.push(childId) }
+      }
+    }
+    for (const box of added) needs.push(box)
+  }
+  return required
+}
 import { solidRgba8 } from './rgba8'
 import { batchableSolid, solidInstances, MAX_SOLID_INSTANCES } from './solid-batch'
 import { displayFilterWeights } from './display-filter'
@@ -361,7 +431,9 @@ export class GpuRenderer {
           try { await this.driver.yieldRasterQueue(force, () => this.checkFrameCurrent()) }
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
-          this.encodeYield.begin()
+          const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+            this.scene.queuedClippedMotion === true ? 1.5 : 4
+          this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
         if(draws<this.progressDraws)this.progressDraws=0
@@ -4407,6 +4479,10 @@ export class GpuRenderer {
       }
     }
     const previousCapturing = this.interactionCapturing
+    const suffixRequired = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+      prefix && scope && !previousCapturing && this.scene.interactionWindow
+      ? computeSuffixRequired(this.scene, scope, children, prefix.count)
+      : undefined
     try {
     for (let i = start; i < children.length; ) {
       // The saved prefix covers the full scope, including the next pose's
@@ -4427,7 +4503,16 @@ export class GpuRenderer {
           recordGpuDiagnostic('cache', { nestedPrefixBuilds: 1, nestedPrefixBytes: this.nestedPrefixBytes })
         }
       }
-      const endOfPrefix = prefix && i < prefix.count ? prefix.count : children.length
+      if (suffixRequired && i >= prefix!.count && !suffixRequired[i]) {
+        i++
+        continue
+      }
+      let endOfPrefix = prefix && i < prefix.count ? prefix.count : children.length
+      if (suffixRequired && i >= prefix!.count) {
+        let limit = i + 1
+        while (limit < endOfPrefix && suffixRequired[limit]) limit++
+        endOfPrefix = limit
+      }
       if (repairPrefix && i === repairIndex) this.stageFocusPrefix(repairPrefix,target)
       if (focus && i === focus.index) {
         this.stageFocusPrefix(focus,target)
@@ -10061,7 +10146,9 @@ export class GpuRenderer {
         fx.visible && ['shadow','inner-shadow','blur','gaussian-blur'].includes(fx.kind)).length || 0), 0) : 0
     this.displayTentRadiusPasses = this.displayTentRadiusPixels = 0
     this.horizontalFilterHits = this.horizontalFilterPixels = this.horizontalFilterRows = 0
-    this.encodeYield.begin()
+    const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+      scene.queuedClippedMotion === true ? 1.5 : 4
+    this.encodeYield.begin(encodeSliceMs)
     this.lastBudgetFailure = undefined
     // Surface storage is RGBA32F in both arithmetic modes. Exact desktop
     // shaders must not silently lose the resident viewport's dynamic budget
@@ -10437,6 +10524,7 @@ export class GpuRenderer {
         throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
       throw error
     } finally {
+      this.curveBits = new Uint32Array(0)
       if(retainedSamples){this.release(...retainedSamples);retainedSamples=undefined}
       this.release(this.pendingFocusPrefix?.surface)
       this.pendingFocusPrefix = undefined

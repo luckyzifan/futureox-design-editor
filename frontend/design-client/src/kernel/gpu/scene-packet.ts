@@ -260,9 +260,21 @@ function immutable<T>(value:T):T {
   }
   return value
 }
+export interface CurveArenaSlot {
+  buffer: Uint8Array<ArrayBuffer>
+  scope: string
+  nvBytes: number
+  ids: number[]
+  offsets: number[]
+  lengths: number[]
+  baseCurves?: Float32Array<ArrayBuffer>
+}
+export function createCurveArenaSlot(): CurveArenaSlot {
+  return { buffer: new Uint8Array(0), scope: '', nvBytes: 0, ids: [], offsets: [], lengths: [] }
+}
 /** FGSC is the only production packet. Resource references are materialized
  * before acknowledgement, while the precise request lease is still alive. */
-export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?:ResourceLease):GpuScene {
+export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?:ResourceLease,arena?:CurveArenaSlot):GpuScene {
   if(input instanceof CompiledScenePacket){
     if(store||lease)throw Error('Prepared scene has already consumed its resource lease')
     return input.scene
@@ -384,12 +396,40 @@ let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
     curveIds = new Set(ids)
     for (const [id, entry] of incoming)
       if (entry.kind === 4 && !curveIds.has(id)) throw Error('Unbound curve program')
-    geometry = new Uint8Array(nv * 4 + curveBytes)
-    geometry.set(bytes.subarray(start, resourceStart))
-    let offset = nv * 4
-    for (const program of programs) {
-      geometry.set(program, offset)
-      offset += program.byteLength
+    const totalBytes = nv * 4 + curveBytes
+    const useArena = !!arena && totalBytes <= 16 * 1024 * 1024
+    if (useArena) {
+      if (arena!.buffer.byteLength < totalBytes) {
+        // Round up slightly so tiny pose-to-pose curve growth does not reallocate.
+        arena!.buffer = new Uint8Array(Math.min(16 * 1024 * 1024, totalBytes + 65536))
+        arena!.scope = ''
+      }
+      geometry = arena!.buffer.subarray(0, totalBytes)
+      if (nv > 0) geometry.set(bytes.subarray(start, resourceStart))
+      const sameScope = arena!.scope === resourceScope && arena!.nvBytes === nv * 4
+      const prevIds = arena!.ids, prevOffsets = arena!.offsets, prevLengths = arena!.lengths
+      const nextIds = new Array<number>(programs.length)
+      const nextOffsets = new Array<number>(programs.length)
+      const nextLengths = new Array<number>(programs.length)
+      let offset = nv * 4
+      for (let i = 0; i < programs.length; i++) {
+        const program = programs[i], id = ids[i], len = program.byteLength
+        if (!(sameScope && i < prevIds.length && prevIds[i] === id && prevOffsets[i] === offset && prevLengths[i] === len)) {
+          geometry.set(program, offset)
+        }
+        nextIds[i] = id; nextOffsets[i] = offset; nextLengths[i] = len
+        offset += len
+      }
+      arena!.scope = resourceScope; arena!.nvBytes = nv * 4
+      arena!.ids = nextIds; arena!.offsets = nextOffsets; arena!.lengths = nextLengths
+    } else {
+      geometry = new Uint8Array(totalBytes)
+      geometry.set(bytes.subarray(start, resourceStart))
+      let offset = nv * 4
+      for (const program of programs) {
+        geometry.set(program, offset)
+        offset += program.byteLength
+      }
     }
   }
   const scene={...fields,nodes,vertices:new Float32Array(geometry.buffer,geometry.byteOffset,nv),

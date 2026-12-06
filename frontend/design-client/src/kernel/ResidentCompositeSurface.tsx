@@ -644,9 +644,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             cameraProjection.current?.history.bind(undefined)
           acceptedCamera.current=source?{source,actual,client:p.client,device:deviceOwner}:undefined
           const projected=projectCamera(true),current=latest.current
-const captureHistory = bitmapApplied && projected?.allowed && source ? cameraProjection.current?.history : undefined
+          const captureHistory = bitmapApplied && projected?.allowed && source ? cameraProjection.current?.history : undefined
           const captureScope = currentHistoryScope.current
-          if (!(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK === '1' && current.panGestureActive))
+          const deferNavigationCapture = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+            !current.panGestureActive && !actual.preview && !actual.interaction && !projected?.active
+          if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK === '1' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview)
           flushSync(() => {
             if(input?.sequence&&!(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
@@ -656,6 +658,9 @@ const captureHistory = bitmapApplied && projected?.allowed && source ? cameraPro
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
           })
+          if (deferNavigationCapture && captureHistory && captureHistory === cameraProjection.current?.history &&
+              captureScope === currentHistoryScope.current && actualPresentation.current === actual)
+            captureHistory.capture(el, actual, latest.current.overview)
           if (import.meta.env.VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT === '1' && source &&
               source.computeBackend === 'webgpu' && !source.preview && !source.interactionDocument &&
               !actual.preview && !projected?.active) {

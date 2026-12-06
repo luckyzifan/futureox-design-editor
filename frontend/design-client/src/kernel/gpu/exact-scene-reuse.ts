@@ -44,7 +44,9 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
     const before = previous.nodes[id]
     // The frame context already shared this exact immutable compiled node.
     if (!before || n.previewDynamic || n.captureReplay || n.textureReplay) continue
-    const source=before.previewSource||before,certified=sameCompiledSource(source,n,previous,next)
+    const source=before.previewSource||before
+    if(n===source)continue
+    const certified=sameCompiledSource(source,n,previous,next)
     // A new native program receipt does not imply different pixels. Reuse
     // with different receipts only after checking semantics and every word.
     if (certified === false && !comparePrograms) continue

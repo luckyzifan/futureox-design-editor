@@ -48,10 +48,13 @@ import {
   type RenderPolicy,
 } from './render-policy'
 import type { GpuRenderer } from './gpu/renderer'
-import { decodeScenePacket, scenePacketTransport, scenePacketWitness, CompiledScenePacket, type ScenePacket } from './gpu/scene-packet'
+import { decodeScenePacket, scenePacketTransport, scenePacketWitness, CompiledScenePacket, createCurveArenaSlot, type CurveArenaSlot, type ScenePacket } from './gpu/scene-packet'
+import { sceneIndex, rebindSceneIndex } from './gpu/scene-index'
+import { bindSourcePrograms } from './gpu/source-identity'
+import { backdropEffect } from './render-dependency'
 import type {CompilationWitness} from './compilation-witness'
 import type { ColorSettings } from '../color'
-import { intersect, type BackendPreference, type Driver, type GpuScene, type Rect } from './gpu/types'
+import { intersect, type BackendPreference, type Driver, type GpuNode, type GpuScene, type PathMesh, type Rect } from './gpu/types'
 import { localPoseDemand, guardedPixelWindow } from './gpu/effect-region'
 import type { KernelOptions } from './client'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
@@ -225,8 +228,92 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
   navigationJournal.record(4, { sequence })
   return work().finally(() => { if (generation === navigationCaptureGeneration) navigationJournal.record(5, { sequence }) })
 }
-function compilePacket(kernel: RenderKernel, options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false) {
-  return journalCompile(async () => (await kernel.prepare_gpu_scene(options, signal, transport)).consume())
+const poseCurveArenas: CurveArenaSlot[] = []
+const acquirePoseArena = () => poseCurveArenas.pop() ?? createCurveArenaSlot()
+const releasePoseArena = (slot: CurveArenaSlot | undefined) => {
+  if (slot && poseCurveArenas.length < 2) poseCurveArenas.push(slot)
+}
+const sameRect = (a?: Rect, b?: Rect) => !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
+function poseLeafCandidate(scene: GpuScene, leafId: string): boolean {
+  if (scene.vertices.length !== 0 || !(scene.curves instanceof Float32Array) || (scene.curves.length & 3) !== 0) return false
+  const leaf = scene.nodes[leafId]
+  if (!leaf || leaf.children.length || leaf.mask || leaf.maskId || backdropEffect(leaf.effects) ||
+      leaf.captureReplay || leaf.textureReplay || leaf.analyticRegion || leaf.sourceFilterField) return false
+  const parents = sceneIndex(scene).parents
+  let cur = parents.get(leafId), depth = 0
+  while (cur) {
+    if (++depth > 16) return false
+    const anc = scene.nodes[cur]
+    if (!anc || anc.mask || anc.maskId || anc.effects.some(e => e.visible) ||
+        anc.captureReplay || anc.textureReplay || anc.analyticRegion) return false
+    cur = parents.get(cur)
+  }
+  return true
+}
+function splicePoseLeafScene(base: GpuScene, leafScene: GpuScene, leafId: string, arena: CurveArenaSlot): GpuScene | undefined {
+  const ancestors = leafScene.poseLeafAncestors
+  const rustLeaf = leafScene.nodes[leafId]
+  if (!ancestors || !rustLeaf || rustLeaf.sourceFilterField ||
+      leafScene.vertices.length !== 0 || !(leafScene.curves instanceof Float32Array) ||
+      !(base.curves instanceof Float32Array) || (base.curves.length & 3) !== 0 ||
+      !sameRect(leafScene.extent, base.extent) || (base.output ? !sameRect(leafScene.output, base.output) : !!leafScene.output) ||
+      leafScene.shadowSpreadPaths && Object.keys(leafScene.shadowSpreadPaths).length > 0) return undefined
+  const baseWords = base.curves.length, leafWords = leafScene.curves.length
+  const baseBytes = baseWords * 4, leafBytes = leafWords * 4, totalBytes = baseBytes + leafBytes
+  if (totalBytes > 24 * 1024 * 1024) return undefined
+  if (arena.baseCurves !== base.curves || arena.buffer.byteLength < totalBytes) {
+    arena.buffer = new Uint8Array(Math.min(24 * 1024 * 1024, Math.max(totalBytes, totalBytes + 65536)))
+    arena.buffer.set(new Uint8Array(base.curves.buffer, base.curves.byteOffset, baseBytes), 0)
+    arena.baseCurves = base.curves
+    arena.scope = ''
+  }
+  if (leafBytes > 0) {
+    arena.buffer.set(new Uint8Array(leafScene.curves.buffer, leafScene.curves.byteOffset, leafBytes), baseBytes)
+  }
+  const deltaVec4 = baseWords >>> 2
+  const shiftPath = (p: PathMesh): PathMesh => {
+    if (p.area) return { ...p, area: { ...p.area, first: p.area.first + deltaVec4 } }
+    if (p.analytic) return { ...p, analytic: { ...p.analytic, first: p.analytic.first + deltaVec4 } }
+    return p
+  }
+  const patchedLeaf: GpuNode = {
+    ...rustLeaf,
+    fill: shiftPath(rustLeaf.fill),
+    strokes: rustLeaf.strokes.map(s => ({ ...s, path: shiftPath(s.path) })),
+  }
+  const nodes: Record<string, GpuNode> = { ...base.nodes }
+  nodes[leafId] = patchedLeaf
+  for (const [ancId, ancRect] of ancestors) {
+    const anc = base.nodes[ancId]
+    if (!anc) return undefined
+    nodes[ancId] = { ...anc, rect: ancRect, previewDynamic: true, previewSource: undefined }
+  }
+  let colors = base.colors
+  if (leafScene.colors) {
+    for (const [key, value] of Object.entries(leafScene.colors)) {
+      if (!colors?.[key]) {
+        if (colors === base.colors) colors = { ...(base.colors || {}) }
+        colors![key] = value
+      }
+    }
+  }
+  const spliced: GpuScene = {
+    ...base,
+    nodes,
+    colors,
+    vertices: new Float32Array(0),
+    curves: new Float32Array(arena.buffer.buffer, 0, baseWords + leafWords),
+    poseLeafAncestors: undefined,
+  }
+  rebindSceneIndex(base, spliced)
+  bindSourcePrograms(spliced)
+  return spliced
+}
+function withPoseLeafOption(options: string, leafId: string): string {
+  return JSON.stringify({ ...JSON.parse(options), gpuPoseLeaf: leafId })
+}
+function compilePacket(kernel: RenderKernel, options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false, arena?: CurveArenaSlot) {
+  return journalCompile(async () => (await kernel.prepare_gpu_scene(options, signal, transport, arena)).consume())
 }
 let reportedResidentAttachment = ''
 function prepareDisplay(capture = true) {
@@ -953,7 +1040,7 @@ function schedulePose(){
   poseQueued=true
   void queue.run(async()=>{
     let runningPose: ResidentPose | undefined
-    type Advance={pose:ResidentPose; transforms:ResidentPose['transforms']; sequence:number; session:PoseSession; kernel:RenderKernel; previous:Record<string,Matrix>; mutated:boolean; motion?:AbortController}
+    type Advance={pose:ResidentPose; transforms:ResidentPose['transforms']; sequence:number; session:PoseSession; kernel:RenderKernel; previous:Record<string,Matrix>; mutated:boolean; motion?:AbortController; arena?:CurveArenaSlot}
     let advance:Advance|undefined, displacedAbsolutePose:Advance|undefined
     const ahead=new PrepareAhead<{packet:Awaited<ReturnType<RenderKernel['prepare_gpu_scene']>>|undefined; compileMs:number}>()
     const motionOvertaken = (old: Advance, next: ResidentPose) => {
@@ -983,6 +1070,7 @@ function schedulePose(){
       const old=advance;advance=undefined
       old.motion?.abort()
       await ahead.drain()
+      releasePoseArena(old.arena); old.arena = undefined
       if (!old.mutated) return
       if (old.session === poseSession && capturedClippedPose(old.session, replacement)) {
         deferAdvanceRestore(old)
@@ -1222,8 +1310,16 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
         let poseCompileMs=0, sceneUpdateBytes=0
         let sceneMetadataBytes=0, sceneResourceBytes=0, preparedDuringRaster=false
         let patchedPose=false, clippedBitmapPose=false
+        let poseArena: CurveArenaSlot | undefined
+        let bitmapRepairScene: GpuScene | undefined
+        const canReusePoseArena = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+          !session.bitmapPreviewOnly && (queuedLeaf || fullNativePose)
+        const poseLeafId = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+          queuedLeaf && !session.bitmapPreviewOnly && ids.length === 1 &&
+          poseLeafCandidate(session.scene, ids[0]) ? ids[0] : undefined
+        try {
         let compileStats:Record<string,unknown>|undefined
-        let next: GpuScene | null, poseKernel: RenderKernel | undefined, bitmapRepairScene: GpuScene | undefined
+        let next: GpuScene | null, poseKernel: RenderKernel | undefined
         if(session.native){
           const capture=session.scene.output||{x:0,y:0,w:session.scene.width,h:session.scene.height}
           if(x<capture.x||y<capture.y||right>capture.x+capture.w||bottom>capture.y+capture.h){rebasePose(pose,true);break}
@@ -1234,13 +1330,15 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
           session.nativePosePending = true
           let packet:CompiledScenePacket | undefined
           if (advance?.pose===pose && advance.session===session) {
-const motion = advance.motion
+            const currentAdvance = advance
+            const motion = currentAdvance.motion
             if (motion) prioritizeTerminalPose = terminal => {
               if (capturedClippedPose(session, terminal) || terminalPoseDisposition(pose,terminal) === 'changed') motion.abort()
             }
             let prepared
-            try { prepared=await ahead.take(advance.sequence) }
+            try { prepared=await ahead.take(currentAdvance.sequence) }
             catch(error) {
+              releasePoseArena(currentAdvance.arena); currentAdvance.arena = undefined
               if (motion?.signal.aborted && !session.controller.signal.aborted &&
                   String(error).includes('PREVIEW_CANCELLED')) continue
               throw error
@@ -1248,14 +1346,19 @@ const motion = advance.motion
               if (motion) prioritizeTerminalPose = undefined
             }
             if(!prepared?.packet){
-              if(advance.mutated)await restoreAdvance(advance)
+              releasePoseArena(currentAdvance.arena); currentAdvance.arena = undefined
+              if(currentAdvance.mutated)await restoreAdvance(currentAdvance)
               advance=undefined
             }
-            if(!current())continue
+            if(!current()){
+              releasePoseArena(currentAdvance.arena); currentAdvance.arena = undefined
+              continue
+            }
             if(prepared?.packet){
               packet=prepared.packet.consume()
               poseCompileMs=prepared.compileMs
               preparedDuringRaster=true
+              poseArena = currentAdvance.arena; currentAdvance.arena = undefined
             }
             advance=undefined
           }
@@ -1315,8 +1418,19 @@ const compileStarted=performance.now()
             }
 const terminal = pose.terminal && terminalOptions
             const poseOptions = pose.terminal || prepareMotionAhead ? terminalOptions ?? session.options : session.options
-            const compile=()=>compilePacket(kernel, poseOptions, signal,
-              terminal ? false : pose.terminal ? terminalTransport : 'curves')
+            const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !terminal
+            if (canReusePoseArena && !clippedBitmapPose) poseArena = acquirePoseArena()
+            const compile = async () => {
+              if (usePoseLeaf) {
+                try {
+                  return await compilePacket(kernel, withPoseLeafOption(poseOptions, poseLeafId!), signal, false)
+                } catch (err) {
+                  if (!String(err).includes('POSE_LEAF_UNAVAILABLE')) throw err
+                }
+              }
+              return await compilePacket(kernel, poseOptions, signal,
+                terminal ? false : pose.terminal ? terminalTransport : 'curves', poseArena)
+            }
             try {
               packet=await (direct ? direct.withPoseTransport(compile) : compile())
             } catch(error) {
@@ -1332,10 +1446,24 @@ const terminal = pose.terminal && terminalOptions
           sceneUpdateBytes=packet.transport.scenePacketBytes
           sceneMetadataBytes=packet.transport.scenePacketMetadataBytes
           sceneResourceBytes=packet.transport.scenePacketResourceBytes
-          const compiled=decodeScenePacket(packet)
+          let compiled=decodeScenePacket(packet)
+          let splicedLeaf = false
+          if (compiled.poseLeafAncestors !== undefined) {
+            const spliced = poseLeafId && poseArena ? splicePoseLeafScene(session.scene, compiled, poseLeafId, poseArena) : undefined
+            if (spliced) {
+              compiled = spliced
+              splicedLeaf = true
+            } else {
+              const fallbackOptions = pose.terminal || prepareMotionAhead ? terminalOptions ?? session.options : session.options
+              const fallback = await compilePacket(kernel, fallbackOptions, session.controller.signal,
+                pose.terminal ? terminalTransport : 'curves', poseArena)
+              if (!current()) continue
+              compiled = decodeScenePacket(fallback)
+            }
+          }
           if(clippedBitmapPose||session.bitmapPreviewOnly)bitmapRepairScene=compiled
           compileStats=kernel.compileStats
-          next={...preparePreviewSelection(compiled,session.scene.interactionSelection||[]),
+          next={...(splicedLeaf ? compiled : preparePreviewSelection(compiled,session.scene.interactionSelection||[])),
             interactionLocalFootprint:session.scene.interactionLocalFootprint,
             interactionFixedMask:session.scene.interactionFixedMask,
             gestureSoftEffects:session.softEffectPreview === true && !pose.terminal,
@@ -1348,7 +1476,7 @@ const terminal = pose.terminal && terminalOptions
             disableSparseGlass:session.scene.disableSparseGlass,linearRetainedCapture:session.scene.linearRetainedCapture,
             sequentialDisplay:session.scene.sequentialDisplay,
             displayTentRadius:session.scene.displayTentRadius}
-          next=reuseExactSceneSources(session.scene,next,session.patch?.changedNodes)
+          if (!splicedLeaf) next=reuseExactSceneSources(session.scene,next,session.patch?.changedNodes)
         }else next=session.patch?session.patch.prepare(session.scene,pose.transforms,window):
           translatePreviewScene({...session.scene,interactionWindow:window},session.document,document!)
         const sameDisplay=displayGeometry?!!displayFrame&&[displayFrame.view.x,displayFrame.view.y,displayFrame.view.zoom,
@@ -1423,7 +1551,8 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                 const retired = superseded && ahead.drain()
                 const transforms = chooseTransforms(nextPose)
                 const work:Advance={pose:nextPose,transforms,sequence:nextPose.input.sequence,session,kernel,
-                  previous:superseded?.previous ?? renderTransforms,mutated:false,motion}
+                  previous:superseded?.previous ?? renderTransforms,mutated:false,motion,
+                  arena: canReusePoseArena ? acquirePoseArena() : undefined}
                 advance=work
                 const signal=motion ? AbortSignal.any([session.controller.signal,motion.signal]) : session.controller.signal
                 const prepare=async()=>{
@@ -1432,6 +1561,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                     // Let the release overwrite the abandoned motion directly.
                     // The preparation channel still owns the physical pipe job.
                     await retired
+                    releasePoseArena(superseded.arena); superseded.arena = undefined
                     work.mutated = superseded.mutated
                   }
                   if(session!==poseSession || session.stopped || signal.aborted)return {packet:undefined,compileMs:0}
@@ -1441,8 +1571,18 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                     return {packet:undefined,compileMs:0}
                   }
                   const at=performance.now()
-const packet=await journalCompile(()=>kernel.prepare_gpu_scene(terminalOptions ?? session.options,
-                    signal, terminalOptions ? false : terminalTransport))
+                  const aheadOptions = terminalOptions ?? session.options
+                  const packet = await journalCompile(async () => {
+                    if (poseLeafId && !terminalOptions) {
+                      try {
+                        return await kernel.prepare_gpu_scene(withPoseLeafOption(aheadOptions, poseLeafId), signal, false)
+                      } catch (err) {
+                        if (!String(err).includes('POSE_LEAF_UNAVAILABLE')) throw err
+                      }
+                    }
+                    return await kernel.prepare_gpu_scene(aheadOptions,
+                      signal, terminalOptions ? false : terminalTransport, work.arena)
+                  })
                   return {packet,compileMs:performance.now()-at}
                 }
                 ahead.start(work.sequence,()=>preparation?preparation.withPoseTransport(prepare):prepare())
@@ -1583,6 +1723,9 @@ if(session.patch)session.patch.accept(next,renderTransforms)
                 (capturedClippedPose(session, ending) || terminalPoseDisposition(pose, ending) === 'changed')))
             continue
           if(current()){console.warn('[resident-interaction] rebuilding capture',String(error));rebasePose(pose)}break}
+        } finally {
+          if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena)
+        }
       }
     }catch(error){
       // Preparation/compilation can fail before GPU.render. Retire the lease
@@ -1749,6 +1892,15 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         equalValue(previous.overlayAffines,displayFrame.overlayAffines) &&
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+        displayFrame && !displayFrame.interaction && !displayFramePending) {
+      const attachment = displayAttachment
+      if (attachment && attachment.canvas === displayCanvas && !obsoleteBitmapFrame(displayFrame) &&
+          !(heldBitmapViewport?.frame === displayFrame && heldBitmapViewport.driver === attachment.driver)) {
+        try { attachment.driver.presentFrame?.(displayFrame); return }
+        catch (error) { reportDisplay({ error: String(error) }); return }
+      }
+    }
     scheduleDisplayFrame()
     return
   }
@@ -2085,6 +2237,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       if (request.command === 'park-gpu') {
         // The serialized queue is idle at this boundary. Retain the document,
         // fonts, decoded assets and CPU cache, but relinquish the device lease.
+        poseCurveArenas.length = 0
         noteRetiredDevice(gpu); gpu?.dispose(); gpu = undefined
         self.postMessage({ id: request.id })
         return
