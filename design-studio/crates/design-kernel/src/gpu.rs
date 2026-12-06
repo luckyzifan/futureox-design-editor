@@ -1307,6 +1307,8 @@ pub struct GpuScene {
     pub width: u32,
     pub height: u32,
     pub extent: Rect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pose_leaf_ancestors: Option<Vec<(String, Rect)>>,
     pub background: String,
     pub transparent: bool,
     pub grid: bool,
@@ -3098,6 +3100,10 @@ impl Engine {
             return Err("CANONICAL_TILE_DEMAND_UNAVAILABLE".into());
         }
         let tile_demand = tile_demand.map(|bounds| CanonicalTileDemand { bounds, parts: tile_parts });
+        let pose_leaf = object.remove("gpuPoseLeaf").map(|v| match v {
+            serde_json::Value::String(id) if !id.is_empty() && id.len() <= 256 => Ok(id),
+            _ => Err("Invalid GPU pose leaf".to_owned()),
+        }).transpose()?;
         let prepare = object.remove("prepareViewport").map(serde_json::from_value::<Rect>)
             .transpose().map_err(|e| format!("Invalid prepare viewport: {e}"))?;
         if prepare.is_some_and(|r| r.empty() || r.w > 32_000_000 || r.h > 32_000_000
@@ -3110,6 +3116,14 @@ impl Engine {
             crate::preparation::native_packet_scope() && options.raster_profile == crate::fidelity::RasterProfile::Analytic &&
             analytic_regions && !painter_support && !gaussian_regions &&
             options.animation.is_none() && options.pixel_preview.is_none() && !options.interactive_effects;
+        if pose_leaf.is_some() && (!crate::preparation::native_packet_scope() || capture.is_none() ||
+            options.raster_profile != crate::fidelity::RasterProfile::Analytic ||
+            options.animation.is_some() || options.pixel_preview.is_some() || options.interactive_effects ||
+            painter_support || gaussian_regions || source_filter_fields || analytic_regions ||
+            tile_demand.is_some() || self.source_compile_context.is_some())
+        {
+            return Err("POSE_LEAF_UNAVAILABLE".into());
+        }
         if let Some(demand) = tile_demand {
             let bounds = demand.bounds;
             let admitted = region.is_some_and(|tile| !bounds.empty() &&
@@ -3131,9 +3145,9 @@ impl Engine {
         let capture_reads = capture_reads && !options.raster_profile.is_export() && options.pixel_preview.is_none();
         let mut scene = if let Some(capture) = capture {
             if options.pixel_preview.is_some() || options.raster_profile.is_export() { return Err("Native capture is a canvas operation".into()); }
-            self.compile_gpu_region_impl(&options,capture,prepare.or(Some(capture)),true,painter_support,capture_reads,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,false,None,cull_empty_gaussian)?
+            self.compile_gpu_region_impl(&options,capture,prepare.or(Some(capture)),true,painter_support,capture_reads,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,false,None,cull_empty_gaussian,pose_leaf.as_deref())?
         } else { match region {
-            Some(region) => self.compile_gpu_region_impl(&options, region, prepare.or(Some(region)), false, painter_support, capture_reads,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,retain_tile_fragments,tile_demand,false),
+            Some(region) => self.compile_gpu_region_impl(&options, region, prepare.or(Some(region)), false, painter_support, capture_reads,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,retain_tile_fragments,tile_demand,false,None),
             None => self.compile_gpu(&options),
         }? };
         if tile_demand.is_none() && page_background && !scene.transparent && !scene.grid && !scene.checkerboard &&
@@ -3194,7 +3208,7 @@ impl Engine {
         }
         if options.raster_profile.is_export() {
             let source = self.export_source(options, options.width, options.height)?;
-            let mut scene = self.compile_gpu_scene(&source, None, None, false, false, false,0,false,false,false,None,false)?;
+            let mut scene = self.compile_gpu_scene(&source, None, None, false, false, false,0,false,false,false,None,false,None)?;
             scene.resolve = Some(crate::preview::Presentation {
                 width: options.width,
                 height: options.height,
@@ -3214,7 +3228,7 @@ impl Engine {
             }
             return Ok(scene);
         }
-        self.compile_gpu_scene(options, None, None, false, false, false,0,false,false,false,None,false)
+        self.compile_gpu_scene(options, None, None, false, false, false,0,false,false,false,None,false,None)
     }
     /// Compile a bounded crop in the original camera's device coordinate system.
     /// Only integer allocation/coverage limits change; authored transforms,
@@ -3228,9 +3242,9 @@ impl Engine {
         region: Rect,
         prepare: Option<Rect>,
     ) -> Result<GpuScene, String> {
-        self.compile_gpu_region_impl(options, region, prepare, false, false, false, false,0,false,false,false,None,false)
+        self.compile_gpu_region_impl(options, region, prepare, false, false, false, false,0,false,false,false,None,false,None)
     }
-    fn compile_gpu_region_impl(&mut self, options: &RenderOptions, region: Rect, prepare: Option<Rect>, capture: bool, painter_support: bool, capture_reads: bool, gaussian_regions:bool, gaussian_reduction:u32,source_filter_fields:bool,analytic_regions:bool,retain_tile_fragments:bool,tile_demand:Option<CanonicalTileDemand>,cull_empty_gaussian:bool) -> Result<GpuScene, String> {
+    fn compile_gpu_region_impl(&mut self, options: &RenderOptions, region: Rect, prepare: Option<Rect>, capture: bool, painter_support: bool, capture_reads: bool, gaussian_regions:bool, gaussian_reduction:u32,source_filter_fields:bool,analytic_regions:bool,retain_tile_fragments:bool,tile_demand:Option<CanonicalTileDemand>,cull_empty_gaussian:bool,pose_leaf:Option<&str>) -> Result<GpuScene, String> {
         // The production gutter tile is TILE_SIZE + 2 pixels wide.
         if region.empty()
             || region.w > if capture {8192} else {crate::tile_stack::TILE_SIZE as u32 + 2}
@@ -3252,7 +3266,7 @@ impl Engine {
             let source = self.export_source(&cropped, region.w, region.h)?;
             let source_region = Rect::new(region.x * 2, region.y * 2, region.w * 2, region.h * 2);
             let source_prepare = prepare.map(|r| Rect::new(r.x * 2, r.y * 2, r.w * 2, r.h * 2));
-            let mut scene = self.compile_gpu_scene(&source, Some(source_region), source_prepare, painter_support, capture_reads, false,0,false,false,false,None,false)?;
+            let mut scene = self.compile_gpu_scene(&source, Some(source_region), source_prepare, painter_support, capture_reads, false,0,false,false,false,None,false,None)?;
             scene.resolve = Some(crate::preview::Presentation {
                 width: region.w,
                 height: region.h,
@@ -3263,7 +3277,7 @@ impl Engine {
             });
             scene
         } else {
-            self.compile_gpu_scene(&cropped, Some(region), prepare, painter_support, capture_reads, gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,retain_tile_fragments,tile_demand,cull_empty_gaussian)?
+            self.compile_gpu_scene(&cropped, Some(region), prepare, painter_support, capture_reads, gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,retain_tile_fragments,tile_demand,cull_empty_gaussian,pose_leaf)?
         };
         scene.output = Some(region);
         // Version 8 adds a global output rectangle. Older consumers must reject
@@ -3310,6 +3324,7 @@ impl Engine {
         retain_tile_fragments:bool,
         tile_demand:Option<CanonicalTileDemand>,
         cull_empty_gaussian:bool,
+        pose_leaf:Option<&str>,
     ) -> Result<GpuScene, String> {
         let mut gaussian_regions=gaussian_regions&&options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel&&options.pixel_preview.is_none()&&options.animation.is_none();
         let source_filter_fields=source_filter_fields&&gaussian_regions&&self.doc.as_ref().is_some_and(|d|
@@ -3908,19 +3923,26 @@ impl Engine {
         let retain_tile_fragments = retain_tile_fragments && has_region && !compatible &&
             options.view.zoom < 2. && doc.color_management.is_none() && !options.interactive_effects &&
             !gaussian_regions && !source_filter_fields && self.source_compile_context.is_none();
-        let retain_fragments=(retain_tile_fragments || self.camera_prepare.as_ref().is_some_and(|cache|cache.incremental)||self.interaction_transform_revision.as_ref().is_some_and(|(_,next,_)|*next==self.geo_revision))
+        let retain_fragments = pose_leaf.is_none()
+            && (retain_tile_fragments || self.camera_prepare.as_ref().is_some_and(|cache|cache.incremental)||self.interaction_transform_revision.as_ref().is_some_and(|(_,next,_)|*next==self.geo_revision))
             && tile_demand.is_none() && options.animation.is_none() && analytic.is_none() && stages.is_none() && backdrop_outputs.is_empty() && shadow_outputs.is_empty();
-        let mut fragments=self.camera_prepare.as_mut().map(|c|std::mem::take(&mut c.fragments)).unwrap_or_default();
+        let mut fragments = if pose_leaf.is_some() {
+            fragments::FragmentCache::default()
+        } else {
+            self.camera_prepare.as_mut().map(|c|std::mem::take(&mut c.fragments)).unwrap_or_default()
+        };
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
-        let policy=serde_json::to_string(&(options,viewport,extent,emission_guard,regional_foreground,backdrop_chain,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_foreground_tile,uniform_shadow_tiles)).map_err(|e|e.to_string())?;
-        fragments.select(policy, retain_fragments, retain_tile_fragments);
+        if pose_leaf.is_none() {
+            let policy=serde_json::to_string(&(options,viewport,extent,emission_guard,regional_foreground,backdrop_chain,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_foreground_tile,uniform_shadow_tiles)).map_err(|e|e.to_string())?;
+            fragments.select(policy, retain_fragments, retain_tile_fragments);
+        }
         let fragment_targets=if retain_fragments {page.children.iter().flat_map(|id|{
             let n=&doc.nodes[id];if n.render_children().is_empty(){vec![id.clone()]}else{n.render_children().to_vec()}
         }).collect()}else{Default::default()};
         // A retained interaction pose already flattened these contours. The
         // following single-threaded walk only installs the programs, in order.
-        let pose_samples = tile_demand.is_none() && self.interaction_transform_revision.as_ref()
+        let pose_samples = pose_leaf.is_none() && tile_demand.is_none() && self.interaction_transform_revision.as_ref()
             .is_some_and(|(_, next, _)| *next == self.geo_revision)
             && options.animation.is_none() && analytic.is_none() && stages.is_none()
             && backdrop_outputs.is_empty() && shadow_outputs.is_empty()
@@ -3930,6 +3952,55 @@ impl Engine {
             warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
                 options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift)?;
         }
+        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some(leaf_id) = pose_leaf {
+            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
+                || unmanaged_tile || analytic.is_some() || stages.is_some()
+                || !wide_image_gaussians.is_empty() || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
+            {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            };
+            if !leaf_node.visible || !leaf_node.render_children().is_empty() || leaf_node.mask
+                || doc.mask_child(leaf_node).is_some() || leaf_node.outline_mask_node(false).is_some()
+                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
+            {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
+                for id in children {
+                    if id == target { return true; }
+                    if let Some(n) = doc.nodes.get(id) {
+                        out.push(id.as_str());
+                        if find_ancestors(doc, n.render_children(), target, out) { return true; }
+                        out.pop();
+                    }
+                }
+                false
+            }
+            let mut chain = Vec::new();
+            if !find_ancestors(doc, &page.children, leaf_id, &mut chain) {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            let mut parent_matrix = camera;
+            let mut ancestor_rects = Vec::with_capacity(chain.len());
+            for anc_id in chain {
+                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
+                    || anc.outline_mask_node(false).is_some()
+                    || anc.effects.iter().any(|e| e.visible)
+                {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                let Some(p) = prepared.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                let rect = p.bounds.intersect(extent);
+                if rect.empty() { return Err("POSE_LEAF_UNAVAILABLE".into()); }
+                parent_matrix = p.matrix;
+                ancestor_rects.push((anc_id.to_owned(), rect));
+            }
+            Some((leaf_id.to_owned(), parent_matrix, ancestor_rects))
+        } else { None };
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable
         // inputs and returns an empty rect, which the parent's union treats as
@@ -4010,13 +4081,26 @@ impl Engine {
             nodes: BTreeMap::new(),
             vertices: scratch::take_vertices(),
         };
-        match &survivors {
-            Some(indices) => for &index in indices {
-                compiler.node(&page.children[index], camera, None)?;
-            },
-            None => for root in &page.children {
-                compiler.node(root, camera, regional_foreground.then_some(viewport))?;
-            },
+        if let Some((leaf_id, parent_matrix, _)) = &pose_leaf_plan {
+            compiler.compile_node(leaf_id, *parent_matrix, regional_foreground.then_some(viewport), false)?;
+            if compiler.nodes.len() != 1 || !compiler.nodes.contains_key(leaf_id.as_str())
+                || !compiler.vertices.is_empty() || !compiler.shadow_spread_paths.is_empty()
+            {
+                if cache_key.is_some() && let Some(cache) = self.camera_prepare.as_mut() {
+                    cache.programs = compiler.programs;
+                    cache.program_guard = Some(emission_guard);
+                }
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+        } else {
+            match &survivors {
+                Some(indices) => for &index in indices {
+                    compiler.node(&page.children[index], camera, None)?;
+                },
+                None => for root in &page.children {
+                    compiler.node(root, camera, regional_foreground.then_some(viewport))?;
+                },
+            }
         }
         for (syn_id, orig_id, crop_rect) in analytic_extra_nodes {
             let saved_node = compiler.nodes.remove(&orig_id);
@@ -4051,7 +4135,7 @@ impl Engine {
             if let Some(cache) = self.camera_prepare.as_mut() {
                 cache.programs = compiler.programs;
                 cache.program_guard=Some(emission_guard);
-                cache.fragments=compiler.fragments;
+                if pose_leaf_plan.is_none() { cache.fragments=compiler.fragments; }
             }
         }
         let mut nodes = compiler.nodes;
@@ -4160,13 +4244,14 @@ impl Engine {
             width: options.width,
             height: options.height,
             extent,
+            pose_leaf_ancestors: pose_leaf_plan.as_ref().map(|(_, _, anc)| anc.clone()),
             background: page.background.clone(),
             transparent: options.transparent,
             grid: options.grid,
             checkerboard: options.checkerboard && !options.transparent,
             checkerboard_size: if options.raster_profile.is_export() { 32 } else { 16 },
             view: options.view,
-            roots: page.children.clone(),
+            roots: pose_leaf_plan.map_or_else(|| page.children.clone(), |(id, _, _)| vec![id]),
             nodes,
             vertices: compiler.vertices,
         })
@@ -4733,9 +4818,9 @@ mod incremental_prepare_tests {
         })).unwrap();
         let viewport = Rect::new(0,0,128,96);
         let full = engine.compile_gpu_region_impl(&options,viewport,Some(viewport),false,false,false,
-            false,0,false,false,false,None,false).unwrap();
+            false,0,false,false,false,None,false,None).unwrap();
         let patch = engine.compile_gpu_region_impl(&options,viewport,Some(viewport),false,false,false,
-            false,0,false,false,false,Some(CanonicalTileDemand { bounds: Rect::new(0,0,42,36), parts: None }),false).unwrap();
+            false,0,false,false,false,Some(CanonicalTileDemand { bounds: Rect::new(0,0,42,36), parts: None }),false,None).unwrap();
         assert_eq!(patch.output,full.output);
         assert_eq!(patch.extent,full.extent);
         assert_eq!(patch.nodes["cover"].rect,full.nodes["cover"].rect);
@@ -4750,7 +4835,7 @@ mod incremental_prepare_tests {
         let bounds = parts[0].union(parts[1]);
         let compile = |engine:&mut Engine, parts| engine.compile_gpu_region_impl(
             &options,viewport,Some(viewport),false,false,false,false,0,false,false,false,
-            Some(CanonicalTileDemand { bounds, parts }),false).unwrap();
+            Some(CanonicalTileDemand { bounds, parts }),false,None).unwrap();
         let enclosing = compile(&mut engine,None);
         let separated = compile(&mut engine,Some(parts));
         assert!(enclosing.nodes.contains_key("gap"));
@@ -4777,12 +4862,61 @@ mod incremental_prepare_tests {
         })).unwrap();
         let compile = |engine: &mut Engine, viewport, cull| {
             engine.compile_gpu_region_impl(&options,viewport,Some(viewport),true,false,false,false,0,
-                false,true,false,None,cull).unwrap()
+                false,true,false,None,cull,None).unwrap()
         };
         let middle = Rect::new(316,278,36,36);
         assert!(compile(&mut engine,middle,false).nodes.contains_key("rim"));
         assert!(!compile(&mut engine,middle,true).nodes.contains_key("rim"));
         assert!(compile(&mut engine,Rect::new(0,28,36,36),true).nodes.contains_key("rim"));
+    }
+
+    #[test]
+    fn pose_leaf_matches_full_capture_node_curves_and_ancestor_rects() {
+        let mut engine = Engine::new();
+        engine.load_document(&serde_json::json!({
+            "schemaVersion":18,"id":"d","name":"d",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
+            "nodes":{
+                "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["bg","grp"]},
+                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}]},
+                "grp":{"id":"grp","kind":"group","width":100,"height":80,"children":["leaf"]},
+                "leaf":{"id":"leaf","kind":"ellipse","width":32,"height":24,"transform":[1,0,0,1,20.25,14.75],
+                    "fills":[{"kind":"solid","color":"#3366cc"}]}
+            }
+        }).to_string()).unwrap();
+        let options = engine.parse_options(serde_json::json!({
+            "pageId":"p","width":160,"height":120,"view":{"x":0.125,"y":0.375,"zoom":1},
+            "rasterProfile":"analytic"
+        })).unwrap();
+        let viewport = Rect::new(0,0,160,120);
+        let full = engine.compile_gpu_region_impl(&options,viewport,Some(viewport),true,false,false,
+            false,0,false,false,false,None,false,None).unwrap();
+        let pose = std::collections::BTreeMap::from([("leaf".to_owned(), crate::math::Transform([1.,0.,0.,1.,42.6,31.4]))]);
+        assert!(engine.apply_interaction_transforms(&pose).unwrap());
+        let leaf = engine.compile_gpu_region_impl(&options,viewport,Some(viewport),true,false,false,
+            false,0,false,false,false,None,false,Some("leaf")).unwrap();
+        let moved_full = engine.compile_gpu_region_impl(&options,viewport,Some(viewport),true,false,false,
+            false,0,false,false,false,None,false,None).unwrap();
+        assert_eq!(leaf.nodes.len(), 1);
+        assert_eq!(leaf.extent, moved_full.extent);
+        assert_eq!(leaf.output, moved_full.output);
+        let anc = leaf.pose_leaf_ancestors.as_ref().unwrap();
+        assert_eq!(anc.len(), 2);
+        for (id, rect) in anc {
+            assert_eq!(*rect, moved_full.nodes[id].rect);
+        }
+        let a = &leaf.nodes["leaf"];
+        let b = &moved_full.nodes["leaf"];
+        assert_eq!(a.rect, b.rect);
+        assert_eq!(a.matrix, b.matrix);
+        let aa = a.fill.area.as_ref().unwrap();
+        let ba = b.fill.area.as_ref().unwrap();
+        assert_eq!(aa.count, ba.count);
+        assert_eq!(
+            &leaf.curves[aa.first as usize * 4..(aa.first + aa.count) as usize * 4],
+            &moved_full.curves[ba.first as usize * 4..(ba.first + ba.count) as usize * 4],
+        );
+        assert!(leaf.curves.len() < full.curves.len());
     }
 
     use super::*;

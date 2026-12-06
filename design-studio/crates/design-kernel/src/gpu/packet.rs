@@ -8,8 +8,15 @@ use std::{borrow::Borrow,collections::{BTreeMap, HashMap, HashSet,hash_map::Rand
 /// Hash once at the immutable producer boundary. Map growth, LRU removal and
 /// insertion then hash only this small descriptor. Equality still compares
 /// every byte, including in the event of a digest collision.
-#[derive(Clone,PartialEq,Eq)]
+#[derive(Clone)]
 struct Key { kind:u8, digest:u64, data:Arc<[u8]> }
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.digest == other.digest
+            && (Arc::ptr_eq(&self.data, &other.data) || *self.data == *other.data)
+    }
+}
+impl Eq for Key {}
 impl Hash for Key {
     fn hash<H:Hasher>(&self,state:&mut H){self.kind.hash(state);self.digest.hash(state);}
 }
@@ -51,7 +58,7 @@ impl Serialize for ChildrenSource<'_> {
     }
 }
 struct Entry { id:u32, age:u64, bytes:usize, key:Key }
-struct SemanticEntry { id:u32, key:Vec<u8>, charge:usize }
+struct SemanticEntry { id:u32, key:Vec<u8>, charge:usize, transfer_id:u32 }
 type StaticRequest=((u64,bool,bool),String);
 fn source_request_key(revision:(u64,bool,bool),fields:&serde_json::Value)->Result<StaticRequest,String>{
     let object=fields.as_object().ok_or("Render options must be an object")?;
@@ -645,7 +652,9 @@ pub(crate) struct FrameSceneContext {
     // Numeric addresses are private lookup hints backed by the strong Arc key
     // in image_semantics. They are never dereferenced or accepted from callers.
     image_allocations:HashMap<usize,u32>,image_transfer_keys:HashMap<u32,Key>,image_transfer_sources:HashMap<u32,u32>,
-curve_transfer_keys: HashMap<u32, Key>,
+    curve_transfer_keys: HashMap<u32, Key>,
+    node_transfer_keys: HashMap<u32, Key>,
+    last_curve_ids: Vec<u32>,
     clipped_pose_transport: bool,
     image_allocation_hits:u64,image_transfer_hits:u64,
     cached:Option<EncodedFrame>,pending_request:Option<StaticRequest>,compilations:u64,reuses:u64,
@@ -821,6 +830,7 @@ impl FrameSceneContext {
         if !self.scope.is_empty()&&bytes<=limit{
             while self.bytes+bytes>limit {let Some((_,old))=self.ages.pop_first()else{break};self.evict_transfer(&old);}
             if kind == CURVE_RESOURCE { self.curve_transfer_keys.insert(id, key.clone()); }
+            else if kind == 2 { self.node_transfer_keys.insert(id, key.clone()); }
             self.entries.insert(key.clone(),Entry{id,age:self.clock,bytes,key:key.clone()});self.ages.insert(self.clock,key);self.bytes+=bytes;
         }
         Ok((id,data))
@@ -828,7 +838,8 @@ impl FrameSceneContext {
     fn evict_transfer(&mut self,key:&Key){
         if let Some(entry)=self.entries.remove(key){
             self.bytes-=entry.bytes;
-if key.kind == CURVE_RESOURCE { self.curve_transfer_keys.remove(&entry.id); }
+            if key.kind == CURVE_RESOURCE { self.curve_transfer_keys.remove(&entry.id); }
+            else if key.kind == 2 { self.node_transfer_keys.remove(&entry.id); }
             if let Some(source)=self.image_transfer_sources.remove(&entry.id){self.image_transfer_keys.remove(&source);}
         }
     }
@@ -897,7 +908,7 @@ if key.kind == CURVE_RESOURCE { self.curve_transfer_keys.remove(&entry.id); }
                 self.evict_transfer(&old);
             }
             self.semantic_bytes+=charge;
-            self.semantics.insert(name.to_owned(),SemanticEntry{id,key,charge});
+            self.semantics.insert(name.to_owned(),SemanticEntry{id,key,charge,transfer_id:0});
         }
         Ok(id)
     }
@@ -959,7 +970,8 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
         // programs from the current pose for a later acknowledgement. An inline
         // release does not register blocks and must not drop programs the next
         // drag can still reuse.
-        if curve_resources.is_some() {
+        if let Some(ref cr) = curve_resources {
+            self.last_curve_ids = cr.ids.clone();
             let active_curves: HashSet<_> = curve_ids.values().copied().collect();
             let obsolete: Vec<_> = self.curve_transfer_keys.iter()
                 .filter(|(id, _)| !active_curves.contains(id)).map(|(_, key)| key.clone()).collect();
@@ -1078,7 +1090,18 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
                 wire.child_list_reference(child_id)?;
                 node.children = children;
             }
-            let (id,data)=self.intern_slice(2,wire.finish_node_resource(source_id)?)?;
+            let finished = wire.finish_node_resource(source_id)?;
+            let prev_tid = self.semantics.get(name).map_or(0, |s| s.transfer_id);
+            let (id,data)=if prev_tid != 0
+                && let Some(key) = self.node_transfer_keys.get(&prev_tid).filter(|k| &*k.data == finished).cloned()
+                && let Some(entry) = self.reuse_transfer(&key)?
+            {
+                entry
+            } else {
+                let entry = self.intern_slice(2, finished)?;
+                if let Some(sem) = self.semantics.get_mut(name) { sem.transfer_id = entry.0; }
+                entry
+            };
             record(id,2,&data)?;node_resources.push((name.clone(),id));
         }
         self.image_semantics.retain(|uri,source|{if image_transports.contains_key(source){true}else{
@@ -1178,6 +1201,19 @@ impl crate::Engine {
         let fields:serde_json::Value=serde_json::from_str(options).map_err(|e|e.to_string())?;
         let object=fields.as_object().ok_or("Render options must be an object")?;
         let semantic=object.iter().filter(|(key,_)|key.as_str()!="frameResources").collect::<BTreeMap<_,_>>();
+        if fields.get("gpuPoseLeaf").is_some() {
+            let compiler_fields = serde_json::Value::Object(
+                semantic.into_iter().filter(|(k, _)| k.as_str() != "gpuDensePaint")
+                    .map(|(key, value)| (key.clone(), value.clone())).collect(),
+            );
+            let compile_started = packet_clock();
+            let scene = self.compile_gpu_request_value(compiler_fields)?;
+            accept(&scene)?;
+            let compile_ms = packet_millis(compile_started);
+            let encode_started = packet_clock();
+            let raw = scene.into_packet()?;
+            return self.deliver_scene_packet(&fields, raw, compile_ms, packet_millis(encode_started));
+        }
         let clipped_pose_transport = !self.frame_scene.scope.is_empty() && fields.get("captureViewport").is_some() &&
             fields.get("rasterProfile").and_then(serde_json::Value::as_str) == Some("analytic") &&
             fields.get("frameResources").and_then(|value| value.get("clippedPoseTransport"))
@@ -1201,8 +1237,12 @@ let key=packet_request_key(&semantic,&fields)?;
         // frame sequence, and no ACK dictionary participates in compilation.
         let previous = self.frame_scene.cached.take();
         let previous_curves: Vec<_> = if curve_resources_requested(Some(&fields)) {
-            previous.iter().flat_map(|frame| frame.resources.iter().take_while(|(_,kind,_)| *kind == 4))
-                .map(|(id,_,_)| *id).collect()
+            if let Some(frame) = &previous {
+                frame.resources.iter().take_while(|(_,kind,_)| *kind == 4)
+                    .map(|(id,_,_)| *id).collect()
+            } else {
+                self.frame_scene.last_curve_ids.clone()
+            }
         } else { Vec::new() };
         drop(previous);
         self.frame_scene.compilations+=1;

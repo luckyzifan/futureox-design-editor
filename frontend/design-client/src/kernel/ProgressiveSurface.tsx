@@ -508,6 +508,7 @@ export function ProgressiveSurfaceImpl(
     pageId: string
     scope: string
     damage: import('../model').Bounds | null
+    lazyDamage?: boolean
     directTransition: boolean
     fullInvalidated: boolean
     workerBoundedDamage: boolean
@@ -1105,6 +1106,10 @@ export function ProgressiveSurfaceImpl(
     // Patch damage arrives before the request's tiles: evict stale residents
     // so replacements are accepted and untouched ones keep their pixels.
     if (damage.full) {
+      if (matchesLocal && damage.reason === 'propagation-chain' && local.lazyDamage && !local.damage) {
+        local.damage = computeLocalizedDocumentDamage(local.from, local.to, local.pageId)
+        local.lazyDamage = false
+      }
       if (matchesLocal && local.damage && damage.reason === 'propagation-chain') {
         coverageRetention.current.clear()
         markSilent(dropTiles((_key, tile) =>
@@ -1113,7 +1118,10 @@ export function ProgressiveSurfaceImpl(
           !tileOutsideDamage(tile, local.damage!), deferRepaint))
         return
       }
-      if (local) local.fullInvalidated = true
+      if (local) {
+        local.fullInvalidated = true
+        local.lazyDamage = false
+      }
       pageResidency.clear(); coverageRetention.current.clear(); markSilent(dropTiles(() => true, deferRepaint))
     } else {
       if (matchesLocal && local.directTransition) {
@@ -1125,7 +1133,13 @@ export function ProgressiveSurfaceImpl(
         ? damage.nativeDisplay : undefined
       // The worker supplied complete same-density damage. The generic
       // document envelope still applies to every other sampling lattice.
-      if (narrow && local) local.damage = null
+      if (narrow && local) {
+        local.damage = null
+        local.lazyDamage = false
+      } else if (matchesLocal && local.lazyDamage && !local.damage) {
+        local.damage = computeLocalizedDocumentDamage(local.from, local.to, local.pageId)
+        local.lazyDamage = false
+      }
       markSilent(dropTiles((_key, tile) => {
         const r = tileWorldRect(tile)
         const sameNativeTile = local && narrow && tile.document === local.from && !tile.viewportPreview && !tile.lod &&
@@ -1351,14 +1365,14 @@ export function ProgressiveSurfaceImpl(
       if (syncedDoc.current !== ctx.doc || lastSubmittedSyncDoc.current !== ctx.doc ||
           pageOwner.current.scope !== ctx.pageScope || pageOwner.current.pageId !== ctx.pageId ||
           ctx.zoomFocusCapture || ctx.progressiveBlurWarm) return
-      const localizedDamage = computeLocalizedDocumentDamage(ctx.doc, nextDoc, ctx.pageId)
       const localState = {
         client: c,
         from: ctx.doc,
         to: nextDoc,
         pageId: ctx.pageId,
         scope: ctx.pageScope,
-        damage: localizedDamage,
+        damage: null as import('../model').Bounds | null,
+        lazyDamage: true,
         directTransition: true,
         fullInvalidated: false,
         workerBoundedDamage: false,
@@ -3039,23 +3053,32 @@ focus?: SurfaceProps['overview'],
         const prevSyncedDoc = syncedDoc.current
         const canLocalizedReuse = !!prevSyncedDoc && prevSyncedDoc !== doc &&
           pageOwner.current.scope === pageScope && pageOwner.current.pageId === pageId
-        const preflightDamage = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
-          preflightSync.current && !preflightSync.current.disposed &&
-          preflightSync.current.syncDamageState?.from === prevSyncedDoc &&
-          preflightSync.current.syncDamageState?.to === doc &&
-          preflightSync.current.syncDamageState?.pageId === pageId
-          ? preflightSync.current.syncDamageState.damage
-          : undefined
-        const localizedDamage = canLocalizedReuse
-          ? (preflightDamage !== undefined ? preflightDamage : computeLocalizedDocumentDamage(prevSyncedDoc, doc, pageId))
+        const lazyLocalizedDamage = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1'
+        const preflightDamageState = lazyLocalizedDamage &&
+          matchedPreflight && !matchedPreflight.disposed &&
+          matchedPreflight.syncDamageState?.from === prevSyncedDoc &&
+          matchedPreflight.syncDamageState?.to === doc &&
+          matchedPreflight.syncDamageState?.pageId === pageId
+          ? matchedPreflight.syncDamageState
           : null
+        let cachedLocalizedDamage: import('../model').Bounds | null | undefined =
+          !canLocalizedReuse ? null
+          : preflightDamageState && !preflightDamageState.lazyDamage ? preflightDamageState.damage
+          : lazyLocalizedDamage ? undefined
+          : computeLocalizedDocumentDamage(prevSyncedDoc, doc, pageId)
+        const resolveLocalizedDamage = (): import('../model').Bounds | null => {
+          if (cachedLocalizedDamage !== undefined) return cachedLocalizedDamage
+          cachedLocalizedDamage = prevSyncedDoc ? computeLocalizedDocumentDamage(prevSyncedDoc, doc, pageId) : null
+          return cachedLocalizedDamage
+        }
         const restoredEdgeViewport = !edgeViewport && !displayed && syncedDoc.current === doc &&
           view.zoom < 1 && progressiveNativeRepair && residentDisplay && phaseExact &&
           renderScale === detailLevel && rejectedEdgeCrop.current !== frameKey &&
           !cameraDependent && !navigationZoom.active && !props.interaction?.active && !retainedEditViewport
           ? { x: -Math.floor(view.x * dpr), y: -Math.floor(view.y * dpr), w: Math.ceil(width * dpr), h: Math.ceil(height * dpr) }
           : undefined
-        const localizedEdgeViewport = !edgeViewport && !restoredEdgeViewport && !!localizedDamage &&
+        const localizedEdgeViewport = !edgeViewport && !restoredEdgeViewport && canLocalizedReuse &&
+          (lazyLocalizedDamage || !!cachedLocalizedDamage) &&
           view.zoom < 1 && progressiveNativeRepair && residentDisplay && phaseExact &&
           renderScale === detailLevel && rejectedEdgeCrop.current !== frameKey &&
           !cameraDependent && !navigationZoom.active && !props.interaction?.active
@@ -3084,17 +3107,19 @@ focus?: SurfaceProps['overview'],
               }
             }
           }
-          if (localizedEdgeViewport && localizedDamage && prevSyncedDoc) {
+          if (localizedEdgeViewport && prevSyncedDoc) {
             const tile = planned.viewport[index]
             const cropped = clipAlignedTile(tile, localizedEdgeViewport)
             if (cropped !== tile) {
               const candidate = rekey(cropped)
               const cached = tileRef.current.get(candidate.key)
               if (cached?.document === prevSyncedDoc && ready.current.has(candidate.key) &&
-                  !cached.viewportPreview && !cached.lod && !cached.committedViewport &&
-                  tileOutsideDamage(cached, localizedDamage)) {
-                croppedVisibleTiles = true
-                return candidate
+                  !cached.viewportPreview && !cached.lod && !cached.committedViewport) {
+                const damage = resolveLocalizedDamage()
+                if (damage && tileOutsideDamage(cached, damage)) {
+                  croppedVisibleTiles = true
+                  return candidate
+                }
               }
             }
           }
@@ -3155,6 +3180,7 @@ focus?: SurfaceProps['overview'],
               ? await preflightCommit.job
               : await mailbox.run(current, () => {
                   const wasDirectSyncTransition = !!prevSyncedDoc && lastSubmittedSyncDoc.current === prevSyncedDoc
+                  const deferLocalDamage = lazyLocalizedDamage && wasDirectSyncTransition && cachedLocalizedDamage === undefined
                   const localState = canLocalizedReuse && prevSyncedDoc
                     ? {
                         client: c,
@@ -3162,7 +3188,8 @@ focus?: SurfaceProps['overview'],
                         to: doc,
                         pageId,
                         scope: pageScope,
-                        damage: localizedDamage,
+                        damage: deferLocalDamage ? null : resolveLocalizedDamage(),
+                        lazyDamage: deferLocalDamage,
                         directTransition: wasDirectSyncTransition,
                         fullInvalidated: false,
                         workerBoundedDamage: false,
@@ -3242,6 +3269,11 @@ focus?: SurfaceProps['overview'],
           }
           let restamped = false
           if (resolvedSyncDamage) {
+            if (resolvedSyncDamage.lazyDamage && !resolvedSyncDamage.damage && !resolvedSyncDamage.fullInvalidated) {
+              resolvedSyncDamage.damage = computeLocalizedDocumentDamage(
+                resolvedSyncDamage.from, resolvedSyncDamage.to, resolvedSyncDamage.pageId)
+              resolvedSyncDamage.lazyDamage = false
+            }
             if (resolvedSyncDamage.fullInvalidated || (!resolvedSyncDamage.damage && !resolvedSyncDamage.workerBoundedDamage)) {
               dropTiles((_key, tile) => tile.document !== doc)
             } else {

@@ -618,6 +618,7 @@ pub fn compile_preview(session: &Session, request: &PreviewRequest) -> Result<Pr
         width: request.width,
         height: request.height,
         extent,
+        pose_leaf_ancestors: None,
         background: "#00000000".into(),
         transparent: true,
         grid: false,

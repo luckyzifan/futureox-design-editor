@@ -244,6 +244,7 @@ export type GpuScene = {
   width: number
   height: number
   extent: Rect
+  poseLeafAncestors?: [string, Rect][]
   /** Initial root painter prefix. The global extent also includes independent
    * source/filter support and must not determine the root target allocation. */
   rootInputBox?: [number, number, number, number]
