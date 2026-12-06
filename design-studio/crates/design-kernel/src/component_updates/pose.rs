@@ -54,7 +54,13 @@ pub(super) fn eligible(doc:&Document,patch:&DocumentPatch)->Result<bool,String> 
         !doc.animations.is_empty() || doc.prototype.is_some() {return Ok(false)}
     for(id,next)in &patch.nodes {
         let (Some(old),Some(next))=(doc.nodes.get(id),next)else{return Ok(false)};
-        if old.kind=="text" || !pose_subject(next) || !transform_only(old,next)? {return Ok(false)}
+        let rigid_text_leaf = old.kind=="text" && old.children.is_empty() &&
+            old.transform.0[..4].iter().zip(next.transform.0).all(|(a,b)|a.to_bits()==b.to_bits()) &&
+            old.layout.as_ref().is_none_or(|l|l.mode==Flow::None) &&
+            old.sizing.as_ref().is_none_or(|s|!matches!(s.width,SizeMode::Fill|SizeMode::Relative) &&
+                !matches!(s.height,SizeMode::Fill|SizeMode::Relative)) &&
+            layout::would_resize_noop(next,next.width,next.height);
+        if (old.kind=="text" && !rigid_text_leaf) || !pose_subject(next) || !transform_only(old,next)? {return Ok(false)}
     }
     let patched:std::collections::BTreeSet<&str>=patch.nodes.keys().map(String::as_str).collect();
     let parents=super::parents(doc);
@@ -350,5 +356,42 @@ mod tests {
         let mut moved_child = doc.nodes["a"].clone();
         moved_child.transform.0[4] += 12.;
         assert!(!eligible(&doc, &patch(moved_child)).unwrap(), "moving child inside Smart Layout group must run reflow");
+    }
+    #[test]
+    fn rigid_hug_text_leaf_pose_matches_full_resolve_and_rejects_affine() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 21, "id": "hug-text-pose", "name": "hug text pose",
+            "pages": [{"id": "p", "name": "page", "children": ["board"], "background": "#ffffff"}],
+            "nodes": {
+                "board": {"id": "board", "kind": "frame", "width": 400, "height": 300, "children": ["label"]},
+                "label": {
+                    "id": "label", "kind": "text", "text": "87,859", "width": 156, "height": 52,
+                    "transform": [1, 0, 0, 1, 38.5, 13],
+                    "sizing": {"width": "hug", "height": "hug"},
+                    "textStyle": {"fontSize": 32, "align": "center"}
+                }
+            }
+        })).unwrap();
+        let font_bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+        let mut fonts = Fonts::new();
+        fonts.load(&font_bytes).unwrap();
+        let mut state = State::default();
+        state.full(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+        let base = state.document.as_ref().unwrap().clone();
+        let mut moved = base.nodes["label"].clone();
+        moved.transform.0[4] += 210.25;
+        moved.transform.0[5] += 170.5;
+        let mut oracle = base.clone();
+        oracle.nodes.insert("label".into(), moved.clone());
+        resolve_full(&mut oracle, &fonts).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(
+            &state.patch_pose(&serde_json::to_string(&patch(moved.clone())).unwrap(), state.receipt, &fonts).unwrap()
+        ).unwrap();
+        assert_eq!(reply["stats"]["pose"], true);
+        assert_eq!(reply["nodes"], json!({}));
+        assert_eq!(serde_json::to_vec(state.document.as_ref().unwrap()).unwrap(), serde_json::to_vec(&oracle).unwrap());
+        let mut rotated = moved;
+        rotated.transform = Transform([0.8, 0.6, -0.6, 0.8, 100., 80.]);
+        assert!(!eligible(state.document.as_ref().unwrap(), &patch(rotated)).unwrap());
     }
 }

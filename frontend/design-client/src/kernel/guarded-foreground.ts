@@ -39,7 +39,7 @@ export function boundedBackdropRead(document: DesignDocument, entries: ReadonlyM
  * Entering a reader's support revokes the local capture before dispatch. */
 export function guardedForegroundSafe(exclusions: readonly Bounds[] | undefined, roots: ReadonlyMap<string, Bounds> | undefined,
   ids: readonly string[], offsets: ReadonlyMap<string, {x:number;y:number}> | null,
-  parents: ReadonlyMap<string, number[]> | undefined, scale: number) {
+  parents: ReadonlyMap<string, number[]> | undefined, scale: number, preciseSweep = false) {
   if (!exclusions) return true
   if (!roots || !offsets || !Number.isFinite(scale) || scale <= 0) return false
   const edge = 2/scale
@@ -49,6 +49,25 @@ export function guardedForegroundSafe(exclusions: readonly Bounds[] | undefined,
     const dx=m[0]*local.x+m[2]*local.y,dy=m[1]*local.x+m[3]*local.y
     const x=b.x+Math.min(0,dx)-edge,y=b.y+Math.min(0,dy)-edge
     const right=b.x+b.width+Math.max(0,dx)+edge,bottom=b.y+b.height+Math.max(0,dy)+edge
-    return [x,y,right,bottom].every(Number.isFinite) && exclusions.every(r=>right<r.x || bottom<r.y || x>r.x+r.width || y>r.y+r.height)
+    return [x,y,right,bottom].every(Number.isFinite) && exclusions.every(r=>
+      right<r.x || bottom<r.y || x>r.x+r.width || y>r.y+r.height ||
+      preciseSweep && missesSweptBounds(b,dx,dy,r,edge))
   })
+}
+
+/** An axis-aligned brush translated along a line meets the reader exactly
+ * when its origin enters the reader enlarged by the brush's dimensions. */
+function missesSweptBounds(brush:Bounds,dx:number,dy:number,reader:Bounds,edge:number) {
+  const slack = edge + 1e-6
+  const minX = reader.x-brush.width-slack, maxX = reader.x+reader.width+slack
+  const minY = reader.y-brush.height-slack, maxY = reader.y+reader.height+slack
+  if (![minX,maxX,minY,maxY].every(Number.isFinite) || brush.width < 0 || brush.height < 0 ||
+      reader.width < 0 || reader.height < 0) return false
+  if (dx === 0 && (brush.x < minX || brush.x > maxX) ||
+      dy === 0 && (brush.y < minY || brush.y > maxY)) return true
+  const tx1 = dx === 0 ? -Infinity : (minX-brush.x)/dx
+  const tx2 = dx === 0 ? Infinity : (maxX-brush.x)/dx
+  const ty1 = dy === 0 ? -Infinity : (minY-brush.y)/dy
+  const ty2 = dy === 0 ? Infinity : (maxY-brush.y)/dy
+  return Math.max(0,Math.min(tx1,tx2),Math.min(ty1,ty2)) > Math.min(1,Math.max(tx1,tx2),Math.max(ty1,ty2))
 }

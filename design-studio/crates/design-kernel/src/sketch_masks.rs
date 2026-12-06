@@ -51,6 +51,55 @@ pub(crate) fn starts(n: &Node) -> bool {
     n.mask && (n.mask_type.as_deref() == Some("shape") || n.mask_chain.is_some())
 }
 
+/// A translation of an ordinary painted leaf cannot move the stationary
+/// silhouette of its Sketch clip chain. Masks and fades derived from the
+/// changed ancestry, layout, replicas and optical readers keep the existing
+/// whole-chain damage certificate.
+pub(crate) fn stable_consumer_translation(
+    doc: &Document,
+    parents: &crate::render_index::Parents,
+    patch: &crate::editing::DocumentPatch,
+) -> bool {
+    if !patch.fields.is_empty() || patch.nodes.len() != 1 { return false; }
+    let Some((id, Some(next))) = patch.nodes.first_key_value() else { return false; };
+    let Some(old) = doc.nodes.get(id) else { return false; };
+    if !matches!(old.kind.as_str(), "vector" | "rectangle" | "ellipse")
+        || !old.children.is_empty() || old.constraints.is_some()
+        || old.transform.0[..4] != next.transform.0[..4]
+    {
+        return false;
+    }
+    let mut translated = old.clone();
+    translated.transform = next.transform;
+    if translated != *next { return false; }
+    let mut root = id.as_str();
+    for at in std::iter::once(id.as_str()).chain(parents.ancestors(id)) {
+        let Some(node) = doc.nodes.get(at) else { return false; };
+        if node.mask || crate::sketch_fade::active(node) || node.boolean_operation.is_some()
+            || node.component.is_some() || node.component_set || node.instance.is_some()
+            || node.instance_origin.is_some() || node.repeat.is_some() || node.spatial.is_some()
+            || node.component_key.is_some() || !node.bindings.is_empty() || !node.style_refs.is_empty()
+            || !node.variable_modes.is_empty()
+            || node.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || node.sizing.as_ref().is_some_and(|s|
+                s.width != crate::layout::SizeMode::Fixed || s.height != crate::layout::SizeMode::Fixed)
+            || at != id.as_str() && node.effects.iter().any(|effect| effect.visible)
+        {
+            return false;
+        }
+        root = at;
+    }
+    let Some(page) = doc.pages.iter().find(|page| page.children.iter().any(|id| id == root))
+    else { return false; };
+    let mut pending: Vec<_> = page.children.iter().map(String::as_str).collect();
+    while let Some(id) = pending.pop() {
+        let Some(node) = doc.nodes.get(id) else { return false; };
+        if node.backdrop_effect().is_some() || crate::sketch_fade::active(node) { return false; }
+        pending.extend(node.children.iter().map(String::as_str));
+    }
+    true
+}
+
 /// A bitmap in this lowered two-sibling chain has one authoritative render
 /// node. Updating its transform leaves the stationary mask and its private
 /// silhouette intact. A higher mask would also have cloned this geometry.

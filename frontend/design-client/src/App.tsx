@@ -118,7 +118,7 @@ import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import {
   Settings as SettingsIcon,
@@ -652,7 +652,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [desktopSession] = useState(() => desktop && !source ? new DesktopSession(
     desktop, editor,
     (reason) => new Promise<LeaveDecision>((resolve) => setDesktopPrompt({ reason, resolve })),
-    setDesktopStatus,
+    next => {
+      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' && !next.busy && !next.error &&
+          next.operation === 'idle') {
+        startTransition(() => setDesktopStatus(next))
+      } else setDesktopStatus(next)
+    },
   ) : undefined)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   useEffect(() => { setShowPrototype(false) }, [s.doc.id, s.page, showHome])

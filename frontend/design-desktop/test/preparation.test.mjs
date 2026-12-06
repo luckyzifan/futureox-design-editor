@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { inflateSync } from 'node:zlib'
 import { MessageChannel } from 'node:worker_threads'
-import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, poseReplyTransfers } from '../src/preparation.mjs'
+import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, bindCanvasPatchPort, poseReplyTransfers } from '../src/preparation.mjs'
 import { DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 
 test('host admits the shared interaction pose query without admitting unknown methods or private snapshots', async () => {
@@ -391,5 +391,75 @@ rl.on('line', line => {
   } finally {
     await prep.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('canvas patch port admits only single-flight monotonic canvas patch calls and rejects disallowed lanes, methods or options', async () => {
+  const { port1, port2 } = new MessageChannel()
+  const received = []
+  port2.on('message', message => received.push(message))
+  port2.start()
+  const nextMessage = () => new Promise(resolve => {
+    const poll = () => (received.length > 0 ? resolve(received.shift()) : setImmediate(poll))
+    poll()
+  })
+  let resolveJob
+  let requestedCount = 0
+  let onRequested
+  const worker = {
+    closed: false,
+    request() {
+      requestedCount++
+      onRequested?.()
+      return new Promise(resolve => { resolveJob = resolve })
+    },
+  }
+  try {
+    bindCanvasPatchPort(port1, worker, () => true, () => {})
+    assert.deepEqual(await nextMessage(), { canvasPatchReady: true })
+
+    // Reject disallowed lane, method, extra keys in options, non-string patch, and extra args.
+    for (const invalid of [
+      { id: 1, lane: 'interaction', method: 'apply_document_patch_with_damage', args: ['{}'] },
+      { id: 1, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'] },
+      { id: 1, lane: 'canvas', method: 'load_document', args: ['{}'] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: [123] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { unknownKey: true }] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { bitmapRotation: 'yes' }] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { analyticDisplayDamage: 0 }] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', {}, 'extra'] },
+    ]) {
+      port2.postMessage(invalid)
+      const reply = await nextMessage()
+      assert.match(reply.error, /Invalid canvas patch preparation request/)
+    }
+    assert.equal(requestedCount, 0)
+
+    // Admit valid single-flight canvas patch with valid options and reject concurrent or non-monotonic IDs.
+    const started = new Promise(resolve => { onRequested = resolve })
+    port2.postMessage({
+      id: 2, lane: 'canvas', method: 'apply_document_patch_with_damage',
+      args: ['{"fields":{},"nodes":{}}', { expectedBaseReceipt: 'r1', bitmapRotation: false, analyticDisplayDamage: 1 }],
+    })
+    await started
+    port2.postMessage({ id: 3, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}'] })
+    const concurrentReply = await nextMessage()
+    assert.equal(concurrentReply.id, 3)
+    assert.match(concurrentReply.error, /Invalid canvas patch preparation request/)
+
+    resolveJob({ value: '{"full":false,"rects":[[0,0,10,10]]}' })
+    const okReply = await nextMessage()
+    assert.equal(okReply.id, 2)
+    assert.equal(okReply.value, '{"full":false,"rects":[[0,0,10,10]]}')
+    assert.equal(requestedCount, 1)
+
+    // Reject non-monotonic ID <= last (2).
+    port2.postMessage({ id: 2, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}'] })
+    const nonMonotonic = await nextMessage()
+    assert.match(nonMonotonic.error, /Invalid canvas patch preparation request/)
+    assert.equal(requestedCount, 1)
+  } finally {
+    port1.close()
+    port2.close()
   }
 })

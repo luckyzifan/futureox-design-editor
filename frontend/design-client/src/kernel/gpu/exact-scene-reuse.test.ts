@@ -1,10 +1,11 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { blank, node, paint } from '../../model'
 import { decodeScenePacket } from './scene-packet'
 import { reuseExactSceneSources } from './exact-scene-reuse'
 import { preparePreviewSelection } from './translated-scene'
 import { FrameResources } from './frame-resources'
+import { bindSourceIdentity } from './source-identity'
 
 test('a bound native node identity cannot certify replacement program storage',()=>{
   const doc=blank(),shape=node('rectangle',8,8,24,24);shape.fills=[paint('#4477aa')]
@@ -55,4 +56,30 @@ test('unchanged ancestor metadata cannot certify a subtree containing a moved de
     const next=preparePreviewSelection(decodeScenePacket(kernel.compile_gpu_packet(options)),[child.id])
     expect(reuseExactSceneSources(old,next).nodes[parent.id].previewSource).toBeUndefined()
   }finally{kernel.free()}
+})
+
+test('analytic native poses can share complete coverage across a new receipt only when its words match', () => {
+  const doc=blank(), shape=node('rectangle',8,8,24,24)
+  shape.fills=[paint('#4477aa')]
+  doc.nodes[shape.id]=shape;doc.pages[0].children=[shape.id]
+  const kernel=new VectorEngine(), lease={}
+  vi.stubEnv('VITE_DESIGN_ANALYTIC_POSE_DEMAND','1')
+  try {
+    kernel.load_document(JSON.stringify(doc))
+    const options=JSON.stringify({pageId:doc.pages[0].id,width:64,height:64,view:{x:0,y:0,zoom:1}})
+    const compile=()=>({...decodeScenePacket(kernel.compile_gpu_packet(options)),
+      nativeInteraction:true,interactionRetained:true,interactionLocalFootprint:true,coherentSamples:false,interactionLease:lease})
+    const old=compile(), fresh=compile()
+    bindSourceIdentity(old.nodes[shape.id],'local-pose',1)
+    bindSourceIdentity(fresh.nodes[shape.id],'local-pose',2)
+    expect(reuseExactSceneSources(old,fresh).nodes[shape.id].previewSource).toBe(old.nodes[shape.id])
+    const bad={...fresh,curves:new Float32Array(fresh.curves!)}
+    new Uint32Array(bad.curves.buffer)[bad.nodes[shape.id].fill.area!.first*4]^=1
+    expect(reuseExactSceneSources(old,bad).nodes[shape.id].previewSource).toBeUndefined()
+    vi.stubEnv('VITE_DESIGN_ANALYTIC_POSE_DEMAND','0')
+    expect(reuseExactSceneSources(old,fresh).nodes[shape.id].previewSource).toBeUndefined()
+  } finally {
+    vi.unstubAllEnvs()
+    kernel.free()
+  }
 })

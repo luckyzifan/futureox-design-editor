@@ -21,7 +21,13 @@ function pathEqual(a: PathMesh, b: PathMesh, old: { curves: Uint32Array; vertice
 export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, translatedNodes?: ReadonlySet<string>): GpuScene {
   if(previous.interactionLease!==next.interactionLease)return next
   const policy = (s: GpuScene) => {
-    const { nodes: _nodes, vertices: _vertices, curves: _curves, interactionWindow: _window, ...rest } = s
+    const { nodes: _nodes, vertices: _vertices, curves: _curves, interactionWindow: _window,
+      interactionContentWindow, queuedClippedMotion, ...rest } = s
+    // The cached source is rendered across its complete compiled rect.
+    // The presentation demand and submission pacing are not paint inputs.
+    const sourceDemand = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' && s.coherentSamples === false &&
+      s.nativeInteraction && s.interactionRetained && s.interactionLocalFootprint
+    if (!sourceDemand) Object.assign(rest, { interactionContentWindow, queuedClippedMotion })
     return encode(Object.keys(rest).sort().flatMap(key => {
       const value = rest[key as keyof typeof rest]
       return value === undefined ? [] : [[key, value]]
@@ -30,18 +36,23 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
   if (policy(previous) !== policy(next)) return next
   const old = { curves: bits(previous.curves || []), vertices: bits(previous.vertices) }
   const fresh = { curves: bits(next.curves || []), vertices: bits(next.vertices) }
+  const comparePrograms = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND === '1' &&
+    previous.nativeInteraction && next.nativeInteraction && previous.interactionLocalFootprint &&
+    next.interactionLocalFootprint && next.coherentSamples === false
   let nodes=next.nodes
   for (const [id,n] of Object.entries(next.nodes)) {
     const before = previous.nodes[id]
     // The frame context already shared this exact immutable compiled node.
     if (!before || n.previewDynamic || n.captureReplay || n.textureReplay) continue
     const source=before.previewSource||before,certified=sameCompiledSource(source,n,previous,next)
-    if(certified===false)continue
-    if(certified===undefined&&!sameSourceSemantics(source,n))continue
+    // A new native program receipt does not imply different pixels. Reuse
+    // with different receipts only after checking semantics and every word.
+    if (certified === false && !comparePrograms) continue
+    if(certified!==true&&!sameSourceSemantics(source,n)) continue
     // Only the validated native transform entry may supply this closure. Rust
     // retained all other prepared paths/programs at this identical camera and
     // guard. A generic recompile still compares the complete program bits.
-    const provenUnchanged = certified===true || translatedNodes && !translatedNodes.has(id)
+    const provenUnchanged = certified===true || certified!==false && translatedNodes && !translatedNodes.has(id)
     if (!provenUnchanged && (!pathEqual(before.fill, n.fill, old, fresh) ||
       !n.strokes.every((s, i) => pathEqual(before.strokes[i].path, s.path, old, fresh)))) continue
     if(n===source)continue

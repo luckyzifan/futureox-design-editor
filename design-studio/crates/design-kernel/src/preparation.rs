@@ -200,11 +200,18 @@ impl Preparation {
             return Ok(Reply { metadata: json!({"stateReceipt":null}), bytes: Vec::new() });
         }
         let mut bitmap_rotation = false;
+        let mut analytic_display_scale = None;
         if method == "apply_document_patch_with_damage" && args.len() > 1 {
             let options = args[1].as_object().ok_or("PATCH_GUARD_SCHEMA")?;
             bitmap_rotation = index == 0 && options.get("bitmapRotation").and_then(Value::as_bool) == Some(true);
+            if index == 0 && !bitmap_rotation {
+                analytic_display_scale = options.get("analyticDisplayDamage").and_then(Value::as_f64)
+                    .filter(|scale| (0.5 ..=2.).contains(scale));
+            }
             let receipt = options.get("expectedBaseReceipt");
-            if args.len() != 2 || options.is_empty() || options.len() != usize::from(bitmap_rotation) + usize::from(receipt.is_some()) {
+            if args.len() != 2 || options.is_empty() ||
+                options.len() != usize::from(bitmap_rotation) + usize::from(receipt.is_some()) + usize::from(analytic_display_scale.is_some())
+            {
                 return Err("PATCH_GUARD_SCHEMA".into());
             }
             if let Some(receipt) = receipt {
@@ -291,7 +298,23 @@ impl Preparation {
                 lane.source = None; lane.reusable = false;
                 let patch = if bitmap_rotation { bitmap_rotation_patch(engine, string(0)?)? }
                     else { serde_json::from_str(string(0)?).map_err(|e|format!("Invalid patch: {e}"))? };
-                value = json!(serde_json::to_string(&engine.apply_document_patch_with_damage(&patch)?).map_err(|e|e.to_string())?);
+                let mut display_damage = None;
+                let damage = engine.apply_document_patch_with_display_damage(
+                    &patch, analytic_display_scale.map(|scale| (scale, &mut display_damage)),
+                )?;
+                let response = if let Some(display_damage) = display_damage {
+                    #[derive(serde::Serialize)]
+                    struct DisplayDamage {
+                        #[serde(flatten)]
+                        damage: crate::dirty_region::PatchDamage,
+                        #[serde(rename = "analyticDisplayDamage")]
+                        display_damage: crate::dirty_region::AnalyticDisplayDamage,
+                    }
+                    serde_json::to_string(&DisplayDamage { damage, display_damage })
+                } else {
+                    serde_json::to_string(&damage)
+                };
+                value = json!(response.map_err(|e| e.to_string())?);
                 lane.reusable = true;
             }
             "interaction_pose_damage" => {
