@@ -64,3 +64,59 @@ test('camera and selection updates within the same page retain the search', asyn
   await act(async () => editor.set({ view: { x: 500, y: -200, zoom: 32 }, selection: [editor.state.doc.pages[0].children[0]] }))
   expect(search().value).toBe('入库')
 })
+
+test('Figma and Sketch layer trees render distinct semantic icons and Figma purple component chrome', async () => {
+  const doc = blank('Icons')
+  doc.schemaVersion = 38
+  const ellipse = node('ellipse'); ellipse.name = 'Ellipse'
+  const line = node('line'); line.name = 'Line'
+  const polygon = node('polygon'); polygon.name = 'Polygon'
+  const star = node('star'); star.name = 'Star'
+  const slice = node('slice'); slice.name = 'Slice'
+  const section = node('section'); section.name = 'Section'
+  const img = node('rectangle'); img.name = 'Photo'
+  img.fills = [{ id: 'img-fill', kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: 'data:image/png;base64,AA==', fit: 'cover', blend: 'normal' }]
+  const baseLayout = { gap: 8, lineGap: 8, padding: [0, 0, 0, 0] as [number, number, number, number], wrap: false, justify: 'start' as const, align: 'start' as const, columns: 2, fillRows: false }
+  const hStack = node('frame'); hStack.name = 'HStack'; hStack.layout = { ...baseLayout, mode: 'horizontal' }
+  const vStack = node('frame'); vStack.name = 'VStack'; vStack.layout = { ...baseLayout, mode: 'vertical' }
+  const gStack = node('frame'); gStack.name = 'Grid'; gStack.layout = { ...baseLayout, mode: 'grid' }
+  const boolOp = node('rectangle'); boolOp.name = 'Op'
+  const boolGroup = node('vector'); boolGroup.name = 'Bool'; boolGroup.booleanOperation = 'union'; boolGroup.children = [boolOp.id]
+  const comp = node('frame'); comp.name = 'Button'; comp.component = { variants: {}, properties: {} }
+  const inst = node('frame'); inst.name = 'Button Inst'; inst.instance = { componentId: comp.id, overrides: {}, propertyValues: {} }
+  const all = [ellipse, line, polygon, star, slice, section, img, hStack, vStack, gStack, boolGroup, comp, inst]
+  doc.nodes = Object.fromEntries([...all, boolOp].map(n => [n.id, n]))
+  doc.pages[0].children = all.map(n => n.id)
+
+  interfacePreference.set({ uiMode: 'figma' })
+  await act(async () => { expect(editor.load(doc)).toBe(true) })
+  const kindOf = (id: string) => document.querySelector(`[data-testid="layer-${id}"] [data-layer-type-icon]`)?.getAttribute('data-layer-icon-kind')
+  expect(kindOf(ellipse.id)).toBe('ellipse')
+  expect(kindOf(line.id)).toBe('line')
+  expect(kindOf(polygon.id)).toBe('polygon')
+  expect(kindOf(star.id)).toBe('star')
+  expect(kindOf(slice.id)).toBe('slice')
+  expect(kindOf(section.id)).toBe('section')
+  expect(kindOf(img.id)).toBe('image')
+  expect(kindOf(hStack.id)).toBe('auto-layout-horizontal')
+  expect(kindOf(vStack.id)).toBe('auto-layout-vertical')
+  expect(kindOf(gStack.id)).toBe('auto-layout-grid')
+  expect(kindOf(boolGroup.id)).toBe('boolean')
+  expect(kindOf(comp.id)).toBe('component')
+  expect(kindOf(inst.id)).toBe('instance')
+
+  const compRow = document.querySelector(`[data-testid="layer-${comp.id}"]`)!
+  const instRow = document.querySelector(`[data-testid="layer-${inst.id}"]`)!
+  expect(compRow.getAttribute('data-figma-component')).toBe('true')
+  expect(instRow.getAttribute('data-figma-component')).toBe('true')
+  expect(compRow.querySelector('[data-layer-type-icon]')?.getAttribute('stroke')).toContain('--figma-component-purple')
+  expect(instRow.querySelector('[data-layer-type-icon]')?.getAttribute('stroke')).toContain('--figma-component-purple')
+
+  await act(async () => interfacePreference.set({ uiMode: 'sketch' }))
+  const sketchGlyphOf = (id: string) => document.querySelector(`[data-testid="layer-${id}"] [data-layer-type-icon]`)?.getAttribute('data-sketch-glyph')
+  expect(sketchGlyphOf(line.id)).toBe('line')
+  expect(sketchGlyphOf(polygon.id)).toBe('polygon')
+  expect(sketchGlyphOf(star.id)).toBe('star')
+  expect(kindOf(img.id)).toBe('image')
+  expect(kindOf(boolGroup.id)).toBe('boolean')
+})
