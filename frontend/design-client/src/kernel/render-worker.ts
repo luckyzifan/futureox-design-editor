@@ -101,6 +101,14 @@ function failureAttempt<T>(stage: number, work: () => T): T {
   const scope = diagnosticFailureAttempts
   return scope ? scope.run(stage, work) : withRenderFailureStage(stage, work)
 }
+// A request announces the start of its GPU program construction before it
+// awaits one. A cold program cache takes minutes on Windows, so the owner
+// bounds that wait by its launch cold-start budget and hands the canvas to
+// exact CPU presentation. Only the request id and a counter leave the worker.
+let gpuBuildSequence = 0
+function announceGpuBuild(): void {
+  if (diagnosticRequestId) self.postMessage({ id: diagnosticRequestId, gpuBuild: ++gpuBuildSequence })
+}
 const transcode_export_png = (...args: Parameters<typeof raw_transcode_export_png>) => failureAttempt(7, () => raw_transcode_export_png(...args))
 const encode_png_rgba = (...args: Parameters<typeof raw_encode_png_rgba>) => failureAttempt(7, () => raw_encode_png_rgba(...args))
 const encode_float_rgba8 = (...args: Parameters<typeof raw_encode_float_rgba8>) => failureAttempt(7, () => raw_encode_float_rgba8(...args))
@@ -3403,6 +3411,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           if (!gpu) {
             const observation = beginDeviceRecovery(undefined, 1, diagnosticRequestId, previousDeviceDiagnostic)
             try {
+              announceGpuBuild()
               gpu = await createGpu(
                 backend,
                 !referenceGpu,
@@ -4011,6 +4020,7 @@ async function renderTiledPreview(
         if (!gpu) {
           const observation = beginDeviceRecovery(undefined, 1, diagnosticRequestId, previousDeviceDiagnostic)
           try {
+            announceGpuBuild()
             gpu = await createGpu(
               backend,
               !referenceGpu,
@@ -4176,6 +4186,7 @@ async function renderTiledPreview(
         if (!gpu) {
           const observation = beginDeviceRecovery(undefined, 1, diagnosticRequestId, previousDeviceDiagnostic)
           try {
+            announceGpuBuild()
             gpu = await createGpu(
               backend,
               !referenceGpu,

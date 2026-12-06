@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "frontend/design-client/src/kernel/render-failure-telemetry.ts",
-  "sourceSha256": "cec5e712bb0e021b935e0b3913af906c66c18135327e714fbd891664d287c90d",
+  "sourceSha256": "c1ef660b8801dbd450b234c30afeddcbb4a40aab93d8896abaad23109c3ee1b5",
   "categories": {
     "0": "unknown",
     "1": "cancellation",
@@ -532,6 +532,11 @@
       "code": 145,
       "category": 5,
       "exactMessage": "Invalid PNG row upload pixel"
+    },
+    {
+      "code": 146,
+      "category": 3,
+      "exactMessage": "GPU 画布程序准备超时，请重试"
     },
     {
       "code": 119,

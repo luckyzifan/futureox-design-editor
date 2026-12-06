@@ -192,12 +192,18 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const selectionAnchor = useRef<string | null>(null)
   const dragged = useRef<{ session: number; page: string; document: string; ids: string[]; pageSelection?: string[]; revision?: number } | null>(null)
   const pointerDrag = useRef<{ pointer: number; target: HTMLElement; x: number; y: number; id: string; moved: boolean;
+    range?: { initial: string[]; rows: string[] };
     plan?: {parent:string;before?:string}; targetPage?: string } | null>(null)
   const suppressClick = useRef(false), clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const cancelPointerDrag = () => {
-    const active = pointerDrag.current; pointerDrag.current = null; dragged.current = null; setDrop(null)
+  const cancelPointerDrag = (keepRange = false) => {
+    const active = pointerDrag.current, payload = dragged.current
+    pointerDrag.current = null; dragged.current = null; setDrop(null)
     setLayerDropPage(undefined)
     if (active?.target.hasPointerCapture(active.pointer)) active.target.releasePointerCapture(active.pointer)
+    if (!keepRange && active?.moved && active.range && payload &&
+        payload.session === editor.sessionGeneration && payload.page === editor.state.page &&
+        payload.document === editor.state.doc.id && payload.revision === editor.state.version)
+      editor.select(active.range.initial)
   }
   useEffect(() => () => { if (clickReset.current) clearTimeout(clickReset.current) }, [])
   useEffect(() => {
@@ -213,9 +219,22 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) { cancelPointerDrag(); return }
     if (!active.moved && Math.hypot(event.clientX - active.x, event.clientY - active.y) < 4) return
     event.preventDefault()
+    const underPointer = document.elementFromPoint?.(event.clientX, event.clientY)
+    if (active.range) {
+      if (uiMode !== 'sketch' || editor.state.version !== payload.revision) { cancelPointerDrag(); return }
+      active.moved = true
+      const target = underPointer?.closest<HTMLElement>('[data-layer-id]')
+      const id = target?.dataset.layerId
+      if (id && list.current?.contains(target) && active.range.rows.includes(id)) {
+        const selection = layerSelection(active.range.rows, [], id, active.id, { range:true, toggle:false })
+        const current = editor.state.selection
+        if (selection.length !== current.length || selection.some((node,index)=>node !== current[index]))
+          editor.select(selection)
+      }
+      return
+    }
     if (!active.moved) editor.select(payload.pageSelection ?? payload.ids)
     active.moved = true
-    const underPointer = document.elementFromPoint?.(event.clientX, event.clientY)
     const pageRow = uiMode === 'sketch' ? underPointer?.closest<HTMLElement>('[data-layer-drop-page]') : undefined
     active.targetPage = undefined
     if (pageRow && panel.current?.contains(pageRow)) {
@@ -252,11 +271,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       suppressClick.current = true
       if (clickReset.current) clearTimeout(clickReset.current)
       clickReset.current = setTimeout(() => { suppressClick.current = false }, 0)
-      if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
+      if (active.range) selectionAnchor.current = active.id
+      else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
       else if (plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
         editor.reparentMany(payload.ids, plan.parent, plan.before)
     }
-    cancelPointerDrag()
+    cancelPointerDrag(true)
   }
   useEffect(() => () => editor.hoverLayer(null, 'layers'), [editor, tab, editor.sessionGeneration, s.page])
   useEffect(() => {
@@ -678,12 +698,15 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, ids), revision: editor.state.version,
                     pageSelection: uiMode === 'sketch' ? selected ? [...editor.state.selection] : [id] : undefined }
-                  pointerDrag.current = { pointer: event.pointerId, target: event.currentTarget, x: event.clientX, y: event.clientY, id, moved: false }
+                  const fromName = uiMode === 'sketch' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
+                    (event.target as Element).closest('.layer-name:not(.layer-rename)')
+                  pointerDrag.current = { pointer: event.pointerId, target: event.currentTarget, x: event.clientX, y: event.clientY, id, moved: false,
+                    ...(fromName ? {range:{initial:[...editor.state.selection],rows:rows.map(row=>row.id)}} : {}) }
                   event.currentTarget.setPointerCapture(event.pointerId)
                 }}
                 onPointerMove={moveLayerPointer}
                 onPointerUp={endLayerPointer}
-                onPointerCancel={cancelPointerDrag}
+                onPointerCancel={() => cancelPointerDrag()}
                 onLostPointerCapture={() => { if (pointerDrag.current) cancelPointerDrag() }}
                 onDragStart={(e) => {
                   if (renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
