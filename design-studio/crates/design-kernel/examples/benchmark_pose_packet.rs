@@ -1,17 +1,18 @@
 //! Pose scene-packet cost: generated geometry versus bytes that cross a thread
-//! boundary. This is a native CPU measurement of compile, encode, and a
-//! two-thread pipe. It does not claim GUI, hardware GPU, or physical scanout.
+//! boundary. This measures native CPU compile and encode time and a
+//! two-thread IPC transfer over a Unix socket pair or Windows anonymous pipe.
 //!
 //! `POSE_PACKET_COUNT` sets ellipses per board (default 400). Four boards, one
 //! clipped by the viewport. `POSE_PACKET_PROFILE=1` repeats the drag compile
 //! so a sampler can see encode versus pipe copies.
 use futureox_design_kernel::{Engine, math::Transform};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::{
     env,
     hint::black_box,
     io::{Read, Write},
-    os::unix::net::UnixStream,
     thread,
     time::Instant,
 };
@@ -161,7 +162,10 @@ fn max_resource_id(packet: &[u8]) -> u32 {
 }
 
 fn pipe_ms(packet: &[u8]) -> f64 {
+    #[cfg(unix)]
     let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    #[cfg(not(unix))]
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
     let n = packet.len();
     let reader = thread::spawn(move || {
         let mut buf = vec![0u8; n];
