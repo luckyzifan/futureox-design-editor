@@ -322,6 +322,17 @@ async fn select_adapter(
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
     if wanted.is_empty() {
+        // On Windows both DX12 and Vulkan expose the same hardware. The
+        // Vulkan adapter enumerates first, but its driver compiler needs far
+        // longer for these large vector programs than wgpu's DX12 compiler
+        // path, so an `auto` instance that enabled DX12 prefers a DX12
+        // adapter. Explicit single-backend instances are unaffected.
+        if cfg!(windows) && backends.contains(wgpu::Backends::DX12) {
+            if let Some(adapter) = best_adapter(instance.enumerate_adapters(wgpu::Backends::DX12).await) {
+                crate::bringup::trace_dynamic("adapter selected: dx12 preference");
+                return Ok(adapter);
+            }
+        }
         return instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -357,6 +368,23 @@ async fn select_adapter(
             seen.join(", ")
         }
     ))
+}
+
+/// Rank enumerated adapters: a discrete GPU first, then an integrated one,
+/// then anything that is not the CPU fallback device. Enumeration order is
+/// driver-dependent, so rank explicitly instead of taking the first entry.
+fn best_adapter(adapters: Vec<wgpu::Adapter>) -> Option<wgpu::Adapter> {
+    let rank = |device_type: wgpu::DeviceType| match device_type {
+        wgpu::DeviceType::DiscreteGpu => 0_u8,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::Cpu => 4,
+    };
+    adapters
+        .into_iter()
+        .filter(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
+        .min_by_key(|adapter| rank(adapter.get_info().device_type))
 }
 
 /// DX12 shader compiler selection.
