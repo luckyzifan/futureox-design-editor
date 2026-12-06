@@ -1161,6 +1161,7 @@ fn continuous_zoom_stage_costs_keep_parallel_pixels() {
         ),
         pixel_count: TILE_SIZE as u64 * TILE_SIZE as u64,
         clip: None,
+        band: false,
     };
     let tile_started = Instant::now();
     let tile_bytes = worker.rasterize_tile(&tile_request).expect("one tile");

@@ -888,6 +888,29 @@ enum TiledAssembly {
     Preview,
     BudgetFallback,
 }
+
+/// Cached analytic display-budget verdict — the document-wide effect-halo
+/// walk behind [`Engine::should_budget_display`]. Every input that walk reads
+/// is one of the frame terms here; the content revision carries document and
+/// font changes, and a dirty layout never publishes (or consumes) a verdict.
+struct DisplayBudgetKey {
+    revision: u64,
+    page_id: String,
+    zoom_bits: u64,
+    width: u32,
+    height: u32,
+    exceeds: bool,
+}
+
+impl DisplayBudgetKey {
+    fn matches(&self, page_id: &str, options: &RenderOptions, revision: u64) -> bool {
+        self.revision == revision
+            && self.page_id == page_id
+            && self.zoom_bits == options.view.zoom.to_bits()
+            && self.width == options.width
+            && self.height == options.height
+    }
+}
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
@@ -1011,6 +1034,10 @@ pub struct Engine {
     scene_features: Option<(u64, SceneFeatures)>,
     /// Cached per-revision root cull classification for the unplanned path.
     plain_root_cache: Option<(u64, String, std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>)>,
+    /// Cached per-revision analytic display-budget decision. The walk that
+    /// derives it is document-wide, and a pan changes only the camera; the
+    /// key carries every camera term the decision reads.
+    display_budget: Option<DisplayBudgetKey>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
     /// captured while the previous frame was painted.
@@ -1082,6 +1109,7 @@ impl Engine {
             analytic_backdrop_page: None,
             scene_features: None,
             plain_root_cache: None,
+            display_budget: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
             false_half_fixes: Vec::new(),
@@ -2881,7 +2909,7 @@ impl Engine {
     /// Analytic display whose viewport-plus-halo working set cannot hold the
     /// live surfaces. Figma profiles already tile inside `render_once`; color
     /// managed and pixel-preview frames keep that exact entry.
-    fn should_budget_display(&self, options: &RenderOptions) -> bool {
+    fn should_budget_display(&mut self, options: &RenderOptions) -> bool {
         if self.display_degrade || options.pixel_preview.is_some() {
             return false;
         }
@@ -2900,7 +2928,27 @@ impl Engine {
         {
             return false;
         }
-        self.exact_display_exceeds_budget(options)
+        // A pan moves the camera, not the document; the decision is a pure
+        // function of the revision and the frame terms below. A dirty layout
+        // never publishes a cached verdict.
+        if !self.layout_dirty
+            && let Some(key) = self.display_budget.as_ref()
+            && key.matches(&options.page_id, options, self.geo_revision)
+        {
+            return key.exceeds;
+        }
+        let exceeds = self.exact_display_exceeds_budget(options);
+        if !self.layout_dirty {
+            self.display_budget = Some(DisplayBudgetKey {
+                revision: self.geo_revision,
+                page_id: options.page_id.clone(),
+                zoom_bits: options.view.zoom.to_bits(),
+                width: options.width,
+                height: options.height,
+                exceeds,
+            });
+        }
+        exceeds
     }
     fn exact_display_exceeds_budget(&self, options: &RenderOptions) -> bool {
         let Some(doc) = self.doc.as_ref() else {
@@ -2910,9 +2958,11 @@ impl Engine {
             return false;
         };
         let mut max_halo = 0.0f64;
+        // Borrowed ids keep this document-wide walk allocation-free on every
+        // pan frame that misses the cache (a dirty layout still walks it).
         let mut seen = HashSet::new();
-        fn walk(doc: &Document, id: &str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<String>) -> bool {
-            if !seen.insert(id.to_owned()) {
+        fn walk<'a>(doc: &'a Document, id: &'a str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<&'a str>) -> bool {
+            if !seen.insert(id) {
                 return false;
             }
             let Some(n) = doc.nodes.get(id) else {
@@ -2931,8 +2981,7 @@ impl Engine {
                 return true;
             }
             *max_halo = max_halo.max(halo);
-            let children = n.children.clone();
-            children.into_iter().any(|child| walk(doc, &child, next, max_halo, seen))
+            n.children.iter().any(|child| walk(doc, child, next, max_halo, seen))
         }
         let unbounded = page
             .children
@@ -4792,6 +4841,10 @@ impl Engine {
             self.tiled.get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        // The payload path uploads whole tile textures, so it never leaves a
+        // partially painted tile behind: any band tile a display frame left
+        // unfinished is completed here.
+        renderer.set_viewport_band_paint(false);
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
@@ -4842,6 +4895,13 @@ impl Engine {
                 let Some(entry) = level.tile(&address) else {
                     continue;
                 };
+                // A band-painted pan tile holds pixels only where a display
+                // frame consumed them. Uploading it would publish unpainted
+                // bytes as content, so a payload lists complete tiles only;
+                // the next `update_tiled_frame` paints the remainder whole.
+                if !level.tile_is_complete(&address) {
+                    continue;
+                }
                 tiles.push(crate::tiled_renderer::TiledTile {
                     level: level_index,
                     address,
@@ -4971,7 +5031,13 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        // This path composites device pixels in this process, so a pan may
+        // paint only the band it consumes; the remainder stays unfinished and
+        // is filled by the frames that reveal it.
+        renderer.set_viewport_band_paint(true);
+        let t_update = std::time::Instant::now();
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
+        let update_ms = t_update.elapsed().as_secs_f64() * 1e3;
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
         self.tiled = Some(renderer);
@@ -4985,11 +5051,15 @@ impl Engine {
             }
         }
         let visible_tiles = pairs.len();
+        let t_composite = std::time::Instant::now();
         let rgba = crate::tiled_renderer::assemble_tiles(
             pairs.into_iter(),
             instruction.level_scale,
             options,
         );
+        if std::env::var_os("PAN_STAGE_TIMING").is_some() {
+            eprintln!("frame update={update_ms:.3} composite={:.3}", t_composite.elapsed().as_secs_f64()*1e3);
+        }
         Ok(AssembledFrame {
             status,
             level: level_index,
@@ -5024,6 +5094,7 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        renderer.set_viewport_band_paint(true);
         let status = renderer.update_with_instruction(self, options, instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
@@ -5088,6 +5159,7 @@ impl Engine {
             analytic_backdrop_page: None,
             scene_features: None,
             plain_root_cache: None,
+            display_budget: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
             false_half_fixes: Vec::new(),

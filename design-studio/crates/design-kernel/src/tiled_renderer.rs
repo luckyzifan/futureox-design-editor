@@ -16,6 +16,10 @@ struct RasterisedTile {
     address: [i32; 2],
     bytes: Vec<u8>,
     clip: Option<(u32, u32, u32, u32)>,
+    /// `true` when `clip` is a viewport band rather than edit damage. A band
+    /// paint leaves the rest of the tile unfinished; a damage clip replaces
+    /// the tile's whole residency (the damage contract covers its changes).
+    band: bool,
 }
 type RasterisedTiles = Vec<RasterisedTile>;
 
@@ -62,6 +66,10 @@ pub struct TileRequest {
     /// Set only when a resident surface already holds every pixel outside
     /// the rectangle.
     pub clip: Option<(u32, u32, u32, u32)>,
+    /// `true` when `clip` is the part of the tile the settled camera consumes.
+    /// Pixels outside it stay unfinished and the tile is not complete content
+    /// until a later paint fills them.
+    pub band: bool,
 }
 
 /// Device clip of `damage` inside one tile, or `None` when the tile should
@@ -515,7 +523,12 @@ impl CacheManager {
         }
         // Coverage was checked for the viewport. Offscreen tiles in the
         // same level may still have pixels from before the last edit.
+        // A tile with unfinished pixels (a band-painted pan tile) is not
+        // complete content and must not be shared as one.
         for entry in level.tiles().filter(|entry| entry.content_revision == revision) {
+            if !level.tile_is_complete(&entry.address) {
+                continue;
+            }
             let key = (entry.address, revision);
             let bytes = entry.surface.stored_bytes();
             if !self.zoom_independent.contains_key(&key) {
@@ -624,6 +637,12 @@ pub struct TiledRenderer {
     /// rasterised) — the compositor's redraw set. An equal-instruction
     /// update leaves it empty.
     last_committed: Vec<[i32; 2]>,
+    /// Paint only the part of each tile the settled camera consumes on an
+    /// integer pan, leaving the tile's remainder unfinished for the frames
+    /// that reveal it. Set by frame entry points that assemble device pixels
+    /// in this process; the payload consumers (`update_tiled_frame`) keep
+    /// whole-tile painting so they never upload a partial texture.
+    viewport_band_paint: bool,
     /// Optional parent-thread probe. A parallel batch calls it when a tile
     /// becomes resident, while other workers may still be rasterising.
     /// `Send` keeps an engine snapshot movable onto a worker thread; the
@@ -657,6 +676,7 @@ impl TiledRenderer {
             caches: CacheManager::default(),
             last_level: None,
             last_committed: Vec::new(),
+            viewport_band_paint: false,
             commit_probe: None,
         }
     }
@@ -671,6 +691,13 @@ impl TiledRenderer {
     /// set. Empty when the instruction compared equal and nothing rasterised.
     pub fn last_committed(&self) -> &[[i32; 2]] {
         &self.last_committed
+    }
+
+    /// Opt into band painting for integer pans (see [`Self::viewport_band_paint`]).
+    /// Frame entry points that assemble device pixels enable it; payload
+    /// consumers leave it off.
+    pub fn set_viewport_band_paint(&mut self, enabled: bool) {
+        self.viewport_band_paint = enabled;
     }
 
     pub fn flags(&self) -> &RenderFeatureFlags {
@@ -836,50 +863,40 @@ impl TiledRenderer {
                 instruction.content_revision,
             )?
         };
-        let visible_addresses = {
-            let level = self
-                .levels
-                .get(index)
-                .and_then(|slot| slot.as_ref())
-                .expect("level ensured above");
-            level.addresses_for_world(instruction.viewport)?
-        };
-        let visible_count = visible_addresses.len();
-        let visible_set: HashSet<[i32; 2]> = visible_addresses.into_iter().collect();
+        let t_update_total = std::time::Instant::now();
         let mut addresses = Vec::with_capacity(queued.len());
         for address in queued {
             self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
         }
-        // Once the visible set is mostly resident, raster the next column in
-        // the pan direction. The frame that reveals it then finds those tiles
-        // already committed. A cold frame and an edit do not guess ahead.
-        if damage.is_none()
-            && !first_frame
-            && addresses.len().saturating_mul(2) <= visible_count
-            && let Some(extra) = self.leading_pan_addresses(index, instruction, scale, &visible_set)
-        {
-            let dirty = self
-                .level(index)
-                .map(|level| level.dirty_tile_addresses())
-                .unwrap_or_default();
-            for address in extra {
-                let resident = self.level(index).and_then(|level| level.tile(&address)).is_some_and(|entry| {
-                    entry.content_revision >= instruction.content_revision && !dirty.contains(&address)
-                });
-                if resident {
-                    continue;
-                }
-                self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
-            }
-        }
+        // A settled integer pan consumes a rectangle of the level's device
+        // lattice. Painting only that rectangle per tile — and only the part
+        // a resident tile does not already hold — makes a pan cost the newly
+        // exposed band instead of whole 512px tiles. The tiles that reveal it
+        // later keep their unpainted remainder dirty, so nothing partial is
+        // ever treated as complete. A cold frame, an edit and an unsnapped
+        // camera keep whole-tile painting.
+        let addresses_len = addresses.len();
+        let band = self.pan_band(index, options, instruction, damage, first_frame);
+        let probe = std::env::var_os("PAN_STAGE_TIMING").is_some();
+        let t_raster = std::time::Instant::now();
         if !addresses.is_empty() {
             source.prepare(options)?;
-            let requests = self.tile_requests(index, scale, addresses, options, damage, &previously_dirty);
+            let requests = self.tile_requests(
+                index,
+                scale,
+                instruction.content_revision,
+                addresses,
+                options,
+                damage,
+                &previously_dirty,
+                band,
+            );
             self.rasterisation_in_progress = true;
             let outcome = self.rasterise_requests(source, index, instruction.content_revision, requests);
             self.rasterisation_in_progress = false;
             outcome?;
         }
+        let raster_ms = t_raster.elapsed().as_secs_f64() * 1e3;
         if !first_frame && traits & render_trait::ZOOM_BUCKET != 0 {
             self.previous_level = self.last_level;
             // Until the new bucket completes, a reversal can still request
@@ -907,9 +924,12 @@ impl TiledRenderer {
                 instruction.content_revision,
             )?;
             if total > 0 && covered == total {
+                let t_promote = std::time::Instant::now();
                 self.caches.promote_level(level, instruction.content_revision);
+                if probe { eprintln!("  promote_ms={:.3}", t_promote.elapsed().as_secs_f64()*1e3); }
             }
         }
+        if probe { eprintln!("  queued={} raster_ms={raster_ms:.3} total={:.3}", addresses_len, t_update_total.elapsed().as_secs_f64()*1e3); }
         Ok(UpdateStatus::Completed)
     }
 
@@ -942,77 +962,68 @@ impl TiledRenderer {
         Ok(())
     }
 
-    /// One tile-wide strip just outside the viewport, on the side the camera
-    /// is moving toward. At most eight addresses, never a teleport.
-    fn leading_pan_addresses(
+    /// The level device rectangle the settled camera consumes, when this update
+    /// is an integer pan that may paint bands. `None` keeps whole-tile paint:
+    /// a cold frame, an edit (damage), a payload consumer, a zoom bucket
+    /// change or a camera that is not snapped to the level lattice (the level
+    /// device lattice then differs from the frame's pixel lattice).
+    fn pan_band(
         &self,
         level_index: usize,
+        options: &RenderOptions,
         instruction: &RenderInstruction,
-        scale: f64,
-        visible: &HashSet<[i32; 2]>,
-    ) -> Option<Vec<[i32; 2]>> {
+        damage: Option<&[WorldRect]>,
+        first_frame: bool,
+    ) -> Option<(i32, i32, i32, i32)> {
+        if !self.viewport_band_paint || damage.is_some() || first_frame {
+            return None;
+        }
         let previous = self.rendered_instruction.as_ref()?;
-        if previous.level_scale != instruction.level_scale {
+        if !previous.shares_tile_domain(instruction) {
             return None;
         }
-        let tile = f64::from(TILE_SIZE) / scale;
-        if !tile.is_finite() || tile <= 0. {
+        // Engine camera contract: `device = world * zoom + view.xy`. At an
+        // exact bucket zoom with an integer translation, level device
+        // coordinates equal frame pixels shifted by `view`.
+        if options.view.zoom != instruction.level_scale
+            || options.view.zoom != previous.level_scale
+            || options.view.x.fract() != 0.
+            || options.view.y.fract() != 0.
+        {
             return None;
         }
-        let prev = previous.viewport;
-        let next = instruction.viewport;
-        let dx = next[0] - prev[0];
-        let dy = next[1] - prev[1];
-        if !dx.is_finite() || !dy.is_finite() || (dx == 0. && dy == 0.) {
+        let _ = level_index;
+        let x = -options.view.x;
+        let y = -options.view.y;
+        if !x.is_finite() || !y.is_finite()
+            || x.abs() > f64::from(i32::MAX) || y.abs() > f64::from(i32::MAX)
+            || options.width > i32::MAX as u32 || options.height > i32::MAX as u32
+        {
             return None;
         }
-        if dx.abs() > next[2] + tile || dy.abs() > next[3] + tile {
-            return None;
-        }
-        let mut rects = Vec::new();
-        if dx > 0. {
-            rects.push([next[0] + next[2], next[1], tile, next[3]]);
-        } else if dx < 0. {
-            rects.push([next[0] - tile, next[1], tile, next[3]]);
-        }
-        if dy > 0. {
-            rects.push([next[0], next[1] + next[3], next[2], tile]);
-        } else if dy < 0. {
-            rects.push([next[0], next[1] - tile, next[2], tile]);
-        }
-        let level = self.level(level_index)?;
-        let mut extra = Vec::new();
-        for rect in rects {
-            let Ok(addresses) = level.addresses_for_world(rect) else {
-                continue;
-            };
-            for address in addresses {
-                if visible.contains(&address) || extra.contains(&address) {
-                    continue;
-                }
-                extra.push(address);
-                if extra.len() == 8 {
-                    return Some(extra);
-                }
-            }
-        }
-        (!extra.is_empty()).then_some(extra)
+        Some((x as i32, y as i32, options.width as i32, options.height as i32))
     }
 
+    /// One request per queued address, with the device rectangle the tile
+    /// must (re)paint. `band` is the level rectangle this camera consumes.
+    #[allow(clippy::too_many_arguments)]
     fn tile_requests(
         &self,
         level_index: usize,
         scale: f64,
+        revision: u64,
         addresses: Vec<[i32; 2]>,
         frame: &RenderOptions,
         damage: Option<&[WorldRect]>,
         previously_dirty: &HashSet<[i32; 2]>,
+        band: Option<(i32, i32, i32, i32)>,
     ) -> Vec<TileRequest> {
         let tile_world = f64::from(TILE_SIZE) / scale;
+        let side = TILE_SIZE as i32;
         let level = self.levels.get(level_index).and_then(|slot| slot.as_ref());
         addresses
             .into_iter()
-            .map(|address| {
+            .filter_map(|address| {
                 let world = [
                     address[0] as f64 * tile_world,
                     address[1] as f64 * tile_world,
@@ -1031,22 +1042,67 @@ impl TiledRenderer {
                     zoom: scale,
                 };
                 let resident = level.is_some_and(|level| level.tile(&address).is_some());
-                let clip = if resident && !previously_dirty.contains(&address) {
-                    damage.and_then(|rects| damage_clip(world, scale, rects))
-                } else {
-                    None
+                // Outer `None` drops the address: this camera consumes no
+                // pixel of that tile that is not already valid.
+                let mut band_paint = false;
+                let paint: Option<Option<(u32, u32, u32, u32)>> = match (damage, band) {
+                    (Some(rects), _) if resident && !previously_dirty.contains(&address) => {
+                        Some(damage_clip(world, scale, rects))
+                    }
+                    (Some(_), _) => Some(None),
+                    (None, Some(view)) => {
+                        let tile =
+                            (address[0].saturating_mul(side), address[1].saturating_mul(side), side, side);
+                        let shown = intersect_rect(view, tile)?;
+                        let wanted = if resident {
+                            let level = level?;
+                            if level.tile(&address)?.content_revision < revision {
+                                // Stale pixels cannot take a band: the rest of
+                                // the tile predates this revision.
+                                return Some(TileRequest {
+                                    level: level_index,
+                                    address,
+                                    world,
+                                    options,
+                                    pixel_count: TILE_SIZE as u64 * TILE_SIZE as u64,
+                                    clip: None,
+                                    band: false,
+                                });
+                            }
+                            let unfinished = level.unfinished_region(&address)?;
+                            let unfinished = (
+                                tile.0 + unfinished.0 as i32,
+                                tile.1 + unfinished.1 as i32,
+                                unfinished.2 as i32,
+                                unfinished.3 as i32,
+                            );
+                            let hit = intersect_rect(shown, unfinished)?;
+                            (hit.0 - tile.0, hit.1 - tile.1, hit.2, hit.3)
+                        } else {
+                            (shown.0 - tile.0, shown.1 - tile.1, shown.2, shown.3)
+                        };
+                        band_paint = true;
+                        Some(if covers_tile(wanted, side) {
+                            None
+                        } else {
+                            Some((wanted.0 as u32, wanted.1 as u32, wanted.2 as u32, wanted.3 as u32))
+                        })
+                    }
+                    (None, None) => Some(None),
                 };
+                let clip = paint?;
                 let pixel_count = clip
                     .map(|(_, _, w, h)| u64::from(w) * u64::from(h))
                     .unwrap_or(TILE_SIZE as u64 * TILE_SIZE as u64);
-                TileRequest {
+                Some(TileRequest {
                     level: level_index,
                     address,
                     world,
                     options,
                     pixel_count,
                     clip,
-                }
+                    band: band_paint && clip.is_some(),
+                })
             })
             .collect()
     }
@@ -1118,6 +1174,9 @@ impl TiledRenderer {
             // A pan that arrives during a zoom-out tile stops before the next
             // tile. Tiles already committed stay resident for the new camera.
             crate::render_cancellation::checkpoint()?;
+            if std::env::var_os("PAN_STAGE_TIMING").is_some() {
+                eprintln!("    tile {:?} clip={:?} px={}", request.address, request.clip, request.pixel_count);
+            }
             self.telemetry
                 .begin_rasterisation_with_pixel_count(request.pixel_count);
             let bytes = source.rasterize_tile(request);
@@ -1129,6 +1188,7 @@ impl TiledRenderer {
                     address: request.address,
                     bytes: bytes?,
                     clip: request.clip,
+                    band: request.band,
                 }],
             )?;
         }
@@ -1163,6 +1223,7 @@ impl TiledRenderer {
                             address: requests[index].address,
                             bytes,
                             clip: requests[index].clip,
+                            band: requests[index].band,
                         }],
                     )?;
                 }
@@ -1377,7 +1438,30 @@ impl TiledRenderer {
                 ));
             }
             let surface = match tile.clip {
+                Some((x, y, w, h)) if tile.band => {
+                    // A band paint updates a resident surface in place (its
+                    // revision and unfinished remainder survive) and gives a
+                    // fresh tile a surface whose remainder is marked
+                    // unfinished before the painted rectangle retires.
+                    let fresh = if level.tile(&tile.address).is_some() {
+                        None
+                    } else {
+                        Some(self.surfaces.vend(TILE_SIZE as u32, TILE_SIZE as u32))
+                    };
+                    level.commit_painted_region(
+                        tile.address,
+                        fresh,
+                        revision,
+                        (x, y, w, h),
+                        &tile.bytes,
+                        w as usize * 4,
+                    )?;
+                    continue;
+                }
                 Some((x, y, w, h)) => {
+                    // Edit damage: the damage rectangles carry every changed
+                    // pixel, so the tile's whole residency is at the new
+                    // revision after this region replaces the old bytes.
                     let Some(mut surface) = level.find_writable_tile_at(tile.address) else {
                         return Err(format!(
                             "Tile {:?} clip has no resident surface",
@@ -1520,6 +1604,25 @@ impl TiledRenderer {
     pub fn tile_limit() -> usize {
         LEVEL_TILE_LIMIT
     }
+}
+
+/// Intersection with a positive area, or `None` when the rectangles only
+/// touch (or miss).
+fn intersect_rect(
+    a: (i32, i32, i32, i32),
+    b: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let x0 = a.0.max(b.0);
+    let y0 = a.1.max(b.1);
+    let x1 = (a.0 + a.2).min(b.0 + b.2);
+    let y1 = (a.1 + a.3).min(b.1 + b.3);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// True when a tile-local rectangle covers the whole tile, which makes the
+/// clip equivalent to a whole-tile paint.
+fn covers_tile(rect: (i32, i32, i32, i32), side: i32) -> bool {
+    rect.0 <= 0 && rect.1 <= 0 && rect.0 + rect.2 >= side && rect.1 + rect.3 >= side
 }
 
 /// Queue the tile nearest the middle of this batch first. The other tiles
