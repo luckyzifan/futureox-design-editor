@@ -1,4 +1,5 @@
 import { layerFlowOrder } from './layer-order'
+import { immutableDocument } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 // A constant-size, weakly owned certificate of an already computed document
@@ -22,5 +23,11 @@ export function certifyLayerTransition(before: DesignDocument, after: DesignDocu
 }
 export function layerTransition(before: DesignDocument, after: DesignDocument) {
   const value = transitions.get(after)
-  return value?.before.deref() === before ? value : undefined
+  if (value?.before.deref() === before) return value
+  if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+      immutableDocument(before) && immutableDocument(after)) {
+    const reverse = transitions.get(before)
+    if (reverse?.before.deref() === after) return reverse
+  }
+  return undefined
 }

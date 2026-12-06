@@ -1325,6 +1325,13 @@ impl Engine {
         &mut self,
         patch: &crate::editing::DocumentPatch,
     ) -> Result<crate::dirty_region::PatchDamage, String> {
+        self.apply_document_patch_with_display_damage(patch, None)
+    }
+    pub(crate) fn apply_document_patch_with_display_damage(
+        &mut self,
+        patch: &crate::editing::DocumentPatch,
+        display_damage: Option<(f64, &mut Option<crate::dirty_region::AnalyticDisplayDamage>)>,
+    ) -> Result<crate::dirty_region::PatchDamage, String> {
         if self.inert_boolean_pose(patch) {
             let transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter().map(|(id,node)|(id.clone(),node.as_ref().unwrap().transform)).collect();
             let affine = transforms.iter().any(|(id, transform): (&String, &Transform)|
@@ -1339,12 +1346,31 @@ impl Engine {
         let pose = self.retained_pose(patch, true);
         let translation = pose.is_some_and(|proof| !proof.affine);
         if patch.nodes.len()<=16 && let Some(proof) = pose {
-            let transforms=patch.nodes.iter().map(|(id,node)|(id.clone(),node.as_ref().unwrap().transform)).collect();
-            if let Some(damage)=crate::dirty_region::resolved_leaf_pose_damage(self.doc.as_ref().unwrap(),
-                &self.render_index.as_ref().unwrap().parents,&transforms,&self.fonts){
+            let source = self.source_doc.as_ref().unwrap();
+            let resolved = self.doc.as_ref().unwrap();
+            let index = self.render_index.as_ref().unwrap();
+            let transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter().map(|(id, node)| {
+                let next = node.as_ref().unwrap();
+                let transform = Self::resolved_pose_transform(&source.nodes[id], next, &resolved.nodes[id], proof.affine)
+                    .unwrap_or(next.transform);
+                (id.clone(), transform)
+            }).collect();
+            if let Some(damage)=crate::dirty_region::resolved_leaf_pose_damage_indexed(resolved,
+                index,&transforms,&self.fonts){
+                let computed_display = if translation && !damage.full
+                    && let Some((native_zoom, _)) = &display_damage
+                    && damage.rects.as_ref().is_some_and(|rects| rects.len() > 2)
+                    && patch.nodes.len() == 1
+                    && let Some((id, _)) = patch.nodes.first_key_value()
+                {
+                    crate::dirty_region::analytic_display_damage(
+                        resolved, &index.parents, id, transforms[id], *native_zoom, &self.fonts,
+                    )
+                } else { None };
                 // The existing pose entry validates changed nodes and exact
                 // serialized-size deltas before mutating any snapshot.
                 if self.apply_retained_pose(proof)?{
+                    if let Some((_, slot)) = display_damage { *slot = computed_display; }
                     // Ordinary patches retain only the exact size receipt,
                     // not the stronger whole-install/root-translation gate.
                     if let Some(bytes)=self.source_doc_bytes.take(){
@@ -1410,20 +1436,41 @@ impl Engine {
         } else {
             crate::dirty_region::patch_damage_with_fonts(source, next, patch, &self.fonts)
         };
-        if patch.nodes.iter().any(|(id, node)| self.render_index.as_ref().is_some_and(|i| i.in_sketch_mask_chain(id))
-            || node.as_ref().is_some_and(|n| crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)))
-            && !(damage.full && damage.reason != Some("masked-chain"))
-        {
+        let in_sketch_mask_chain = patch.nodes.iter().any(|(id, node)|
+            self.render_index.as_ref().is_some_and(|i| i.in_sketch_mask_chain(id))
+                || node.as_ref().is_some_and(|n| crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)));
+        if in_sketch_mask_chain && !(damage.full && damage.reason != Some("masked-chain")) {
             // A page-root mask still has no finite container. Glass and other
             // unbounded proofs stay full. A nested chain repaints its owner
             // subtree, including backdrop readers that actually intersect it.
             // The mask projection itself is still rebuilt below.
-            damage = crate::dirty_region::sketch_mask_range(source, next, patch, &self.fonts).unwrap_or(
+            let local = (!damage.full).then(|| {
+                let index = self.render_index.as_ref()?;
+                if !crate::sketch_masks::stable_consumer_translation(source, &index.parents, patch) { return None; }
+                let (id, moved) = patch.nodes.first_key_value()?;
+                let resolved = self.doc.as_ref()?;
+                if resolved.nodes.get(id)?.transform != source.nodes.get(id)?.transform { return None; }
+                crate::dirty_region::resolved_mask_consumer_damage(resolved, id, moved.as_ref()?.transform, &self.fonts)
+            }).flatten();
+            damage = local.or_else(|| crate::dirty_region::sketch_mask_range(source, next, patch, &self.fonts)).unwrap_or(
                 crate::dirty_region::PatchDamage { full: true, reason: Some("masked-chain"),
                     bounds: None, rects: None, translation_only: None });
         }
         if crate::repeat::has_repeats(source) || crate::repeat::has_repeats(next) {
             damage.full = true; damage.reason = Some("repeat-derived-scene"); damage.bounds = None; damage.rects = None;
+        }
+        if translation && !in_sketch_mask_chain && !damage.full &&
+            let Some((native_zoom, display_damage)) = display_damage &&
+            damage.rects.as_ref().is_some_and(|rects| rects.len() > 2) && patch.nodes.len() == 1
+            && let Some((id, Some(moved))) = patch.nodes.first_key_value()
+            && let (Some(resolved), Some(index)) = (&self.doc, &self.render_index)
+        {
+            let resolved_moved = source.nodes.get(id).zip(resolved.nodes.get(id))
+                .and_then(|(old, derived)| Self::resolved_pose_transform(old, moved, derived, false))
+                .unwrap_or(moved.transform);
+            *display_damage = crate::dirty_region::analytic_display_damage(
+                resolved, &index.parents, id, resolved_moved, native_zoom, &self.fonts,
+            );
         }
         // A proven rigid translation does not change local layout, shaped text,
         // resource identity or path topology. Keep those derived products; only
@@ -1434,7 +1481,10 @@ impl Engine {
             self.pose_prefix = None;
             self.clear_settled_cuts();
             for (id, node) in &patch.nodes {
-                let transform = node.as_ref().expect("validated translation").transform;
+                let moved = node.as_ref().expect("validated translation");
+                let transform = source.nodes.get(id).zip(self.doc.as_ref().and_then(|doc| doc.nodes.get(id)))
+                    .and_then(|(old, derived)| Self::resolved_pose_transform(old, moved, derived, false))
+                    .unwrap_or(moved.transform);
                 self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = transform;
                 if let Some(base) = &mut self.text_base {
                     if let Some(node) = base.nodes.get_mut(id) { node.transform = transform; }
@@ -1616,6 +1666,63 @@ impl Engine {
     fn can_retain_interaction(&self, patch: &crate::editing::DocumentPatch, affine: bool) -> bool {
         self.can_retain_pose(patch,affine,false)
     }
+    /// Exact resolved transform for a retained node pose. Ordinary nodes keep
+    /// authored size and transform untouched. A rigidly translated standalone
+    /// `Hug` text leaf retains its measured intrinsic size and reproduces the
+    /// exact IEEE-754 horizontal anchor shift from `layout.rs::resize` when the
+    /// same formula reproduces `derived.transform` from `old.transform`.
+    fn resolved_pose_transform(old: &Node, next: &Node, derived: &Node, affine: bool) -> Option<Transform> {
+        let same_bits = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+        let changes_linear = old.transform.0[..4] != next.transform.0[..4];
+        if !affine && changes_linear { return None; }
+        if derived.transform == old.transform
+            && next.width.to_bits() == derived.width.to_bits()
+            && next.height.to_bits() == derived.height.to_bits()
+        {
+            return Some(next.transform);
+        }
+        if !same_bits(&old.transform.0[..4], &next.transform.0[..4]) || old.kind != "text" || !old.children.is_empty()
+            || !same_bits(&derived.transform.0[..4], &old.transform.0[..4])
+            || old.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || old.text_path.is_some() || old.board.is_some()
+        {
+            return None;
+        }
+        let sizing = old.sizing.as_ref()?;
+        if (sizing.width != crate::layout::SizeMode::Hug && sizing.height != crate::layout::SizeMode::Hug)
+            || matches!(sizing.width, crate::layout::SizeMode::Fill | crate::layout::SizeMode::Relative)
+            || matches!(sizing.height, crate::layout::SizeMode::Fill | crate::layout::SizeMode::Relative)
+        {
+            return None;
+        }
+        if derived.sizing != old.sizing || derived.constraints != old.constraints
+            || derived.text != old.text || derived.text_style != old.text_style
+            || !derived.width.is_finite() || derived.width <= 0.
+            || !derived.height.is_finite() || derived.height <= 0.
+        {
+            return None;
+        }
+        let s = old.sizing_value();
+        if derived.width.to_bits() != derived.width.clamp(s.min_width, s.max_width).to_bits()
+            || derived.height.to_bits() != derived.height.clamp(s.min_height, s.max_height).to_bits()
+        {
+            return None;
+        }
+        let w0 = old.width.clamp(s.min_width, s.max_width);
+        let anchor = crate::layout::text_anchor_factor(old);
+        let shift0 = if s.width == crate::layout::SizeMode::Hug { (old.width - w0) * anchor } else { 0. };
+        let shift1 = if s.width == crate::layout::SizeMode::Hug { (w0 - derived.width) * anchor } else { 0. };
+        let apply_shifts = |mut t: Transform| {
+            if shift0 != 0. { t.0[4] += t.0[0] * shift0; t.0[5] += t.0[1] * shift0; }
+            if shift1 != 0. { t.0[4] += t.0[0] * shift1; t.0[5] += t.0[1] * shift1; }
+            t
+        };
+        let witness = apply_shifts(old.transform);
+        if !same_bits(&witness.0, &derived.transform.0) { return None; }
+        let resolved_next = apply_shifts(next.transform);
+        if !resolved_next.0.iter().all(|v| v.is_finite()) { return None; }
+        Some(resolved_next)
+    }
     fn can_retain_pose(&self, patch:&crate::editing::DocumentPatch, affine:bool, checked_boolean:bool) -> bool {
         let (Some(source), Some(resolved)) = (&self.source_doc, &self.doc) else { return false; };
         let Some(index) = &self.render_index else { return false; };
@@ -1628,12 +1735,16 @@ impl Engine {
             let (Some(old), Some(next), Some(derived)) = (source.nodes.get(id), next, resolved.nodes.get(id)) else { return false; };
             let changes_linear_transform = old.transform.0[..4] != next.transform.0[..4];
             if index.in_sketch_mask_chain(id) &&
+                !crate::sketch_masks::stable_consumer_translation(source, parents, patch) &&
                 (patch.nodes.len() != 1 || !crate::sketch_masks::stable_bitmap_pose(
                     source, resolved, parents, id, affine && changes_linear_transform,
                 )) {
                 return false;
             }
-            if !affine && changes_linear_transform || derived.transform != old.transform { return false; }
+            let Some(resolved_transform) = Self::resolved_pose_transform(old, next, derived, affine) else { return false; };
+            let hug_text_resolved = next.width.to_bits() != derived.width.to_bits()
+                || next.height.to_bits() != derived.height.to_bits()
+                || resolved_transform.0.iter().zip(next.transform.0).any(|(a, b)| a.to_bits() != b.to_bits());
             let mut translated = old.clone(); translated.transform = next.transform;
             if translated != *next { return false; }
             for id in std::iter::once(id.as_str()).chain(parents.ancestors(id)) {
@@ -1662,12 +1773,22 @@ impl Engine {
                 // Descendant local layout survives rigid movement. An ancestor
                 // flow/hug layout can reposition siblings and must resolve normally.
                 if id != old.id && (node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
-                    || node.sizing.as_ref().is_some_and(|s| s.width == crate::layout::SizeMode::Hug || s.height == crate::layout::SizeMode::Hug)) { return false; }
-                let candidate=if id==old.id{next}else{node};let derived=&resolved.nodes[id];
-                if candidate.width.to_bits()!=derived.width.to_bits()||candidate.height.to_bits()!=derived.height.to_bits()||
-                    (id!=old.id&&candidate.transform.0.iter().zip(derived.transform.0).any(|(a,b)|a.to_bits()!=b.to_bits()))||
-                    !crate::layout::pose_constraint_fixed(candidate,parents.ancestors(id).next().and_then(|id|resolved.nodes.get(id)),
-                        index.page_roots.contains(id)){return false}
+                    || node.sizing.as_ref().is_some_and(|s| s.width == crate::layout::SizeMode::Hug || s.height == crate::layout::SizeMode::Hug)
+                    || (hug_text_resolved && crate::sketch_smart_layout::has_model(source, node))) { return false; }
+                let derived = &resolved.nodes[id];
+                let parent = parents.ancestors(id).next().and_then(|id| resolved.nodes.get(id));
+                let is_page_root = index.page_roots.contains(id);
+                if id == old.id {
+                    let mut candidate = next.clone();
+                    candidate.width = derived.width;
+                    candidate.height = derived.height;
+                    candidate.transform = resolved_transform;
+                    if !crate::layout::pose_constraint_fixed(&candidate, parent, is_page_root) { return false; }
+                } else {
+                    if node.width.to_bits() != derived.width.to_bits() || node.height.to_bits() != derived.height.to_bits()
+                        || node.transform.0.iter().zip(derived.transform.0).any(|(a, b)| a.to_bits() != b.to_bits())
+                        || !crate::layout::pose_constraint_fixed(node, parent, is_page_root) { return false; }
+                }
             }
             true
         })
@@ -1688,7 +1809,18 @@ impl Engine {
             if !transform.0.iter().all(|value| value.is_finite()) { return Err("Non-finite interaction transform".into()); }
         }
         let (Some(doc), Some(index)) = (&self.doc, &self.render_index) else { return Ok(None); };
-        Ok(crate::dirty_region::resolved_leaf_pose_damage(doc, &index.parents, transforms, &self.fonts))
+        let resolved_transforms: std::collections::BTreeMap<_, _> = transforms.iter().map(|(id, transform)| {
+            let resolved = self.source_doc.as_ref()
+                .and_then(|source| source.nodes.get(id).zip(doc.nodes.get(id)))
+                .and_then(|(old, derived)| {
+                    let mut next = old.clone();
+                    next.transform = *transform;
+                    Self::resolved_pose_transform(old, &next, derived, true)
+                })
+                .unwrap_or(*transform);
+            (id.clone(), resolved)
+        }).collect();
+        Ok(crate::dirty_region::resolved_leaf_pose_damage(doc, &index.parents, &resolved_transforms, &self.fonts))
     }
     pub fn apply_interaction_transforms(&mut self, transforms: &std::collections::BTreeMap<String, Transform>) -> Result<bool, String> {
         if transforms.is_empty() || transforms.len() > 256 { return Err("Invalid interaction transform count".into()); }
@@ -1722,6 +1854,14 @@ impl Engine {
         let source = self.source_doc.as_ref().ok_or("Load document before interaction")?;
         let transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter()
             .map(|(id, next)| (id.clone(), next.as_ref().unwrap().transform)).collect();
+        let resolved_transforms: std::collections::BTreeMap<_, _> = patch.nodes.iter()
+            .map(|(id, next)| {
+                let next = next.as_ref().unwrap();
+                let resolved = self.doc.as_ref().and_then(|doc| doc.nodes.get(id))
+                    .and_then(|derived| Self::resolved_pose_transform(&source.nodes[id], next, derived, affine))
+                    .unwrap_or(next.transform);
+                (id.clone(), resolved)
+            }).collect();
         source.validate_nodes(patch.nodes.iter().map(|(id,node)| (id,node.as_ref().unwrap())))?;
         // The full apply already counted this exact, still-unchanged source.
         // Capacity is pinned for the process; keep node validation before this
@@ -1745,9 +1885,10 @@ impl Engine {
         // authored AND resolved transform. Signed zero remains significant.
         let same = |a: &Transform, b: &Transform| a.0.iter().zip(b.0).all(|(a,b)| a.to_bits()==b.to_bits());
         if transforms.iter().all(|(id,transform)| {
+            let resolved = &resolved_transforms[id];
             same(&source.nodes[id].transform,transform) &&
-            self.doc.as_ref().and_then(|doc|doc.nodes.get(id)).is_some_and(|n|same(&n.transform,transform)) &&
-            self.text_base.as_ref().and_then(|doc|doc.nodes.get(id)).is_none_or(|n|same(&n.transform,transform))
+            self.doc.as_ref().and_then(|doc|doc.nodes.get(id)).is_some_and(|n|same(&n.transform,resolved)) &&
+            self.text_base.as_ref().and_then(|doc|doc.nodes.get(id)).is_none_or(|n|same(&n.transform,resolved))
         }) { return Ok(true); }
         let index = self.render_index.as_ref().unwrap();
         // A retained masked bitmap also dirties its private clip group.
@@ -1755,7 +1896,8 @@ impl Engine {
         let resolved_parents = transforms.keys().any(|id| index.in_sketch_mask_chain(id))
             .then(|| crate::render_index::Parents::new(self.doc.as_ref().unwrap()));
         let parents = resolved_parents.as_ref().unwrap_or(&index.parents);
-        let device_shift = if affine { None } else {
+        let shifted_resolved = transforms.iter().any(|(id, t)| !same(t, &resolved_transforms[id]));
+        let device_shift = if affine || shifted_resolved { None } else {
             integer_page_root_device_shift(self.source_doc.as_ref().unwrap(), &transforms, &index.page_roots,
                 self.camera_prepare.as_ref().map(|cache| cache.key.2.2))
         };
@@ -1767,9 +1909,10 @@ impl Engine {
         let source = self.source_doc.as_mut().unwrap();
         source.nodes.share();
         for (id, transform) in &transforms {
+            let resolved = resolved_transforms[id];
             source.nodes.get_mut(id).unwrap().transform = *transform;
-            self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = *transform;
-            if let Some(node) = self.text_base.as_mut().and_then(|doc| doc.nodes.get_mut(id)) { node.transform = *transform; }
+            self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = resolved;
+            if let Some(node) = self.text_base.as_mut().and_then(|doc| doc.nodes.get_mut(id)) { node.transform = resolved; }
         }
         self.source_doc_bytes = Some(bytes);
         let previous_revision = self.geo_revision;

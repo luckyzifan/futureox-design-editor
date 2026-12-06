@@ -12,13 +12,56 @@ struct Fragment {
 #[derive(Default)]
 pub(super) struct FragmentCache {
     entries: HashMap<String, Arc<Fragment>>,
-    pub(super) policy: String,
+    policy: String,
+    active_bytes: usize,
+    tiles: std::collections::VecDeque<(String, HashMap<String, Arc<Fragment>>, usize)>,
+    retain_tiles: bool,
     pub(super) bytes: usize,
     pub(super) hits: u64,
     pub(super) builds: u64,
 }
 impl FragmentCache {
-    pub(super) fn clear(&mut self) { self.entries.clear(); self.bytes=0; }
+    pub(super) fn select(&mut self, policy: String, enabled: bool, retain_tiles: bool) {
+        if enabled && self.policy == policy && self.retain_tiles == retain_tiles { return; }
+        if self.retain_tiles && !self.entries.is_empty() {
+            let previous = std::mem::take(&mut self.policy);
+            let entries = std::mem::take(&mut self.entries);
+            let bytes = std::mem::take(&mut self.active_bytes);
+            self.tiles.push_back((previous, entries, bytes));
+        } else {
+            self.entries.clear();
+            self.bytes -= std::mem::take(&mut self.active_bytes);
+        }
+        // Background prefetch may use the original single-window policy
+        // between visible tiles. It cannot consume another window's bytes.
+        if enabled && retain_tiles &&
+            let Some(index) = self.tiles.iter().position(|(key, _, _)| key == &policy)
+        {
+            let (_, entries, bytes) = self.tiles.remove(index).expect("retained tile index");
+            self.entries = entries;
+            self.active_bytes = bytes;
+        }
+        while self.tiles.len() > 15 {
+            if let Some((_, _, bytes)) = self.tiles.pop_front() { self.bytes -= bytes; }
+        }
+        self.retain_tiles = retain_tiles && enabled;
+        self.policy = policy;
+    }
+    fn allowance(&self) -> usize {
+        let limit = ProgramCache::LIMIT / if self.retain_tiles { 16 } else { 4 };
+        limit.saturating_sub(self.active_bytes)
+    }
+    fn retain(&mut self, id: &str, fragment: Fragment) {
+        let bytes = fragment.bytes;
+        while self.bytes + bytes > ProgramCache::LIMIT / 4 {
+            let Some((_, _, evicted)) = self.tiles.pop_front() else { return; };
+            self.bytes -= evicted;
+        }
+        self.active_bytes += bytes;
+        self.bytes += bytes;
+        self.builds += 1;
+        self.entries.insert(id.into(), Arc::new(fragment));
+    }
     pub(super) fn invalidate_tree(&mut self,doc:&Document,ids:impl Iterator<Item=String>,parents:&impl crate::render_index::ParentLookup){
         let mut dirty=HashSet::new();let mut stack=ids.collect::<Vec<_>>();
         for id in &stack{parents.for_each_ancestor(id,|id|{dirty.insert(id.to_owned());});}
@@ -26,7 +69,15 @@ impl FragmentCache {
         self.invalidate(&dirty);
     }
     pub(super) fn invalidate(&mut self, dirty:&HashSet<String>) {
-        for id in dirty {if let Some(old)=self.entries.remove(id){self.bytes-=old.bytes;}}
+        for id in dirty {
+            if let Some(old) = self.entries.remove(id) {
+                self.active_bytes -= old.bytes;
+                self.bytes -= old.bytes;
+            }
+            for (_, entries, bytes) in &mut self.tiles {
+                if let Some(old) = entries.remove(id) { *bytes -= old.bytes; self.bytes -= old.bytes; }
+            }
+        }
     }
 }
 /// JSON spends at least the UTF-8 size of each image string. Reject a
@@ -108,9 +159,14 @@ impl Compiler<'_> {
         let bounds=self.compile_node(id,parent,requested,false)?;
         if self.fragment_targets.contains(id) {
             let nodes = self.compiled_order[begin..].iter().map(|id| &self.nodes[id]).collect::<Vec<_>>();
-            let allowance = (ProgramCache::LIMIT / 4).saturating_sub(self.fragments.bytes);
+            let allowance = self.fragments.allowance();
             let metadata = id.len().saturating_add(512);
-            if allowance > metadata && image_payload_fits(&nodes, allowance - metadata)
+            // The ordinary packet can carry separate shadow-spread programs
+            // that are not part of a fragment's relocation recipe.
+            let self_contained = !self.fragments.retain_tiles || nodes.iter().all(|node|
+                node.rotated_backdrop_bounds.is_none() && !node.effects.iter().any(|effect|
+                    effect.visible && effect.spread != 0. && matches!(effect.kind.as_str(), "shadow" | "inner-shadow")));
+            if self_contained && allowance > metadata && image_payload_fits(&nodes, allowance - metadata)
                 && let Some((programs, slots)) = self.fragment_recipe(&nodes)
             {
                 let bytes=crate::editing::serialized_size(&nodes).map_err(|e|e.to_string())?.saturating_mul(8)
@@ -119,10 +175,9 @@ impl Compiler<'_> {
                     .saturating_add(metadata);
                 // Shared with the pre-existing program budget, not a new allowance.
                 if bytes <= allowance {
-                    self.fragments.bytes+=bytes;self.fragments.builds+=1;
-                    self.fragments.entries.insert(id.into(),Arc::new(Fragment{
+                    self.fragments.retain(id, Fragment{
                         nodes:nodes.into_iter().cloned().collect(), programs, slots, bounds, bytes,
-                    }));
+                    });
                 }
             }
         }
@@ -212,5 +267,39 @@ impl Compiler<'_> {
         assert_eq!(serde_json::to_value(actual).unwrap(),serde_json::to_value(fresh.compile_gpu_request(&options).unwrap()).unwrap());
         assert!(engine.camera_prepare.as_ref().unwrap().fragments.hits>hits);
         let cache=engine.camera_prepare.as_ref().unwrap();assert!(cache.programs.bytes+cache.fragments.bytes<=ProgramCache::LIMIT);
+    }
+
+    #[test]
+    fn stable_native_tile_fragments_survive_other_crops_and_a_leaf_translation() {
+        let mut doc = json!({"schemaVersion":1,"id":"d","name":"d",
+            "pages":[{"id":"p","name":"p","children":["root"],"background":"#ffffff"}],
+            "nodes":{"root":{"id":"root","kind":"frame","width":520,"height":100,"clip":true,
+                "children":["a","b","c"]},
+            "a":{"id":"a","kind":"ellipse","width":48,"height":40,
+                "transform":[1,0,0,1,150,18],"fills":[{"kind":"solid","color":"#ff0000"}]},
+            "b":{"id":"b","kind":"rectangle","width":80,"height":40,
+                "fills":[{"kind":"solid","color":"#0000ff"}]},
+            "c":{"id":"c","kind":"rectangle","width":80,"height":40,
+                "transform":[1,0,0,1,384,12],"fills":[{"kind":"solid","color":"#22ff22"}]}}});
+        let options = |x, retain| json!({"pageId":"p","width":256,"height":96,
+            "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic","interactiveEffects":false,
+            "gpuViewport":{"x":x,"y":0,"w":256,"h":96},"prepareViewport":{"x":0,"y":0,"w":520,"h":96},
+            "gpuRetainTileFragments":retain}).to_string();
+        let mut engine=Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        for x in [0, 256] { engine.compile_gpu_request(&options(x,true)).unwrap(); }
+        engine.compile_gpu_request(&options(10,false)).unwrap();
+        let t = Transform([1.,0.,0.,1.,266.25,16.]);
+        assert!(engine.apply_interaction_transforms(&BTreeMap::from([("a".into(),t)])).unwrap());
+        doc["nodes"]["a"]["transform"] = json!(t.0);
+        let mut oracle=Engine::new();
+        oracle.load_document(&doc.to_string()).unwrap();
+        for x in [0, 256] {
+            assert_eq!(engine.compile_gpu_request(&options(x,true)).unwrap().into_packet().unwrap(),
+                oracle.compile_gpu_request(&options(x,false)).unwrap().into_packet().unwrap());
+        }
+        let active=engine.camera_prepare.as_ref().unwrap();
+        assert!(active.fragments.hits>=2);
+        assert!(active.fragments.bytes+active.programs.bytes<=ProgramCache::LIMIT);
     }
 }

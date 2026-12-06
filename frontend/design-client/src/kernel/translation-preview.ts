@@ -99,12 +99,19 @@ export class PoseTopology implements ReadonlyMap<string, string> {
   nodeParent(id: string) { return this.isRoot(id) ? undefined : this.get(id) }
 }
 
+function allowsHugLeafText(node: DesignNode): boolean {
+  return import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '1' &&
+    node.kind === 'text' && node.children.length === 0 && !node.textPath &&
+    node.sizing?.width !== 'relative' && node.sizing?.height !== 'relative'
+}
+
 /** Internal immutable pointer-transaction plan. Topology/dependency admission
  * is done once; each pose still evaluates the exact constraint fixed point.
  * The Editor owns its base and revokes it on content/font/transaction changes. */
 export class TranslationPreviewPlan {
   private readonly ids:readonly string[]
   private valid=true
+  private hasHugLeafText=false
   private readonly topology: PoseTopology
   readonly booleanRoots = new Set<string>()
   constructor(readonly base:DesignDocument,ids:readonly string[],topology=new PoseTopology(base),
@@ -115,7 +122,10 @@ export class TranslationPreviewPlan {
       let booleanRoot:string|undefined
       const documentLeaf=purpose==='document-pose'&&base.nodes[id]?.children.length===0
       while(at){const n=base.nodes[at]
-        if(seen.has(at)||!n||hasReferences(n,!documentLeaf||at===id)||(at!==id&&hasSketchSmartLayout(base,n))||n.layout&&n.layout.mode!=='none'||n.sizing&&(n.sizing.width!=='fixed'||n.sizing.height!=='fixed')){this.valid=false;break}
+        const nonFixedSizing = !!n?.sizing && (n.sizing.width!=='fixed'||n.sizing.height!=='fixed')
+        const hugTextOk = nonFixedSizing && purpose==='document-pose' && at===id && allowsHugLeafText(n!)
+        if (hugTextOk) this.hasHugLeafText = true
+        if(seen.has(at)||!n||hasReferences(n,!documentLeaf||at===id)||(at!==id&&hasSketchSmartLayout(base,n))||n.layout&&n.layout.mode!=='none'||(nonFixedSizing&&!hugTextOk)){this.valid=false;break}
         if(n.booleanOperation)booleanRoot=at
         seen.add(at);at=topology.nodeParent(at)
       }
@@ -129,7 +139,7 @@ export class TranslationPreviewPlan {
    * still requires fresh native device coverage; it never admits bitmap or
    * translation-only geometry reuse. Constraints use the same exact solver. */
   acceptsAffine(patches:Readonly<Record<string,Partial<DesignNode>>>){
-    return this.acceptsTransform(patches,true)
+    return this.acceptsTransform(patches,!this.hasHugLeafText)
   }
   private acceptsTransform(patches:Readonly<Record<string,Partial<DesignNode>>>,affine:boolean){
     if(!this.valid||Object.keys(patches).length!==this.ids.length)return false
@@ -189,7 +199,8 @@ export function translationOnlyChanges(previous: DesignDocument, next: DesignDoc
         hasReferences(node) || (at !== id && hasSketchSmartLayout(next, node)) ||
         !fixedConstraints(node, parent, !parent && !!parentId && pages.has(parentId)) ||
         (node.layout && node.layout.mode !== 'none') ||
-        (node.sizing && (node.sizing.width !== 'fixed' || node.sizing.height !== 'fixed'))) return null
+        (node.sizing && (node.sizing.width !== 'fixed' || node.sizing.height !== 'fixed') &&
+          !(at === id && allowsHugLeafText(node)))) return null
       at = parent ? parentId : undefined
     }
   }

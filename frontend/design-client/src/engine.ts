@@ -365,6 +365,11 @@ export class Editor {
     // A stale frame or an interaction reprojection cannot certify current authored state.
     if (!frame || frame.document !== this.state.doc || frame.epoch !== this.sessionGeneration || frame.pageId !== this.state.page || this.interactionActive) return
     this.operationDiagnostics.acknowledge(frame.epoch, this.state.version, frame.document, frame.pageId, !!frame.preview)
+    if (!frame.preview && this.deferredPanelCommit?.doc === this.state.doc) {
+      const pending = this.deferredPanelCommit
+      clearTimeout(pending.timer)
+      pending.timer = setTimeout(() => this.flushDeferredPanelCommit(), 0)
+    }
   }
   lastPreviewTiming = { prepareMs: 0, layoutMs: 0, publishMs: 0 }
   pointerLocation:Point|null=null
@@ -615,6 +620,29 @@ export class Editor {
     return true
   }
   private panelState: Omit<EditorState, 'view'> | undefined
+  private deferredPanelCommit: { doc: DesignDocument; timer: ReturnType<typeof setTimeout> } | null = null
+  private clearDeferredPanelCommit() {
+    if (!this.deferredPanelCommit) return
+    clearTimeout(this.deferredPanelCommit.timer)
+    this.deferredPanelCommit = null
+  }
+  private armDeferredPanelCommit(doc: DesignDocument) {
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '1' || !this.panelState ||
+        this.panelState.doc.id !== doc.id || this.disposed) return
+    this.clearDeferredPanelCommit()
+    this.deferredPanelCommit = {
+      doc,
+      timer: setTimeout(() => this.flushDeferredPanelCommit(), 48),
+    }
+  }
+  private flushDeferredPanelCommit() {
+    if (!this.deferredPanelCommit || this.disposed) return
+    this.clearDeferredPanelCommit()
+    for (const fn of this.listeners) {
+      try { fn() }
+      catch (error) { reportPostcommitSubscriberError(error) }
+    }
+  }
   /** Panels do not consume the camera. Preserve their immutable snapshot during
    * navigation so a pointer sample does not rebuild the layer tree/inspector. */
   panelSnapshot = () => {
@@ -627,6 +655,12 @@ export class Editor {
       next.selection === this.panelState.selection && next.tool === this.panelState.tool &&
       next.renamingLayer === this.panelState.renamingLayer &&
       next.doc.id === this.panelState.doc.id) return this.panelState
+    if (this.deferredPanelCommit && this.deferredPanelCommit.doc === next.doc && !this.transaction &&
+      !this.propertyPreview && this.panelState && next.page === this.panelState.page &&
+      next.selection.length === this.panelState.selection.length &&
+      next.selection.every((id, index) => id === this.panelState!.selection[index]) &&
+      next.tool === this.panelState.tool && next.renamingLayer === this.panelState.renamingLayer &&
+      next.doc.id === this.panelState.doc.id && next.busy === this.panelState.busy) return this.panelState
     if (!this.panelState || (Object.keys(next) as (keyof typeof next)[])
       .some(key => next[key] !== this.panelState![key])) this.panelState = next
     return this.panelState
@@ -1416,9 +1450,10 @@ export class Editor {
       previewOwner.placement = { ...move, ids: [...move.ids], point: { ...move.point }, document: resolved }
       if (move.ids.length === 1 && Object.keys(patches).length === 1 && !previewOwner.copy && !previewOwner.flow) {
         const plan = this.movePlacement(candidate, move)
+        const parents = this.pickContext(resolved).parents
         previewOwner.movePreview = { source: base, document: resolved, published: resolved, key: plan.key,
-          parents: this.parentMap(resolved), epoch: pickingGeometryEpoch(),
-          translation: new TranslationPreviewPlan(resolved, move.ids) }
+          parents, epoch: pickingGeometryEpoch(),
+          translation: new TranslationPreviewPlan(resolved, move.ids, parents) }
       }
     }
     if (this.diagnosticOperation !== null) this.operationDiagnostics.preview(this.diagnosticOperation, true)
@@ -1603,6 +1638,7 @@ export class Editor {
         const result = { status: 'committed' as const, revision: editIdentity.revision }
         this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
           selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+        this.armDeferredPanelCommit(committed.document)
         const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedState({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
@@ -1666,6 +1702,7 @@ export class Editor {
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+    this.armDeferredPanelCommit(doc)
     const notificationFailure = this.publishCommittedState({
       ...h,
       doc,
@@ -1706,6 +1743,7 @@ export class Editor {
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
       selection: Object.freeze([...h.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+    this.armDeferredPanelCommit(doc)
     const notificationFailure = this.publishCommittedState({
       ...h,
       doc,
@@ -1741,6 +1779,7 @@ export class Editor {
   private readonly sketchTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
   load(value: unknown, preserveView=false, restoreSketchTab=false) {
     if (this.disposed) return false
+    this.clearDeferredPanelCommit()
     if (!this.settleOwnedPropertyPreview('navigation') || !commitPendingEdits(this)) return false
     const previous=this.state
     const previousView = this.temporaryZoom?.view ?? this.effectiveView()
@@ -4050,6 +4089,7 @@ export class Editor {
     this.releaseCameraLifecycle = undefined
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
+    this.clearDeferredPanelCommit()
     closeCanvasActions(this)
     this.operationDiagnostics.close()
     this.diagnosticOperation = null

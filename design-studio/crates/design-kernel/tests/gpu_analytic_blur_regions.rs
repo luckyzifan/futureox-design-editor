@@ -76,6 +76,36 @@ fn uncertain_large_global_lattice_keeps_the_conservative_support() {
     let scene=compile(&document(),&o,crop);
     assert_eq!(scene.nodes["image"].rect,crop.expand(22));
 }
+
+#[test]
+fn uniform_inner_shadow_requires_the_complete_original_read_neighborhood() {
+    let doc = json!({
+        "schemaVersion": 9, "id": "d", "name": "uniform shadow",
+        "pages": [{"id":"p","name":"p","children":["paint"],"background":"#ffffff"}],
+        "nodes": {"paint": {
+            "id":"paint","kind":"rectangle","width":600,"height":600,
+            "fills":[{"kind":"solid","color":"#335577","opacity":0.4}],
+            "strokes":[{"width":1,"visible":false,"paint":{"kind":"solid","color":"#000000"}}],
+            "effects":[{"kind":"inner-shadow","color":"#123456","radius":40,"spread":64,"x":1,"y":2}]
+        }}
+    });
+    let compile = |x: i32, enabled| {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.compile_gpu_request(&json!({
+            "pageId":"p","rasterProfile":"analytic","width":64,"height":48,
+            "view":{"x":0,"y":0,"zoom":4},"gpuViewport":{"x":x,"y":x,"w":64,"h":48},
+            "gpuAnalyticRegions":enabled
+        }).to_string()).unwrap()
+    };
+    let cropped = compile(1240, true);
+    let ordinary = compile(1240, false);
+    assert_eq!(cropped.nodes["paint"].uniform_inner_shadow, Some(true));
+    assert!(cropped.nodes["paint"].rect.w < ordinary.nodes["paint"].rect.w);
+    assert_eq!(ordinary.nodes["paint"].uniform_inner_shadow, None);
+    assert_eq!(compile(8, true).nodes["paint"].uniform_inner_shadow, None);
+}
+
 fn field(r:Rect,phase:usize)->Surface {
     let mut s=Surface::new(r).unwrap();
     for y in r.y..r.bottom(){for x in r.x..r.right(){

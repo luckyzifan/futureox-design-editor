@@ -8,7 +8,7 @@ import { renderCpuFrame } from './cpu-frame'
 import { PreparationChannel, type PreparationMethod } from './preparation-channel'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
 import { FrameResources } from './gpu/frame-resources'
-import { decodeScenePacket, copyScenePacket, CompiledScenePacket } from './gpu/scene-packet'
+import { decodeScenePacket, copyScenePacket, CompiledScenePacket, type CurveArenaSlot } from './gpu/scene-packet'
 import { PreparedPacket, waitForPacket } from './prepared-packet'
 import { canRebuildImageDecoder } from './image-decode-recovery'
 import { decodeHostFontPayload, resolveHostFontPayload, type HostFontSource } from './host-font-resolver'
@@ -241,16 +241,19 @@ export class RenderKernel {
     }finally{this.pendingMutations--}
   }
   async apply_document_patch_with_damage(value: string, expectedBaseReceipt?: PreparationStateReceiptV1,
-    expandedBitmapPatch?: DocumentPatch) {
+    expandedBitmapPatch?: DocumentPatch, requestAnalyticScale?: number) {
     if (expectedBaseReceipt && !await this.supportsAcknowledgedPatches()) throw Error('PATCH_GUARD_UNSUPPORTED')
     const compact = !!expandedBitmapPatch && !!await this.preparation?.supportsBitmapRotationPatch()
     const patch = expandedBitmapPatch && !compact ? JSON.stringify(expandedBitmapPatch) : value
-    const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}), ...(compact ? { bitmapRotation: true } : {}) }
+    const analyticDisplayDamage = this.preparation && !expandedBitmapPatch ? requestAnalyticScale : undefined
+    const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}), ...(compact ? { bitmapRotation: true } : {}),
+      ...(analyticDisplayDamage ? { analyticDisplayDamage } : {}) }
     const previousPixelOwner=this.contentOwner
     this.contentOwner={}; this.revision++; this.pendingMutations++; this.pendingPackets.clear(); this.resources.invalidate()
     const mutationRevision=this.revision
     try {
-      const result = await this.call<string>('apply_document_patch_with_damage', expectedBaseReceipt || compact ? [patch, options] : [patch])
+      const result = await this.call<string>('apply_document_patch_with_damage',
+        expectedBaseReceipt || compact || analyticDisplayDamage ? [patch, options] : [patch])
       let samePixels=false
       try{
         const damage=JSON.parse(result) as PaintDamage
@@ -270,7 +273,7 @@ export class RenderKernel {
   async compile_gpu_packet(options: string, signal?: AbortSignal) {
     return this.compileOwned(options,signal,(bytes,shared)=>shared?copyScenePacket(bytes):bytes)
   }
-  private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false, sceneConsumer = false):Promise<T> {
+  private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false, sceneConsumer = false, arena?: CurveArenaSlot):Promise<T> {
     if (signal?.aborted) throw Error('PREVIEW_CANCELLED')
     const mode = sceneTransport(transport)
     const renderOptions = JSON.parse(options)
@@ -290,7 +293,7 @@ export class RenderKernel {
       // Each waiter needs independent ownership, including before cache admission.
       return own(await waitForPacket(pending.bytes, signal),true)
     }
-    const entry = { revision, bytes: this.compileFrame(renderOptions, revision, signal, mode, childLists), shared: false }
+    const entry = { revision, bytes: this.compileFrame(renderOptions, revision, signal, mode, childLists, enabled ? undefined : arena), shared: false }
     // A cancellable physical compile cannot be the shared owner of an exact
     // request (or another preview owner). Only noncancellable jobs are shared.
     if (enabled && !this.pendingMutations && !signal) this.pendingPackets.set(requestKey, entry)
@@ -311,10 +314,10 @@ export class RenderKernel {
     if (!current()) throw Error('STALE_PREPARED_PACKET')
     return new PreparedPacket({ lane: this.lane, revision, options, settings }, bytes, current, signal)
   }
-  async prepare_gpu_scene(options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false): Promise<PreparedPacket<CompiledScenePacket>> {
+  async prepare_gpu_scene(options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false, arena?: CurveArenaSlot): Promise<PreparedPacket<CompiledScenePacket>> {
     if(this.pendingMutations)throw Error('DOCUMENT_PREPARATION_PENDING')
     const revision=this.revision,settings=this.settings
-    const scene=await this.compileOwned(options,signal,(bytes,shared)=>CompiledScenePacket.from(bytes,shared),transport,true)
+    const scene=await this.compileOwned(options,signal,(bytes,shared)=>CompiledScenePacket.from(bytes,shared),transport,true,arena)
     const current=()=>revision===this.revision&&!this.pendingMutations&&settings===this.settings
     if(!current())throw Error('STALE_PREPARED_PACKET')
     return new PreparedPacket({lane:this.lane,revision,options,settings},scene,current,signal)
@@ -329,23 +332,31 @@ export class RenderKernel {
     try { return await this.call<boolean>('apply_interaction_transforms', [value]) }
     finally { this.pendingMutations-- }
   }
-  private async compileFrame(options: Record<string, unknown>, revision:number, signal:AbortSignal | undefined, transport: ScenePacketTransport, childLists: boolean) {
+  private async compileFrame(options: Record<string, unknown>, revision:number, signal:AbortSignal | undefined, transport: ScenePacketTransport, childLists: boolean, arena?: CurveArenaSlot) {
     const lease=this.resources.capture(),owner=this.contentOwner
     try {
       const acknowledgement = lease.acknowledgement
       const { clippedPoseEncoding, ...renderOptions } = options
-      const clippedNativePose = this.preparation &&
+      const isPoseLeaf = typeof renderOptions.gpuPoseLeaf === 'string' && renderOptions.gpuPoseLeaf.length > 0
+      const clippedNativePose = !isPoseLeaf && this.preparation &&
         (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
       const reuseCurves = transport === 'curves' || transport === 'confirmed-curves' && this.resources.hasCurvePrograms
-      const frameResources = clippedNativePose
+      const frameResources = isPoseLeaf
+        ? { sceneLz4: true, curveU16: true }
+        : clippedNativePose
         ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true, curveU16: true }
         : transport === 'exact' ? acknowledgement
         : { ...acknowledgement, sceneLz4: true, curveU16: true, ...(reuseCurves ? { curvePrograms: true } : {}) }
-      const request=JSON.stringify({...renderOptions,frameResources:childLists ? { ...frameResources, childLists: true } : frameResources})
+      const request=JSON.stringify({...renderOptions,frameResources:childLists && !isPoseLeaf ? { ...frameResources, childLists: true } : frameResources})
       // Advertise support for two independent LZ4 blocks on the clipped lane.
       const args = clippedNativePose ? [request, 2] : [request]
       const bytes=await this.call<Uint8Array>('compile_gpu_packet',args,signal)
-      const scene=decodeScenePacket(bytes,revision===this.revision&&!this.pendingMutations?this.resources:undefined,lease)
+      const scene=decodeScenePacket(
+        bytes,
+        isPoseLeaf ? undefined : (revision===this.revision&&!this.pendingMutations?this.resources:undefined),
+        isPoseLeaf ? undefined : lease,
+        isPoseLeaf ? undefined : arena,
+      )
       bindContentOwner(scene,owner,pixelSourceContract(renderOptions))
       return bytes
     } finally {lease.release()}

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { blank, node } from '../model'
+import { blank, effect, node, paint } from '../model'
 import type { DesignDocument } from '../model'
 import type { CanvasCamera } from '../canvas-camera'
 import type { InteractionProps } from './interaction-layers'
@@ -103,6 +103,37 @@ test('a useful in-flight warm joins the first/latest pose path when a same-conte
   expect(transport.poses[0][0]).toBe(902)
   expect(transport.poses[0][2].sequence).toBe(1)
   expect(f.owner.presentedInput.sequence).toBe(0)
+})
+
+test('preparing an unselected viewport focus keeps its pixels hidden until the real gesture', async () => {
+  const f = fixture()
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_POSE_WARM','1')
+  vi.stubEnv('VITE_DESIGN_ANALYTIC_POSE_DEMAND','1')
+  vi.stubEnv('VITE_DESIGN_RR_ANALYTIC_BOUNDS','1')
+  const mask = node('rectangle',0,0,240,180)
+  mask.mask = true
+  mask.maskType = 'shape'
+  f.document.nodes[mask.id] = mask
+  f.root.children.unshift(mask.id)
+  f.selected.kind = 'vector'
+  f.selected.fills = [paint('#227755')]
+  f.selected.effects = [effect('inner-shadow')]
+  const empty = {...f.props,selection:[]}
+  const camera = { x:16,y:-10,zoom:2 }
+  f.prepare(undefined,empty,camera,'analytic')
+  await vi.advanceTimersByTimeAsync(1)
+  expect(transport.jobs).toHaveLength(1)
+  expect(transport.jobs[0].options.interactionSelection).toEqual([f.selected.id])
+  expect(empty.selection).toEqual([])
+  expect(transport.jobs[0].options.interactionLocalIdleCapture).toBe(true)
+  transport.jobs[0].resolve({gpuTile:915,residentInteraction:true})
+  await f.flush()
+  expect(f.owner.items(camera)).toBeNull()
+  expect(f.owner.control.isActive()).toBe(false)
+  f.prepare(f.document,f.props,camera,'analytic')
+  expect(f.move()).not.toBeNull()
+  expect(transport.jobs).toHaveLength(1)
+  expect(transport.poses[0][0]).toBe(915)
 })
 
 test('loss of full readiness cancels a waiting timer and requires a new stable readiness interval', async () => {

@@ -87,15 +87,24 @@ export function interactionEffectRegion(scene: GpuScene, source: Rect, extra = 0
 /** The clipped gesture texture is consumed only inside this window. A leaf's
  * own filter may read its whole source; its completed output is in node.rect.
  * A filtered ancestor or backdrop reader can consume an off-window sibling. */
-export function localPoseDemand(scene: GpuScene): Rect | undefined {
+export function localPoseDemand(scene: GpuScene, analytic = false): Rect | undefined {
   const local = scene.nativeInteraction && scene.interactionRetained && scene.interactionLocalFootprint
-  const w = local ? scene.interactionContentWindow ?? scene.interactionWindow : scene.repairOutput ? scene.output : undefined
+  const analyticLocal = analytic && local && scene.coherentSamples === false && !!scene.output &&
+    !scene.integratedBlur && !scene.colorManagement && !scene.gestureSoftEffects &&
+    !scene.displayFilters && !scene.displayImageSource && !scene.displayMaterialSource && !scene.displayTentRadius
+  const canonical = analytic && !!scene.canonicalTileDemand && scene.repairOutput === true && !local &&
+    scene.coherentSamples === false && !scene.colorManagement && !scene.integratedBlur &&
+    !scene.displayFilters && !scene.displayMaterialSource && !scene.displayImageSource && !scene.displayTentRadius
+  const w = canonical ? scene.canonicalTileDemand : local ? scene.interactionContentWindow ?? scene.interactionWindow :
+    scene.repairOutput ? scene.output : undefined
   if (!w ||
-      scene.resolve || scene.presentation || scene.softwareRaster || !scene.coherentSamples ||
+      scene.resolve || scene.presentation || scene.softwareRaster || !scene.coherentSamples && !analyticLocal && !canonical ||
       !Object.values(w).every(Number.isFinite) || w.w <= 0 || w.h <= 0) return
   for (const n of Object.values(scene.nodes)) {
     if (!exactBlendLattice([n.rect]) || n.captureReplay || n.textureReplay ||
-        n.effects.some(e => e.visible && (n.children.length > 0 || !['shadow','inner-shadow','blur','gaussian-blur','color-controls'].includes(e.kind)))) return
+        n.effects.some(e => e.visible && (n.children.length > 0 || canonical && n.passthrough ||
+          !(canonical && e.kind === 'background-blur' && e.sketchBackdrop && !e.gradientBlur ||
+            ['shadow','inner-shadow','blur','gaussian-blur','color-controls'].includes(e.kind))))) return
   }
   return guardedPixelWindow(w)
 }

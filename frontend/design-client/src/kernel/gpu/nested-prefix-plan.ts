@@ -18,6 +18,30 @@ const samePlacement = (node: GpuNode, source: GpuNode) =>
   (['x', 'y', 'w', 'h'] as const).every(key => Object.is(node.rect[key], source.rect[key])) &&
   node.matrix.length === source.matrix.length && node.matrix.every((value, i) => Object.is(value, source.matrix[i]))
 
+/** The renderer certifies the original input at this scope. Preserve every
+ * static operation before the first moving branch in its painter order. */
+export function planAnalyticPrefix(scene: GpuScene, scope: GpuNode, children: string[],
+  nativeChanging: ReadonlySet<string>): NestedPrefixPlan | undefined {
+  const lease = scene.interactionLease
+  if (!lease || !nativeChanging.has(scope.id) || scene.interactionSelection?.length !== 1 ||
+      scope.fills.some(paint => paint.visible) || scope.strokes.length || scope.effects.some(effect => effect.visible) ||
+      scope.tint || scope.captureReplay || scope.textureReplay) return
+  const count = children.findIndex(id => nativeChanging.has(id))
+  if (count <= 0 || count > 256 || !children.slice(0, count).some(id => contributes(scene.nodes[id]))) return
+  const prefixIds = children.slice(0, count), seen = new Set<string>(), sources: NestedPrefixSource[] = []
+  const visit = (id: string): boolean => {
+    if (nativeChanging.has(id) || seen.has(id) || seen.size >= 1024) return false
+    seen.add(id)
+    const node = scene.nodes[id], source = node?.previewSource ?? node
+    if (node && (!source || node.previewDynamic || source.previewDynamic ||
+        node.captureReplay || node.textureReplay || !effectsAreKnown(node.effects) || !samePlacement(node, source))) return false
+    sources.push({ id, node: source })
+    return !node || node.children.every(visit)
+  }
+  if (!prefixIds.every(visit)) return
+  return { lease, scopeId: scope.id, selectedId: children[count], count, prefixIds, sources }
+}
+
 /** A narrow plan for one final nested branch under a neutral isolated root.
  * The caller captures the original four targets immediately before that branch,
  * without flattening/reordering ancestors or translating the static backdrop.
