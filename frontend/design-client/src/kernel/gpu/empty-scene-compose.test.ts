@@ -189,6 +189,76 @@ describe('strict empty managed topology qualification', () => {
 })
 
 describe('production compose admission at a mocked GPU device', () => {
+  test('baked Windows display compiles one background descriptor and admits other modes on demand', async () => {
+    vi.stubEnv('VITE_DESIGN_WINDOWS_CANVAS_SHADERS', '1')
+    vi.spyOn(windowsCompositor, 'windowsCompositorShaders').mockResolvedValue({})
+    const { driver, boundary } = await createDriver()
+    await driver.prepareScene(nonemptyScene(), true)
+    const colorTargets = () => boundary.starts.filter(descriptor => descriptor.fragment.targets[0].format === 'rgba32float')
+    const modes = () => colorTargets().map(descriptor => descriptor.fragment.constants?.COMPOSITOR_MODE)
+    expect(modes().filter(mode => mode === 12)).toHaveLength(1)
+    for (const mode of [15, 21, 24, 25, 26, 27, 30]) expect(modes()).not.toContain(mode)
+    expect(modes()).toEqual(expect.arrayContaining([19, 23]))
+    expect(driver.exactImageResolveStep).toBe(false)
+
+    const document = nonemptyScene(), node = document.nodes.node
+    node.maskType = 'luminance'
+    node.effects.push({ kind: 'background-blur', visible: true } as typeof node.effects[number])
+    node.fills.push({ kind: 'image', visible: true, blend: 'normal' } as typeof node.fills[number])
+    document.resolve = { width: 8, height: 8, offsetX: 0, offsetY: 0, scale: 2 }
+    await driver.prepareScene(document, true)
+    expect(modes()).toEqual(expect.arrayContaining([15, 21, 25, 26, 27, 30]))
+    expect(modes()).not.toContain(24)
+    expect(driver.exactImageResolveStep).toBe(true)
+    expect(boundary.composeEntries().filter(entry => entry === 'exactImageResolveStep')).toHaveLength(1)
+
+    await driver.prepareScene({ ...document, coherentSamples: true }, true)
+    expect(modes()).toContain(24)
+    expect(modes().filter(mode => mode === 12)).toHaveLength(1)
+  })
+  test.each([false, true])('Windows readback and unset Windows flag retain image resolve (baked=%s)', async baked => {
+    vi.stubEnv('VITE_DESIGN_WINDOWS_CANVAS_SHADERS', baked ? '1' : undefined)
+    const bundle = vi.spyOn(windowsCompositor, 'windowsCompositorShaders').mockResolvedValue({})
+    const { driver, boundary } = await createDriver()
+    await driver.prepareScene(nonemptyScene(), !baked)
+    expect(bundle).toHaveBeenCalledTimes(Number(baked))
+    expect(driver.exactImageResolveStep).toBe(true)
+    expect(boundary.composeEntries()).toContain('exactImageResolveStep')
+  })
+  test('baked analytic area is limited to validated display programs and never reused for readback', async () => {
+    vi.stubEnv('VITE_DESIGN_WINDOWS_CANVAS_SHADERS', '1')
+    const bakedSource = 'analytic area shader fixture'
+    vi.spyOn(windowsCompositor, 'windowsCompositorShaders').mockResolvedValue({ [windowsCompositor.ANALYTIC_AREA_SHADER]: bakedSource })
+    const { driver, boundary } = await createDriver()
+    const document = nonemptyScene(), path = document.nodes.node.fill
+    const analytic = new Float32Array([2, 0, 0, 0])
+    const sampled = new Float32Array([3, 0, 0, 0])
+    Object.assign(path, { count: 1, area: { first: 0, count: 1 } })
+    document.curves = analytic
+    const area = () => boundary.starts.filter(descriptor => descriptor.fragment.entryPoint === 'areaFragment')
+    await driver.prepareScene(document, true)
+    expect(area()).toHaveLength(3)
+    expect(area().every(descriptor => descriptor.fragment.module.code === bakedSource)).toBe(true)
+    expect(() => driver.begin(new Float32Array(0), sampled)).toThrow('changed before upload')
+    driver.begin(new Float32Array(0), analytic)
+    expect(() => driver.mask({ ...path, area: { first: 1, count: 1 } }, driver.create(8, 8))).toThrow('was not prepared')
+    driver.mask(path, driver.create(8, 8))
+    expect(boundary.draws.at(-1)?.fragment.module.code).toBe(bakedSource)
+    await driver.checkpoint()
+
+    await driver.prepareScene({ ...document, curves: sampled }, true)
+    expect(area()).toHaveLength(6)
+    driver.begin(new Float32Array(0), sampled)
+    driver.mask(path, driver.create(8, 8))
+    expect(boundary.draws.at(-1)?.fragment.module.code).not.toBe(bakedSource)
+    await driver.checkpoint()
+
+    await driver.prepareScene(document, false)
+    driver.begin(new Float32Array(0), analytic)
+    driver.mask(path, driver.create(8, 8))
+    expect(boundary.draws.at(-1)?.fragment.module.code).not.toBe(bakedSource)
+    await driver.checkpoint()
+  })
   test('baked Windows scenes start independent coverage formats before any one format finishes', async () => {
     vi.stubEnv('VITE_DESIGN_WINDOWS_CANVAS_SHADERS', '1')
     vi.spyOn(windowsCompositor, 'windowsCompositorShaders').mockResolvedValue({})

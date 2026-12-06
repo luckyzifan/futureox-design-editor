@@ -367,6 +367,8 @@ fn bake_webgpu_compositor() -> Result<(), String> {
     #[serde(deny_unknown_fields)]
     struct BakeInput {
         source: String,
+        #[serde(rename = "areaSource")]
+        area_source: Option<String>,
         modes: Vec<u32>,
         entries: Vec<String>,
     }
@@ -381,7 +383,11 @@ fn bake_webgpu_compositor() -> Result<(), String> {
         return Err("WebGPU shader input exceeds the build limit".into());
     }
     let input: BakeInput = serde_json::from_slice(&input).map_err(|error| error.to_string())?;
-    let shaders = futureox_design_gpu::bake_webgpu_compositor(&input.source, &input.modes, &input.entries)?;
+    let mut shaders = futureox_design_gpu::bake_webgpu_compositor(&input.source, &input.modes, &input.entries)?;
+    if let Some(area_source) = input.area_source {
+        let analytic = futureox_design_gpu::bake_webgpu_analytic_area(&area_source)?;
+        shaders.insert("area:analytic".into(), analytic);
+    }
     let mut output = std::io::stdout().lock();
     serde_json::to_writer(&mut output, &shaders).map_err(|error| error.to_string())?;
     output.write_all(b"\n").map_err(|error| error.to_string())

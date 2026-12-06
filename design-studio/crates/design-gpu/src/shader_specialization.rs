@@ -132,6 +132,18 @@ pub fn bake_webgpu_compositor(
     Ok(shaders)
 }
 
+/// The analytic area programs (headers 0–2) cannot take the sampled branch.
+/// Keep the original rectangle, interval and rounding code in the browser
+/// shader, with its original pixel bounds test and storage-buffer layout.
+pub fn bake_webgpu_analytic_area(source: &str) -> Result<String, String> {
+    const SAMPLED_BRANCH: &str = "if(header.x==3.||header.x==4.||header.x==5.){";
+    if source.matches(SAMPLED_BRANCH).count() != 1 {
+        return Err("Unrecognized WebGPU area program selector".into());
+    }
+    let analytic = source.replacen(SAMPLED_BRANCH, "if(false){", 1);
+    emit_shader(&compact_shader_entries(&analytic, "areaQuad", "areaFragment")?)
+}
+
 fn compact_webgpu_shader(source: &str, fragment: &str) -> Result<Module, String> {
     let mut module = compact_shader(source, fragment)?;
     let over = module.functions.iter().find_map(|(handle, function)| {
@@ -324,11 +336,15 @@ fn vector_module(
 }
 
 fn compact_shader(source: &str, fragment: &str) -> Result<Module, String> {
+    compact_shader_entries(source, "quad", fragment)
+}
+
+fn compact_shader_entries(source: &str, vertex: &str, fragment: &str) -> Result<Module, String> {
     let mut module = naga::front::wgsl::parse_str(source)
         .map_err(|error| format!("Could not specialize compositor: {error}"))?;
     module
         .entry_points
-        .retain(|entry| entry.name == "quad" || entry.name == fragment);
+        .retain(|entry| entry.name == vertex || entry.name == fragment);
     if module.entry_points.len() != 2 {
         return Err("Missing specialized compositor entries".into());
     }
@@ -525,6 +541,23 @@ mod tests {
         Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(module)
             .unwrap();
+    }
+
+    #[test]
+    fn webgpu_area_specialization_keeps_exact_analytic_coverage() {
+        let source = futureox_design_kernel::gpu::area_shader();
+        let baked = bake_webgpu_analytic_area(&source).unwrap();
+        let module = naga::front::wgsl::parse_str(&baked).unwrap();
+        validate(&module);
+        let functions: Vec<_> = module
+            .functions
+            .iter()
+            .filter_map(|(_, function)| function.name.as_deref())
+            .collect();
+        assert!(functions.contains(&"areaCoverage"));
+        assert!(functions.contains(&"cvAxis"));
+        assert!(!functions.contains(&"sampleCoverage"));
+        assert!(bake_webgpu_analytic_area(&source.replace("header.x==5.", "header.x==6.")).is_err());
     }
 
     #[test]
