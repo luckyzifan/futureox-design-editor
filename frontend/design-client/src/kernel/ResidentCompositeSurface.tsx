@@ -6,6 +6,7 @@ import type { PresentedFrame } from './Surface'
 import type { SurfaceProps } from './Surface'
 import { ResidentPresentation, type ResidentAcknowledgement } from './resident-presentation'
 import { registerContentPlane } from './content-plane'
+import { rasterCanvasCssSize } from './presentation'
 import type { CanvasCamera } from '../canvas-camera'
 import type { Bounds, DesignDocument } from '../model'
 import { renderExecutionPolicy, type KernelClient, type KernelOptions } from './client'
@@ -508,12 +509,13 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     el.className = 'kernel-compositor'
     el.dataset.compositor = 'webgpu-resident'
     el.dataset.frameVisible = 'true'
+    const size = rasterCanvasCssSize(p.width, p.height, p.dpr)
     Object.assign(el.style, {
       position: 'absolute',
       left: '0',
       top: '0',
-      width: `${p.width}px`,
-      height: `${p.height}px`,
+      width: `${size.width}px`,
+      height: `${size.height}px`,
       pointerEvents: 'none',
     })
     host.current!.append(el)
@@ -735,7 +737,8 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       p.client.retireInteractionDocument?.()
     interactionOwner.current = { client: p.client, documentId: p.sourceDocument.id, epoch: p.presentationEpoch }
     if (canvas.current && (!atomicCanvas.current || !acceptedCamera.current)) {
-      const w = `${p.width}px`, h = `${p.height}px`
+      const size = rasterCanvasCssSize(p.width, p.height, p.dpr)
+      const w = `${size.width}px`, h = `${size.height}px`
       if (canvas.current.style.width !== w) canvas.current.style.width = w
       if (canvas.current.style.height !== h) canvas.current.style.height = h
     }

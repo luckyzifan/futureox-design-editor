@@ -50,7 +50,7 @@ test('many complete old zoom levels produce only the top visible draw', () => {
   expect(compositeDrawPlan(items, view, 100, 100).map((d) => d.item.tile.serial)).toEqual([99])
 })
 
-test.each([1, 1.25, 2])('fractional shared edges assign each physical pixel exactly once at DPR %s', dpr => {
+test.each([1, 1.25, 1.5, 2])('fractional shared edges assign each physical pixel exactly once at DPR %s', dpr => {
   for (const left of [152.25, 152.2501, 152.2499, 152.75, 152.7501]) {
     const tiles = [item(1, { left: 0, top: 0, width: left, height: 80 }),
       item(2, { left, top: 0, width: 703 - left, height: 80 })]
@@ -70,4 +70,18 @@ test('snapped display geometry retains the original texture sampling transform',
     const x = q.box[0] + q.box[2] * t
     expect(q.uv[0] + q.uv[2] * t).toBeCloseTo((x - p.left) / p.width, 12)
   }
+})
+
+test('rounding an odd viewport at 150% does not shift samples or drop its last pixel', () => {
+  const dpr = 1.5, width = 905, height = 861
+  const p = { left: 1024 / dpr, top: 1024 / dpr, width: 512 / dpr, height: 512 / dpr }
+  const q = compositeRasterQuad(p, { left: p.left, top: p.top, right: width, bottom: height }, width, height, dpr)!
+  expect(q.x).toBe(1024)
+  expect(q.y).toBe(1024)
+  expect(q.x + q.width).toBe(1358)
+  expect(q.y + q.height).toBe(1292)
+  expect(q.uv[0]).toBe(0)
+  expect(q.uv[1]).toBe(0)
+  expect(q.uv[2] * 512).toBeCloseTo(q.width, 12)
+  expect(q.uv[3] * 512).toBeCloseTo(q.height, 12)
 })

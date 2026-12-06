@@ -4,12 +4,13 @@ import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,noteHostedSourceImageLayer} fr
 import {sourceSolidLayerDisplay} from './source-solid-layers'
 import {gaussianPrefixWorthwhile,gaussianPrefixDemand} from './gaussian-selection'
 import {straight_srgb8_table} from '../../generated/design-kernel/design_kernel'
-import {exactArithmeticIdentities} from './exact-arithmetic-identities'
+import { byteSamplingShader, compositorSource, samplingShader, vectorShader } from './compositor-source'
+import { ANALYTIC_AREA_SHADER, windowsCompositorShaders } from './windows-compositor'
 import {BoxPrefix,BOX_PREFIX_BYTES,uniformBoxRadius} from './box-prefix'
 import { pageBackgroundProof, pageBackgroundSource, pixelContentProof } from './page-background'
 import { textureAllocationError, annotateTextureFailure } from '../../../../design-desktop/src/render-texture-failure.mjs'
 import { PassDrawWork } from '../../../../design-desktop/src/render-pass-work.mjs'
-import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientPaintOverWgsl, gradientFusionWorthwhile } from './gradient-paint-over'
+import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientFusionWorthwhile } from './gradient-paint-over'
 import { captureDeviceDiagnosticRequest, deviceDiagnosticFields, registerDeviceDiagnosticOwner, recordDeviceLifecycle, recordDeviceDiagnostic, recordDeviceCallback, deviceLifecyclePhase, deviceLostReason } from './device-lifecycle-diagnostics'
 import { markRenderFailure, renderFailureFields, withRenderFailureStage } from '../render-failure-telemetry'
 import { recordGpuDiagnostic, gpuDiagnosticsEnabled } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
@@ -17,17 +18,14 @@ import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
-import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
 import { minifiedPreviewRgba8, unorm8ToFloat32 } from './rgba8'
-import samplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
 import { unmanagedByteGaussianBox } from './gaussian-region'
 import { canvasSpatialBlurWgsl } from './canvas-spatial-blur'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } from './zoom-focus-mask'
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
-import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
 import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
 import { gaussianReductionWgsl } from './gaussian-reduction'
@@ -45,19 +43,16 @@ import { displayFilterWgsl, pairedDisplayFilterWgsl, writeBoundedDisplayCoeffici
 import { VARIABLE_FILTER_LANES, VARIABLE_FILTER_REACH, variableFilterSource } from './variable-filter'
 import { displayArithmeticSource } from './display-arithmetic'
 import { displayImageSource } from './display-image-source'
-import { hostedByteImageSource, imageCoordinateSource } from './image-coordinate-source'
 import { hostedStraightFloatInputs, noteHostedStraightImage, straightImageUploadRows } from './source-bitmap-grid'
-import { IMAGE_RESOLVE_STEP_MODE, imageResolveStepWgsl } from './image-resolve-step'
+import { IMAGE_RESOLVE_STEP_MODE } from './image-resolve-step'
 import { certifyExactImageRange, imageXTablePlanRange, type ExactImageRange, type ExactImageXTablePlan } from './exact-image-x-table'
 import { ImageXTablePipeline, ImageXTableStorage } from './image-x-table-gpu'
 import type { ExactImageTable } from './types'
-import { scalarCoverageSource, SCALAR_COVERAGE_UNIFORM } from './scalar-coverage'
+import { SCALAR_COVERAGE_UNIFORM } from './scalar-coverage'
 import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
-import { gradientWindowSource } from './gradient-window-source'
-import { gradientPhaseFieldLayout, gradientPhaseSource } from './gradient-phase-field'
+import { gradientPhaseFieldLayout } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
-import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
 import { areaShaderWgsl } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
@@ -65,13 +60,13 @@ import { opaqueSolidShader } from './opaque-solid-shader'
 import { hasOpaqueSolidGroups } from './scene-index'
 import { rational_tent_kernel_rgba,certified_tent_prefix_plan } from '../../generated/design-kernel/design_kernel'
 import type { Driver, Texture, PathMesh, Rect, GpuScene, GpuAdmissionDiagnostic, OpaqueSolidBatch } from './types'
-import { parameters, intersect, previewUniforms, type PreviewPresentation } from './types'
+import { parameters, intersect, previewUniforms, gpuPaintKinds, type PreviewPresentation } from './types'
 import { MAX_SOLID_INSTANCES, SOLID_INSTANCE_FLOATS } from './solid-batch'
 import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, acceptAnalyticGradientBatch } from './analytic-solid-batch'
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
 import { ResidentPrograms, type ProgramPlan } from './resident-programs'
-import { PipelineRegistry } from './pipeline-registry'
+import { captureGpuPipelineProgress, PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const maskShader = `struct Params{values:array<vec4<f32>,64>} @group(0) @binding(0) var<uniform> p:Params;
 @vertex fn mesh(@location(0) point:vec2<f32>)->@builtin(position) vec4<f32>{return vec4<f32>((point.x-p.values[1].x)/p.values[0].z*2.-1.,1.-(point.y-p.values[1].y)/p.values[0].w*2.-1.,0.,1.);}
@@ -85,6 +80,14 @@ const CAPACITY_SHRINK_FRAMES = 60
 // belong to the renderer ledger. Never accumulate an unlimited GPU backlog.
 const IMAGE_RETIREMENT_BATCHES = 3
 const IMAGE_RETIREMENT_BYTES = 64 * 1024 * 1024
+type AreaPipelines = [color: GPURenderPipeline, byte?: GPURenderPipeline, scalar?: GPURenderPipeline]
+
+function isAnalyticAreaProgram(curves: GpuScene['curves'], first: number) {
+  // Each address names a vec4. The draw uniform must represent it exactly.
+  if (!Number.isInteger(first) || first < 0 || first >= 16_777_216) return false
+  const header = curves?.[first * 4]
+  return header === 0 || header === 1 || header === 2
+}
 type ImageTableRetirement = {
   tables: readonly ExactImageTable[]
   epoch: number
@@ -362,7 +365,7 @@ export class WebGpuDriver implements Driver {
   readonly zeroTextureSampling = true
   readonly constantTextureSampling = true
   readonly sequentialSampleResolve = true
-  readonly exactImageResolveStep = true
+  get exactImageResolveStep() { return !this.bakedCompositor || !!this.imageResolveStepPipeline }
   // Scene intent is mutable; both arithmetic domains retain their own pipeline
   // on this device. A late compilation may populate the cache, never intent.
   private displayImageRequested = false
@@ -372,8 +375,8 @@ export class WebGpuDriver implements Driver {
   private displayImagePreparing?: Promise<void>
   displayImageSourcePasses = 0
   readonly scalarAlphaFilter = true
-  readonly innerShadowPaintOver = true
-  readonly exactShadowOver = true
+  get innerShadowPaintOver() { return this.exactShadowOver }
+  get exactShadowOver() { return !this.bakedCompositor || !!this.shadowOverPipeline }
   private displayFilters = false
   private displayFilterRadiusLimit?: number
   private boundedDisplayFilterFailed = false
@@ -648,6 +651,10 @@ private queuedNativeInteractionPresentation = false
   private exactMotionModule?: GPUShaderModule
   private requiresExactBoxFilters = false
   private modePipelines = new Map<number, GPURenderPipeline>()
+  private readonly bakedPaint = new Map<string, GPURenderPipeline>()
+  private bakedTint?: GPURenderPipeline
+  private pendingAnalyticWarmup = false
+  private shadowWarmup?: boolean
   private filterPipelines: GPURenderPipeline[] = []
   private smallExactBoxPipeline?: GPURenderPipeline
   private smallExactBoxBuild?: Promise<void>
@@ -665,6 +672,10 @@ private queuedNativeInteractionPresentation = false
   private areaPipeline?: GPURenderPipeline
   private binaryAreaPipeline?: GPURenderPipeline
   private scalarAreaPipeline?: GPURenderPipeline
+  private analyticAreaPipelines?: AreaPipelines
+  private analyticAreaStarts?: ReadonlySet<number>
+  private analyticAreaValidated = false
+  private analyticAreaDispatch?: Float32Array
   private scalarPipelines = new Map<number, GPURenderPipeline>()
   private binaryPipelines = new Map<number, GPURenderPipeline>()
   private overPipeline!: GPURenderPipeline
@@ -898,126 +909,21 @@ private queuedNativeInteractionPresentation = false
       toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
     })
     this.hdr = this.hdr && this.context.getConfiguration()?.toneMapping?.mode === 'extended'
-    const paintEntryPoint = managedBackgroundEntryPoint(this.managed, this.displayMath, import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY)
-    const compositorCode =
-        `const BYTE_SURFACE:bool=${!this.managed};\n` +
-        (this.managed
-          ? samplingShader + '\n' + rationalStubWgsl
-          : byteSamplingShader +
-            '\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}' + '\nfn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}') +
-        '\n' +
-        vectorShader + (paintEntryPoint === 'managedBackgroundFragment' ? managedBackgroundWgsl : '') + `
-fn p3WorkingToLinearSrgb(value:vec4<f32>)->vec4<f32>{
- if(value.a<=0.){return vec4<f32>(0);}
- let c=value.rgb/value.a;
- let x=abs(c);
- let p3=sign(c)*select(pow((x+0.055)/1.055,vec3<f32>(2.4)),x/12.92,x<=vec3<f32>(0.04045));
- let linear=vec3<f32>(dot(vec3<f32>(1.22494018,-0.22494018,0.),p3),
-  dot(vec3<f32>(-0.04205695,1.04205695,0.),p3),
-  dot(vec3<f32>(-0.01963755,-0.07863605,1.09827360),p3));
- return vec4<f32>(linear*value.a,value.a);
-}
-@fragment fn exactPresent(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
- let value=smp(sourceA,p.xy+u(0).xy,u(1));
- if(u(60).z>0.5){
-  if(u(61).y>0.5){return displayColor(p3WorkingToLinearSrgb(value));}
-  return displayColor(value);
- }
- if(u(61).x>0.5){return analyticDisplayColor(value);}
- if(u(60).x<0.5){return round(clamp(value,vec4<f32>(0),vec4<f32>(1))*255.)/255.;}
- return value;
-}
-fn integerSample(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{
- return bsCorner4(at(tex,p,r),at(tex,p+vec2<f32>(1,0),r),at(tex,p+vec2<f32>(0,1),r),at(tex,p+vec2<f32>(1,1),r));
-}
-@fragment fn exactCopyCorner(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{return integerSample(sourceA,position.xy+u(0).xy,u(1));}
-@fragment fn exactResolveStep(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
- let p=position.xy+u(0).xy;let quarter=mulRN4(at(sourceA,p,u(1)),vec4<f32>(0.25));
- if(u(4).y==0.){return quarter;}
- return addRN4(at(sourceB,p,u(2)),quarter);
-}
-@fragment fn exactAlphaResolve(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
- let p=position.xy+u(0).xy;
- return vec4<f32>(meanFourRN(at(sourceA,p,u(1)),at(sourceB,p,u(2)),at(sourceC,p,u(3)),at(sourceD,p,u(1))).a);
-}
-fn exactShadowValue(p:vec2<f32>)->vec4<f32>{
- if(any(p<u(0).xy)||any(p>=u(0).xy+u(0).zw)){return vec4<f32>(0);}
- let a=smp(sourceA,p,u(1));let b=smp(sourceB,p-u(9).yz,u(2)).a;
- let coverage=select(b,mulRN(a.a,addRN(1.,-b)),u(9).w>0.5);
- return mulRN4(mulRN4(vec4<f32>(u(7).yzw,1.),vec4<f32>(u(8).x)),vec4<f32>(coverage));
-}
-fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
- let bits=bitcast<vec4<u32>>(v);
- return bitcast<vec4<f32>>(select(bits,vec4<u32>(0),(bits&vec4<u32>(0x7fffffffu))==vec4<u32>(0)));
-}
-@fragment fn exactShadowOver(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
- let p=position.xy+u(0).xy;
- if(u(10).x==3.){
-  let dst=integerSample(sourceD,p,u(0));let coverage=at(sourceA,p,u(1)).a;
-  if(coverage==0.){return dst;}
-  let t=fixedLinear(p+u(46).xy);let l=linearGradientStop(0u);var base=l;
-  if(t>0.){let r=linearGradientStop(1u);base=addRN4(l,mulRN4(addRN4(r,-l),vec4<f32>(t)));}
-  let alpha1=smp(sourceB,p-u(9).xy,u(2)).a;
-  let shade1=mulRN4(mulRN4(vec4<f32>(u(11).xyz,1.),vec4<f32>(u(11).w)),vec4<f32>(mulRN(base.a,addRN(1.,-alpha1))));
-  let first=canonicalShadowZero(over(canonicalShadowZero(base),canonicalShadowZero(shade1),0));
-  let alpha2=smp(sourceC,p-u(9).zw,u(3)).a;
-  let shade2=mulRN4(mulRN4(vec4<f32>(u(12).xyz,1.),vec4<f32>(u(12).w)),vec4<f32>(mulRN(first.a,addRN(1.,-alpha2))));
-  return over(dst,canonicalShadowZero(over(first,canonicalShadowZero(shade2),0)),0);
- }
- if(u(10).x>=1.){
-  let plane=canonicalShadowZero(at(sourceA,p,u(1)));
-  let shadow=canonicalShadowZero(exactShadowValue(p));
-  if(u(10).x==2.){
-   let first=canonicalShadowZero(over(plane,mulRN4(shadow,vec4<f32>(1)),0));
-   let alpha=smp(sourceC,p-u(12).xy,u(3)).a;
-   let coverage=mulRN(first.a,addRN(1.,-alpha));
-   let second=canonicalShadowZero(mulRN4(mulRN4(vec4<f32>(u(11).xyz,1.),vec4<f32>(u(11).w)),vec4<f32>(coverage)));
-   return over(first,mulRN4(second,vec4<f32>(1)),0);
-  }
-  if(u(9).w>0.5){return over(plane,mulRN4(shadow,vec4<f32>(1)),0);}
-  return over(shadow,mulRN4(plane,vec4<f32>(1)),0);
- }
- let plane=integerSample(sourceA,p,u(1));
- // Preserve the former texture's integer-centre sampling, including neighbour
- // NaN propagation and zero canonicalization, before the same normal blend.
- let shadow=bsCorner4(exactShadowValue(p),exactShadowValue(p+vec2<f32>(1,0)),exactShadowValue(p+vec2<f32>(0,1)),exactShadowValue(p+vec2<f32>(1,1)));
- if(u(9).w>0.5){return over(plane,mulRN4(shadow,vec4<f32>(1)),0);}
- return over(shadow,mulRN4(plane,vec4<f32>(1)),0);
-}
-@fragment fn exactNormalCorner(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
- let p=position.xy+u(0).xy;let a=integerSample(sourceA,p,u(1));var opacity=u(4).z;
- if(u(4).w>0.5){opacity=mulRN(opacity,at(sourceC,p,u(3)).a);}
- let src=mulRN4(a,vec4<f32>(opacity));let dst=integerSample(sourceB,p,u(2));
- if(src.a<=0.){return dst;}if(dst.a<=0.){return src;}
- return addRN4(src,mulRN4(dst,vec4<f32>(addRN(1.,-src.a))));
-}
-@fragment fn exactSolidPaintOver(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
- let p=position.xy+u(0).xy;let dst=integerSample(sourceA,p,u(1));
- if(any(p<u(13).xy)||any(p>=u(13).xy+u(13).zw)){return dst;}
- let paint=mulRN4(mulRN4(vec4<f32>(u(7).yzw,1.),vec4<f32>(u(60).y)),vec4<f32>(u(8).x));
- let covered=mulRN4(paint,vec4<f32>(at(sourceB,p,u(2)).a));
- let bits=bitcast<vec4<u32>>(covered);
- let sampled=bitcast<vec4<f32>>(select(bits,vec4<u32>(0),(bits&vec4<u32>(0x7fffffffu))==vec4<u32>(0)));
- var opacity=1.;if(u(4).w>0.5){opacity=mulRN(opacity,at(sourceC,p,u(3)).a);}
- return over(dst,mulRN4(sampled,vec4<f32>(opacity)),0);
-}
-@fragment fn exactNormal(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
- let p=position.xy+u(0).xy;let a=smp(sourceA,p,u(1));var opacity=u(4).z;
- if(u(4).w>0.5){opacity=mulRN(opacity,at(sourceC,p,u(3)).a);}
- let src=mulRN4(a,vec4<f32>(opacity));let dst=smp(sourceB,p,u(2));
- if(src.a<=0.){return dst;}if(dst.a<=0.){return src;}
- return addRN4(src,mulRN4(dst,vec4<f32>(addRN(1.,-src.a))));
-}`
-    const exactCode=import.meta.env.VITE_DESIGN_EXACT_IDENTITIES==='1'&&!this.displayMath?exactArithmeticIdentities(compositorCode):compositorCode
-    const imageAddressedCode = this.managed ? imageCoordinateSource(exactCode + imageResolveStepWgsl + gradientPaintOverWgsl) : exactCode
-    const parameterCode = this.gradientPhaseFields ? gradientPhaseSource(imageAddressedCode) : imageAddressedCode
-    const addressedCode = this.managed ? hostedByteImageSource(scalarCoverageSource(gradientWindowSource(parameterCode))) : exactCode
+    const bakeCanvas = import.meta.env.VITE_DESIGN_WINDOWS_CANVAS_SHADERS === '1' && this.managed && !this.hdr && !this.displayMath
+    const { compositorCode, addressedCode, paintEntryPoint } = compositorSource({
+      managed: this.managed, displayMath: this.displayMath, gradientPhaseFields: this.gradientPhaseFields,
+      exactIdentities: import.meta.env.VITE_DESIGN_EXACT_IDENTITIES === '1',
+      backgroundEntry: import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY ?? (bakeCanvas ? '1' : undefined),
+    })
     if (this.managed && !this.displayMath && !this.hdr) this.displayImageBaseSource = addressedCode
     const module = this.device.createShaderModule({
       code: this.displayMath ? displayArithmeticSource(addressedCode, import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0') : addressedCode,
       label: 'Self-developed vector compositor',
     })
     this.compositorModule = module
+    if (bakeCanvas) {
+      this.bakedCompositor = await windowsCompositorShaders(addressedCode + canvasSpatialBlurWgsl + zoomFocusMaskWgsl, areaShaderWgsl)
+    }
     // Motion keeps single-round sampling and arithmetic on both byte and
     // display-math targets. Other presentation modes retain their own policy.
     if (!this.managed) this.exactMotionSource = compositorCode.replace(byteSamplingShader, samplingShader)
@@ -1071,44 +977,76 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     this.paintPipeline = await this.device.createRenderPipelineAsync({
       layout,
       vertex: { module, entryPoint: 'quad' },
-      fragment: { module, entryPoint: paintEntryPoint, ...(this.managed ? { constants: { COMPOSITOR_MODE: 12 } } : {}), targets: [{ format: this.layerFormat }] },
+      fragment: { ...this.compositorStage(module, paintEntryPoint, this.managed ? 12 : undefined), targets: [{ format: this.layerFormat }] },
       primitive: { topology: 'triangle-list' },
     })
     if (this.managed) this.modePipelines.set(12, this.paintPipeline)
     })
-    register('area', async () => {
-      const areaModule = this.device.createShaderModule({ code: areaShaderWgsl })
+    if (this.bakedCompositor?.['fragment:67:0']) {
+      this.pipelines.register('tint:normal', async () => {
+        const stage = this.compositorStage(module, 'fragment', 67, 0)
+        this.bakedTint = await this.device.createRenderPipelineAsync({
+          layout, vertex: { module: stage.module, entryPoint: 'quad' },
+          fragment: { ...stage, targets: [{ format: this.layerFormat }] },
+          primitive: { topology: 'triangle-list' },
+        })
+      }, false)
+    }
+    if (this.bakedCompositor) for (const variant of new Set([
+      ...Array.from(gpuPaintKinds.keys(), kind => this.bakedPaintVariant(kind, false)),
+      this.bakedPaintVariant(1, true),
+    ])) {
+      this.pipelines.register(`paint:${variant}`, async () => {
+        const stage = this.compositorStage(module, 'fragment', 2, variant)
+        const pipeline = await this.device.createRenderPipelineAsync({
+          layout, vertex: { module: stage.module, entryPoint: 'quad' },
+          fragment: { ...stage, targets: [{ format: this.layerFormat }] },
+          primitive: { topology: 'triangle-list' },
+        })
+        this.bakedPaint.set(variant, pipeline)
+      }, false)
+    }
+    const buildAreaPipelines = async (code: string): Promise<AreaPipelines> => {
+      const areaModule = this.device.createShaderModule({ code })
       const errors = (await areaModule.getCompilationInfo()).messages.filter(
         (m) => m.type === 'error',
       )
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
-      this.areaPipeline = await this.device.createRenderPipelineAsync({
+      const build = (format: GPUTextureFormat) => this.device.createRenderPipelineAsync({
         layout,
         vertex: { module: areaModule, entryPoint: 'areaQuad' },
-        fragment: {
-          module: areaModule,
-          entryPoint: 'areaFragment',
-          targets: [{ format: this.layerFormat }],
-        },
+        fragment: { module: areaModule, entryPoint: 'areaFragment', targets: [{ format }] },
         primitive: { topology: 'triangle-list' },
       })
-      if (this.managed) this.binaryAreaPipeline = await this.device.createRenderPipelineAsync({
-        layout, vertex: { module: areaModule, entryPoint: 'areaQuad' },
-        fragment: { module: areaModule, entryPoint: 'areaFragment', targets: [{ format: 'rgba8unorm' }] },
-        primitive: { topology: 'triangle-list' },
-      })
-      if (this.managed) this.scalarAreaPipeline = await this.device.createRenderPipelineAsync({
-        layout, vertex:{module:areaModule,entryPoint:'areaQuad'},
-        fragment:{module:areaModule,entryPoint:'areaFragment',targets:[{format:'r32float'}]},primitive:{topology:'triangle-list'},
-      })
+      if (this.bakedCompositor && this.managed && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0') {
+        // These formats have independent descriptors. Drain all builds before
+        // accepting the group or reporting a failure to the render worker.
+        const device = this.device
+        const results = await Promise.allSettled([build(this.layerFormat), build('rgba8unorm'), build('r32float')])
+        const ready = results.map(result => {
+          if (result.status === 'rejected') throw result.reason
+          return result.value
+        })
+        this.assertPipelinePublicationOwner(device)
+        return [ready[0], ready[1], ready[2]]
+      }
+      const color = await build(this.layerFormat)
+      return this.managed ? [color, await build('rgba8unorm'), await build('r32float')] : [color]
+    }
+    register('area', async () => {
+      ;[this.areaPipeline, this.binaryAreaPipeline, this.scalarAreaPipeline] = await buildAreaPipelines(areaShaderWgsl)
     })
+    const analyticArea = this.bakedCompositor?.[ANALYTIC_AREA_SHADER]
+    if (analyticArea) this.pipelines.register(ANALYTIC_AREA_SHADER, async () => {
+      this.analyticAreaPipelines = await buildAreaPipelines(analyticArea)
+    }, false)
     if (this.managed) register('binary', () => {
       const device = this.device
       const jobs = [12, 20].map(async (mode) => {
       this.assertPipelinePublicationOwner(device)
       const pipeline = await device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode }, targets: [{ format: 'rgba8unorm' }] },
+        fragment: { ...this.compositorStage(module, 'fragment', mode), targets: [{ format: 'rgba8unorm' }] },
         primitive: { topology: 'triangle-list' },
       })
       this.assertPipelinePublicationOwner(device)
@@ -1121,7 +1059,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       const jobs = [12,17,20].map(async mode=>{
       this.assertPipelinePublicationOwner(device)
       const pipeline = await device.createRenderPipelineAsync({layout,
-        vertex:{module,entryPoint:'quad'},fragment:{module,entryPoint:'fragment',constants:{COMPOSITOR_MODE:mode},targets:[{format:'r32float'}]},
+        vertex:{module,entryPoint:'quad'},fragment:{...this.compositorStage(module,'fragment',mode),targets:[{format:'r32float'}]},
         primitive:{topology:'triangle-list'}})
       this.assertPipelinePublicationOwner(device)
       this.scalarPipelines.set(mode, pipeline)
@@ -1132,19 +1070,19 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     this.presentPipeline = await this.device.createRenderPipelineAsync({
       layout,
       vertex: { module, entryPoint: 'quad' },
-      fragment: { module, entryPoint: 'exactPresent', targets: [{ format: this.format }] },
+      fragment: { ...this.compositorStage(module, 'exactPresent'), targets: [{ format: this.format }] },
       primitive: { topology: 'triangle-list' },
     })
     })
-    if (this.managed && this.emptySceneComposeEnabled) this.registerManagedComposePipelines(layout, module)
+    if (this.managed && (this.emptySceneComposeEnabled || this.bakedCompositor)) this.registerManagedComposePipelines(layout, module)
     else register('compose', async () => {
     if (this.managed) {
       const make = (entryPoint: string) => this.device.createRenderPipelineAsync({ layout,
-        vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint, targets: [{ format: this.layerFormat }] },
+        vertex: { module, entryPoint: 'quad' }, fragment: { ...this.compositorStage(module, entryPoint), targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
       ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactShadowOver'), make('exactImageResolveStep')])
       this.alphaResolvePipeline = await this.device.createRenderPipelineAsync({ layout,
-        vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'exactAlphaResolve', targets: [{ format: 'r32float' }] },
+        vertex: { module, entryPoint: 'quad' }, fragment: { ...this.compositorStage(module, 'exactAlphaResolve'), targets: [{ format: 'r32float' }] },
         primitive: { topology: 'triangle-list' } })
     }
     if (this.managed) this.overPipeline = this.normalPipeline!
@@ -1181,11 +1119,29 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         },
       ],
     })
+    const solidPipelineLayout = this.device.createPipelineLayout({
+      bindGroupLayouts: [this.layout, this.solidLayout],
+    })
     register('solid', async () => {
     const solidModule = this.device.createShaderModule({
       code: sampledSolidBatchWgsl(this.managed),
       label: 'Instanced sampled solid batch',
     })
+    const errors = (await solidModule.getCompilationInfo()).messages.filter((msg) => msg.type === 'error')
+    if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
+    this.solidPipeline = await this.device.createRenderPipelineAsync({
+      layout: solidPipelineLayout,
+      vertex: { module: solidModule, entryPoint: 'solidQuad' },
+      fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
+      primitive: { topology: 'triangle-list' },
+    })
+    if (this.bakedCompositor && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0') {
+      this.pendingAnalyticWarmup = true
+    } else {
+      await this.pipelines.prepare(['solid:analytic'])
+    }
+    })
+    this.pipelines.register('solid:analytic', async () => {
     const analyticModule = this.device.createShaderModule({
       code: analyticSolidBatchWgsl(
         this.managed,
@@ -1195,26 +1151,15 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       ),
       label: 'Analytic solid and gradient batch',
     })
-    for (const m of [solidModule, analyticModule]) {
-      const errors = (await m.getCompilationInfo()).messages.filter((msg) => msg.type === 'error')
-      if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
-    }
-    const solidPipelineLayout = this.device.createPipelineLayout({
-      bindGroupLayouts: [this.layout, this.solidLayout],
-    })
-    this.solidPipeline = await this.device.createRenderPipelineAsync({
-      layout: solidPipelineLayout,
-      vertex: { module: solidModule, entryPoint: 'solidQuad' },
-      fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
-      primitive: { topology: 'triangle-list' },
-    })
+    const errors = (await analyticModule.getCompilationInfo()).messages.filter((msg) => msg.type === 'error')
+    if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     this.analyticSolidPipeline = await this.device.createRenderPipelineAsync({
       layout: solidPipelineLayout,
       vertex: { module: analyticModule, entryPoint: 'quad' },
       fragment: { module: analyticModule, entryPoint: 'analyticSolidFragment', targets: [{ format: this.layerFormat }] },
       primitive: { topology: 'triangle-list' },
     })
-    })
+    }, false)
     this.pipelines.register('opaque-solid', async () => {
       const module=this.device.createShaderModule({code:opaqueSolidShader,label:'Exact opaque four-sample group'})
       this.opaqueSolidPipeline=await this.device.createRenderPipelineAsync({
@@ -1279,10 +1224,10 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         }),
       )
     })
-    // Only programs required even for an empty viewport block device readiness.
-    // All other exact programs are admitted from the compiled scene below.
-    await this.pipelines.prepare(import.meta.env.VITE_DESIGN_LAZY_PIPELINES === '0'
-      ? this.pipelines.keys() : ['paint', 'present'])
+    // Baked Windows shaders can prepare the two foundation programs alongside
+    // the first scene's independently selected descriptors.
+    if (import.meta.env.VITE_DESIGN_LAZY_PIPELINES === '0') await this.pipelines.prepare(this.pipelines.keys())
+    else if (!this.bakedCompositor) await this.pipelines.prepare(['paint', 'present'])
 
     this.uniforms = this.device.createBuffer({
       size: 4 * 1024 * 1024,
@@ -1298,11 +1243,39 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     this.initialized = true
     this.submittedBoundaryReady = true
   }
+  private bakedCompositor?: Record<string, string>
+  private readonly bakedModules = new Map<string, GPUShaderModule>()
+
+  private bakedPaintVariant(kind: number, sketch: boolean) {
+    return kind === 1 && this.bakedCompositor?.['fragment:2:1:linear'] && this.bakedCompositor['fragment:2:1:sketch']
+      ? (sketch ? '1:sketch' : '1:linear') : String(kind)
+  }
+
+  private compositorStage(module: GPUShaderModule, entryPoint: string, mode?: number, variant?: number | string) {
+    const modeKey = mode === undefined ? entryPoint : `${entryPoint}:${mode}`
+    const key = variant !== undefined ? `${modeKey}:${variant}` : modeKey
+    const baked = module === this.compositorModule ? this.bakedShaderModule(key) : undefined
+    return baked ? { module: baked, entryPoint }
+      : { module, entryPoint, ...(mode === undefined ? {} : { constants: { COMPOSITOR_MODE: mode } }) }
+  }
+
+  private bakedShaderModule(key: string) {
+    const code = this.bakedCompositor?.[key]
+    if (!code) return
+    let module = this.bakedModules.get(key)
+    if (!module) {
+      module = this.device.createShaderModule({ code, label: 'Baked Windows compositor' })
+      this.bakedModules.set(key, module)
+    }
+    return module
+  }
+
   /** Opt-in same-device descriptor dependencies. The registry alone owns
    * in-flight and sticky failure promises; this map only holds fulfilled objects.
    * Neither completion path reads/reinstalls a scene's mutable policy. */
   private registerManagedComposePipelines(layout: GPUPipelineLayout, module: GPUShaderModule) {
     const registry = this.pipelines, device = this.device, format = this.layerFormat
+    const lazyWindows = !!this.bakedCompositor && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0'
     const entries = ['exactNormal', 'exactPresent', 'exactNormalCorner', 'exactCopyCorner',
       'exactSolidPaintOver', 'exactResolveStep', 'exactShadowOver', 'exactImageResolveStep'] as const
     const key = (entry: string) => `compose:descriptor:${entry}`
@@ -1310,7 +1283,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     for (const entryPoint of [...entries, 'exactAlphaResolve']) registry.register(key(entryPoint), async () => {
       const pipeline = await device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint, targets: [{ format: entryPoint === 'exactAlphaResolve' ? 'r32float' : format }] },
+        fragment: { ...this.compositorStage(module, entryPoint), targets: [{ format: entryPoint === 'exactAlphaResolve' ? 'r32float' : format }] },
         primitive: { topology: 'triangle-list' } })
       fulfilled.set(entryPoint, pipeline)
     }, false)
@@ -1319,21 +1292,36 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       this.copyPipeline = fulfilled.get('exactPresent')!
       this.copyCornerPipeline = fulfilled.get('exactCopyCorner')!
     }, false)
+    registry.register('compose:shadow', async () => {
+      await registry.prepare([key('exactShadowOver')])
+      this.shadowOverPipeline = fulfilled.get('exactShadowOver')!
+    }, false)
+    if (lazyWindows) registry.register('compose:image-resolve', async () => {
+      await registry.prepare([key('exactImageResolveStep')])
+      this.assertPipelinePublicationOwner(device)
+      this.imageResolveStepPipeline = fulfilled.get('exactImageResolveStep')!
+    }, false)
     registry.register('compose', async () => {
-      // First use launches the original eight in the original order. Shared
-      // copy jobs may already be in flight/ready/failed from an empty scene.
+      // Preserve descriptor order. Shared copy jobs may already have started
+      // for an empty scene.
       // Registry allSettled drains every started sibling before publication or
       // rejection; error selection is descriptor order, not first-reject time.
-      await registry.prepare(entries.map(key))
+      const required = lazyWindows
+        ? entries.filter(entry => entry !== 'exactShadowOver' && entry !== 'exactImageResolveStep') : entries
+      const descriptors = required.map(key)
+      if (lazyWindows) descriptors.push(key('exactAlphaResolve'))
+      await registry.prepare(descriptors)
       ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline,
         this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline] =
         entries.map(entry => fulfilled.get(entry)!)
-      await registry.prepare([key('exactAlphaResolve')])
+      if (!lazyWindows) await registry.prepare([key('exactAlphaResolve')])
       this.alphaResolvePipeline = fulfilled.get('exactAlphaResolve')!
       this.overPipeline = this.normalPipeline!
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
+    this.analyticAreaStarts = undefined
+    this.analyticAreaValidated = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
     if (this.solidBinBases && displayOnly && this.managed && !this.hdr && !this.displayMath && !this.encodedP3 &&
@@ -1456,16 +1444,66 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ? 'compose:empty-copy' : 'compose'])
     if (paths.length) required.add('solid')
     if (this.opaqueSolidRequested) required.add('opaque-solid')
-    if (paths.some(p => p.area && p.count)) required.add('area')
+    if (paths.some(p => p.area && p.count)) {
+      if (displayOnly && this.bakedCompositor?.[ANALYTIC_AREA_SHADER] && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0' &&
+          !scene.coherentSamples && !scene.resolve && !scene.presentation && !scene.softwareRaster) {
+        const starts = new Set(paths.flatMap(path => path.area ? [path.area.first] : []))
+        if ([...starts].every(first => isAnalyticAreaProgram(scene.curves, first))) this.analyticAreaStarts = starts
+      }
+      required.add(this.analyticAreaStarts ? ANALYTIC_AREA_SHADER : 'area')
+    }
     if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
-    await this.pipelines.prepare(required)
+    const modes = this.managed ? compositorModes(scene, !!this.bakedCompositor) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
+    const fusedGradient = this.exactGradientPaintOver && (gradientFusion ?? gradientFusionWorthwhile(scene))
+    if (this.bakedCompositor) {
+      required.add('paint')
+      required.add('present')
+      if (fusedGradient) modes.add(GRADIENT_PAINT_OVER_MODE)
+      const nodes = Object.values(scene.nodes)
+      // Image/sample fusion is optional for a display scene without bitmap
+      // paints. The renderer can use the separate exact passes when needed.
+      if (import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0' && required.has('compose') &&
+          (!displayOnly || nodes.some(node => node.fills.some(paint => paint.visible && paint.kind === 'image') ||
+            node.strokes.some(({ paint }) => paint.visible && paint.kind === 'image')))) {
+        required.add('compose:image-resolve')
+      }
+      if (modes.has(2) && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0') {
+        // Mode 2 consumes scene fills and strokes. The renderer can also
+        // synthesize solid paints, so keep its variant available.
+        const variants = new Set(['0'])
+        for (const node of nodes) {
+          for (const paint of node.fills) variants.add(this.bakedPaintVariant(gpuPaintKinds.indexOf(paint.kind), !!paint.sketchGradient))
+          for (const { paint } of node.strokes) variants.add(this.bakedPaintVariant(gpuPaintKinds.indexOf(paint.kind), !!paint.sketchGradient))
+        }
+        if ([...variants].every(variant => !!this.bakedCompositor?.[`fragment:2:${variant}`])) {
+          for (const variant of variants) required.add(`paint:${variant}`)
+          modes.delete(2)
+        }
+      }
+      if (modes.has(67) && this.bakedCompositor['fragment:67:0'] && nodes.every(node => !node.tint || node.tint.blend === 'normal')) {
+        required.add('tint:normal')
+        modes.delete(67)
+      }
+      if (nodes.some(node => node.effects.some(effect =>
+        effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow')))) {
+        // Separate exact shadow and blend passes remain available while the
+        // fused shader compiles, including when a viewport needs a readback.
+        if (import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0') this.shadowWarmup ??= true
+        else required.add('compose:shadow')
+      }
+      const jobs = [this.pipelines.prepare(required), this.prepareModes(modes)]
+      if (this.canvasBlurRequested) jobs.push(this.prepareCanvasSpatialBlur(modes))
+      const failure = (await Promise.allSettled(jobs)).find(result => result.status === 'rejected')
+      if (failure?.status === 'rejected') throw failure.reason
+    } else {
+      await this.pipelines.prepare(required)
+    }
     if (this.sampleOnlyRequested && required.has('area')) {
       await this.prepareSampleOnlyCoverage()
       if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
     }
-    const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
     // rather than the other task's transient readiness.
@@ -1486,7 +1524,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       await this.prepareDensePaint()
       if (Object.keys(scene.densePaint.sources ?? {}).length >= 8) await this.prepareDensePairs()
     }
-    if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
+    if (!this.bakedCompositor && fusedGradient) modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
     await this.prepareModes(modes)
@@ -1499,10 +1537,28 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if (displayImageRequested) await this.prepareDisplayImagePipeline()
   }
+  warmCanvasPrograms() {
+    if (!this.bakedCompositor || this.disposed || this.terminal) return
+    const jobs: string[] = []
+    if (this.pendingAnalyticWarmup) {
+      this.pendingAnalyticWarmup = false
+      jobs.push('solid:analytic')
+    }
+    if (this.shadowWarmup) {
+      this.shadowWarmup = false
+      jobs.push('compose:shadow')
+    }
+    // Each capability becomes available only after the pipeline compiles.
+    // A failed optional optimization keeps the equivalent exact passes.
+    if (jobs.length) void this.pipelines.prepare(jobs).catch(() => undefined)
+  }
+
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
+    const compose = this.bakedCompositor && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0'
+      ? ['compose', 'compose:image-resolve'] : ['compose']
     await Promise.all([
-      this.pipelines.prepare(['compose','solid','area','binary','scalar']),
+      this.pipelines.prepare(['paint','present',...compose,'solid','area','binary','scalar']),
       this.prepareModes(new Set([...baseCompositorModes,5,6,60,74,75])),
       this.prepareSourceLayers(),this.prepareFilters(true),
       ...(import.meta.env.VITE_DESIGN_DENSE_PAINT!=='0'?[this.prepareDensePaint()]:[])
@@ -1513,6 +1569,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const pending: string[] = []
     for (const mode of modes) {
       if (this.modePipelines.has(mode)) continue
+      if (mode === 12 && this.managed && this.bakedCompositor) {
+        pending.push('paint')
+        continue
+      }
       const key = `mode:${mode}`; pending.push(key)
       this.pipelines.register(key, async () => {
       const resampling = mode === 74 || mode === 75
@@ -1522,7 +1582,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         ? (this.exactMotionModule ??= this.device.createShaderModule({code:this.exactMotionSource!,label:'Exact motion sampling and arithmetic'})) : this.compositorModule
       const pipeline = await this.device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint: mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment', constants: mode===GRADIENT_PAINT_OVER_MODE||resampling?{}:{ COMPOSITOR_MODE: mode }, targets: [{ format: this.layerFormat }] },
+        fragment: { ...this.compositorStage(module, mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment',
+          mode===GRADIENT_PAINT_OVER_MODE||resampling?undefined:mode), targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
       this.modePipelines.set(mode, pipeline)
       })
@@ -1536,16 +1597,17 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       if (!modes.has(mode) || this.canvasSpatialPipelines.has(mode) || this.canvasSpatialFailed.has(mode)) continue
       const mask = mode === ZOOM_MASK_SUMMARY_MODE || mode === ZOOM_MASK_COMPOSITE_MODE
       if (mask && !this.canvasSpatialPipelines.has(62)) continue
+      const progress = captureGpuPipelineProgress()
       try {
         const device = this.device
         device.pushErrorScope('validation')
         let pending: Promise<GPURenderPipeline>
         try {
-          const module = mask
-            ? (this.zoomFocusMaskModule ??= device.createShaderModule({code: this.displayImageBaseSource + zoomFocusMaskWgsl, label: 'Zoom focus coverage'}))
-            : (this.canvasSpatialModule ??= device.createShaderModule({code: this.displayImageBaseSource + canvasSpatialBlurWgsl, label: 'Canvas spatial blur'}))
           const entryPoint = mode === ZOOM_MASK_SUMMARY_MODE ? 'summarizeZoomMask' : mode === ZOOM_MASK_COMPOSITE_MODE ? 'canvasZoomMaskComposite' :
               mode === 61 ? 'canvasMotionBlur' : 'canvasZoomBlur'
+          const module = this.bakedShaderModule(entryPoint) ?? (mask
+            ? (this.zoomFocusMaskModule ??= device.createShaderModule({code: this.displayImageBaseSource + zoomFocusMaskWgsl, label: 'Zoom focus coverage'}))
+            : (this.canvasSpatialModule ??= device.createShaderModule({code: this.displayImageBaseSource + canvasSpatialBlurWgsl, label: 'Canvas spatial blur'})))
           pending = device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
             vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint, targets: [{ format: this.layerFormat }] },
             primitive: { topology: 'triangle-list' } })
@@ -1554,6 +1616,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         if (error) throw Error(error.message)
         this.assertPipelinePublicationOwner(device)
         this.canvasSpatialPipelines.set(mode, pipeline)
+        progress?.()
       } catch (error) {
         this.canvasSpatialFailed.add(mode)
         console.warn('Canvas spatial blur unavailable; using exact filter', error)
@@ -1779,14 +1842,28 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const errors = (await filterModule.getCompilationInfo()).messages.filter((m) => m.type === 'error')
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
       const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
-      this.filterPipelines = await Promise.all([0, 1, 2, 3].map((channel) => this.device.createRenderPipelineAsync({ layout,
-        vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
-          constants: { FILTER_CHANNEL: channel }, targets: [{ format: this.layerFormat, writeMask: 1 << channel }] },
-        primitive: { topology: 'triangle-list' } })))
-      this.scalarFilterPipeline = await this.device.createRenderPipelineAsync({ layout,
-        vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
-          constants: { FILTER_CHANNEL: 3 }, targets: [{ format: 'r32float' }] },
-        primitive: { topology: 'triangle-list' } })
+      const build = async (channel: number, target: GPUColorTargetState) => {
+        const progress = captureGpuPipelineProgress()
+        const pipeline = await this.device.createRenderPipelineAsync({ layout,
+          vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
+            constants: { FILTER_CHANNEL: channel }, targets: [target] },
+          primitive: { topology: 'triangle-list' } })
+        progress?.()
+        return pipeline
+      }
+      const channels = [0, 1, 2, 3].map(channel =>
+        build(channel, { format: this.layerFormat, writeMask: 1 << channel }))
+      if (this.bakedCompositor) {
+        const results = await Promise.allSettled([...channels, build(3, { format: 'r32float' })])
+        const rejected = results.find(result => result.status === 'rejected')
+        if (rejected?.status === 'rejected') throw rejected.reason
+        const ready = results.map(result => (result as PromiseFulfilledResult<GPURenderPipeline>).value)
+        this.filterPipelines = ready.slice(0, 4)
+        this.scalarFilterPipeline = ready[4]
+      } else {
+        this.filterPipelines = await Promise.all(channels)
+        this.scalarFilterPipeline = await build(3, { format: 'r32float' })
+      }
     }
     if (this.smallExactBoxRequested) await this.prepareSmallExactBox()
     if (this.canvasBlurRequested && !this.canvasBlurRgbaPipeline && !this.canvasBlurPipelines.length && !this.canvasBlurFailed) {
@@ -2147,6 +2224,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
+    this.analyticAreaValidated = false
+    if (this.analyticAreaStarts) for (const first of this.analyticAreaStarts) {
+      if (!isAnalyticAreaProgram(curves, first)) throw Error('Analytic area programs changed before upload')
+    }
     this.admissionCompletion = undefined
     if (this.releaseFence) throw Error('GPU pose completion is pending')
     this.drawWork?.reset(gpuDiagnosticsEnabled())
@@ -2238,6 +2319,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ?this.programGpuValid?programs.upload:{offset:0,data:programs.words}
       :this.curveMirror.update(curves.byteLength ? curves : new Float32Array(4))
     if(curveUpdate){this.device.queue.writeBuffer(this.curves,curveUpdate.offset,curveUpdate.data);this.geometryUploadBytes+=curveUpdate.data.byteLength}
+    this.analyticAreaValidated = this.analyticAreaStarts !== undefined
     if(programs)this.programGpuValid=true
     if ((this.sampleOnlyRequested && this.sampleOnlyCoverageEnabled && this.sampleOnlyScalarPipeline ||
         this.opaqueSolidRequested && this.opaqueSolidPipeline) && programs && this.curves)
@@ -3213,9 +3295,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   get sourceImageLayersReady(){return this.modePipelines.has(SOURCE_IMAGE_LAYER_MODE)}
   sourceProgramOffset(path:PathMesh){return path.area&&(this.programOffsets?this.programOffsets.get(path.area.first):path.area.first)}
   mask(path: PathMesh, target: Texture, sampleIndex?: number, region = path.rect) {
+    const starts = this.analyticAreaStarts
+    if (path.area && starts && (!this.analyticAreaValidated || !starts.has(path.area.first)))
+      throw new Error('Analytic area program was not prepared')
     this.invalidateTextureCertificates(target)
     if (path.area) {
-      if (!this.areaPipeline) throw new Error('Coverage program unavailable')
+      if (starts ? !this.analyticAreaPipelines : !this.areaPipeline) throw new Error('Coverage program unavailable')
       const u = parameters(region)
       u[16] = 31
       const first=this.programOffsets?.get(path.area.first)
@@ -3224,12 +3309,17 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[38] = sampleIndex === undefined ? 0 : sampleIndex + 1
       u.set([region.x - path.rect.x, region.y - path.rect.y, path.rect.w, path.rect.h], 40)
       const previous = this.sampleOnlyDispatch
+      const previousAnalytic = this.analyticAreaDispatch
       this.sampleOnlyDispatch = this.sampleOnlyRequested && this.sampleOnlyCoverageEnabled && this.curves &&
         target.width === region.w && target.height === region.h &&
         this.sampleOnlyPrograms.accepts(path, sampleIndex, region, first, this.curves, this.resourceEpoch)
         ? { target, uniform: u, buffer: this.curves, epoch: this.resourceEpoch } : undefined
+      this.analyticAreaDispatch = starts ? u : undefined
       try { this.pass(target, u, []) }
-      finally { this.sampleOnlyDispatch = previous }
+      finally {
+        this.sampleOnlyDispatch = previous
+        this.analyticAreaDispatch = previousAnalytic
+      }
       this.triangles++
       return
     }
@@ -3741,12 +3831,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const exactSmallBox = this.smallExactBoxRequested && this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
       channels===15 && !sourceWindow && !target.scalarCoverage && !target.binaryCoverage &&
       this.canvasUniformBoxEligible(target,u,inputs,true)
-    const pipelines = exactSmallBox ? [this.smallExactBoxPipeline!] : canvasSpatial ? [this.canvasSpatialPipelines.get(u[16])!] : canvasBlur ? (target.scalarCoverage ? [this.canvasBlurScalarPipeline!] : rgbaBlur ? [rgbaPipeline!] : channels===8 ? [this.canvasBlurAlphaPipeline!] : this.canvasBlurPipelines) : target.scalarCoverage ? [u[16]===49?this.alphaResolvePipeline!:u[16]===22?this.scalarFilterPipeline!:u[16]===31?(sampleOnly?this.sampleOnlyScalarPipeline!:this.scalarAreaPipeline!):this.scalarPipelines.get(u[16])!] : displayFilter ? [this.displayFilterPipeline!] : target.binaryCoverage
-      ? [u[16] === 31 ? (sampleOnly?this.sampleOnlyBytePipeline!:this.binaryAreaPipeline!) : this.binaryPipelines.get(u[16])!]
+    // Match the existing shader selector after the paint uniforms are packed.
+    const bakedPaint = this.bakedCompositor && u[16] === 2 ? this.bakedPaint.get(this.bakedPaintVariant(u[28], u[199] === -1)) : undefined
+    const analyticArea = this.analyticAreaDispatch === u ? this.analyticAreaPipelines : undefined
+    const pipelines = exactSmallBox ? [this.smallExactBoxPipeline!] : canvasSpatial ? [this.canvasSpatialPipelines.get(u[16])!] : canvasBlur ? (target.scalarCoverage ? [this.canvasBlurScalarPipeline!] : rgbaBlur ? [rgbaPipeline!] : channels===8 ? [this.canvasBlurAlphaPipeline!] : this.canvasBlurPipelines) : target.scalarCoverage ? [u[16]===49?this.alphaResolvePipeline!:u[16]===22?this.scalarFilterPipeline!:u[16]===31?(sampleOnly?this.sampleOnlyScalarPipeline!:analyticArea?.[2]??this.scalarAreaPipeline!):this.scalarPipelines.get(u[16])!] : displayFilter ? [this.displayFilterPipeline!] : target.binaryCoverage
+      ? [u[16] === 31 ? (sampleOnly?this.sampleOnlyBytePipeline!:analyticArea?.[1]??this.binaryAreaPipeline!) : this.binaryPipelines.get(u[16])!]
       : this.managed && u[16] === 22 ? this.filterPipelines : [
-      u[16] === IMAGE_RESOLVE_STEP_MODE ? (displayImage ? this.displayImagePipeline! : this.imageResolveStepPipeline!) : u[16] === 50 ? this.shadowOverPipeline! : u[16] === 48 ? this.resolveStepPipeline! : u[16] === 47 ? this.solidPaintOverPipeline! : u[16] === 31 ? (sampleOnly?(this.managed===true?this.sampleOnlyColorPipeline!:this.sampleOnlyBytePipeline!):this.areaPipeline!) : this.managed && u[16] === 3 && u[17] === 0
+      u[16] === IMAGE_RESOLVE_STEP_MODE ? (displayImage ? this.displayImagePipeline! : this.imageResolveStepPipeline!) : u[16] === 50 ? this.shadowOverPipeline! : u[16] === 48 ? this.resolveStepPipeline! : u[16] === 47 ? this.solidPaintOverPipeline! : u[16] === 31 ? (sampleOnly?(this.managed===true?this.sampleOnlyColorPipeline!:this.sampleOnlyBytePipeline!):analyticArea?.[0]??this.areaPipeline!) : this.managed && u[16] === 3 && u[17] === 0
         ? (integerCentres ? this.normalCornerPipeline! : this.normalPipeline!) :
       this.managed && u[16] === 0 ? (integerCentres ? this.copyCornerPipeline! : this.copyPipeline!) :
+      bakedPaint ? bakedPaint : u[16] === 67 && u[17] === 0 && this.bakedTint ? this.bakedTint :
       (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64) ? this.modePipelines.get(u[16])! : this.paintPipeline]
     if (!pipelines.length || pipelines.some((pipeline) => !pipeline)) throw new Error(`Exact compositor pipeline ${u[16]} not prepared`)
     // Channel pipelines read only source textures, never this attachment,

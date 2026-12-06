@@ -17,12 +17,14 @@ import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 import { buildInputs } from '../scripts/build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
+import { LEGACY_MIGRATION_MARKER } from '../src/legacy-user-data.mjs'
+import { WorkspaceRoots } from '../src/workspace-roots.mjs'
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(desktopDir, '../..')
 
 const usage = [
-  'Usage: node frontend/design-desktop/test/check-e2e-product-regression.mjs [--output=/abs/path/result.json]',
+  'Usage: node frontend/design-desktop/test/check-e2e-product-regression.mjs [--cpu-only] [--output=/abs/path/result.json]',
   '',
   'Runs a real sandboxed Electron BrowserWindow product E2E journey against frontend/design-desktop/dist.',
   'Does not install dependencies, build artifacts, or claim packaged multi-platform installer acceptance.',
@@ -34,12 +36,13 @@ if (args.includes('--help')) {
   process.exit(0)
 }
 for (const arg of args) {
-  if (!/^--output=.+$/.test(arg)) {
+  if (arg !== '--cpu-only' && !/^--output=.+$/.test(arg)) {
     console.error(`ERROR: unknown argument: ${arg}\n${usage}`)
     process.exit(2)
   }
 }
 const outputOption = args.find(arg => arg.startsWith('--output='))?.slice('--output='.length) ?? null
+const cpuOnly = args.includes('--cpu-only')
 if (outputOption && !path.isAbsolute(outputOption)) {
   console.error('ERROR: --output must be an absolute file path')
   process.exit(2)
@@ -171,9 +174,9 @@ async function setZoomViaUi(page, percent) {
   await spin.press('Enter')
   await page.keyboard.press('Escape')
   const targetZoom = percent / 100
-  const settled = await waitForNativeZoomFrame(page, { zoom: targetZoom, timeoutMs: 45_000 })
+  const settled = await waitForDesktopFrame(page, targetZoom)
   try {
-    assertNativeZoomFrame(settled.current, { zoom: targetZoom })
+    if (!cpuOnly) assertNativeZoomFrame(settled.current, { zoom: targetZoom })
   } catch (err) {
     throw new Error(`${err.message} (status=${JSON.stringify(settled.current?.status)}, zoom=${percent}%)`)
   }
@@ -183,12 +186,36 @@ async function setZoomViaUi(page, percent) {
     targetPercent: percent,
     zoom: targetZoom,
     settleMs: settled.ms,
-    renderer: tile?.renderer ?? null,
-    detailReady: tile?.detailReady === 'true',
-    sharp: tile?.detailReady === 'true' && tile?.previewActive === 'false',
-    samplingScale: Number(tile?.samplingScale ?? 0),
-    missingTextureCount: Number(settled.current.compositor?.[0]?.missingTextureCount ?? -1),
+    renderer: cpuOnly ? 'cpu' : tile?.renderer ?? null,
+    detailReady: cpuOnly || tile?.detailReady === 'true',
+    sharp: cpuOnly || (tile?.detailReady === 'true' && tile?.previewActive === 'false'),
+    samplingScale: cpuOnly ? settled.scale : Number(tile?.samplingScale ?? 0),
+    missingTextureCount: cpuOnly ? null : Number(settled.current.compositor?.[0]?.missingTextureCount ?? -1),
   }
+}
+
+async function waitForDesktopFrame(page, zoom) {
+  if (!cpuOnly) return waitForNativeZoomFrame(page, { zoom, timeoutMs: 45_000 })
+  const started = performance.now()
+  let frame
+  await expect.poll(async () => {
+    frame = await page.evaluate(targetZoom => {
+      for (const surface of document.querySelectorAll('.kernel-presentation')) {
+        const p = surface.dataset
+        const canvas = surface.querySelector('canvas.kernel-surface[data-renderer="cpu"]')
+        if (!canvas || canvas.width <= 0 || canvas.height <= 0 || p.presentationReady !== 'true' ||
+          p.presentationBackend !== 'cpu' || p.previewActive !== 'false' || !p.displayedDocument ||
+          p.displayedDocument !== p.requestedDocument || !p.displayedEpoch || p.displayedEpoch !== p.requestedEpoch ||
+          !['X', 'Y', 'Zoom'].every(axis => p[`camera${axis}`] === p[`requestedCamera${axis}`]) ||
+          Number(p.pixelRatio) !== devicePixelRatio ||
+          (targetZoom !== undefined && Number(p.cameraZoom) !== targetZoom)) continue
+        return { scale: devicePixelRatio * Number(p.cameraZoom) }
+      }
+      return null
+    }, zoom)
+    return !!frame
+  }, { timeout: 60_000, message: 'Expected the exact CPU canvas at the current document and camera' }).toBe(true)
+  return { current: { tiles: [] }, ms: Math.round(performance.now() - started), scale: frame.scale }
 }
 
 async function ensureFigmaUiMode(page) {
@@ -242,30 +269,46 @@ const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_|FUTUREOX_ACCEPTANCE_PROFILE)/.test(k)),
 )
-cleanEnv.FUTUREOX_ACCEPTANCE_PROFILE = profileDir
+const profileArgs = []
+if (process.platform === 'win32') {
+  // Chromium accepts a Windows data directory without emulating POSIX modes.
+  // An isolated test directory must never import the developer's legacy data.
+  await writeFile(path.join(profileDir, LEGACY_MIGRATION_MARKER), '{}\n', { flag: 'wx' })
+  const roots = new WorkspaceRoots({ profileRoot: profileDir })
+  await roots.initialize()
+  await roots.persist(await roots.prepare())
+  profileArgs.push(`--user-data-dir=${profileDir}`)
+} else {
+  cleanEnv.FUTUREOX_ACCEPTANCE_PROFILE = profileDir
+}
 cleanEnv.CORE_RENDER_DIAGNOSTICS = '1'
 cleanEnv.ELECTRON_ENABLE_SECURITY_WARNINGS = 'true'
 
 async function launchDesktop() {
   const app = await electron.launch({
     executablePath: electronBinary,
-    args: [desktopDir, '--core-render-diagnostics'],
+    args: [desktopDir, '--core-render-diagnostics', ...profileArgs, ...(cpuOnly ? ['--core-cpu-only'] : [])],
     cwd: desktopDir,
     env: cleanEnv,
     chromiumSandbox: true,
     timeout: 60_000,
   })
-  const page = await app.firstWindow({ timeout: 45_000 })
-  page.on('pageerror', err => pageErrors.push(String(err)))
-  await page.waitForURL(/^design-app:/, { timeout: 45_000, waitUntil: 'domcontentloaded' })
-  await app.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
-    if (!win) throw new Error('Design window missing')
-    win.setContentSize(1440, 900)
-    win.webContents.setBackgroundThrottling(false)
-  })
-  await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 45_000 })
-  return { app, page }
+  try {
+    const page = await app.firstWindow({ timeout: 45_000 })
+    page.on('pageerror', err => pageErrors.push(String(err)))
+    await page.waitForURL(/^design-app:/, { timeout: 45_000, waitUntil: 'domcontentloaded' })
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+      if (!win) throw new Error('Design window missing')
+      win.setContentSize(1440, 900)
+      win.webContents.setBackgroundThrottling(false)
+    })
+    await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 45_000 })
+    return { app, page }
+  } catch (error) {
+    await closeElectron(app)
+    throw error
+  }
 }
 
 let app
@@ -275,6 +318,7 @@ const report = {
   startedAt: new Date().toISOString(),
   platform: process.platform,
   arch: process.arch,
+  renderer: cpuOnly ? 'cpu' : 'webgpu',
   buildProfile: buildManifest.profile,
   wasmSha256,
   sidecarSha256,
@@ -316,8 +360,8 @@ try {
   await expect.poll(async () => (await readEditorState(page))?.nodeCount ?? 0, { timeout: 60_000 }).toBeGreaterThan(0)
   const closeNotice1 = page.locator('.import-notice button, button[aria-label="关闭导入提示"]').first()
   if (await closeNotice1.isVisible().catch(() => false)) await closeNotice1.click().catch(() => {})
-  const figFrame = await waitForNativeZoomFrame(page, { timeoutMs: 45_000 })
-  assertNativeZoomFrame(figFrame.current)
+  const figFrame = await waitForDesktopFrame(page)
+  if (!cpuOnly) assertNativeZoomFrame(figFrame.current)
   await expect.poll(async () => (await readEditorState(page))?.saveStatus ?? '', { timeout: 30_000 }).toMatch(/已自动保存/)
   const figState = await readEditorState(page)
 
@@ -360,8 +404,8 @@ try {
   }, { timeout: 60_000 }).toBe(true)
   const closeNotice2 = page.locator('.import-notice button, button[aria-label="关闭导入提示"]').first()
   if (await closeNotice2.isVisible().catch(() => false)) await closeNotice2.click().catch(() => {})
-  const sketchFrame = await waitForNativeZoomFrame(page, { timeoutMs: 45_000 })
-  assertNativeZoomFrame(sketchFrame.current)
+  const sketchFrame = await waitForDesktopFrame(page)
+  if (!cpuOnly) assertNativeZoomFrame(sketchFrame.current)
   await ensureFigmaUiMode(page)
   const sketchZoom200 = await setZoomViaUi(page, 200)
   await setZoomViaUi(page, 100)
@@ -491,8 +535,8 @@ try {
   await catalogCard.click()
   await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30_000 })
   await expect.poll(async () => (await readEditorState(page))?.id ?? null, { timeout: 30_000 }).toBe(preCloseState.id)
-  const reopenedFrame = await waitForNativeZoomFrame(page, { timeoutMs: 45_000 })
-  assertNativeZoomFrame(reopenedFrame.current)
+  const reopenedFrame = await waitForDesktopFrame(page)
+  if (!cpuOnly) assertNativeZoomFrame(reopenedFrame.current)
   await page.locator('.layer-row').first().click()
   await expect.poll(async () => (await readEditorState(page))?.selected?.width ?? 0, { timeout: 10_000 }).toBe(220)
   const reopenedState = await readEditorState(page)

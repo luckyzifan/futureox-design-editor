@@ -10,11 +10,10 @@ export function parseGpuPreference(value) {
   return value
 }
 
-// Every platform keeps Chromium's own adapter choice until the host names one.
-// A discrete adapter renders faster but compiles this product's canvas programs
-// slower on a cold cache and draws more power, so it is never the default.
-export function selectGpuPreference(value) {
-  return parseGpuPreference(value)
+// Windows WebGPU follows Chromium's GPU process. Prefer the high-performance
+// adapter there, while allowing Chromium to use the available adapter.
+export function selectGpuPreference(value, { platform } = {}) {
+  return parseGpuPreference(value) ?? (platform === 'win32' ? 'discrete' : undefined)
 }
 
 export function gpuPreferenceSwitches(preference) {

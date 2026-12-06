@@ -6,7 +6,7 @@ import { ProgressiveSurface } from './ProgressiveSurface'
 
 // Actual JSX/state boundary, with no browser, canvas context, workers or GPU.
 // These checks cover presentation semantics, not a rendered-pixel oracle.
-function harness(runLayoutEffects = false) {
+function harness(runLayoutEffects = false, Surface = KernelSurface) {
   const slots: any[] = []
   const effects: Array<() => void> = []
   let cursor = 0
@@ -24,7 +24,7 @@ function harness(runLayoutEffects = false) {
     const previous = internals.H
     internals.H = hooks
     let tree
-    try { tree = KernelSurface(props) } finally { internals.H = previous }
+    try { tree = Surface(props) } finally { internals.H = previous }
     for (const effect of effects.splice(0)) effect()
     return tree
   }
@@ -44,7 +44,7 @@ function exact(props: SurfaceProps): PresentedFrame {
   return { ...props, epoch: props.presentationEpoch || 0, pixelRatio: 2,
     managed: false, computeBackend: 'webgpu' }
 }
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 test.each([0, 1] as const)('cold surface has noninteractive opaque UI and honest loading state in pixel mode %s', pixelPreview => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
@@ -182,4 +182,36 @@ test('camera refinement keeps its visible frame and does not flash the cold-star
   expect(tree.props['data-presentation-ready']).toBe('false')
   expect(byClass(tree, 'kernel-first-frame')).toBeUndefined()
   expect(byClass(tree, 'kernel-workspace-backdrop')).toBeDefined()
+})
+
+test('Windows startup CPU frame is current and cannot overwrite a completed GPU frame', async () => {
+  vi.resetModules()
+  vi.stubEnv('VITE_DESIGN_WINDOWS_CANVAS_SHADERS', '1')
+  vi.stubEnv('VITE_DESIGN_HDR', '0')
+  vi.stubGlobal('window', { devicePixelRatio: 2, coreDesktop: { version: 1, renderPolicy: { cpuOnly: false } } })
+  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('localStorage', { getItem: () => null })
+
+  const { KernelSurface: Surface, ReferenceSurface: Reference } = await import('./Surface')
+  const { ProgressiveSurface: Progressive } = await import('./ProgressiveSurface')
+  const props = fixture()
+  const render = harness(false, Surface)
+  const initial = render(props)
+  const reference = child(initial, Reference)
+  const gpu = child(initial, Progressive)
+  const frame = exact(props)
+  expect(reference.props.backend).toBe('cpu')
+  reference.props.onPresentation({ ...frame, computeBackend: 'cpu', epoch: 1 })
+  expect(render(props).props['data-presentation-ready']).toBe('false')
+  const cpuFrame = { ...frame, computeBackend: 'cpu' }
+  reference.props.onPresentation(cpuFrame)
+  const ready = render(props)
+  expect(ready.props['data-presentation-ready']).toBe('true')
+  expect(ready.props['data-presentation-backend']).toBe('cpu')
+
+  gpu.props.onPresentation(frame)
+  reference.props.onPresentation(cpuFrame)
+  const presented = render(props)
+  expect(presented.props['data-presentation-backend']).toBe('gpu')
+  expect(child(presented, Reference)).toBeUndefined()
 })

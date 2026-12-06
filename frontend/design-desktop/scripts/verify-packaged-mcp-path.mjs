@@ -70,7 +70,7 @@ export async function verifySameTargetPackagedMcp() {
     await mkdir(path.join(staging, 'src'), { recursive: true })
     await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'futureox-desgin', productName: 'futureox-desgin', version: metadata.version, private: true, main: 'src/main.mjs' }))
     await writeFile(path.join(staging, 'src/main.mjs'), 'process.exit(0)\n')
-    for (const name of ['automation-bridge.mjs', 'figma-mcp-host.mjs', 'workspace-automation.mjs']) {
+    for (const name of ['automation-bridge.mjs', 'document-capacity.mjs', 'figma-mcp-host.mjs', 'workspace-automation.mjs']) {
       await cp(path.join(desktop, 'src', name), path.join(staging, 'src', name))
     }
     await stageMcp(core, mcp)

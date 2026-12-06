@@ -90,7 +90,7 @@ const guiTest = process.argv.includes('--desktop-gui-test')
 // the scripted GUI test menu or touching a developer's regular profile.
 const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
-const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
+const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE, { platform: process.platform })
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
@@ -1505,7 +1505,8 @@ async function buildWindow() {
       const bytes = await readFile(resource)
       const asset = new URL(request.url)
       const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
-        ['/kernel/design_kernel_bg.wasm', '/fonts/NotoSansSC.ttf'].includes(asset.pathname) && /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
+        ['/kernel/design_kernel_bg.wasm', '/kernel/windows-compositor.json', '/fonts/NotoSansSC.ttf'].includes(asset.pathname) &&
+        /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
       return new Response(bytes, {
         headers: {
           'Content-Type': mime,

@@ -1,13 +1,18 @@
 //! Native execution of our vector scene and shared WGSL, without a browser.
 //! wgpu supplies device access; geometry, coverage and compositing remain ours.
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))]
 mod compositor;
 mod device;
 mod exact_node_witness;
+mod shader_specialization;
 pub mod tile_cache;
 pub mod tiled_host;
+#[cfg(windows)]
+mod windows_adapter;
 
 pub use device::{AdapterDescription, NativeGpu, RenderedFrame};
+pub use shader_specialization::{bake_webgpu_analytic_area, bake_webgpu_compositor};
 pub use tile_cache::{DesktopAdmission, DesktopPrepare, TileCache, TileCacheStats};
 pub use tiled_host::{TiledFrameHost, TiledHostStats};
 pub use wgpu::Backends;

@@ -24,6 +24,7 @@ export const EXPERIMENTAL_OPT_IN_FLAGS = [
   'VITE_DESIGN_SHARP_ZOOM',
   'VITE_DESIGN_SPARSE_COVERAGE',
   'VITE_DESIGN_TILE_BATCH',
+  'VITE_DESIGN_WINDOWS_CANVAS_SHADERS',
 ] as const
 
 /** Promoted paths that default ON and retain an explicit `'0'` kill switch

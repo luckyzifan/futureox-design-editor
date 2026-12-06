@@ -8,6 +8,9 @@ const { Sidecar } = await import(
     : new URL('../src/sidecar.mjs', import.meta.url).href
 )
 const fixture = fileURLToPath(new URL('./fixtures/sidecar-lifecycle-child.mjs', import.meta.url))
+// Node terminates Windows children immediately when it sends SIGTERM.
+const windows = process.platform === 'win32'
+const expectedSignal = windows ? 'SIGTERM' : 'SIGKILL'
 function launch(timeoutMs) {
   const backend = new Sidecar(process.execPath, '/unused-test-path', {
     timeoutMs,
@@ -17,7 +20,7 @@ function launch(timeoutMs) {
   return backend
 }
 
-await test('real owned child ignoring SIGTERM is terminated by bounded SIGKILL and reaped', async () => {
+await test('real owned child is terminated and reaped within the shutdown bound', async () => {
   const backend = launch(5000)
   try {
     const ready = await backend.request('health')
@@ -26,8 +29,8 @@ await test('real owned child ignoring SIGTERM is terminated by bounded SIGKILL a
     const started = performance.now()
     assert.equal(await backend.stop(), true)
     const elapsed = performance.now() - started
-    assert.ok(elapsed >= 900 && elapsed < 4500, `SIGKILL/reap elapsed ${elapsed} ms`)
-    assert.equal(backend.child.signalCode, 'SIGKILL')
+    assert.ok((windows || elapsed >= 900) && elapsed < 4500, `Child termination and reaping took ${elapsed} ms`)
+    assert.equal(backend.child.signalCode, expectedSignal)
     assert.throws(
       () => process.kill(ready.pid, 0),
       (error) => error.code === 'ESRCH',
@@ -57,7 +60,7 @@ await test('real stalled child times out, rejects pending work, refuses later wo
     assert.equal(backend.pending.size, 0)
     await assert.rejects(backend.request('health'), (error) => error.code === 'BACKEND_UNAVAILABLE')
     assert.equal(await backend.stop(), true)
-    assert.equal(backend.child.signalCode, 'SIGKILL')
+    assert.equal(backend.child.signalCode, expectedSignal)
     assert.throws(
       () => process.kill(ready.pid, 0),
       (error) => error.code === 'ESRCH',

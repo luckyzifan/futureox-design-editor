@@ -143,6 +143,7 @@ const outputs = await packager({
   },
   executableName: 'futureox-desgin',
   platform: process.platform,
+  win32metadata: { CompanyName: 'Futureox' },
   arch: process.arch,
   electronVersion: metadata.devDependencies.electron,
   download: { cacheRoot: process.env.ELECTRON_CACHE || process.env.electron_config_cache },

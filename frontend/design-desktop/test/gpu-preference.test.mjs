@@ -6,17 +6,20 @@ import {
   parseGpuPreference, selectGpuColdStartFallbackMs, selectGpuPreference,
 } from '../src/gpu-preference.mjs'
 
-test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
+test('automatic Windows startup asks for high performance and other platforms keep Chromium selection', () => {
   assert.equal(parseGpuPreference(undefined), undefined)
   assert.equal(parseGpuPreference('auto'), undefined)
-  for (const platform of ['win32', 'darwin', 'linux']) {
+  assert.equal(selectGpuPreference(undefined, { platform: 'win32' }), 'discrete')
+  assert.equal(selectGpuPreference('auto', { platform: 'win32' }), 'discrete')
+  for (const platform of ['darwin', 'linux']) {
     assert.equal(selectGpuPreference(undefined, { platform }), undefined)
     assert.equal(selectGpuPreference('auto', { platform }), undefined)
   }
 })
 
-test('only an explicit host value selects an adapter', () => {
+test('an explicit host setting overrides the automatic preference', () => {
   assert.equal(selectGpuPreference('discrete', { platform: 'win32' }), 'discrete')
+  assert.equal(selectGpuPreference('integrated', { platform: 'win32' }), 'integrated')
   assert.equal(selectGpuPreference('integrated', { platform: 'darwin' }), 'integrated')
   assert.equal(selectGpuPreference('discrete'), 'discrete')
 })
@@ -53,7 +56,7 @@ test('explicit invalid cold-start budgets fail without coercion or silent clampi
 
 test('GPU policy is selected before readiness and GPU steering stays out of the strict CPU branch', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(main, /const gpuPreference = selectGpuPreference\(process\.env\.CORE_GPU_PREFERENCE\)/)
+  assert.match(main, /const gpuPreference = selectGpuPreference\(process\.env\.CORE_GPU_PREFERENCE, \{ platform: process\.platform \}\)/)
   assert.match(main, /const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs\(process\.env\.CORE_GPU_COLD_START_FALLBACK_MS, \{ platform: process\.platform \}\)/)
   assert.ok(main.indexOf('const gpuColdStartFallbackMs = ') < main.indexOf('.whenReady()'), 'The launch budget must be known before the first window')
   assert.match(main, /if \(cpuOnly\) \{\s*app\.disableHardwareAcceleration\(\)\s*app\.commandLine\.appendSwitch\('disable-gpu'\)\s*app\.commandLine\.appendSwitch\('disable-software-rasterizer'\)\s*\} else \{\s*for \(const name of gpuPreferenceSwitches\(gpuPreference\)\) app\.commandLine\.appendSwitch\(name\)\s*\}/)

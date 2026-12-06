@@ -22,6 +22,7 @@ import { usesPainterCaptureReads, usesPainterSupport } from './painter-support-p
 import { stampDisplayTentRadius, usesDisplayTentRadiusIntent } from './display-tent-radius-intent'
 import { usesNativePreviewTiles } from './native-preview-tiles-policy'
 import { createRenderDiagnostics, snapshotResourceFields, setGpuDiagnosticSink, setGpuDiagnosticsDetail } from '../../../design-desktop/src/render-terminal-diagnostics.mjs'
+import { observeGpuPipelineProgress } from './gpu/pipeline-registry'
 import { NavigationJournal, validateNavigationJournalOptions } from './navigation-journal'
 import { renderFailureEnvelope, renderErrorWithBudget } from './render-diagnostics'
 import { readAuthoredSnapshot } from './authored-snapshot'
@@ -108,6 +109,14 @@ function failureAttempt<T>(stage: number, work: () => T): T {
 let gpuBuildSequence = 0
 function announceGpuBuild(): void {
   if (diagnosticRequestId) self.postMessage({ id: diagnosticRequestId, gpuBuild: ++gpuBuildSequence })
+}
+
+if (import.meta.env.VITE_DESIGN_WINDOWS_CANVAS_SHADERS === '1') {
+  observeGpuPipelineProgress(() => {
+    const owner = diagnosticRequestId
+    if (!owner) return
+    return () => { if (diagnosticRequestId === owner) announceGpuBuild() }
+  })
 }
 const transcode_export_png = (...args: Parameters<typeof raw_transcode_export_png>) => failureAttempt(7, () => raw_transcode_export_png(...args))
 const encode_png_rgba = (...args: Parameters<typeof raw_encode_png_rgba>) => failureAttempt(7, () => raw_encode_png_rgba(...args))
@@ -3299,6 +3308,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // the lane's full-sync string.
               stats: { nodes: laneState.loadedNodeCount },
             })
+            if (displayFrame && rendered > 0 && backend === 'webgpu') gpu?.driver.warmCanvasPrograms?.()
             return
           }
           if (
@@ -3628,6 +3638,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             },
             { transfer },
           )
+          if (displayFrame && !livePreview && result.gpuTile) gpu.driver.warmCanvasPrograms?.()
           return
         } catch (error) {
           if (String(error).includes('PREVIEW_CANCELLED')) throw error

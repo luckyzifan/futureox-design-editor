@@ -220,7 +220,14 @@ async fn main() {
     }
 }
 async fn run() -> Result<(), String> {
-    let a = args(std::env::args().skip(1))?;
+    let mut arguments = std::env::args().skip(1).peekable();
+    if arguments.peek().is_some_and(|arg| arg == "--bake-webgpu-compositor") {
+        if arguments.nth(1).is_some() {
+            return Err("--bake-webgpu-compositor accepts its input on stdin".into());
+        }
+        return bake_webgpu_compositor();
+    }
+    let a = args(arguments)?;
     if a.serve {
         return serve(a).await;
     }
@@ -351,6 +358,39 @@ async fn run() -> Result<(), String> {
         return Err("Native GPU/CPU parity failed; diagnostic output was saved".into());
     }
     Ok(())
+}
+
+fn bake_webgpu_compositor() -> Result<(), String> {
+    use std::io::{Read, Write};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct BakeInput {
+        source: String,
+        #[serde(rename = "areaSource")]
+        area_source: Option<String>,
+        modes: Vec<u32>,
+        entries: Vec<String>,
+    }
+    const MAX_INPUT: u64 = 1024 * 1024;
+    let mut input = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(MAX_INPUT + 1)
+        .read_to_end(&mut input)
+        .map_err(|error| error.to_string())?;
+    if input.len() as u64 > MAX_INPUT {
+        return Err("WebGPU shader input exceeds the build limit".into());
+    }
+    let input: BakeInput = serde_json::from_slice(&input).map_err(|error| error.to_string())?;
+    let mut shaders = futureox_design_gpu::bake_webgpu_compositor(&input.source, &input.modes, &input.entries)?;
+    if let Some(area_source) = input.area_source {
+        let analytic = futureox_design_gpu::bake_webgpu_analytic_area(&area_source)?;
+        shaders.insert("area:analytic".into(), analytic);
+    }
+    let mut output = std::io::stdout().lock();
+    serde_json::to_writer(&mut output, &shaders).map_err(|error| error.to_string())?;
+    output.write_all(b"\n").map_err(|error| error.to_string())
 }
 
 

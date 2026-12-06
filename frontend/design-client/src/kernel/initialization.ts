@@ -1,7 +1,9 @@
 import { webPath } from '../web-path'
 import { producerIdentityFields } from '../../../design-desktop/src/render-diagnostic-identity.mjs'
 
-export function kernelAssetPath(path: '/kernel/design_kernel_bg.wasm' | `/fonts/${string}`) {
+type KernelAsset = '/kernel/design_kernel_bg.wasm' | '/kernel/windows-compositor.json' | `/fonts/${string}`
+
+export function kernelAssetPath(path: KernelAsset) {
   const build = producerIdentityFields()
   const version = path.endsWith('.wasm') ? build.producerWasmInputSha256 : build.producerSourceSha256
   return webPath(build.producerIdentityStatus === 2 && version ? `${path}?v=${version}` : path)
@@ -72,7 +74,7 @@ export class InitializationGate {
 
 /** Fixed same-origin build assets only; check actual streamed bytes, not just headers. */
 export async function readKernelAsset(
-  path: '/kernel/design_kernel_bg.wasm' | `/fonts/${string}`,
+  path: KernelAsset,
   limit: number,
   signal: AbortSignal,
 ): Promise<Uint8Array> {

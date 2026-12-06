@@ -1,3 +1,4 @@
+use crate::shader_specialization::VectorSpecialization;
 use futureox_design_kernel::{
     gpu::{BYTE_VECTOR_SHADER, GpuScene, SOLID_BATCH_SHADER, VECTOR_SHADER, exact_filter_shader},
     math::Rect,
@@ -31,6 +32,9 @@ pub struct AdapterDescription {
     pub name: String,
     pub backend: String,
     pub device_type: String,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dedicated_video_memory_bytes: Option<u64>,
 }
 #[derive(Serialize, Debug)]
 pub struct RenderedFrame {
@@ -57,18 +61,18 @@ pub struct NativeGpu {
     float_filter_module: wgpu::ShaderModule,
     float_filter_layout: wgpu::PipelineLayout,
     float_filter: OnceCell<wgpu::RenderPipeline>,
-    byte_motion: wgpu::RenderPipeline,
-    byte_zoom: wgpu::RenderPipeline,
-    area: wgpu::RenderPipeline,
-    byte_area: wgpu::RenderPipeline,
-    paint: wgpu::RenderPipeline,
-    over: wgpu::RenderPipeline,
-    solid: wgpu::RenderPipeline,
-    solid_over: wgpu::RenderPipeline,
+    byte_motion: RenderProgram,
+    byte_zoom: RenderProgram,
+    area: RenderProgram,
+    byte_area: RenderProgram,
+    paint: RenderProgram,
+    over: RenderProgram,
+    solid: RenderProgram,
+    solid_over: RenderProgram,
     /// One solid batch writing all four coherent sample planes as MRT targets.
-    solid_planes: wgpu::RenderPipeline,
+    solid_planes: RenderProgram,
     /// Identical seed content for all four coherent sample planes in one pass.
-    planes_paint: wgpu::RenderPipeline,
+    planes_paint: RenderProgram,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
     errors: Arc<Mutex<Vec<String>>>,
@@ -117,7 +121,7 @@ struct ResidentWords {
 }
 
 enum FloatPaintPipelines {
-    Generic(wgpu::RenderPipeline),
+    Generic(RenderProgram),
     Metal {
         module: wgpu::ShaderModule,
         layout: wgpu::PipelineLayout,
@@ -133,6 +137,7 @@ fn float_paint_mode(raw: f32) -> Result<usize, String> {
     Ok(mode)
 }
 
+#[derive(Clone, Copy)]
 struct VectorPipelineOptions {
     solid: bool,
     over: bool,
@@ -148,6 +153,127 @@ const FLOAT_PAINT_OPTIONS: VectorPipelineOptions = VectorPipelineOptions {
     area: false,
     exact_mode: None,
 };
+
+const PAINT_KIND_COUNT: usize = 6;
+const FIRST_PAINT_VARIANT: usize = MAX_FLOAT_PAINT_MODE + 1;
+const NORMAL_BLEND_VARIANT: usize = FIRST_PAINT_VARIANT + 2 * PAINT_KIND_COUNT;
+const BASE_VARIANT_COUNT: usize = NORMAL_BLEND_VARIANT + 1;
+type ModeCache = Box<[OnceCell<wgpu::RenderPipeline>; 2 * BASE_VARIANT_COUNT]>;
+
+fn exact_corner_sampling(uniforms: &[f32; 256], extent: [u32; 2], mode: usize) -> bool {
+    // For these commands all smp() calls use the unshifted fragment position
+    // and one of the first two input origins. Their half-integer differences
+    // stay below 2^22, where f32 can preserve the half pixel exactly.
+    const LIMIT: u32 = 1 << 20;
+    matches!(mode, 0 | 3 | 14 | 15 | 25 | 28 | 29 | 67)
+        && extent.into_iter().all(|size| size <= LIMIT)
+        && [0, 1, 4, 5, 8, 9].into_iter().all(|index| {
+            let origin = uniforms[index];
+            origin.abs() <= LIMIT as f32 && origin == origin.trunc()
+        })
+}
+
+fn specialized_draw(
+    uniforms: &[f32; 256],
+    extent: [u32; 2],
+    floating: bool,
+    dx12: bool,
+) -> Result<(usize, VectorSpecialization), String> {
+    let mode = float_paint_mode(uniforms[16])?;
+    let paint = uniforms[28] as usize;
+    let paint_kind = (dx12 && matches!(mode, 2 | 16) && paint < PAINT_KIND_COUNT
+        && uniforms[28] == paint as f32).then_some(paint);
+    let normal_blend = dx12 && mode == 3 && uniforms[17] == 0.;
+    let slot = if let Some(kind) = paint_kind {
+        FIRST_PAINT_VARIANT + usize::from(mode == 16) * PAINT_KIND_COUNT + kind
+    } else if normal_blend {
+        NORMAL_BLEND_VARIANT
+    } else {
+        mode
+    };
+    let integer_sampling = dx12 && floating && exact_corner_sampling(uniforms, extent, mode);
+    Ok((
+        slot + usize::from(integer_sampling) * BASE_VARIANT_COUNT,
+        VectorSpecialization { mode, floating, dx12, paint_kind, normal_blend, integer_sampling },
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum ProgramKind {
+    Vector(VectorPipelineOptions),
+    SolidPlanes,
+    SeedPlanes,
+}
+
+impl ProgramKind {
+    fn compile(
+        self,
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        match self {
+            Self::Vector(options) => create_vector_pipeline(device, module, layout, options),
+            Self::SolidPlanes => create_planes_pipeline(device, module, layout, true),
+            Self::SeedPlanes => create_planes_pipeline(device, module, layout, false),
+        }
+    }
+}
+
+struct DeferredProgram {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    kind: ProgramKind,
+    compiled: OnceCell<wgpu::RenderPipeline>,
+}
+
+struct SpecializedProgram {
+    source: &'static str,
+    layout: wgpu::PipelineLayout,
+    options: VectorPipelineOptions,
+    by_mode: ModeCache,
+    dx12: bool,
+}
+
+enum RenderProgram {
+    Ready(wgpu::RenderPipeline),
+    Deferred(Box<DeferredProgram>),
+    Specialized(Box<SpecializedProgram>),
+}
+
+impl RenderProgram {
+    fn fixed(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        layout: wgpu::PipelineLayout,
+        kind: ProgramKind,
+        defer: bool,
+    ) -> Self {
+        if defer {
+            Self::Deferred(Box::new(DeferredProgram {
+                module: module.clone(),
+                layout,
+                kind,
+                compiled: OnceCell::new(),
+            }))
+        } else {
+            Self::Ready(kind.compile(device, module, &layout))
+        }
+    }
+}
+
+fn specialized_module(
+    device: &wgpu::Device,
+    source: &str,
+    settings: VectorSpecialization,
+    fragment: &str,
+) -> Result<wgpu::ShaderModule, String> {
+    let source = crate::shader_specialization::vector_shader(source, settings, fragment)?;
+    Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Specialized native vector compositor"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    }))
+}
 
 fn create_vector_pipeline(
     device: &wgpu::Device,
@@ -290,16 +416,43 @@ impl NativeGpu {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: None,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("No native GPU adapter: {e}"))?;
+        let specialize = cfg!(windows)
+            && std::env::var("CORE_NATIVE_WINDOWS_GPU_SPECIALIZATION").as_deref() == Ok("1");
+        #[cfg(windows)]
+        {
+            let candidates = crate::windows_adapter::candidates(&instance, backends).await?;
+            let mut failure = "No native Windows GPU adapter".to_owned();
+            for candidate in candidates {
+                match Self::from_adapter(candidate.adapter, specialize, candidate.dedicated_bytes).await {
+                    Ok(gpu) => return Ok(gpu),
+                    Err(error) => failure = error,
+                }
+            }
+            Err(failure)
+        }
+        #[cfg(not(windows))]
+        {
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: None,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| format!("No native GPU adapter: {e}"))?;
+            Self::from_adapter(adapter, specialize).await
+        }
+    }
+
+    async fn from_adapter(
+        adapter: wgpu::Adapter,
+        specialize: bool,
+        #[cfg(windows)] dedicated_video_memory_bytes: Option<u64>,
+    ) -> Result<Self, String> {
         let info = adapter.get_info();
+        let dx12 = cfg!(windows) && info.backend == wgpu::Backend::Dx12;
+        let specialize = specialize && matches!(info.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Core self-developed vector engine"),
@@ -418,18 +571,23 @@ impl NativeGpu {
                 bind_group_layouts: &layouts,
                 ..Default::default()
             });
-            create_vector_pipeline(
-                &device,
-                module,
-                &pipeline_layout,
-                VectorPipelineOptions {
-                    solid,
-                    over,
-                    format,
-                    area,
-                    exact_mode,
-                },
-            )
+            let options = VectorPipelineOptions { solid, over, format, area, exact_mode };
+            if specialize && !solid && !area {
+                let source = if format == wgpu::TextureFormat::Rgba32Float || exact_mode.is_some() {
+                    VECTOR_SHADER
+                } else {
+                    BYTE_VECTOR_SHADER
+                };
+                RenderProgram::Specialized(Box::new(SpecializedProgram {
+                    source,
+                    layout: pipeline_layout,
+                    options,
+                    by_mode: Box::new(std::array::from_fn(|_| OnceCell::new())),
+                    dx12,
+                }))
+            } else {
+                RenderProgram::fixed(&device, module, pipeline_layout, ProgramKind::Vector(options), specialize)
+            }
         };
         let paint = pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, false, None);
         let over = pipeline(false, true, wgpu::TextureFormat::Rgba8Unorm, false, None);
@@ -440,13 +598,23 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
             ..Default::default()
         });
-        let solid_planes = create_planes_pipeline(&device, &solid_module, &planes_layout, true);
+        let solid_planes = RenderProgram::fixed(
+            &device, &solid_module, planes_layout, ProgramKind::SolidPlanes, specialize,
+        );
         let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector sample plane seeds"),
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let planes_paint = create_planes_pipeline(&device, &byte_module, &paint_layout, false);
+        let seed_module = if specialize {
+            let settings = VectorSpecialization { mode: 12, dx12, ..Default::default() };
+            specialized_module(&device, BYTE_VECTOR_SHADER, settings, "fragmentPlanes")?
+        } else {
+            byte_module.clone()
+        };
+        let planes_paint = RenderProgram::fixed(
+            &device, &seed_module, paint_layout, ProgramKind::SeedPlanes, specialize,
+        );
         let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Exact rational filter"),
             bind_group_layouts: &[Some(&layout)],
@@ -551,6 +719,8 @@ impl NativeGpu {
                 name: info.name,
                 backend: format!("{:?}", info.backend),
                 device_type: format!("{:?}", info.device_type),
+                #[cfg(windows)]
+                dedicated_video_memory_bytes,
             },
             images: std::cell::RefCell::new(futureox_design_kernel::paint::Images::default()),
             image_mips: false,
@@ -584,15 +754,15 @@ impl NativeGpu {
         self.check_errors()?;
         Ok(self.float_filter.get_or_init(|| pipeline))
     }
-    fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
+    fn float_paint_pipeline(&self, uniforms: &[f32; 256], extent: [u32; 2]) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
-            FloatPaintPipelines::Generic(pipeline) => Ok(pipeline),
+            FloatPaintPipelines::Generic(pipeline) => self.resolve_program(pipeline, uniforms, extent),
             FloatPaintPipelines::Metal {
                 module,
                 layout,
                 by_mode,
             } => {
-                let mode = float_paint_mode(raw_mode)?;
+                let mode = float_paint_mode(uniforms[16])?;
                 let slot = &by_mode[mode];
                 if let Some(pipeline) = slot.get() {
                     return Ok(pipeline);
@@ -609,6 +779,38 @@ impl NativeGpu {
                 // Native wgpu reports pipeline creation errors through the
                 // existing uncaptured-error callback. Only cache success.
                 self.check_errors()?;
+                Ok(slot.get_or_init(|| pipeline))
+            }
+        }
+    }
+
+    fn resolve_program<'a>(
+        &self,
+        program: &'a RenderProgram,
+        uniforms: &[f32; 256],
+        extent: [u32; 2],
+    ) -> Result<&'a wgpu::RenderPipeline, String> {
+        match program {
+            RenderProgram::Ready(pipeline) => Ok(pipeline),
+            RenderProgram::Deferred(program) => {
+                if let Some(pipeline) = program.compiled.get() {
+                    return Ok(pipeline);
+                }
+                let pipeline = program.kind.compile(&self.device, &program.module, &program.layout);
+                self.check_errors()?;
+                Ok(program.compiled.get_or_init(|| pipeline))
+            }
+            RenderProgram::Specialized(program) => {
+                let floating = program.options.format == wgpu::TextureFormat::Rgba32Float;
+                let (slot, settings) = specialized_draw(uniforms, extent, floating, program.dx12)?;
+                let slot = &program.by_mode[slot];
+                if let Some(pipeline) = slot.get() {
+                    return Ok(pipeline);
+                }
+                let module = specialized_module(&self.device, program.source, settings, "fragment")?;
+                let options = VectorPipelineOptions { exact_mode: None, ..program.options };
+                let pipeline = create_vector_pipeline(&self.device, &module, &program.layout, options);
+                self.check_errors().map_err(|error| format!("Native compositor mode {}: {error}", settings.mode))?;
                 Ok(slot.get_or_init(|| pipeline))
             }
         }
@@ -1804,28 +2006,29 @@ impl<'a> Frame<'a> {
         if self.commands > self.command_limit {
             return Err("GPU command work budget exceeded".into());
         }
+        let extent = [output.rect.w, output.rect.h];
         let pipeline = if u[16] == 31. {
             if self.floating {
-                &self.gpu.area
+                self.gpu.resolve_program(&self.gpu.area, &u, extent)?
             } else {
-                &self.gpu.byte_area
+                self.gpu.resolve_program(&self.gpu.byte_area, &u, extent)?
             }
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
-            self.gpu.float_paint_pipeline(u[16])?
+            self.gpu.float_paint_pipeline(&u, extent)?
         } else if u[16] == 61. {
-            &self.gpu.byte_motion
+            self.gpu.resolve_program(&self.gpu.byte_motion, &u, extent)?
         } else if u[16] == 62. {
-            &self.gpu.byte_zoom
+            self.gpu.resolve_program(&self.gpu.byte_zoom, &u, extent)?
         } else if instances.is_some() && over {
-            &self.gpu.solid_over
+            self.gpu.resolve_program(&self.gpu.solid_over, &u, extent)?
         } else if instances.is_some() {
-            &self.gpu.solid
+            self.gpu.resolve_program(&self.gpu.solid, &u, extent)?
         } else if over {
-            &self.gpu.over
+            self.gpu.resolve_program(&self.gpu.over, &u, extent)?
         } else {
-            &self.gpu.paint
+            self.gpu.resolve_program(&self.gpu.paint, &u, extent)?
         };
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
             || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
@@ -1878,7 +2081,8 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        self.draw_planes(targets, u, inputs, Some(instances), &gpu.solid_planes)
+        let pipeline = gpu.resolve_program(&gpu.solid_planes, &u, [targets[0].rect.w, targets[0].rect.h])?;
+        self.draw_planes(targets, u, inputs, Some(instances), pipeline)
     }
     /// Seed all four coherent sample planes with the same background content in
     /// one render pass. The four `run(12., …)` seed draws this replaces encoded
@@ -1900,7 +2104,8 @@ impl<'a> Frame<'a> {
         u[16] = mode;
         configure(&mut u);
         let gpu = self.gpu;
-        self.draw_planes(targets, u, &[], None, &gpu.planes_paint)?;
+        let pipeline = gpu.resolve_program(&gpu.planes_paint, &u, [targets[0].rect.w, targets[0].rect.h])?;
+        self.draw_planes(targets, u, &[], None, pipeline)?;
         Ok(targets.to_vec())
     }
     fn draw_planes(
@@ -2292,6 +2497,23 @@ pub(crate) fn present_bytes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_corner_variant_requires_centre_aligned_native_sampling() {
+        let mut uniforms = [0.; 256];
+        uniforms[16] = 3.;
+        let bounds = [640, 480];
+        let (aligned, variant) = super::specialized_draw(&uniforms, bounds, true, true).unwrap();
+        assert!(variant.integer_sampling);
+        uniforms[4] = -0.25;
+        let (shifted, variant) = super::specialized_draw(&uniforms, bounds, true, true).unwrap();
+        assert!(!variant.integer_sampling);
+        assert_ne!(aligned, shifted);
+        uniforms[4] = (1 << 22) as f32;
+        assert!(!super::exact_corner_sampling(&uniforms, bounds, 3));
+        uniforms[4] = 0.;
+        assert!(!super::exact_corner_sampling(&uniforms, [1 << 23, 480], 3));
+        assert!(!super::exact_corner_sampling(&uniforms, bounds, 61));
+    }
     use super::*;
 
     #[test]

@@ -213,9 +213,14 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
   const mark = (id, entry) => steps.push({ id, entry, status: 'passed' })
   try {
     const resourceLink = path.join(links, 'resources')
-    const executableLink = path.join(links, path.basename(executable))
     await symlink(resources, resourceLink, process.platform === 'win32' ? 'junction' : 'dir')
-    await symlink(executable, executableLink)
+    // Windows Electron locates its ICU data beside the launch path.
+    // Alias the runtime directory so the executable and all siblings resolve.
+    const executableDirectory = process.platform === 'win32' ? path.join(links, 'runtime') : links
+    const executableLink = path.join(executableDirectory, path.basename(executable))
+    if (process.platform === 'win32') await symlink(path.dirname(executable), executableDirectory, 'junction')
+    else await symlink(executable, executableLink)
+    assert.equal(await realpath(executableLink), await realpath(executable))
     bridge.setEditor({ documentId: target.documentId, session: target.session, name: 'Transport fixture', methods: session.methods })
     const grant = await bridge.enable('write')
     token = grant.token
