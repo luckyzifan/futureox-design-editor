@@ -146,6 +146,12 @@ both raster work and resident presentation, retaining exact desktop arithmetic;
 it does not send frame pixels through the sidecar. A missing utility binary is not fatal: the IPC handlers
 report `{ ok: false }` and the editor stays on the worker path.
 
+Use `design-render --cpu-tiled` with `--backend auto` or `--backend cpu` to
+select the CPU tile host before native GPU initialization. A batch render with
+`--compare-cpu` requires a native GPU frame. On Windows, an `auto` comparison
+returns the GPU initialization error when the adapter or its programs fail to
+start. Ordinary `auto` retains the Windows CPU fallback.
+
 Isolated shared-renderer checks can be built and opened without a remote debugger:
 
 ```sh
