@@ -104,12 +104,13 @@ function transitionFlags(before: DesignDocument, after: DesignDocument, ids: rea
       if (left.id !== right.id || !sameChildList(left.children, right.children)) structural = true
     }
   }
-  let references = false
+  let references = before.animations !== after.animations
   for (const id of ids) {
     const left = before.nodes[id], right = after.nodes[id]
     if (!left || !right) { structural = true; references = true; continue }
     if (!sameChildList(left.children, right.children)) structural = true
     if (left.autoCorners !== right.autoCorners || left.connector !== right.connector || left.textPath !== right.textPath || left.repeat !== right.repeat ||
+      left.mask !== right.mask || left.maskType !== right.maskType || left.maskChain !== right.maskChain || left.spatial !== right.spatial ||
       left.instance !== right.instance || left.instanceOrigin !== right.instanceOrigin || left.component !== right.component ||
       left.componentSet !== right.componentSet || left.componentKey !== right.componentKey ||
       left.booleanOperation !== right.booleanOperation || left.bindings !== right.bindings ||
@@ -139,15 +140,67 @@ export function nonStructuralPredecessor(document: DesignDocument): DesignDocume
 function witnessedIds(before: DesignDocument, after: DesignDocument): Set<string> | undefined {
   let cursor = after
   const ids = new Set<string>()
+  const afterChain: { doc: DesignDocument; ids: readonly string[] }[] = []
   for (let hop = 0; hop < MAX_TRANSITION_HOPS; hop++) {
     const transition = documentTransitions.get(cursor)
     const previous = transition?.before.deref()
-    if (!transition || !previous) return
+    if (!transition || !previous) break
+    afterChain.push({ doc: cursor, ids: transition.ids })
     for (const id of transition.ids) ids.add(id)
     if (ids.size > MAX_TRANSITION_IDS) return
     if (previous === before) return ids
     cursor = previous
   }
+  if (!immutableDocument(before) || !immutableDocument(after)) return
+  const afterRoots = new Map<DesignDocument, number>()
+  afterRoots.set(after, 0)
+  for (let i = 0; i < afterChain.length; i++) {
+    const parent = documentTransitions.get(afterChain[i].doc)?.before.deref()
+    if (parent && !afterRoots.has(parent)) afterRoots.set(parent, i + 1)
+  }
+  let beforeCursor = before
+  const combined = new Set<string>()
+  for (let hop = 0; hop < MAX_TRANSITION_HOPS; hop++) {
+    const matchDepth = afterRoots.get(beforeCursor)
+    if (matchDepth !== undefined) {
+      for (let i = 0; i < matchDepth; i++) {
+        for (const id of afterChain[i].ids) combined.add(id)
+        if (combined.size > MAX_TRANSITION_IDS) return
+      }
+      return combined
+    }
+    const transition = documentTransitions.get(beforeCursor)
+    const previous = transition?.before.deref()
+    if (!transition || !previous) return
+    for (const id of transition.ids) combined.add(id)
+    if (combined.size > MAX_TRANSITION_IDS) return
+    beforeCursor = previous
+  }
+}
+/** True when immutable snapshots share an unbroken chain (direct, reverse, or
+ * sibling common ancestor) with unchanged parent links and pose/mask/spatial references. */
+export function sameTopologyTransition(before: DesignDocument, after: DesignDocument): boolean {
+  if (before === after) return true
+  if (!immutableDocument(before) || !immutableDocument(after)) return false
+  const afterReachable = new Set<DesignDocument>([after])
+  let cursor = after
+  for (let hop = 0; hop < MAX_TRANSITION_HOPS; hop++) {
+    const transition = documentTransitions.get(cursor)
+    const previous = transition?.before.deref()
+    if (!transition || !previous || transition.structural || transition.references) break
+    if (previous === before) return true
+    afterReachable.add(previous)
+    cursor = previous
+  }
+  let beforeCursor = before
+  for (let hop = 0; hop < MAX_TRANSITION_HOPS; hop++) {
+    if (afterReachable.has(beforeCursor)) return true
+    const transition = documentTransitions.get(beforeCursor)
+    const previous = transition?.before.deref()
+    if (!transition || !previous || transition.structural || transition.references) return false
+    beforeCursor = previous
+  }
+  return false
 }
 /** Read only the existing complete producer witness. No caller-supplied IDs
  * can establish this proof; unknown snapshots must retain their full scan. */

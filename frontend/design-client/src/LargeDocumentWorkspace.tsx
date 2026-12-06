@@ -68,8 +68,20 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
   const windowLimitSink=useRef<(message:string)=>void>(()=>{})
   const quick=useSourceOpening(bridge,openingGeneration,message=>windowLimitSink.current(message))
   const [showOpening,setShowOpening]=useState(true),[sourcePage,setSourcePage]=useState('')
-  const opening=quick.view && (!status || status.revision===0 && status.owner.documentId===quick.view.owner.documentId &&
-    status.owner.sessionEpoch===quick.view.owner.sessionEpoch) ? quick.view : undefined
+  const [retainedOpening,setRetainedOpening]=useState<OpeningView|undefined>()
+  const [editedMaterials,setEditedMaterials]=useState<ReadonlySet<string>>(()=>new Set())
+  const opening=useMemo(()=>{
+    const raw=status&&status.revision!==0?retainedOpening:quick.view
+    if(!raw)return undefined
+    if(status&&(status.owner.documentId!==raw.owner.documentId||status.owner.sessionEpoch!==raw.owner.sessionEpoch))return undefined
+    if(!editedMaterials.size)return raw
+    const images=new Map(raw.images)
+    for(let i=0;i<raw.items.length;i++){
+      const item=raw.items[i]
+      if(editedMaterials.has(`${item.pageId}:${item.id}`))images.delete(i)
+    }
+    return {...raw,images,materialDisplay:undefined,finished:true}
+  },[quick.view,retainedOpening,status,editedMaterials])
   const openingRef=useRef(opening);openingRef.current=opening
   const [selectedMaterialId,setSelectedMaterialId]=useState<string>()
   const [focusedMaterial,setFocusedMaterial]=useState<number>()
@@ -149,11 +161,26 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
   const rebindTried=useRef(false)
   const activeRef=useRef(active);activeRef.current=active
   const clearNavigation=()=>{setRows([]);setParents([]);setOffset(0);setTotal(0);setFilter('');setQuery('')}
-  const updateStatus=(next:LargeDocumentStatus)=>{
+  const updateStatus=(next:LargeDocumentStatus,editedKeys?:readonly string[])=>{
     // Keys are source-index ordinals, not stable object IDs. Never carry a
     // breadcrumb or a previously listed row into a newly indexed revision.
-    if(!sameSource(statusRef.current,next))clearNavigation()
-    if(next.revision!==0){pendingMaterial.current=null;openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
+    const prev=statusRef.current
+    const sameOwner=!!prev&&prev.owner.documentId===next.owner.documentId&&prev.owner.sessionEpoch===next.owner.sessionEpoch
+    if(!sameSource(prev,next))clearNavigation()
+    if(!sameOwner){
+      setRetainedOpening(undefined);setEditedMaterials(new Set())
+      if(next.revision!==0){pendingMaterial.current=null;openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
+    } else if(next.revision!==0&&next.revision!==prev?.revision){
+      pendingMaterial.current=null
+      const snapshot=openingRef.current
+      if(editedKeys&&editedKeys.length>0&&snapshot&&snapshot.owner.documentId===next.owner.documentId&&snapshot.owner.sessionEpoch===next.owner.sessionEpoch){
+        setRetainedOpening(current=>current&&current.owner.documentId===next.owner.documentId&&current.owner.sessionEpoch===next.owner.sessionEpoch?current:snapshot)
+        setEditedMaterials(current=>{const nextSet=new Set(current);for(const key of editedKeys)nextSet.add(key);return nextSet})
+        setOpeningGeneration(undefined)
+      } else {
+        setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)
+      }
+    }
     statusRef.current=next;setStatus(next)
   }
   const requireCleanCanvas=()=>{
@@ -207,10 +234,13 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
     else if(!commitPendingEdits(editor)||editor.interactionActive)throw Error('请先完成当前输入或画布操作。')
     const original=baseline.current,current=editor.authoredDocument,row=activeRef.current
     if(!row||!original||current===original)return
+    const editedKeys=row.kind==='page'
+      ?itemsForSnapshot.current.filter(item=>item.pageId===row.id).map(item=>`${item.pageId}:${item.id}`)
+      :row.pageId?[`${row.pageId}:${row.id}`]:[]
     if(statusRef.current?.format==='json') {
       const next=admitted(await bridge.commitCanvas({...request(),key:row.key,json:JSON.stringify(current)}))
       if(!validSourceObjectKey(next.key))throw Error('保存回执缺少有效的源对象位置；当前画布已保留，请刷新源文件状态后重选。')
-      updateStatus(next);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
+      updateStatus(next,editedKeys.length?editedKeys:undefined);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
       baseline.current=current
       if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
       return
@@ -223,7 +253,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
       // Native returns the root resolved in the newly built index. A missing
       // receipt must not bind an old ordinal to the new source revision.
       if(!validSourceObjectKey(next.key))throw Error('保存回执缺少有效的源对象位置；当前画布已保留，请刷新源文件状态后重选。')
-      updateStatus(next);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
+      updateStatus(next,editedKeys.length?editedKeys:undefined);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
     }
     baseline.current=current
     if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
@@ -331,12 +361,12 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
     }
     const provisional=openingRef.current
     const canBrowse=!!provisional && provisional.owner.documentId===owner.owner.documentId &&
-      provisional.owner.sessionEpoch===owner.owner.sessionEpoch && owner.expectedRevision===0 &&
+      provisional.owner.sessionEpoch===owner.owner.sessionEpoch &&
       provisional.items.length===items.length && items.every((row,i)=>{
         const early=provisional.items[i],a=row.placed,b=early.placed
         return row.id===early.id && row.pageId===early.pageId && a.x===b.x && a.y===b.y && a.width===b.width && a.height===b.height
       })
-    if(provisional&&!canBrowse){openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
+    if(provisional&&!canBrowse){setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
     let snapshot=nativeSnapshotRef.current
     if(canBrowse&&!forceFull){
       // The source and every material remain addressable in the catalogue.
@@ -582,7 +612,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
     admittedOpen.current=null;openOutcome.current='pending';rebindTried.current=false
     baseline.current=null;activeRef.current=null;setActive(null);setPageRange(null);itemsForSnapshot.current=[]
     editor.setMutationRestriction(undefined);editor.load(blank(),true);editor.setMutationRestriction('正在准备源文件，暂时只能浏览。');editor.set({tool:'hand',selection:[]})
-    openingRef.current=undefined;statusRef.current=null;setStatus(null);setFailureStage(undefined);failureStageRef.current=undefined;setStageRejection({});reportedWindow.current=''
+    setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;statusRef.current=null;setStatus(null);setFailureStage(undefined);failureStageRef.current=undefined;setStageRejection({});reportedWindow.current=''
     nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);setSourcePage('')
     nativePresentedToken.current=undefined
     pageDetailIntent.current=undefined;setFocusedMaterial(undefined);setSelectedMaterialId(undefined);requestDetail([]);pendingMaterial.current=null;fittedOpening.current='';exactView.current=undefined;setShowOpening(true);setOpeningGeneration(++openingSerial.current)

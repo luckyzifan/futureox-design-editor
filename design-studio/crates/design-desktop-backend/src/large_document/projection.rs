@@ -123,13 +123,14 @@ pub(super) fn json_part(s: &Session, name: &str) -> Result<Value> {
         .enumerate()
         .find(|(_, p)| p.name == name)
         .ok_or_else(|| issue("Source metadata is unavailable"))?;
-    serde_json::from_slice(&read_span(
+    serde_json::from_slice(&read_window(
         s,
         p,
         Span {
             start: 0,
             end: part.index.bytes,
         },
+        CONVERSION_WINDOW_LIMIT,
     )?)
     .map_err(issue)
 }
@@ -394,7 +395,7 @@ fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:
                         return Err(issue("Choose a smaller component dependency working set"));
                     }
                     Some(
-                        serde_json::from_slice::<Value>(&read_span(s, p, entry.span)?)
+                        serde_json::from_slice::<Value>(&read_window(s, p, entry.span, limit)?)
                             .map_err(issue)?,
                     )
         } else { None };
@@ -460,9 +461,37 @@ pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Va
         let mut size = 0u64;
         for resource in resources {
             let mut entry = archive.by_name(&resource).map_err(issue)?;
-            if large && resource.starts_with("images/") && resource.to_ascii_lowercase().ends_with(".png") {
-                if let Some((uri,dims))=super::bitmaps::project(archive_path,&resource,entry.size(),&mut entry,thumbnail)? {
-                    bitmaps.insert(resource,(uri.into(),dims));continue;
+            let mut prefix: Option<[u8; 33]> = None;
+            if large && resource.starts_with("images/") && entry.size() >= 33 {
+                let mut header = [0u8; 33];
+                entry.read_exact(&mut header).map_err(issue)?;
+                if &header[..8] == b"\x89PNG\r\n\x1a\n" && &header[12..16] == b"IHDR" {
+                    if let Some((uri, dims)) = super::bitmaps::project_with_header(
+                        archive_path,
+                        &resource,
+                        entry.size(),
+                        &header,
+                        &mut entry,
+                        thumbnail,
+                    )? {
+                        bitmaps.insert(resource, (uri.into(), dims));
+                        continue;
+                    }
+                } else if resource.to_ascii_lowercase().ends_with(".png") {
+                    return Err(issue("Invalid Sketch PNG header"));
+                } else {
+                    prefix = Some(header);
+                }
+            } else if large && resource.starts_with("images/") && resource.to_ascii_lowercase().ends_with(".png") {
+                if let Some((uri, dims)) = super::bitmaps::project(
+                    archive_path,
+                    &resource,
+                    entry.size(),
+                    &mut entry,
+                    thumbnail,
+                )? {
+                    bitmaps.insert(resource, (uri.into(), dims));
+                    continue;
                 }
             }
             size += entry.size();
@@ -472,9 +501,13 @@ pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Va
                 ));
             }
             let mut bytes = Vec::new();
+            if let Some(header) = prefix {
+                bytes.extend_from_slice(&header);
+            }
+            let remaining_cap = (16u64 * 1024 * 1024 + 1).saturating_sub(bytes.len() as u64);
             entry
                 .by_ref()
-                .take(16 * 1024 * 1024 + 1)
+                .take(remaining_cap)
                 .read_to_end(&mut bytes)
                 .map_err(issue)?;
             entries.insert(resource, bytes);

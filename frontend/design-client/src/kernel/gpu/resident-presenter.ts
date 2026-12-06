@@ -288,6 +288,7 @@ export class ResidentPresenter {
     clear: readonly number[]
   }
   private textureSerials?: WeakMap<GPUTexture, number>
+  private targetViews = new WeakMap<GPUTexture, GPUTextureView[]>()
   private nextTextureSerial = 1
   private clearPipeline?: GPURenderPipeline
   private clearBind?: GPUBindGroup
@@ -718,7 +719,7 @@ export class ResidentPresenter {
   beginViewportRepair(before:object, after:object, contract:string, view:CanvasCamera, width:number, height:number,
     damage:Rect, origin={x:0,y:0}, copyRegions?:readonly Rect[], exactTile=false) {
     if (this.disposed || !contract || before === after || ![width,height,damage.x,damage.y,damage.w,damage.h,origin.x,origin.y].every(Number.isSafeInteger) ||
-        width<=0 || height<=0 || width*height>4_194_304 || damage.w<=0 || damage.h<=0 || damage.x<0 || damage.y<0 ||
+        width<=0 || height<=0 || width*height>16_777_216 || damage.w<=0 || damage.h<=0 || damage.x<0 || damage.y<0 ||
         damage.x+damage.w>width || damage.y+damage.h>height) return
     const regions = copyRegions ?? [damage]
     const contains = (outer:Rect, inner:Rect) => inner.x >= outer.x && inner.y >= outer.y &&
@@ -1614,14 +1615,15 @@ export class ResidentPresenter {
       encoder.copyTextureToTexture({ texture: retainedViewport }, { texture: this.backbuffer!.texture }, [w, h])
     }
     const passes = dirty && !shadeDirty ? 0 : drawSamples
+    const renderTarget = linear ? this.linearTarget!.texture : capture ?? this.backbuffer!.texture
+    let cachedViews = this.targetViews.get(renderTarget)
+    if (!cachedViews) { cachedViews = []; this.targetViews.set(renderTarget, cachedViews) }
     for(let phase=0;phase<passes;phase++){
+    const targetView = cachedViews[phase] ?? (cachedViews[phase] = renderTarget.createView({dimension:'2d',baseArrayLayer:phase,arrayLayerCount:1}))
     const pass = encoder.beginRenderPass({
         colorAttachments: [
           {
-            view: (linear
-              ? this.linearTarget!.texture
-              : capture ?? this.backbuffer!.texture
-            ).createView({dimension:'2d',baseArrayLayer:phase,arrayLayerCount:1}),
+            view: targetView,
             loadOp: dirty ? 'load' : 'clear',
             storeOp: 'store',
             clearValue: linear

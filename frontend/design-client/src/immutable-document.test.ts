@@ -5,6 +5,7 @@ import {
   captureImmutableTransforms,
   freezeOwnedDocument,
   freezeOwnedDocumentInTasks,
+  freezeTrustedJsonDocumentInTasks,
   immutableDocument,
 } from './immutable-document'
 
@@ -151,5 +152,17 @@ describe('immutable-document security and ownership contracts', () => {
     } finally {
       nowSpy.mockRestore()
     }
+  })
+
+  test('freezeTrustedJsonDocumentInTasks freezes nested plain JSON graphs and rejects custom prototypes', async () => {
+    const doc = blank('Trusted')
+    const shape = node('rectangle', 10, 20, 30, 40)
+    doc.nodes[shape.id] = shape
+    doc.pages[0].children = [shape.id]
+    expect(await freezeTrustedJsonDocumentInTasks(doc, () => true)).toBe(true)
+    expect(immutableDocument(doc)).toBe(true)
+    expect(immutableDocument(doc.nodes[shape.id].transform)).toBe(true)
+    class Custom { value = 1 }
+    expect(await freezeTrustedJsonDocumentInTasks({ bad: new Custom() }, () => true)).toBe(false)
   })
 })

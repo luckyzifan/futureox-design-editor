@@ -1274,7 +1274,7 @@ export function ProgressiveSurfaceImpl(
       acknowledged.current = undefined
       // A cold page may be superseded before its first worker request. An
       // unchanged document and raster scope retain the prior acknowledgement.
-      syncedDoc.current = restored?.length && synchronized ? doc : null
+      syncedDoc.current = synchronized ? doc : null
       lastSubmittedSyncDoc.current = syncedDoc.current
       setTiles(map)
       setDisplayed(null)

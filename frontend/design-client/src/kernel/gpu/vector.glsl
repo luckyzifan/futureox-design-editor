@@ -837,7 +837,8 @@ vec4 analyticGlass(vec2 p){
  bool capturedSpectrum=BYTE_SURFACE&&u[12].x>0.5;
  // Flat interior: finite nonnegative ray factors all multiply the exact
  // zero displacement to the same offset. Keep every weighted accumulation.
- bool sameRay=!BYTE_SURFACE&&all(equal((floatBitsToUint(field.xy)&uvec2(0x7fffffffu)),uvec2(0u)))&&dispersion>=0.&&dispersion<=1.&&u[11].z==3.&&u[11].w==8.&&all(lessThanEqual((floatBitsToUint(u[11].xy)&uvec2(0x7fffffffu)),uvec2(0x7f7fffffu)))&&all(notEqual(floatBitsToUint(u[11].xy),uvec2(0x80000000u)));
+ bool finiteOrigin=!capturedSpectrum||(all(lessThanEqual((floatBitsToUint(p)&uvec2(0x7fffffffu)),uvec2(0x7f7fffffu)))&&all(notEqual(floatBitsToUint(p),uvec2(0x80000000u))));
+ bool sameRay=finiteOrigin&&all(equal((floatBitsToUint(field.xy)&uvec2(0x7fffffffu)),uvec2(0u)))&&dispersion>=0.&&dispersion<=1.&&u[11].z==3.&&u[11].w==8.&&all(lessThanEqual((floatBitsToUint(u[11].xy)&uvec2(0x7fffffffu)),uvec2(0x7f7fffffu)))&&all(notEqual(floatBitsToUint(u[11].xy),uvec2(0x80000000u)));
  vec4 sharedRay=vec4(0);if(dispersion<0.001||sameRay){sharedRay=opticalRay(p,field.xy,1.);}
  vec4 result=vec4(0);
  if(dispersion<0.001){result=sharedRay;}else{

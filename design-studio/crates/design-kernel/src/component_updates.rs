@@ -29,7 +29,7 @@ fn endpoint_in_transformed_subtree(start:&str,patched:&BTreeSet<&str>,parents:&B
     }
 }
 fn blocks_scoped_patch(n:&Node)->bool{
- n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||!n.bindings.is_empty()||!n.style_refs.is_empty()||!n.variable_modes.is_empty()||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())||n.component.as_ref().is_some_and(|c|!c.properties.is_empty()||!c.slots.is_empty())
+ n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||n.bindings.keys().any(|k|crate::design_system::valid_property(k))||!n.style_refs.is_empty()||!n.variable_modes.is_empty()||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())||n.component.as_ref().is_some_and(|c|!c.properties.is_empty()||!c.slots.is_empty())
 }
 pub(crate) fn plan(before:&Document,after:&Document)->Result<Option<Plan>,String>{
  let patch=DocumentPatch::between(before,after).map_err(|e|e.to_string())?;
@@ -66,7 +66,7 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  }
  for id in &topology{
   if !before.nodes.contains_key(id){return Ok(None)}
-  if ancestors(id,&parent).iter().any(|id|{let n=next(id);n.component.is_some()||n.instance.is_some()||n.instance_origin.is_some()||n.component_set||n.component_key.is_some()}){return Ok(None)}
+  if ancestors(id,&parent).iter().any(|id|{let n=next(id);n.component.is_some()||n.instance.is_some()||n.instance_origin.is_some()||n.component_set}){return Ok(None)}
  }
  let mut definitions=BTreeSet::new();let mut instances=BTreeSet::new();let mut roots=BTreeSet::new();
  // A malformed partial reparent can temporarily make another island's child
@@ -157,6 +157,7 @@ impl State{
   let same_fonts=self.font_stamp.as_ref()==Some(&fonts.source_stamp());
   if !same_fonts{self.font_stamp=None;}
   if allow_pose&&same_fonts&&self.ledger.is_some()&&pose::eligible(previous,&patch)? {return self.apply_pose(patch)}
+  if same_fonts&&self.ledger.is_some()&&self.is_pure_reorder(previous,&patch) {return self.apply_reorder(patch)}
   if let Some(scope)=plan_patch(previous,&patch)? { return self.patch_scoped(patch,scope,fonts); }
   let mut doc=patch.apply(previous).map_err(|e|e.to_string())?;
   let scope=plan(previous,&doc)?;let before=doc.clone();let fonts=fonts.with_resources(&doc.fonts)?;
@@ -231,6 +232,78 @@ impl State{
   match result {
    Ok((update,encoded))=>{if !self.ledger.as_mut().unwrap().commit(update){self.ledger=None;}self.receipt=receipt;Ok(encoded)},
    Err(error)=>{doc.nodes.extend(backup);Err(error)}
+  }
+ }
+ fn is_pure_reorder(&self, previous: &Document, patch: &DocumentPatch) -> bool {
+  if !previous.animations.is_empty() { return false; }
+  if patch.fields.len() == 1 && patch.fields.contains_key("pages") && patch.nodes.is_empty() {
+   let Ok(pages) = serde_json::from_value::<Vec<crate::scene::Page>>(patch.fields["pages"].clone()) else { return false; };
+   if pages.len() != previous.pages.len() { return false; }
+   let mut changed = false;
+   for (bp, ap) in previous.pages.iter().zip(&pages) {
+    if bp.id != ap.id || bp.name != ap.name || bp.background != ap.background || bp.guides != ap.guides { return false; }
+    if bp.children == ap.children { continue; }
+    if crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children).is_none() { return false; }
+    changed = true;
+   }
+   return changed;
+  }
+  if !patch.fields.is_empty() || patch.nodes.len() != 1 { return false; }
+  let Some((id, Some(next))) = patch.nodes.first_key_value() else { return false; };
+  let Some(old) = previous.nodes.get(id) else { return false; };
+  if old.children == next.children
+   || old.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+   || next.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+   || crate::sketch_smart_layout::has_model(previous, old)
+   || old.boolean_operation.is_some()
+   || old.component.is_some()
+   || old.component_set
+   || old.instance.is_some()
+   || old.instance_origin.is_some()
+   || crate::dirty_region::displaced_child_permutation_ids(&old.children, &next.children).is_none()
+  {
+   return false;
+  }
+  let parent = parents(previous);
+  if ancestors(id, &parent).iter().any(|anc| {
+   let n = &previous.nodes[anc];
+   n.component.is_some() || n.component_set || n.boolean_operation.is_some() || n.repeat.is_some()
+  }) {
+   return false;
+  }
+  let mut probe = old.clone();
+  probe.children = next.children.clone();
+  &probe == next
+ }
+ fn apply_reorder(&mut self, patch: DocumentPatch) -> Result<String, String> {
+  let receipt = self.receipt.checked_add(1).ok_or("DERIVED_STATE_EXHAUSTED")?;
+  let doc = self.document.as_mut().unwrap();
+  if let Some(pages_val) = patch.fields.get("pages") {
+   let pages: Vec<crate::scene::Page> = serde_json::from_value(pages_val.clone()).map_err(|e| e.to_string())?;
+   let reply = Reply {
+    nodes: BTreeMap::new(),
+    removed: Vec::new(),
+    receipt,
+    stats: Stats { scoped: true, instance_roots: 0, layout_roots: 0, total_nodes: doc.nodes.len(), pose: false },
+   };
+   let encoded = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
+   doc.pages = pages;
+   self.receipt = receipt;
+   return Ok(encoded);
+  }
+  let (id, node) = patch.nodes.into_iter().next().unwrap();
+  let node = node.unwrap();
+  let backup = doc.nodes[&id].clone();
+  doc.nodes.insert(id.clone(), node);
+  let reply = Reply {
+   nodes: BTreeMap::new(),
+   removed: Vec::new(),
+   receipt,
+   stats: Stats { scoped: true, instance_roots: 0, layout_roots: 0, total_nodes: doc.nodes.len(), pose: false },
+  };
+  match serde_json::to_string(&reply).map_err(|e| e.to_string()) {
+   Ok(encoded) => { self.receipt = receipt; Ok(encoded) }
+   Err(error) => { doc.nodes.insert(id, backup); Err(error) }
   }
  }
 

@@ -991,7 +991,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const bytes =
         files[`images/${hash}`] ||
         (p.image?.dataBlob !== undefined ? getBlob(p.image.dataBlob) : undefined)
-      if (!bytes) throw new Error('FIG 缺少图片资源')
+      if (!bytes) {
+        if (p.visible === false || (typeof p.opacity === 'number' && p.opacity <= 0)) {
+          note?.('missing invisible image fill')
+          warnings.add('FIG 隐藏图片填充缺少图片资源，已跳过该隐藏填充')
+          return undefined
+        }
+        throw new Error('FIG 缺少图片资源')
+      }
       let image = imageUris.get(bytes)
       if (image === undefined) {
         const mime = bytes[0] === 137 ? 'png' : bytes[0] === 255 ? 'jpeg'
@@ -1046,9 +1053,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
     }
     const dash: unknown = record.dashPattern ?? []
-    if (!Array.isArray(dash) || dash.some((value) => !Number.isFinite(value) || value < 0) ||
-      (dash.length > 0 && dash.every((value) => value === 0)))
+    if (!Array.isArray(dash) || dash.some((value) => !Number.isFinite(value) || value < 0))
       throw new Error('FIG 虚线参数暂不能无损表达；原文件未修改')
+    if (dash.length > 0 && dash.every((value) => value === 0)) {
+      note?.('zero dashPattern')
+      warnings.add('FIG 全零虚线参数已按实线导入')
+    }
     const normalizedDash = dash.map((value: number) =>
       value > 0 && value < 1e-6 ? (value >= 5e-7 ? 1e-6 : 0) : value,
     )

@@ -1591,10 +1591,14 @@ impl Engine {
             {
                 support.revision = self.geo_revision;
             }
-            self.page_support = None;
+            if let Some(pcache) = &mut self.page_support
+                && pcache.revision == prior_revision
+            {
+                pcache.revision = self.geo_revision;
+            }
             let parents = &self.render_index.as_ref().unwrap().parents;
             if let Some(cache) = &mut self.camera_prepare {
-                cache.paint_changed(self.geo_revision, self.doc.as_ref().unwrap(), fragment_ids.into_iter(), parents, false);
+                cache.children_reordered(self.geo_revision, fragment_ids.into_iter(), parents);
             }
             self.cpu_geometry.retag(self.geo_revision);
         } else if !damage.full && let Some(proof) = pose {
@@ -1721,10 +1725,6 @@ impl Engine {
             || old_node.component_set
             || old_node.instance.is_some()
             || old_node.instance_origin.is_some()
-            || old_node.component_key.is_some()
-            || old_node.children.iter().any(|cid| {
-                source.nodes.get(cid).is_none_or(crate::sketch_masks::starts)
-            })
         {
             return None;
         }
@@ -1737,7 +1737,10 @@ impl Engine {
         let displaced = crate::dirty_region::displaced_child_permutation_ids(&old_node.children, &next_node.children)?;
         if displaced.is_empty()
             || displaced.iter().any(|cid| {
-                source.nodes.get(cid).is_none_or(|n| n.mask || n.mask_chain.is_some() || crate::sketch_fade::active(n))
+                index.in_sketch_mask_chain(cid)
+                    || source.nodes.get(cid).is_none_or(|n| {
+                        n.mask || n.mask_chain.is_some() || crate::sketch_masks::starts(n) || crate::sketch_fade::active(n)
+                    })
             })
         {
             return None;

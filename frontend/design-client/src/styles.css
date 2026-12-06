@@ -2237,6 +2237,7 @@ body:has(.app-shell[data-color-picking="true"]) .feature-backdrop{visibility:hid
 .sketch-inspector-alignment .selection-spacing-fields { flex: 1 0 96px; max-width: 140px; margin: 0 0 0 auto; }
 .sketch-inspector-alignment .selection-spacing-fields.field-grid { grid-template-columns: minmax(0, 1fr); margin: 0; }
 .geometry-position, .geometry-rotation, .geometry-dimensions { display: grid; gap: 6px; align-items: center; margin: 4px 0 8px; }
+fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 0; min-inline-size: 0; }
 .property-variable-slot, .property-variable-field, .variable-picker, .layer-variable-modes { display: grid; gap: 4px; min-width: 0; }
 .property-variable-field { grid-template-columns: minmax(0, 1fr); }
 .property-variable-slot > button, .property-variable-field > button { justify-self: start; }

@@ -185,8 +185,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // never publish new camera/content authority across this boundary.
     const projection = cameraProjection.current
     projection?.history.bind(currentHistoryScope.current)
-    if (canvas.current && p.livePanCamera) {
-      const willChange = p.panGestureActive && allowed ? 'transform' : ''
+    if (canvas.current && (p.livePanCamera || p.zoomInputActive)) {
+      const willChange = (p.panGestureActive || p.zoomInputActive) && allowed ? 'transform' : ''
       if (canvas.current.style.willChange !== willChange) canvas.current.style.willChange = willChange
     }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined

@@ -144,3 +144,27 @@ test('actual zoom control inside source workspace context never becomes an autho
  await key('Escape');await type('50');await key('Enter')
  expect(editor.state.view.zoom).toBe(.5);expect(input().validity.customError).toBe(false)
 })
+
+test('a legal unchanged normalization clears pending edits while a rejected mutation preserves the dirty draft',async()=>{
+ function ClampHarness(){
+  const s=useSyncExternalStore(editor.subscribe,editor.snapshot)
+  return <PendingEditContext.Provider value={editor}><NumberField label="X" value={s.doc.nodes[a].transform[4]} onChange={next=>editor.updateProperties([a],n=>{n.transform[4]=Math.min(0,next)},'夹紧 X')}/></PendingEditContext.Provider>
+ }
+ await act(async()=>root.render(<ClampHarness/>))
+ const before=editor.state.doc
+ await type('250');await key('Enter')
+ expect(editor.state.doc).toBe(before)
+ expect(hasPendingEdits(editor)).toBe(false)
+ expect(commitPendingEdits(editor)).toBe(true)
+ expect(input().value).toBe('0')
+
+ await act(async()=>editor.setMutationRestriction('只读'))
+ await type('300');await key('Enter')
+ expect(editor.state.doc).toBe(before)
+ expect(hasPendingEdits(editor)).toBe(true)
+ await act(async()=>{expect(commitPendingEdits(editor)).toBe(false)})
+ expect(input().value).toBe('300')
+ await act(async()=>editor.setMutationRestriction(undefined))
+ await key('Escape')
+ expect(hasPendingEdits(editor)).toBe(false)
+})

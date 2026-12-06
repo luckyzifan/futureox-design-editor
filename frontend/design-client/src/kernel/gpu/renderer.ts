@@ -8603,7 +8603,7 @@ export class GpuRenderer {
       Object.values(input.rect).every(v => Number.isInteger(v) && Math.abs(v) < 1048576)
     const extrema = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && boundedSolidMask &&
       r >= 16 && integerTaps && this.driver.scalarMaskExtrema && this.analyticPaintFusionEnabled() &&
-      !this.scene.colorManagement && !input.logicalBounds
+      !input.logicalBounds
     let current = input
     for (const axis of [0, 1]) {
       if (extrema) {
@@ -10077,7 +10077,7 @@ export class GpuRenderer {
     // color/mip policy, completion and pressure gates still decide every hit.
     // Explicit outputs and unowned loaders keep their established paths.
     const displayImages = present && !readback && !!this.driver.captureDisplay &&
-      this.driver.name === 'webgpu' && !!this.driver.managed && !this.driver.hdr &&
+      this.driver.name === 'webgpu' && !this.driver.hdr &&
       import.meta.env.VITE_DESIGN_RESIDENT_IMAGE_REUSE !== '0'
     this.residentImageRequest = displayImages &&
       (import.meta.env.VITE_DESIGN_RESIDENT_IMAGE_REUSE === '1' || !scene.interactionRetained)

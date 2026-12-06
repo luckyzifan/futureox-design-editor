@@ -123,17 +123,12 @@ export class TexturePrefix {
     const layout = this.device.createPipelineLayout({
       bindGroupLayouts: [this.sourceLayout, this.scratchLayout],
     })
-    this.scan = await this.device.createComputePipelineAsync({
-      layout,
-      compute: { module, entryPoint: 'prefixScan' },
-    })
-    this.solve = await this.device.createComputePipelineAsync({
-      layout,
-      compute: { module, entryPoint: 'prefixSolve' },
-    })
-    for (let channel = 0; channel < 4; channel++)
-      this.resolve.push(
-        await this.device.createRenderPipelineAsync({
+    const rgbEnabled = import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0'
+    const [scan, solve, ...rest] = await Promise.all([
+      this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixScan' } }),
+      this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixSolve' } }),
+      ...[0, 1, 2, 3].map((channel) =>
+        this.device.createRenderPipelineAsync({
           layout,
           vertex: { module, entryPoint: 'quad' },
           fragment: {
@@ -144,16 +139,25 @@ export class TexturePrefix {
           },
           primitive: { topology: 'triangle-list' },
         }),
-      )
-    if (import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0') {
-      this.solveRgb = await this.device.createComputePipelineAsync({
-        layout, compute: { module, entryPoint: 'prefixSolveRgb' },
-      })
-      this.resolveRgb = await this.device.createRenderPipelineAsync({
-        layout, vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint: 'prefixResolveRgb', targets: [{ format: 'rgba32float' }] },
-        primitive: { topology: 'triangle-list' },
-      })
+      ),
+      ...(rgbEnabled
+        ? [
+            this.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'prefixSolveRgb' } }),
+            this.device.createRenderPipelineAsync({
+              layout,
+              vertex: { module, entryPoint: 'quad' },
+              fragment: { module, entryPoint: 'prefixResolveRgb', targets: [{ format: 'rgba32float' }] },
+              primitive: { topology: 'triangle-list' },
+            }),
+          ]
+        : []),
+    ])
+    this.scan = scan as GPUComputePipeline
+    this.solve = solve as GPUComputePipeline
+    this.resolve.push(...(rest.slice(0, 4) as GPURenderPipeline[]))
+    if (rgbEnabled) {
+      this.solveRgb = rest[4] as GPUComputePipeline
+      this.resolveRgb = rest[5] as GPURenderPipeline
     }
   }
   resetCounters(encoder: GPUCommandEncoder) {
@@ -300,12 +304,15 @@ export class TexturePrefix {
     // A regional box can write past its source on the filtered axis. The
     // result plane is indexed by the output length in both solve and resolve.
     const bandSize = prefixBandSize(length, maxBandLines, box ? outputLength : length)
+    const targetView = target.createView()
+    const inputViews = [0, 1, 2].map((i) => (inputs[i] || inputs[0]).createView())
+    const u = new Float32Array(base.length)
     let drawn = false
     for (let channel = 0; channel < 4; channel++) {
       if (!(channels & (1 << channel))) continue
       for (let first = 0; first < lineCount; first += bandSize) {
         const count = Math.min(bandSize, lineCount - first)
-        const u = base.slice()
+        u.set(base)
         u.set([length, first, count, axis], 192)
         u.set([channel, box ? originalRadius : rational||certifiedTent||wideRational ? Math.floor(originalRadius) - 1 : originalRadius,
           box ? 4 : wideRational?3:certifiedTent?2:rational ? 1 : 0, boundBits], 196)
@@ -314,10 +321,9 @@ export class TexturePrefix {
           layout: this.sourceLayout,
           entries: [
             { binding: 0, resource: this.uniform(u) },
-            ...[0, 1, 2].map((i) => ({
-              binding: i + 1,
-              resource: (inputs[i] || inputs[0]).createView(),
-            })),
+            { binding: 1, resource: inputViews[0] },
+            { binding: 2, resource: inputViews[1] },
+            { binding: 3, resource: inputViews[2] },
           ],
         })
         // uniform() may submit and replace the caller's bounded command encoder.
@@ -342,7 +348,7 @@ export class TexturePrefix {
           timestampWrites: this.measure?.('prefix-resolve', outputLength, count, originalRadius, channel),
           colorAttachments: [
             {
-              view: target.createView(),
+              view: targetView,
               loadOp: drawn ? 'load' : 'clear',
               storeOp: 'store',
               clearValue: [0, 0, 0, opaqueAlpha ? 1 : 0],
@@ -376,18 +382,23 @@ export class TexturePrefix {
     const offset = geometry.offset
     const crossOffset = geometry.crossOffset
     const rational = !Number.isInteger(radius) || radius > 512
+    const targetView = target.createView()
+    const inputViews = [0, 1, 2].map(i => (inputs[i] || inputs[0]).createView())
+    const u = new Float32Array(base.length)
     let drawn = false
     for (let first = 0; first < lineCount; first += bandSize) {
       const count = Math.min(bandSize, lineCount - first)
       let lastGroup!: GPUBindGroup
       for (let channel = 0; channel < 3; channel++) {
-        const u = base.slice()
+        u.set(base)
         u.set([length, first, count, axis], 192)
         u.set([channel, rational||certifiedTent||wideRational ? Math.floor(radius) - 1 : radius, wideRational?3:certifiedTent?2:rational ? 1 : 0, rationalBoundBits], 196)
         u.set([offset, outputLength, crossOffset, geometry.padding], 200)
         lastGroup = this.device.createBindGroup({ layout: this.sourceLayout, entries: [
           { binding: 0, resource: this.uniform(u) },
-          ...[0, 1, 2].map(i => ({ binding: i + 1, resource: (inputs[i] || inputs[0]).createView() })),
+          { binding: 1, resource: inputViews[0] },
+          { binding: 2, resource: inputViews[1] },
+          { binding: 3, resource: inputViews[2] },
         ] })
         const encoder = getEncoder()
         const scan = encoder.beginComputePass({ timestampWrites: this.measure?.('prefix-scan', length, count, radius, channel) })
@@ -400,7 +411,7 @@ export class TexturePrefix {
       }
       const resolve = getEncoder().beginRenderPass({
         timestampWrites: this.measure?.('prefix-resolve', outputLength, count, radius, -1),
-        colorAttachments: [{ view: target.createView(), loadOp: drawn ? 'load' : 'clear',
+        colorAttachments: [{ view: targetView, loadOp: drawn ? 'load' : 'clear',
           storeOp: 'store', clearValue: [0, 0, 0, 1] }],
       })
       resolve.setPipeline(this.resolveRgb!); resolve.setBindGroup(0, lastGroup); resolve.setBindGroup(1, this.scratchGroup!)

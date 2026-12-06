@@ -1,5 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
-import { documentPatch, documentTransitionNodeIds, equalValue, peekChangedNodes } from '../document-patch'
+import { documentPatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes } from '../document-patch'
 import {
   noise_fill_preset_json,
   hit_test_json,
@@ -81,6 +81,26 @@ export function kernelSpatialRasterDocument(doc: DesignDocument, selected: reado
     { document: DesignDocument; outlines: Record<string, SpatialPatch> }
   return { document: result.document, geometry: applySpatialPatches(doc, result.outlines) }
 }
+function isChildOrderPermutation(before: readonly string[], after: readonly string[]): boolean {
+  if (before === after) return true
+  if (before.length !== after.length) return false
+  const remaining = new Set(before)
+  if (remaining.size !== before.length) return false
+  for (let i = 0; i < after.length; i++) {
+    if (!remaining.delete(after[i])) return false
+  }
+  return remaining.size === 0
+}
+function sameOwnFieldsExcept(a: object, b: object, except: string): boolean {
+  const keysA = Object.keys(a), keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]
+    if (!Object.hasOwn(b, key)) return false
+    if (key !== except && !Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false
+  }
+  return true
+}
 export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   if (doc.schemaVersion < 24 || !ready) return doc
   const cached = spatialViews.get(doc)
@@ -101,6 +121,60 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
     if (remaining >= 0 && matrices.length > 0 && matrices.every(validNodeTransform)) {
       spatialViews.set(doc, { view: doc, flatPoseBytes: remaining })
       return doc
+    }
+  }
+  if (plainJson && immutableDocument(doc)) {
+    const transition = documentTransition(doc)
+    const baseBytes = transition && immutableDocument(transition.before)
+      ? spatialViews.get(transition.before)?.flatPoseBytes
+      : undefined
+    if (transition && baseBytes !== undefined && !transition.references) {
+      const ids = documentTransitionNodeIds(transition.before, doc)
+      if (ids && ids.size <= 256) {
+        if (!transition.structural && transition.before.pages === doc.pages &&
+            sameOwnFieldsExcept(transition.before, doc, 'nodes') && ids.size > 0) {
+          let transformOnly = true
+          for (const id of ids) {
+            const old = transition.before.nodes[id], next = doc.nodes[id]
+            if (!old || !next || !sameOwnFieldsExcept(old, next, 'transform') || !validNodeTransform(next.transform)) {
+              transformOnly = false
+              break
+            }
+          }
+          const remaining = baseBytes - 256 * ids.size
+          if (transformOnly && remaining >= 0) {
+            spatialViews.set(doc, { view: doc, flatPoseBytes: remaining })
+            return doc
+          }
+        } else if (ids.size <= 16) {
+          const rootKeys = Object.keys(transition.before) as (keyof DesignDocument)[]
+          const sameNonGraphRoots = rootKeys.length === Object.keys(doc).length &&
+            rootKeys.every(k => k === 'nodes' || k === 'pages' ||
+              (Object.hasOwn(doc, k) && Object.is(transition.before[k], doc[k])))
+          const pagesPermuted = sameNonGraphRoots && (transition.before.pages === doc.pages ||
+            (transition.before.pages.length === doc.pages.length &&
+              transition.before.pages.every((page, i) => {
+                const nextPage = doc.pages[i]
+                return page === nextPage || (sameOwnFieldsExcept(page, nextPage, 'children') &&
+                  isChildOrderPermutation(page.children, nextPage.children))
+              })))
+          if (pagesPermuted) {
+            let childrenPermutedOnly = true
+            for (const id of ids) {
+              const old = transition.before.nodes[id], next = doc.nodes[id]
+              if (!old || !next || !sameOwnFieldsExcept(old, next, 'children') ||
+                  !isChildOrderPermutation(old.children, next.children)) {
+                childrenPermutedOnly = false
+                break
+              }
+            }
+            if (childrenPermutedOnly) {
+              spatialViews.set(doc, { view: doc, flatPoseBytes: baseBytes })
+              return doc
+            }
+          }
+        }
+      }
     }
   }
   const patches = JSON.parse(spatial_projections_json(JSON.stringify(doc), plainJson && immutableDocument(doc))) as

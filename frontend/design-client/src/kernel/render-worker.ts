@@ -2225,11 +2225,16 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       if(request.command==='prepare-source-display'){
         if(!gpu&&preparation&&backend==='webgpu'&&!executionPolicy.cpuOnly&&!executionPolicy.hdrCompositing){
           const {createGpu}=await import('./gpu/factory')
-          const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,false,{documentSpace:'srgb',referenceWhiteNits:203,peakLuminanceNits:1000},
+          const defaultSrgbColor = {documentSpace:'srgb' as const,referenceWhiteNits:203,peakLuminanceNits:1000}
+          const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,false,defaultSrgbColor,
             managedImageLoader,false,true,!!executionPolicy.imageMips,!!executionPolicy.imageAtlas,false,executionPolicy.gpuWorkingBudgetMiB),engine()])
           if(renderer.status==='rejected')throw renderer.reason
           if(kernelReady.status==='rejected'){renderer.value.dispose();throw kernelReady.reason}
           gpu=renderer.value
+          colorKey = '{"documentSpace":"srgb","referenceWhiteNits":203.0,"peakLuminanceNits":1000.0}'
+          preference = backend
+          referenceGpu = false
+          solidBatchGpu = true
           await gpu.driver.prepareSourceDisplay?.()
         }
         self.postMessage({id:request.id});return
@@ -3187,7 +3192,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 displayFrame && !request.readback && !request.png && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview &&
                 allowsResidentSdr(executionPolicy) && !canvasDisplayFilters && !previewDisplayFilters && !canvasMath &&
-                !canvasTentRadius && !canvasImageSource && !canvasMaterialSource && renderOptions.width * renderOptions.height <= 4_194_304) {
+                !canvasTentRadius && !canvasImageSource && !canvasMaterialSource && renderOptions.width * renderOptions.height <= 16_777_216) {
               const frame = displayFrame
               const physical = { x: frame.view.x * frame.dpr, y: frame.view.y * frame.dpr, zoom: frame.view.zoom * frame.dpr }
               const { width, height, view } = renderOptions

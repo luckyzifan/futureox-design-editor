@@ -1440,6 +1440,13 @@ export class DesktopSession {
     if (this.disposed || this.recoveryPaused || this.editor.interactionActive || hasPendingEdits(this.editor)) return false
     if (pending && !this.dirty) return true
     const document = this.currentDocument, generation = this.generation
+    if (checkpoint && !this.dirty && !this.workspacePending &&
+        this.workspaceDeltaBase?.document === document &&
+        this.workspaceHeads.get(document.id) === this.workspaceDeltaBase.revision) {
+      this.publish()
+      desktopPet.event('save')
+      return true
+    }
     const delta = checkpoint && !this.dirty ? undefined : this.currentWorkspaceDelta()
     if (delta) {
       if (isEmptyWorkspaceSaveDelta(delta)) {

@@ -24,7 +24,7 @@ import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { figReceipt } from '../fig-document'
-import { interactionDocumentSource } from './interaction-document-source'
+import { interactionDocumentSource, poseOrigin } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
@@ -1024,8 +1024,11 @@ export class KernelClient {
           if (!interaction) this.authoredPreparation.invalidate()
           deriveFrom = interaction ? this.authoredPreparation.receiptFor(document) : undefined
           if(interaction&&!deriveFrom){
-            const source=interactionDocumentSource(document)
-            if(source){deriveFrom=this.authoredPreparation.receiptFor(source.document);if(deriveFrom)derivedTransforms=source.transforms}
+            const source=interactionDocumentSource(document) ?? poseOrigin(document)
+            if(source && Object.keys(source.transforms).length<=16){
+              deriveFrom=this.authoredPreparation.receiptFor(source.document)
+              if(deriveFrom)derivedTransforms=source.transforms
+            }
           }
           if (deriveFrom) { /* Empty derivation carries no authored JSON or patch. */ }
           else if (snapshot?.id === document.id) {
@@ -1052,10 +1055,15 @@ export class KernelClient {
                   (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
                     supportsExactTransformPatch(snapshot, transition.patch)))
               const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH !== '0' &&
-                options.renderIntent === 'canvas' && options.tileViewport?.length === 0 &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
+                (options.renderIntent === 'preview' || options.renderIntent === 'canvas') &&
                 supportsExactTransformPatch(snapshot,transition.patch)
-              const inline = !interaction && !!nativeSerializer && Object.keys(transition.patch.nodes).length === 1 &&
+              const patchEntries = Object.values(transition.patch.nodes)
+              const smallInlineNodes = patchEntries.length >= 1 && patchEntries.length <= 16 &&
+                patchEntries.every(n => !!n && (!n.network || n.network.vertices.length <= 256) &&
+                  (!n.vectorGeometry || (n.vectorGeometry.fill.length <= 256 &&
+                    (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
+              const inline = !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
               patch = bitmap ? JSON.stringify(bitmap) : inline && boundedPatchWire(inline)
                 ? inline : nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)

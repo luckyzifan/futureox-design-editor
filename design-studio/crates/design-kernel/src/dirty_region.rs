@@ -840,7 +840,7 @@ fn patch_damage_impl(
             let Some(node) = doc.nodes.get(node_id) else {
                 return true;
             };
-            if node.layout.is_some()
+            if node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
                 || node.sizing.as_ref().is_some_and(|s| {
                     matches!(s.width, crate::layout::SizeMode::Hug)
                         || matches!(s.height, crate::layout::SizeMode::Hug)
@@ -900,11 +900,30 @@ fn patch_damage_impl(
         // certificate yet.
         return full("glass-effect");
     }
+    let pure_child_order = |id: &str| {
+        let (Some(old), Some(new)) = (before.nodes.get(id), after.nodes.get(id)) else {
+            return false;
+        };
+        if old.children == new.children
+            || old.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || new.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+            || crate::sketch_smart_layout::has_model(before, old)
+            || crate::sketch_smart_layout::has_model(after, new)
+        {
+            return false;
+        }
+        if displaced_child_permutation_ids(&old.children, &new.children).is_none() {
+            return false;
+        }
+        let mut probe = old.clone();
+        probe.children = new.children.clone();
+        &probe == new
+    };
     for id in &edited {
         if component_definition(before, id) || component_definition(after, id) {
             return full("component-definition");
         }
-        if !resolved_material && (propagation_chain(before, &parents_before, id)
+        if !resolved_material && !pure_child_order(id) && (propagation_chain(before, &parents_before, id)
             || propagation_chain(after, &parents_after, id))
         {
             return full("propagation-chain");

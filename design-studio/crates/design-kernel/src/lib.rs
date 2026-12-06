@@ -755,7 +755,6 @@ mod wasm {
             && projections.is_empty()
             && doc.animations.is_empty()
             && !crate::repeat::has_repeats(&doc)
-            && !crate::components::has_components(&doc)
         {
             return Ok((capacity::document_byte_limit() - json.len()).to_string());
         }

@@ -845,7 +845,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
   const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && ['vector','rectangle','line','ellipse','star','polygon'].includes(n.kind)
-  const positionFixedByStack = sketchStyles && constraintFlow && !n.sizing?.absolute
+  const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
     <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
@@ -1109,7 +1109,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </div> : <>
             <h3>{tr("位置")}</h3>
             <AlignmentControls editor={editor} compact />
-            <div className="geometry-position">{positionFields}</div>
+            <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
             <div className="geometry-rotation">
               {angleField}
               <div className="geometry-actions">

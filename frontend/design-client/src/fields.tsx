@@ -99,9 +99,23 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
     original.current = v; dirty.current = false
     if (changedValue) {
       const before = editor?.state.doc
+      if (editor) editor.lastChangeOutcome = 'idle'
       committingValue.current = v
       try { (resolved?.commit ?? onChange)(v) } finally { committingValue.current = null }
       if (editor && editor.state.doc === before) {
+        if (editor.lastChangeOutcome === 'unchanged') {
+          if (draftRevision.current === revision) {
+            original.current = value
+            draft.current = String(value)
+            dirty.current = false
+            if (input.current) input.current.value = shown(value)
+            setValidity('')
+            changed()
+          }
+          diagnostic.finish(false, true)
+          return draftRevision.current === revision && !dirty.current && !composing.current &&
+            editor.sessionGeneration === ownerSession && target() === ownerTarget
+        }
         if (draftRevision.current === revision) {
           original.current = previousOriginal; draft.current = previousDraft; dirty.current = true
         }
@@ -200,7 +214,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
         }
         if (e.key === 'Escape') {
           e.preventDefault(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
-          e.currentTarget.value = String(value); setValidity(''); changed()
+          e.currentTarget.value = shown(value); setValidity(''); changed()
         }
         if (e.key === 'Enter' && finish()) e.currentTarget.blur()
       }}

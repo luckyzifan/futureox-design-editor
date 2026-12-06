@@ -447,6 +447,12 @@ pub(crate) fn document_digest(value: &Value) -> Result<String> {
     document_hash(value, "DOCUMENT_TOO_LARGE")
 }
 
+pub(crate) fn document_digest_and_bytes(value: &Value) -> Result<(usize, String)> {
+    let (bytes, digest) = bounded_json_hash(value, document_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    validate_document(value)?;
+    Ok((bytes, digest))
+}
+
 /// Validate and hash a document within the exact byte budget without allocating
 /// a discarded multi-megabyte JSON buffer.
 pub(crate) fn document_hash(value: &Value, limit_code: &'static str) -> Result<String> {
