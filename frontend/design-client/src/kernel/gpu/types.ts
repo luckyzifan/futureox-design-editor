@@ -510,6 +510,8 @@ export interface Driver {
   commandSubmissions?: number
   /** Render-call intent, never a document/scene capability. Omission is exact. */
   prepareScene?(scene: GpuScene, displayOnly?: boolean, gradientFusion?: boolean): Promise<void>
+  /** Prepare optional exact batching once a complete display frame is available. */
+  warmCanvasPrograms?(): void
   prepareFilters?(prefixUseful?: boolean): Promise<void>
   /** Before begin, retire pending prior-frame image leases if geometry may
    * replace an in-flight buffer. Caller accounts scratch deltas across await. */

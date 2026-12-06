@@ -4,7 +4,7 @@ import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,noteHostedSourceImageLayer} fr
 import {sourceSolidLayerDisplay} from './source-solid-layers'
 import {gaussianPrefixWorthwhile,gaussianPrefixDemand} from './gaussian-selection'
 import {straight_srgb8_table} from '../../generated/design-kernel/design_kernel'
-import { compositorSource } from './compositor-source'
+import { byteSamplingShader, compositorSource, samplingShader, vectorShader } from './compositor-source'
 import { windowsCompositorShaders } from './windows-compositor'
 import {BoxPrefix,BOX_PREFIX_BYTES,uniformBoxRadius} from './box-prefix'
 import { pageBackgroundProof, pageBackgroundSource, pixelContentProof } from './page-background'
@@ -18,10 +18,8 @@ import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
-import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
 import { minifiedPreviewRgba8, unorm8ToFloat32 } from './rgba8'
-import samplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
 import { unmanagedByteGaussianBox } from './gaussian-region'
@@ -55,7 +53,6 @@ import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientPhaseFieldLayout } from './gradient-phase-field'
 import { isDisplayBudgetError } from './display-budget'
-import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
 import { areaShaderWgsl } from './area-shader'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
@@ -370,7 +367,7 @@ export class WebGpuDriver implements Driver {
   private displayImagePreparing?: Promise<void>
   displayImageSourcePasses = 0
   readonly scalarAlphaFilter = true
-  readonly innerShadowPaintOver = true
+  get innerShadowPaintOver() { return this.exactShadowOver }
   get exactShadowOver() { return !this.bakedCompositor || !!this.shadowOverPipeline }
   private displayFilters = false
   private displayFilterRadiusLimit?: number
@@ -647,6 +644,9 @@ private queuedNativeInteractionPresentation = false
   private requiresExactBoxFilters = false
   private modePipelines = new Map<number, GPURenderPipeline>()
   private readonly bakedPaint = new Map<number, GPURenderPipeline>()
+  private bakedTint?: GPURenderPipeline
+  private pendingAnalyticWarmup = false
+  private shadowWarmup?: boolean
   private filterPipelines: GPURenderPipeline[] = []
   private smallExactBoxPipeline?: GPURenderPipeline
   private smallExactBoxBuild?: Promise<void>
@@ -970,6 +970,16 @@ private queuedNativeInteractionPresentation = false
     })
     if (this.managed) this.modePipelines.set(12, this.paintPipeline)
     })
+    if (this.bakedCompositor?.['fragment:67:0']) {
+      this.pipelines.register('tint:normal', async () => {
+        const stage = this.compositorStage(module, 'fragment', 67, 0)
+        this.bakedTint = await this.device.createRenderPipelineAsync({
+          layout, vertex: { module: stage.module, entryPoint: 'quad' },
+          fragment: { ...stage, targets: [{ format: this.layerFormat }] },
+          primitive: { topology: 'triangle-list' },
+        })
+      }, false)
+    }
     if (this.bakedCompositor) for (const kind of gpuPaintKinds.keys()) {
       this.pipelines.register(`paint:${kind}`, async () => {
         const stage = this.compositorStage(module, 'fragment', 2, kind)
@@ -1102,7 +1112,9 @@ private queuedNativeInteractionPresentation = false
       fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
       primitive: { topology: 'triangle-list' },
     })
-    if (!this.bakedCompositor || import.meta.env.VITE_DESIGN_LAZY_PIPELINES === '0') {
+    if (this.bakedCompositor && import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0') {
+      this.pendingAnalyticWarmup = true
+    } else {
       await this.pipelines.prepare(['solid:analytic'])
     }
     })
@@ -1414,12 +1426,21 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           modes.delete(2)
         }
       }
+      if (modes.has(67) && this.bakedCompositor['fragment:67:0'] && nodes.every(node => !node.tint || node.tint.blend === 'normal')) {
+        required.add('tint:normal')
+        modes.delete(67)
+      }
       if (nodes.some(node => node.effects.some(effect =>
-        effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow')))) required.add('compose:shadow')
-      await Promise.all([
-        this.pipelines.prepare(required), this.prepareModes(modes),
-        ...(this.canvasBlurRequested ? [this.prepareCanvasSpatialBlur(modes)] : []),
-      ])
+        effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow')))) {
+        // Separate exact shadow and blend passes remain available while the
+        // fused shader compiles, including when a viewport needs a readback.
+        if (import.meta.env.VITE_DESIGN_LAZY_PIPELINES !== '0') this.shadowWarmup ??= true
+        else required.add('compose:shadow')
+      }
+      const jobs = [this.pipelines.prepare(required), this.prepareModes(modes)]
+      if (this.canvasBlurRequested) jobs.push(this.prepareCanvasSpatialBlur(modes))
+      const failure = (await Promise.allSettled(jobs)).find(result => result.status === 'rejected')
+      if (failure?.status === 'rejected') throw failure.reason
     } else {
       await this.pipelines.prepare(required)
     }
@@ -1460,6 +1481,22 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if (displayImageRequested) await this.prepareDisplayImagePipeline()
   }
+  warmCanvasPrograms() {
+    if (!this.bakedCompositor || this.disposed || this.terminal) return
+    const jobs: string[] = []
+    if (this.pendingAnalyticWarmup) {
+      this.pendingAnalyticWarmup = false
+      jobs.push('solid:analytic')
+    }
+    if (this.shadowWarmup) {
+      this.shadowWarmup = false
+      jobs.push('compose:shadow')
+    }
+    // Each capability becomes available only after the pipeline compiles.
+    // A failed optional optimization keeps the equivalent exact passes.
+    if (jobs.length) void this.pipelines.prepare(jobs).catch(() => undefined)
+  }
+
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
     await Promise.all([
@@ -3726,7 +3763,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[16] === IMAGE_RESOLVE_STEP_MODE ? (displayImage ? this.displayImagePipeline! : this.imageResolveStepPipeline!) : u[16] === 50 ? this.shadowOverPipeline! : u[16] === 48 ? this.resolveStepPipeline! : u[16] === 47 ? this.solidPaintOverPipeline! : u[16] === 31 ? (sampleOnly?(this.managed===true?this.sampleOnlyColorPipeline!:this.sampleOnlyBytePipeline!):this.areaPipeline!) : this.managed && u[16] === 3 && u[17] === 0
         ? (integerCentres ? this.normalCornerPipeline! : this.normalPipeline!) :
       this.managed && u[16] === 0 ? (integerCentres ? this.copyCornerPipeline! : this.copyPipeline!) :
-      bakedPaint ? bakedPaint :
+      bakedPaint ? bakedPaint : u[16] === 67 && u[17] === 0 && this.bakedTint ? this.bakedTint :
       (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64) ? this.modePipelines.get(u[16])! : this.paintPipeline]
     if (!pipelines.length || pipelines.some((pipeline) => !pipeline)) throw new Error(`Exact compositor pipeline ${u[16]} not prepared`)
     // Channel pipelines read only source textures, never this attachment,

@@ -94,6 +94,15 @@ pub fn bake_webgpu_compositor(
             shaders.insert("fragment:12".into(), emit_shader(&module)?);
             continue;
         }
+        if mode == 67 {
+            let blend = "i32(u(4).y)";
+            if !variant.contains(blend) {
+                return Err("Missing tint blend selector".into());
+            }
+            let normal_tint = variant.replace(blend, "0i");
+            let module = compact_webgpu_shader(&normal_tint, "fragment")?;
+            shaders.insert("fragment:67:0".into(), emit_shader(&module)?);
+        }
         if mode == 2 {
             let paint_kind = "i32(u(7).x)";
             if !variant.contains(paint_kind) {

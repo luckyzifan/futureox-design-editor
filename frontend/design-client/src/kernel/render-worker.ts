@@ -3308,6 +3308,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // the lane's full-sync string.
               stats: { nodes: laneState.loadedNodeCount },
             })
+            if (displayFrame && rendered > 0 && backend === 'webgpu') gpu?.driver.warmCanvasPrograms?.()
             return
           }
           if (
@@ -3637,6 +3638,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             },
             { transfer },
           )
+          if (displayFrame && !livePreview && result.gpuTile) gpu.driver.warmCanvasPrograms?.()
           return
         } catch (error) {
           if (String(error).includes('PREVIEW_CANCELLED')) throw error

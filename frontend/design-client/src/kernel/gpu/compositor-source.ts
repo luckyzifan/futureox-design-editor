@@ -1,6 +1,6 @@
-import vectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
-import samplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
-import byteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
+import rawVectorShader from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import rawSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import rawByteSamplingShader from '../../../../../design-studio/crates/design-kernel/shaders/byte-sampling.wgsl?raw'
 import { exactArithmeticIdentities } from './exact-arithmetic-identities'
 import { gradientPaintOverWgsl } from './gradient-paint-over'
 import { rationalStubWgsl } from './exact-filter'
@@ -10,6 +10,12 @@ import { imageResolveStepWgsl } from './image-resolve-step'
 import { scalarCoverageSource } from './scalar-coverage'
 import { gradientWindowSource } from './gradient-window-source'
 import { gradientPhaseSource } from './gradient-phase-field'
+
+// Windows checkouts can store the raw files with CRLF. Normalize before
+// applying the shared source transforms and computing the artifact digest.
+export const vectorShader = rawVectorShader.replaceAll('\r\n', '\n')
+export const samplingShader = rawSamplingShader.replaceAll('\r\n', '\n')
+export const byteSamplingShader = rawByteSamplingShader.replaceAll('\r\n', '\n')
 
 /** Assemble the same source for WebGPU and the offline Windows shader build. */
 export function compositorSource({ managed, displayMath, exactIdentities, gradientPhaseFields, backgroundEntry }: {
