@@ -35,6 +35,7 @@ export type DesktopStatus = {
   transitioning: boolean
   /** The displayed document has been adopted; the file operation still owns its initial write. */
   persistingAdoptedDocument?: boolean
+  managedOpening?: boolean
   operation: 'idle' | 'save' | 'open' | 'new' | 'recover' | 'close'
   displayName?: string
   error?: string
@@ -61,6 +62,7 @@ type WorkspaceCacheEntry = {
   prepared?: ReturnType<typeof retainPreparedDocument>
 }
 type TabRequest = { id: string }
+type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 const WORKSPACE_CACHE_ENTRIES = 8
 
@@ -96,6 +98,7 @@ export class DesktopSession {
   private tabsValue: WorkspaceTab[] = []
   private readonly workspaceCache = new Map<string, WorkspaceCacheEntry>()
   private readonly workspacePreviews = new Map<string, StartupPreview>()
+  private readonly presentedWorkspaceRevisions = new Map<string, number>()
   private previewHead?: WorkspaceDocument
   private visitPreview?: { document: DesignDocument; pixels: StartupPreview }
   private workspaceCacheBytes = 0
@@ -122,6 +125,7 @@ export class DesktopSession {
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
     this.workspacePreviews.delete(id)
+    this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
@@ -276,12 +280,39 @@ export class DesktopSession {
     if (this.disposed || this.closeSnapshot !== undefined || this.active) return Promise.resolve(false)
     return this.openWorkspaceRequest(this.beginTabRequest(id))
   }
+  private hasWorkspaceFrame(id: string, revision = this.workspaceHeads.get(id)) {
+    return revision !== undefined && this.presentedWorkspaceRevisions.get(id) === revision
+  }
+  workspaceFramePending(document: DesignDocument) {
+    return document === this.currentDocument && !this.dirty && this.workspaceHeads.has(document.id) && !this.hasWorkspaceFrame(document.id)
+  }
+  markWorkspaceFrame(document: DesignDocument) {
+    const revision = this.workspaceHeads.get(document.id)
+    if (document === this.currentDocument && revision !== undefined && !this.dirty)
+      this.presentedWorkspaceRevisions.set(document.id, revision)
+  }
+  private runOpening<T>(operation: 'open' | 'recover', action: (begin: () => OpeningProgress | undefined) => Promise<T>) {
+    return this.run(operation, async () => {
+      let progress: OpeningProgress | undefined
+      let opened = false
+      try {
+        const result = await action(() => progress ??= this.beginOpening?.())
+        opened = !!result
+        return result
+      } finally { progress?.finish(opened) }
+    }, !!this.beginOpening)
+  }
   private openWorkspaceRequest(request: TabRequest) {
-    return this.run('open', async () => {
+    return this.runOpening('open', async begin => {
       const store = this.bridge.workspace
       if (!store || this.tabRequest !== request) return false
       const approved = await documentStageAsync(DocumentStage.leave, () => this.leave('open'))
       if (this.tabRequest !== request || !this.authorized(approved)) return false
+      let progress = this.hasWorkspaceFrame(request.id) ? undefined : begin()
+      const finishAdoption = (opened: boolean) => {
+        if (opened) progress?.adopted()
+        return opened
+      }
       // Flush the outgoing head before opening the target. This also covers
       // reopening the very document whose revision the flush just advanced.
       const cached = this.compatibleCache(request.id)
@@ -291,8 +322,10 @@ export class DesktopSession {
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (result.status !== 'ok') {
         if (result.status === 'cancelled') return false
-        return this.workspaceReadBusy(result) ? this.openCachedWorkspace(request, approved) : this.failed(result)
+        return this.workspaceReadBusy(result) ? finishAdoption(await this.openCachedWorkspace(request, approved)) : this.failed(result)
       }
+      // A newer revision can arrive through another window even for an open tab.
+      if (!this.hasWorkspaceFrame(request.id, result.revision)) progress ??= begin()
       let documentJson = result.documentJson
       const confirmed = documentJson === undefined ? warm : undefined
       if (documentJson === undefined) {
@@ -301,7 +334,7 @@ export class DesktopSession {
         documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
         if (this.tabRequest !== request || !this.authorized(approved)) return false
         if (confirmed.prepared)
-          return this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson }, false, true, true, confirmed.snapshot)
+          return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson }, false, true, true, confirmed.snapshot))
       }
       const [document, diskPreview] = await Promise.all([
         this.parse(documentJson),
@@ -310,11 +343,11 @@ export class DesktopSession {
       this.assertWorkspace(document, result, request.id)
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
-      return this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot)
+      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot))
     })
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
-    return this.run('open', async () => {
+    return this.runOpening('open', async begin => {
       if (!this.bridge.workspace) return false
       // A newer save since the history list was viewed must not silently widen
       // the user's restore authorization. A Save choice below may advance it.
@@ -322,6 +355,7 @@ export class DesktopSession {
         return this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: '历史列表已过期，请刷新后再恢复；当前画布已保留' })
       const approved = await this.leave('open')
       if (!this.authorized(approved)) return false
+      const progress = begin()
       const result = await this.bridge.workspace.restore({ id, revision, expectedRevision: Math.max(expectedRevision, this.workspaceHeads.get(id) || 0), mutationId: crypto.randomUUID() })
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
       if (!this.authorized(approved)) {
@@ -330,7 +364,9 @@ export class DesktopSession {
       }
       const document = await this.parse(result.documentJson)
       if (!this.authorized(approved)) return false
-      return this.adoptWorkspace(document, result) ? { document: this.editor.state.doc, revision: result.revision } : false
+      if (!this.adoptWorkspace(document, result)) return false
+      progress?.adopted()
+      return { document: this.editor.state.doc, revision: result.revision }
     })
   }
   /** Reads one workspace revision for read-only preview; never adopts it into the editor. */
@@ -567,6 +603,7 @@ export class DesktopSession {
   private hadPropertyPreview = false
   private closeSnapshot?: number
   private postAdoptPersisting = false
+  private managedOpening = false
   private wakePostAdoptDeferral?: () => void
   private pristineBlankGeneration: number | null
 
@@ -575,6 +612,7 @@ export class DesktopSession {
     private readonly editor: SessionEditor,
     private readonly confirmLeave: (reason: LeaveReason) => Promise<LeaveDecision>,
     private readonly onStatus: (status: DesktopStatus) => void = () => {},
+    private readonly beginOpening?: () => OpeningProgress,
   ) {
     this.currentDocument = editor.authoredDocument ?? editor.state.doc
     this.currentVersion = editor.state.version
@@ -682,6 +720,7 @@ export class DesktopSession {
       busy: this.operation !== 'idle',
       transitioning: this.operation !== 'idle' && this.operation !== 'save',
       persistingAdoptedDocument: this.postAdoptPersisting,
+      ...(this.managedOpening ? { managedOpening: true } : {}),
       operation: this.operation,
       displayName: this.displayName,
       error: this.error,
@@ -883,7 +922,7 @@ export class DesktopSession {
   open() { return this.openFile(() => this.bridge.openDocument()) }
   openPicked(file: File) {
     const open = this.bridge.openPickedFile
-    return open ? this.openFile(() => open(file)) : Promise.resolve(false)
+    return open ? this.openFile(() => open(file), true) : Promise.resolve(false)
   }
   openPending() {
     if (!this.bridge.openPendingDocument) return Promise.resolve(false)
@@ -900,15 +939,17 @@ export class DesktopSession {
 
   openCatalogFile(request: { directoryHandle: string; fileId: string }) {
     // A catalog row is metadata only. The host resolves a currently granted root and file.
-    return this.openFile(() => this.bridge.openCatalogFile(request))
+    return this.openFile(() => this.bridge.openCatalogFile(request), true)
   }
 
-  private openFile(read: () => Promise<DesktopResult<DesktopFile>>) {
-    return this.run('open', async () => {
+  private openFile(read: () => Promise<DesktopResult<DesktopFile>>, hasSelection = false) {
+    return this.runOpening('open', async begin => {
+      if (hasSelection) begin()
       const result = await read()
       if (this.disposed) return false
       if (result.status === 'cancelled') return false
       if (result.status !== 'ok') return this.failed(result)
+      const progress = begin()
       // Validate everything before asking to discard, or touching the active editing session.
       this.assertFile(result)
       const decodingGeneration = this.generation
@@ -931,6 +972,7 @@ export class DesktopSession {
         }
       }
       if (!this.load(document, !this.supportsWorkspace, result.handle, result.displayName)) return false
+      progress?.adopted()
       // Publish the validated canvas synchronously before pinning its grant. No awaited gap
       // can authorize discarding a newer edit, and later IPC commands cannot overtake this one.
       const accepted = await this.bridge.acceptDocument({ handle: result.handle })
@@ -1055,14 +1097,16 @@ export class DesktopSession {
   }
 
   recover() {
-    return this.run('recover', async () => {
+    return this.runOpening('recover', async begin => {
       const result = await this.bridge.readRecovery()
       if (result.status === 'cancelled') return false
       if (result.status !== 'ok') return this.failed(result)
+      const progress = begin()
       const document = await this.parse(result.documentJson)
       const approved = await this.leave('recover')
       if (!this.authorized(approved)) return false
       if (!(await this.restore(document, result, approved))) return false
+      progress?.adopted()
       await this.updateRecovery()
       this.editor.notify('已恢复未保存的设计副本；原文件未改动')
       return true
@@ -1113,6 +1157,7 @@ export class DesktopSession {
     this.workspaceCache.clear()
     this.workspaceCacheBytes = 0
     this.workspacePreviews.clear()
+    this.presentedWorkspaceRevisions.clear()
     this.visitPreview = undefined
     this.workspaceDeltaBase = undefined
     for (const controller of this.documentPreparations) controller.abort()
@@ -1169,12 +1214,13 @@ export class DesktopSession {
     }
   }
 
-  private run<T = boolean>(operation: DesktopStatus['operation'], action: () => Promise<T>): Promise<T | false> {
+  private run<T = boolean>(operation: DesktopStatus['operation'], action: () => Promise<T>, managedOpening = false): Promise<T | false> {
     const trace = beginEditorAction(this.editor, operation === 'save' ? CanvasAction.save : operation === 'new' ? CanvasAction.newDocument : CanvasAction.import, ActionSource.lifecycle, 300 + ['save','new','open','recover','close'].indexOf(operation))
     if (this.active || this.disposed || this.closeSnapshot !== undefined) { trace.result(ActionOutcome.blocked, ActionReason.busy); trace.finish(); return Promise.resolve(false) }
     if (operation !== 'save') cancelPendingOperations(this.editor)
     this.recoverySave.cancel()
     this.operation = operation
+    this.managedOpening = managedOpening
     this.error = undefined
     this.conflict = false
     this.publish()
@@ -1192,6 +1238,7 @@ export class DesktopSession {
       trace.finish()
       this.active = null
       this.operation = operation === 'close' && completed ? 'close' : 'idle'
+      this.managedOpening = false
       this.publish()
       this.scheduleTabRetry()
       // Cancelled dialogs and failed saves still need the latest recovery snapshot.

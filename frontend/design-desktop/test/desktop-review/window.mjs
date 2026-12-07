@@ -64,7 +64,13 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
     const execute = async () => {
       const page = await app.firstWindow({ timeout: 12_000 })
       const errors = []
+      const localResourceFailures = []
       page.on('pageerror', () => { if (errors.length < 8) errors.push('PAGE_ERROR') })
+      page.on('response', response => {
+        if (response.url().startsWith('design-app://') && response.status() >= 400 && localResourceFailures.length < 8) {
+          localResourceFailures.push(response.status())
+        }
+      })
       page.setDefaultTimeout(8_000)
       const size = async (width = 1440, height = 940) => app.evaluate(({ BrowserWindow, screen }, dimensions) => {
         const window = BrowserWindow.getAllWindows()[0]
@@ -77,13 +83,20 @@ export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, r
       const window = await size()
       assert.ok(window.visible, 'DESKTOP_WINDOW_NOT_VISIBLE')
       await page.bringToFront()
-      await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 12_000 })
+      const homeAlert = page.locator('.local-home [role="alert"], .local-home-error')
+      await expect.poll(async () => {
+        if (await homeAlert.count() > 0) return 'HOME_STARTUP_ALERT'
+        return await page.getByTestId('home-new-design').isEnabled().catch(() => false) ? 'READY' : 'PENDING'
+      }, { timeout: 12_000 }).toBe('READY')
+      assert.equal(await homeAlert.count(), 0, 'HOME_STARTUP_ERROR')
+      assert.equal(localResourceFailures.length, 0, 'LOCAL_RESOURCE_HTTP_ERROR')
       const staged = async (source, name) => {
         const local = path.join(scratch.root, name)
         await copyFile(source, local, constants.COPYFILE_FICLONE)
         return local
       }
       const result = await run({ page, app, expect, size, window, staged, scratch })
+      assert.equal(localResourceFailures.length, 0, 'LOCAL_RESOURCE_HTTP_ERROR')
       assert.equal(errors.length, 0, 'ELECTRON_PAGE_ERROR')
       const adapter = await page.evaluate(async () => {
         const device = await navigator.gpu?.requestAdapter()
