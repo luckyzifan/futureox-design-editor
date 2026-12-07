@@ -5472,6 +5472,86 @@ impl Engine {
         if !patch.nodes.is_empty(){scoped.apply_document_patch_with_damage(&patch)?;}
         Ok(scoped)
     }
+    /// Render-only slice of one page-root parent's children. The authored
+    /// document stays intact. `clip_children == false` keeps the moving layer's
+    /// full bitmap so the compositor can translate it under a fixed parent clip.
+    pub(crate) fn snapshot_sibling_interval(
+        &self,
+        page_id: &str,
+        parent_id: &str,
+        start: usize,
+        end: usize,
+        paint_parent: bool,
+        clip_children: bool,
+    ) -> Result<Engine, String> {
+        let source = self.source_doc.as_ref().ok_or("Load document before selecting a sibling interval")?;
+        let page = source.pages.iter().find(|page| page.id == page_id).ok_or("Unknown render page")?;
+        let parent = source.nodes.get(parent_id).ok_or("Unknown sibling interval parent")?;
+        if !page.children.contains(&parent.id) {
+            return Err("Sibling interval parent must be a page root".into());
+        }
+        if start > end || end > parent.children.len() || (start == end && !paint_parent) {
+            return Err("Invalid sibling interval".into());
+        }
+        let linear = parent.transform.0;
+        if parent.kind != "frame" && parent.kind != "group"
+            || parent.opacity != 1.
+            || parent.blend != "normal"
+            || parent.mask
+            || parent.mask_type.is_some()
+            || parent.mask_chain.is_some()
+            || parent.boolean_operation.is_some()
+            || parent.instance.is_some()
+            || parent.instance_origin.is_some()
+            || parent.component.is_some()
+            || parent.component_set
+            || parent.repeat.is_some()
+            || parent.spatial.is_some()
+            || parent.sketch_fade.is_some()
+            || !parent.bindings.is_empty()
+            || !parent.variable_modes.is_empty()
+            || parent.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || parent.effects.iter().any(|effect| effect.visible)
+            || crate::individual_stroke::node_has_visible_stroke(parent)
+            || linear[1] != 0. || linear[2] != 0. || linear[0] <= 0. || linear[3] <= 0.
+        {
+            return Err("Sibling interval parent is not an isolated axis-aligned frame".into());
+        }
+        if page.children.iter().chain(parent.children.iter()).any(|id| {
+            source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
+        }) {
+            return Err("Sibling interval crosses a mask".into());
+        }
+        let mut scoped = self.snapshot_static_worker().ok_or("Animated sibling interval is unsupported")?;
+        let mut patch = crate::editing::DocumentPatch { fields: Default::default(), nodes: Default::default() };
+        for id in page.children.iter().filter(|id| id.as_str() != parent_id) {
+            let Some(node) = source.nodes.get(id) else { continue };
+            if !node.visible { continue; }
+            let mut hidden = node.clone();
+            hidden.visible = false;
+            patch.nodes.insert(id.clone(), Some(hidden));
+        }
+        for (index, id) in parent.children.iter().enumerate() {
+            if (start..end).contains(&index) { continue; }
+            let Some(node) = source.nodes.get(id) else { continue };
+            if !node.visible { continue; }
+            let mut hidden = node.clone();
+            hidden.visible = false;
+            patch.nodes.insert(id.clone(), Some(hidden));
+        }
+        if !paint_parent || !clip_children {
+            let mut edited = parent.clone();
+            if !paint_parent {
+                edited.fills.clear();
+                edited.strokes.clear();
+                edited.stroke_weights = None;
+            }
+            if !clip_children { edited.clip = false; }
+            patch.nodes.insert(parent.id.clone(), Some(edited));
+        }
+        if !patch.nodes.is_empty() { scoped.apply_document_patch_with_damage(&patch)?; }
+        Ok(scoped)
+    }
     /// Renew a native lane certificate after ordered patches. Compare the full
     /// canonical authored representation, including float spelling/sign and
     /// array order. IDs, revisions and approximate hashes are not evidence.
@@ -8912,6 +8992,10 @@ mod export_metadata_tests;
 #[cfg(test)]
 #[path = "renderer_tests/translation_retention.rs"]
 mod translation_retention_tests;
+
+#[cfg(test)]
+#[path = "renderer_tests/sibling_interval.rs"]
+mod sibling_interval_tests;
 
 #[cfg(test)]
 #[path = "renderer_tests/nested_instance_drag.rs"]

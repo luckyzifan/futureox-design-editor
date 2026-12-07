@@ -253,6 +253,8 @@ export type KernelOptions = {
   progressiveBlurWarm?: { node: string; bounds: import('./paint-damage').PaintRect };
   /** Native render-only root visibility; authored document/receipts stay intact. */
   gpuRoots?: string[];
+  /** Native render-only slice of one parent's children. Not document state. */
+  gpuSiblingInterval?: import('./interaction-layers').SiblingInterval;
   gpuNeutralPageGroup?: boolean;
   /** Overwritten by the worker's strict host experiment policy. */
   gpuGaussianRegions?: boolean

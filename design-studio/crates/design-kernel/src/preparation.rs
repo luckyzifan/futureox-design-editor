@@ -376,22 +376,30 @@ impl Preparation {
                 bytes = engine.render_region_png_json(string(0)?)?; encoding = Some("u8");
             }
             "render_cpu_frame" | "render_linear" | "render_png" | "render_color_png" => {
-                let options = engine.parse_options(serde_json::from_str(string(0)?).map_err(|e|e.to_string())?)?;
-                encoding = Some("u8");
-                bytes = match method {
-                    "render_cpu_frame" => {
-                        let (frame, mode) = render_cpu_frame(engine, &options, args.get(1))?;
-                        cpu_frame_mode = Some(mode);
-                        frame
-                    }
-                    "render_linear" => {
-                        encoding = Some("f32");
-                        engine.render_linear(&options)?.into_iter().flat_map(|p|p.0.into_iter().flat_map(f32::to_le_bytes)).collect()
-                    }
-                    "render_png" => engine.render_png(&options)?,
-                    "render_color_png" => engine.render_color_png(&options,serde_json::from_str(string(1)?).map_err(|e|e.to_string())?)?,
-                    _ => engine.render(&options)?,
+                let mut request: Value = serde_json::from_str(string(0)?).map_err(|e| e.to_string())?;
+                let interval = request.as_object_mut().and_then(|object| object.remove("gpuSiblingInterval"));
+                let color_png = if method == "render_color_png" { Some(string(1)?) } else { None };
+                let rendered = if let Some(interval) = interval {
+                    let interval = interval.as_object().ok_or("Invalid sibling interval")?;
+                    if interval.len() != 5 { return Err("Invalid sibling interval".into()); }
+                    let parent = interval.get("parent").and_then(|v| v.as_str()).ok_or("Invalid sibling interval")?;
+                    let start = usize::try_from(interval.get("start").and_then(|v| v.as_u64()).ok_or("Invalid sibling interval")?)
+                        .map_err(|_| "Invalid sibling interval")?;
+                    let end = usize::try_from(interval.get("end").and_then(|v| v.as_u64()).ok_or("Invalid sibling interval")?)
+                        .map_err(|_| "Invalid sibling interval")?;
+                    let paint_parent = interval.get("paintParent").and_then(|v| v.as_bool()).ok_or("Invalid sibling interval")?;
+                    let clip_children = interval.get("clipChildren").and_then(|v| v.as_bool()).ok_or("Invalid sibling interval")?;
+                    let page = request.get("pageId").and_then(|v| v.as_str()).ok_or("Missing render page")?;
+                    let mut scoped = engine.snapshot_sibling_interval(page, parent, start, end, paint_parent, clip_children)?;
+                    let options = scoped.parse_options(request)?;
+                    encode_prepared_render(&mut scoped, method, &options, args.get(1), color_png)?
+                } else {
+                    let options = engine.parse_options(request)?;
+                    encode_prepared_render(engine, method, &options, args.get(1), color_png)?
                 };
+                bytes = rendered.0;
+                encoding = Some(rendered.1);
+                if let Some(mode) = rendered.2 { cpu_frame_mode = Some(mode); }
             }
             "stats" => {
                 let mut stats=None;
@@ -444,6 +452,33 @@ struct CpuFrameDamage {
     full: bool,
     bounds: Option<[f64; 4]>,
     rects: Option<Vec<[f64; 4]>>,
+}
+
+fn encode_prepared_render(
+    engine: &mut Engine,
+    method: &str,
+    options: &crate::RenderOptions,
+    damage: Option<&Value>,
+    color_png: Option<&str>,
+) -> Result<(Vec<u8>, &'static str, Option<&'static str>), String> {
+    Ok(match method {
+        "render_cpu_frame" => {
+            let (frame, mode) = render_cpu_frame(engine, options, damage)?;
+            (frame, "u8", Some(mode))
+        }
+        "render_linear" => (
+            engine.render_linear(options)?.into_iter().flat_map(|p| p.0.into_iter().flat_map(f32::to_le_bytes)).collect(),
+            "f32",
+            None,
+        ),
+        "render_png" => (engine.render_png(options)?, "u8", None),
+        "render_color_png" => (
+            engine.render_color_png(options, serde_json::from_str(color_png.ok_or("Missing color output")?).map_err(|e| e.to_string())?)?,
+            "u8",
+            None,
+        ),
+        _ => (engine.render(options)?, "u8", None),
+    })
 }
 
 fn render_cpu_frame(
@@ -1141,6 +1176,63 @@ mod tests {
         different = source.clone();
         different["nodes"]["r"]["fills"][0]["color"] = json!("#00ff00");
         assert!(engine.snapshot_static_worker_matching(&different.to_string()).is_none());
+    }
+
+    #[test]
+    fn sibling_interval_option_renders_only_that_slice_and_leaves_the_source() {
+        let doc = json!({
+            "schemaVersion": 2, "id": "stack", "name": "stack",
+            "pages": [{"id": "p", "name": "p", "children": ["frame", "other"], "background": "#eeeeee"}],
+            "nodes": {
+                "frame": {"id": "frame", "kind": "frame", "width": 180, "height": 120, "clip": true,
+                    "transform": [1, 0, 0, 1, 10, 10],
+                    "fills": [{"kind": "solid", "color": "#ffffff"}], "children": ["back", "mid", "front"]},
+                "back": {"id": "back", "kind": "rectangle", "width": 70, "height": 70,
+                    "transform": [1, 0, 0, 1, 10, 10], "fills": [{"kind": "solid", "color": "#ff0000"}]},
+                "mid": {"id": "mid", "kind": "rectangle", "width": 70, "height": 70,
+                    "transform": [1, 0, 0, 1, 40, 30], "fills": [{"kind": "solid", "color": "#00ff00"}]},
+                "front": {"id": "front", "kind": "rectangle", "width": 70, "height": 70,
+                    "transform": [1, 0, 0, 1, 70, 20], "fills": [{"kind": "solid", "color": "#0000ff"}]},
+                "other": {"id": "other", "kind": "rectangle", "width": 20, "height": 20,
+                    "transform": [1, 0, 0, 1, 200, 140], "fills": [{"kind": "solid", "color": "#ffff00"}]}
+            }
+        });
+        let mut session = Preparation { lanes: [Lane::default(), Lane::default()], owner: session_owner(), sequence: 0, operation: 0 };
+        session.request("canvas", "load_document", &[json!(doc.to_string())]).unwrap();
+        let full = json!({"pageId":"p","width":220,"height":160,"view":{"x":0.0,"y":0.0,"zoom":1.0},
+            "transparent":true,"grid":false,"rasterProfile":"analytic"});
+        let before = session.request("canvas", "render_cpu_frame", &[json!(full.to_string()), Value::Null]).unwrap().bytes;
+        let before_packet = session.request("canvas", "compile_gpu_packet", &[json!(full.to_string())]).unwrap().bytes;
+        let mut scoped_options = full.clone();
+        scoped_options["gpuSiblingInterval"] = json!({"parent":"frame","start":1,"end":2,"paintParent":false,"clipChildren":false});
+        let slice = session.request("canvas", "render_cpu_frame", &[json!(scoped_options.to_string()), Value::Null]).unwrap().bytes;
+        let slice_packet = session.request("canvas", "compile_gpu_packet", &[json!(scoped_options.to_string())]).unwrap().bytes;
+        assert_ne!(slice_packet, before_packet, "GPU packet must compile only the requested sibling interval");
+        let mut bare = scoped_options.clone();
+        bare.as_object_mut().unwrap().remove("gpuSiblingInterval");
+        let mut scoped = session.lanes[0].engine.snapshot_sibling_interval("p", "frame", 1, 2, false, false).unwrap();
+        let parsed = scoped.parse_options(bare).unwrap();
+        let (expected, _) = render_cpu_frame(&mut scoped, &parsed, None).unwrap();
+        assert_eq!(slice, expected, "the option must take the same pixels as the scoped snapshot");
+        assert_ne!(slice, before, "the moving slice is not the whole stack");
+        let pixel = |buf: &[u8], x: u32, y: u32| {
+            let i = ((y * 220 + x) * 4) as usize;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+        assert_eq!(pixel(&slice, 55, 55), [0, 255, 0, 255], "moving layer");
+        assert_eq!(pixel(&slice, 30, 50), [0, 0, 0, 0], "earlier sibling stays out of this slice");
+        assert_eq!(pixel(&slice, 130, 35), [0, 0, 0, 0], "later sibling stays out of this slice");
+        assert_eq!(pixel(&slice, 205, 145), [0, 0, 0, 0], "other page root stays out of this slice");
+        let after = session.request("canvas", "render_cpu_frame", &[json!(full.to_string()), Value::Null]).unwrap().bytes;
+        assert_eq!(after, before, "interval rendering must not change the source frame");
+        let mut rotated = doc.clone();
+        rotated["nodes"]["frame"]["transform"] = json!([0.0, 1.0, -1.0, 0.0, 10.0, 10.0]);
+        session.request("canvas", "load_document", &[json!(rotated.to_string())]).unwrap();
+        let error = match session.request("canvas", "render_cpu_frame", &[json!(scoped_options.to_string()), Value::Null]) {
+            Err(error) => error,
+            Ok(_) => panic!("rotated parent must not render a sibling interval"),
+        };
+        assert!(error.contains("not an isolated"), "{error}");
     }
 
 }

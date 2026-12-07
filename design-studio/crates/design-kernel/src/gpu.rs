@@ -3029,6 +3029,24 @@ impl Engine {
     }
     pub(crate) fn compile_gpu_request_value(&mut self, mut value:serde_json::Value)->Result<GpuScene,String>{
         let object = value.as_object_mut().ok_or("Render options must be an object")?;
+        if let Some(interval) = object.remove("gpuSiblingInterval") {
+            let interval = interval.as_object().ok_or("Invalid sibling interval")?;
+            if interval.len() != 5 || object.contains_key("gpuRoots") || object.contains_key("gpuPoseLeaf")
+                || object.get("gpuNeutralPageGroup").is_some_and(|v| v == &serde_json::Value::Bool(true))
+            {
+                return Err("Invalid sibling interval".into());
+            }
+            let parent = interval.get("parent").and_then(|v| v.as_str()).ok_or("Invalid sibling interval")?.to_owned();
+            let start = usize::try_from(interval.get("start").and_then(|v| v.as_u64()).ok_or("Invalid sibling interval")?)
+                .map_err(|_| "Invalid sibling interval")?;
+            let end = usize::try_from(interval.get("end").and_then(|v| v.as_u64()).ok_or("Invalid sibling interval")?)
+                .map_err(|_| "Invalid sibling interval")?;
+            let paint_parent = interval.get("paintParent").and_then(|v| v.as_bool()).ok_or("Invalid sibling interval")?;
+            let clip_children = interval.get("clipChildren").and_then(|v| v.as_bool()).ok_or("Invalid sibling interval")?;
+            let page = object.get("pageId").and_then(|v| v.as_str()).ok_or("Missing render page")?;
+            let mut scoped = self.snapshot_sibling_interval(page, &parent, start, end, paint_parent, clip_children)?;
+            return scoped.compile_gpu_request_value(value);
+        }
         let neutral_page_group=match object.remove("gpuNeutralPageGroup"){
             None=>false,Some(serde_json::Value::Bool(v))=>v,_=>return Err("Invalid neutral page group policy".into()),
         };
