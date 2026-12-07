@@ -583,10 +583,10 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
   }
   overlay(overlay:CanvasOverlay):CanvasOverlay|undefined {
     const shift = this.shownOffset() ?? (this.active ? this.offset : undefined)
-    if(!shift||!this.plan||!overlay.transforms)return overlay
+    if(!shift||!this.plan||!overlay.transforms)return overlay.transforms ? { ...overlay, transforms: undefined } : overlay
     const base=interactionPatchedOffsets(this.plan,this.plan.document,Object.fromEntries(Object.entries(overlay.transforms).map(([id,transform])=>[id,{transform}])))
     if(!base)return undefined
-    return translateOverlay(overlay,new Map([...base].map(([id,p])=>[id,{x:shift.x-p.x,y:shift.y-p.y}])))
+    return { ...translateOverlay(overlay,new Map([...base].map(([id,p])=>[id,{x:shift.x-p.x,y:shift.y-p.y}]))), transforms: undefined }
   }
   get tiles() {
     return this.residents

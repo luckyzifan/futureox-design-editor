@@ -778,22 +778,29 @@ export class InteractionRenderer {
   private captureMoveOverlay(document:DesignDocument,resident:ResidentInteraction,planOffsets:ReturnType<typeof interactionOffsets>) {
     const source=this.overlaySource,ids=resident.plan.ids,commands=source?.commands,owners=commands?.selection?.owners
     // Freeze chrome with the consumed capture input, before awaiting the GPU.
-    // Single-node translation preserves local bounds/size labels. Affine AABBs,
+    // Uniform translation preserves local bounds/size labels. Affine AABBs,
     // measured distances and dependency edits require their own Canvas snapshot.
-    if(!source||!source.uiIdentity||!commands||resident.affine||ids.length!==1||commands.measurements?.length||
-        owners?.length!==1||owners[0]!==ids[0]||
+    if(!source||!source.uiIdentity||!commands||resident.affine||!ids.length||commands.measurements?.length||
+        !owners||owners.length!==ids.length||new Set(owners).size!==owners.length||owners.some(id=>!ids.includes(id))||
         source.document!==this.props?.document||source.epoch!==this.sessionEpoch)return
     if(source.document!==document&&!interactionTransformsOnly(resident.plan,source.document))return
     const offsets=source.document===resident.plan.document?planOffsets:
       interactionOffsets({...resident.plan,document:source.document},document)
     if(!offsets)return
-    const id=ids[0],local=offsets.get(id),parent=resident.parentLinear?.get(id)||[1,0,0,1]
-    if(!local)return
-    const offset={x:parent[0]*local.x+parent[2]*local.y,y:parent[1]*local.x+parent[3]*local.y}
-    if(!Number.isFinite(offset.x)||!Number.isFinite(offset.y))return
+    const worldOffsets=new Map<string,{x:number;y:number}>()
+    let uniform:{x:number;y:number}|undefined
+    for(const id of ids){
+      const local=offsets.get(id),parent=resident.parentLinear?.get(id)||[1,0,0,1]
+      if(!local)return
+      const offset={x:parent[0]*local.x+parent[2]*local.y,y:parent[1]*local.x+parent[3]*local.y}
+      if(!Number.isFinite(offset.x)||!Number.isFinite(offset.y))return
+      if(!uniform)uniform=offset
+      else if(Math.abs(offset.x-uniform.x)>1e-6||Math.abs(offset.y-uniform.y)>1e-6)return
+      worldOffsets.set(id,offset)
+    }
     const original=structuredClone(commands)
-    const snapshot=translateOverlay(original,new Map([[id,offset]]))
-    snapshot.transforms={[id]:[...document.nodes[id].transform]}
+    const snapshot=translateOverlay(original,worldOffsets)
+    snapshot.transforms=Object.fromEntries(ids.map(id=>[id,[...document.nodes[id].transform] as Matrix]))
     this.overlayWork.snapshotCopies++
     const projected = {uiIdentity:source.uiIdentity,sourceCommands:commands,commands:snapshot}
     // The fixed native slot already knows the absolute compiled pose. Keep
@@ -1486,7 +1493,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
         this.poseEvent(2,0,0,3)
         accepted=true
         this.latestCandidate=candidate; this.latestPatch=latestPatch
-        this.warming = false; this.props?.onReady(); this.changed()
+        this.warming = false
+        if (!rebase) { this.props?.onReady(); this.changed() }
       } catch (error) {
         if (!current()) return
         this.warming = false; this.error = String(error); this.props?.onReady(); this.changed()
@@ -1567,10 +1575,10 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     // Undefined means this is not a capture-owned path. An empty resolution
     // means the capture owns chrome but proof failed: the caller must keep DOM
     // visible, not retry a geometry-only fallback over the same old pixels.
-    if(!r?.live||r.retainedFallback||r.workerPoses&&(r.affine||this.inlineDisabled))return undefined
+    if(!r?.live||r.retainedFallback||r.workerPoses&&r.affine)return undefined
     const unavailable = {}
     // Inline programs still require worker-side pose/session proof.
-    if(this.disposed||this.error||!r.active||!capture||!props||!uiIdentity||
+    if(this.disposed||this.error||!r.active||r.workerPoses&&this.inlineDisabled||!capture||!props||!uiIdentity||
         props.document!==document||props.epoch!==epoch||this.sessionEpoch!==epoch||
         capture.epoch!==epoch||capture.pageId!==pageId||r.plan.pageId!==pageId||
         !this.sameIds(props.selection,true)||!owners||owners.length!==capture.ids.size||new Set(owners).size!==owners.length||
@@ -1613,7 +1621,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     if(r.live&&r.workerPoses)return overlay
     if (r.live && r.affine && r.displayedTransforms) {
       const matrices = interactionPoseMatrices(overlay.transforms, r.displayedTransforms, r.parentMatrices)
-      return matrices ? transformOverlay(overlay, matrices) : undefined
+      return matrices ? { ...transformOverlay(overlay, matrices), transforms: undefined } : undefined
     }
     const source=interactionPatchedOffsets(r.plan,r.plan.document,Object.fromEntries(Object.entries(overlay.transforms).map(([id,transform])=>[id,{transform}])))
     const actual=r.live?r.displayedOffsets:r.offsets
@@ -1621,7 +1629,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     const offsets=new Map<string,{x:number;y:number}>()
     for(const [id,p] of actual){const base=source.get(id)||{x:0,y:0},m=r.parentLinear?.get(id)||[1,0,0,1],x=p.x-base.x,y=p.y-base.y
       offsets.set(id,{x:m[0]*x+m[2]*y,y:m[1]*x+m[3]*y})}
-    return translateOverlay(overlay,offsets)
+    return { ...translateOverlay(overlay,offsets), transforms: undefined }
   }
   get tiles() { return this.resident?.tiles || [] }
   get isRetainedBoardStandby() { return this.props?.retainedBoardStandby === true }
@@ -1670,7 +1678,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
   get holdingMoveCapture() {
     const r=this.resident
     return !this.error&&!!r?.live&&r.active&&!r.affine&&!!this.props?.active&&this.props.gestureKind==='move'&&
-      (!r.tiles.length||!!r.held&&!r.held.blend)
+      (!r.tiles.length||!!r.held&&!r.held.blend||!r.held&&!!r.workerPoses&&this.inlineDisabled&&(this.liveRunning||!!this.livePending))
   }
   get ready() { return !!this.resident?.tiles.length && !this.waitingForBoardPixels }
   get mode() { return this.resident?.live && !this.resident.retainedFallback && !this.resident.held?.blend ? 'live-kernel' : 'retained-layers' }

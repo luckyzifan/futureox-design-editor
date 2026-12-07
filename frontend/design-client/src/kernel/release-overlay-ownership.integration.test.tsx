@@ -20,13 +20,13 @@ afterEach(async()=>{for(const done of cleanup.splice(0))await done();vi.restoreA
 
 // This is the production Canvas command producer, not a command mock. Geometry
 // inputs use the same production scene/selection helpers as the mounted Canvas.
-type Ui = {pixelGrid?:boolean;handles?:boolean;target?:{id:string;bounds:{x:number;y:number;width:number;height:number}}|null;tool?:string}
+type Ui = {pixelGrid?:boolean;handles?:boolean;target?:{id:string;bounds:{x:number;y:number;width:number;height:number}}|null;tool?:string;uiMode?:'figma'|'sketch';activeGesture?:boolean}
 function canvasContext(document:any,ids:string[],ui:Ui={}){
  const entries=scene(document,document.pages[0].id),selected=entries.filter(e=>ids.includes(e.id))
  const local=selected.length===1?selectionLocalBounds(document,selected[0].id):null
  const corners=local?boxPoints(local).map(point=>apply(selected[0].matrix,point)):boxPoints(unionBounds(selected.map(e=>e.bounds)))
  return canvasOverlayCommands({document,pageId:document.pages[0].id,epoch:1,tool:ui.tool||'select',pixelGrid:ui.pixelGrid??false,
-  canTransform:ui.handles??true,selected,owners:ids,frameTitles:entries.filter(e=>['frame','section'].includes(document.nodes[e.id].kind)&&(e.depth===0||ids.includes(e.id))),
+  canTransform:ui.handles??true,activeGesture:ui.activeGesture,uiMode:ui.uiMode,selected,owners:ids,frameTitles:entries.filter(e=>['frame','section'].includes(document.nodes[e.id].kind)&&(e.depth===0||ids.includes(e.id))),
   localSelection:local,selectionCorners:corners,selectionBox:bounds(corners),
   measurementTarget:ui.target===undefined?{id:'target-one',bounds:{x:130,y:0,width:30,height:70}}:ui.target})
 }
@@ -372,4 +372,37 @@ test('atomic holdCommitTransition does not deadlock settled tiles when presentat
   expect(frames).toHaveLength(3)
   expect(onPresented.mock.lastCall?.[1]?.document).toBe(createdDoc)
   expect(onPresented.mock.lastCall?.[1]?.preview).toBe(false)
+})
+
+test('Sketch move release keeps acknowledged GPU chrome via chromeHoldIdentity across resting size-pill toggle while still revoking on UI/size edits', async () => {
+  const h = await harness('move', true)
+  const sketchActive = h.overlay(h.doc, { uiMode: 'sketch', activeGesture: true, target: null })
+  const sketchResting = h.overlay(h.final, { uiMode: 'sketch', activeGesture: false, target: null })
+  expect(sketchActive.uiIdentity).not.toBe(sketchResting.uiIdentity)
+  expect(sketchActive.chromeHoldIdentity).toBe(sketchResting.chromeHoldIdentity)
+
+  // Present an acknowledged Sketch active-move frame with stationary titles on GPU.
+  await h.render({
+    interaction: { ...h.props.interaction, document: h.doc, active: true, figmaBoardPreview: false },
+    overlay: sketchActive,
+  })
+  expect(h.lastPresented()?.presented.gpuOverlay).toBe(true)
+
+  // End the move in Sketch mode (sketchTranslationRelease stops inline worker pose
+  // and restingSketchBox hides the size pill). holdMove must retain the acknowledged
+  // backbuffer instead of submitting a chrome-less frame that flashes stationary titles.
+  await act(async () => { h.control.current.end(h.final) })
+  const beforeRelease = h.frames.length
+  await h.render({
+    interaction: { ...h.props.interaction, document: h.final, active: false, figmaBoardPreview: false },
+    overlay: sketchResting,
+  })
+  expect(h.frames.length).toBe(beforeRelease)
+  expect(h.lastPresented()?.presented.gpuOverlay).toBe(true)
+
+  // Changing handles, pixelGrid, or actual dimensions must still immediately break holdMove.
+  await h.render({ overlay: h.overlay(h.final, { uiMode: 'sketch', activeGesture: false, target: null, handles: false }) })
+  expect(h.frames.length).toBeGreaterThan(beforeRelease)
+  expect(h.frames.at(-1).overlay).toBeUndefined()
+  expect(h.lastPresented()?.presented.gpuOverlay).toBe(false)
 })
