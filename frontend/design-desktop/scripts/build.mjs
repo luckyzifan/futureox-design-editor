@@ -14,7 +14,7 @@ const design = path.join(core, 'design-studio')
 const output = await buildOutput(desktop, process.argv.slice(2))
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
-else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video encode stays unavailable`)
+else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video encode stays unavailable (win32-x64: run scripts/ffmpeg-fetch.mjs --download)`)
 const profile = buildProfile(process.argv.slice(2))
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
