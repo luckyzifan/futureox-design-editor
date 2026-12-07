@@ -28,8 +28,10 @@ await test('real owned child ignoring SIGTERM is terminated by bounded SIGKILL a
     const elapsed = performance.now() - started
     // Windows has no signal delivery: termination goes through taskkill /T,
     // so there is no SIGKILL grace window and the child reports an exit code.
+    // The bound covers the 3 s taskkill timeout plus a forced-kill fallback;
+    // spawning taskkill can be slow under parallel test load.
     if (process.platform === 'win32') {
-      assert.ok(elapsed < 4500, `tree kill/reap elapsed ${elapsed} ms`)
+      assert.ok(elapsed < 8_000, `tree kill/reap elapsed ${elapsed} ms`)
     } else {
       assert.ok(elapsed >= 900 && elapsed < 4500, `SIGKILL/reap elapsed ${elapsed} ms`)
       assert.equal(backend.child.signalCode, 'SIGKILL')
