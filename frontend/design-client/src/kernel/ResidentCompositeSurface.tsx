@@ -303,7 +303,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       !!moved&&interaction.current?.holdingReleasedMove&&!p.interaction?.active)
     if(holdMove&&!overlay&&
         scopedOverlay?.uiIdentity&&heldChrome&&heldChrome.client===p.client&&
-        heldChrome.source.gpuOverlayIdentity===scopedOverlay.uiIdentity&&
+        (heldChrome.source.gpuOverlayIdentity===scopedOverlay.uiIdentity||
+          !!scopedOverlay.chromeHoldIdentity&&heldChrome.source.gpuOverlayHoldIdentity===scopedOverlay.chromeHoldIdentity)&&
         heldChrome.source.document.id===scopedOverlay.document.id&&heldChrome.source.pageId===scopedOverlay.pageId&&
         heldChrome.source.epoch===scopedOverlay.epoch&&heldChrome.source.rasterProfile===p.rasterProfile&&
         heldChrome.actual.width===p.width&&heldChrome.actual.height===p.height&&heldChrome.actual.dpr===p.dpr&&
@@ -405,6 +406,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         ...(interactionDocument ? { interactionDocument } : {}),
         gpuOverlay: !!overlay,
         gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,
+        gpuOverlayHoldIdentity: overlay ? scopedOverlay?.chromeHoldIdentity : undefined,
         gpuSelectionIdentity: overlay?.selection ? scopedOverlay?.selectionIdentity : undefined,
         gpuOverlayCapture: overlay ? capturedOverlay?.cohort : undefined,
       } : null
@@ -661,8 +663,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           flushSync(() => {
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
-          })
-          flushSync(() => {
             if(input?.sequence&&!pageInputOwner)
               interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
             if(input?.sequence&&pageInputOwner)

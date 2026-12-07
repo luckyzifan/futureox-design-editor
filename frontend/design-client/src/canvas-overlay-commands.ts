@@ -15,6 +15,9 @@ export type CanvasOverlayContext = {
   epoch: number
   /** UI render dependencies, not a document/geometry revision. */
   uiIdentity: string
+  /** UI identity invariant to Sketch's resting size-pill hide/show toggle so
+   * move capture/commit handoff keeps stationary GPU chrome intact. */
+  chromeHoldIdentity?: string
   selectionIdentity?: string
   commands: Omit<CanvasOverlay,'measurements' | 'labels'> & { measurements: Measurement[]; labels: CanvasLabel[] }
 }
@@ -72,7 +75,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const sizeBasis = input.orientedFrame?.basis ?? selected[0]?.matrix
   const restingSketchBox = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
     (single?.kind === 'rectangle' || single?.kind === 'frame' || single?.kind === 'section') && !single.instance && !single.instanceOrigin && !single.component && !single.mask
-  const sizeText = showSelection && !restingSketchBox ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
+  const rawSizeText = showSelection ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
+  const sizeText = restingSketchBox ? '' : rawSizeText
   // Tenths of a degree. A frozen overlay identity kept the W×H chip on the
   // pre-rotation box while the glyphs turned. Prefix 4 also retires labels
   // from before the warm pill frame.
@@ -91,6 +95,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
   const uiIdentity = JSON.stringify([6, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
+  const chromeHoldIdentity = JSON.stringify([6, input.pixelGrid, selectionIdentity, selectionName, rawSizeText, spin, titleIdentity,
+    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
   if(sizeText) labels.push({anchor:{x:selectionBox.x+selectionBox.width/2,y:selectionBox.y+selectionBox.height},offset:{x:0,y:21},
@@ -99,7 +105,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
     labels.push({ anchor: pill.anchor, offset: pill.offset, text: pill.text,
       size: DISTANCE_PILL_FONT_SIZE, color: DISTANCE_PILL_TEXT, centered: true, kind: 'measurement', frame: 'measure' })
   }
-  return {document,pageId:input.pageId,epoch:input.epoch,uiIdentity,
+  return {document,pageId:input.pageId,epoch:input.epoch,uiIdentity,chromeHoldIdentity,
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),

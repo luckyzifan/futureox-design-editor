@@ -574,6 +574,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (document !== frame.document || interaction !== frame.interactionDocument)
         frame = { ...frame, document, interactionDocument: interaction }
     }
+    shownPixelDocumentRef.current = frame && frame.epoch === editor.sessionGeneration &&
+      frame.pageId === editor.state.page && frame.document.id === editor.state.doc.id
+      ? (frame.interactionDocument ?? frame.document)
+      : null
     editor.observeCanvasPresentation(frame)
     presentedSignal.set(frame)
     syncFallbackMove(frame)
@@ -1756,15 +1760,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
   const activeGesture = !!ownedDrag
-  const activeOverlayGesture = !!ownedDrag && !['move', 'pan', 'zoom', 'pivot'].includes(ownedDrag.kind)
   const overlay = useMemo(() => canvasOverlayCommands({
     document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
-    directMeasurement, zoom, uiMode, activeGesture: activeOverlayGesture,
+    directMeasurement, zoom, uiMode, activeGesture,
   }), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeOverlayGesture])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []

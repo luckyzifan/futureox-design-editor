@@ -61,6 +61,7 @@ export class ResidentPresentation {
       previous.frame.gpuOverlay === frame.gpuOverlay &&
       previous.frame.gpuSelectionIdentity === frame.gpuSelectionIdentity &&
       previous.frame.gpuOverlayIdentity === frame.gpuOverlayIdentity &&
+      previous.frame.gpuOverlayHoldIdentity === frame.gpuOverlayHoldIdentity &&
       previous.frame.gpuOverlayCapture === frame.gpuOverlayCapture &&
       previous.frame.computeBackend === frame.computeBackend &&
       (frame.preview ? presentationContentMatches(previous.frame, frame) : presentationMatches(previous.frame, frame))) return previous.id

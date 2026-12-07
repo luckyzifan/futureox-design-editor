@@ -53,6 +53,7 @@ export type PresentedFrame = ExactPresentation & {
   gpuSelectionIdentity?: string
   gpuPixelGrid?: boolean
   gpuOverlayIdentity?: string
+  gpuOverlayHoldIdentity?: string
   gpuOverlayCapture?: OverlayCaptureCohort
   document: DesignDocument
   /** Live interaction capture document currently composited over the base frame. */
@@ -80,7 +81,7 @@ export type SurfaceProps = {
   /** Explicit hand/space/middle-button pan ownership; never object editing. */
   panGestureActive?: boolean
   livePanCamera?: Pick<import('../engine').Editor, 'effectiveView' | 'subscribeCamera'>
-  overlay?: { document: DesignDocument; pageId: string; epoch: number; uiIdentity?: string; selectionIdentity?: string; commands: import('./gpu/canvas-overlay').CanvasOverlay }
+  overlay?: { document: DesignDocument; pageId: string; epoch: number; uiIdentity?: string; chromeHoldIdentity?: string; selectionIdentity?: string; commands: import('./gpu/canvas-overlay').CanvasOverlay }
   interaction?: import('./interaction-layers').InteractionProps
   interactionPreview?: boolean
   zoomFocusCapture?: string

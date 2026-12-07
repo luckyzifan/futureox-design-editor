@@ -565,3 +565,54 @@ test('heldGpuRelease clears gpuMovedOverlays immediately if chromeDocument advan
   })
   expect(outline.style.transform).toBe('')
 })
+
+test('synchronous onPresentation updates shownPixelDocumentRef before same-tick onPosePresented runs', async () => {
+  const box = node('rectangle', 80, 90, 120, 90)
+  await mountScene([box])
+  await act(async () => editor.select([box.id]))
+  const docS = editor.state.doc
+  await presentFrame({ document: docS, gpuOverlay: false })
+
+  await act(async () => pointer('pointerdown', 120, 130, host()))
+  await act(async () => pointer('pointermove', 200, 180, host()))
+  await flushFrames()
+
+  const outline = mount.querySelector<SVGElement>('[data-testid="canvas-selection-outline"]')!
+  const movedDoc = {
+    ...docS,
+    nodes: {
+      ...docS.nodes,
+      [box.id]: { ...docS.nodes[box.id], transform: [1, 0, 0, 1, 160, 140] as [number, number, number, number, number, number] },
+    },
+  }
+
+  // Simulate ResidentCompositeSurface's single flushSync calling onPresentation
+  // immediately before onPosePresented in the same synchronous turn (before React commits).
+  await act(async () => {
+    boundary.props?.onPresentation?.({
+      document: docS,
+      interactionDocument: movedDoc,
+      pageId: docS.pages[0].id,
+      epoch: boundary.props.presentationEpoch!,
+      view: boundary.props.view,
+      width: boundary.props.width,
+      height: boundary.props.height,
+      pixelRatio: 1,
+      managed: false,
+      gpuOverlay: false,
+      preview: true,
+    })
+    boundary.props?.interaction?.onPosePresented?.({
+      sequence: 1,
+      offset: { x: 80, y: 50 },
+      document: docS,
+      epoch: boundary.props.interaction.epoch,
+      control: boundary.props.interaction.control.current!,
+      latencyMs: 1,
+    })
+  })
+  // Because shownPixelDocumentRef updated synchronously in onPresentation to movedDoc (!== editor.state.doc),
+  // onPosePresented must NOT apply moveCanvasFeedback on top of movedDoc's chrome.
+  expect(outline.style.transform).toBe('')
+  await act(async () => pointer('pointercancel', 200, 180, host()))
+})
