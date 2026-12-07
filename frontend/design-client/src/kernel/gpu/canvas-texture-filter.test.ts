@@ -40,13 +40,15 @@ test('canvasTextureWgsl exposes expected bindings and avoids reserved WGSL keywo
   expect(canvasTextureWgsl).not.toMatch(/\bcommon\b/)
 })
 
-test('canUseCanvasTexture admits only SDR WebGPU canvas presentation and preserves exact negative controls', () => {
+test('canUseCanvasTexture stays default-off and admits only explicit opt-in SDR WebGPU canvas presentation', () => {
   const make = (overrides: {
     driver?: Record<string, unknown>
     scene?: Record<string, unknown>
     outputFrame?: Record<string, unknown>
     envZero?: boolean
+    optIn?: boolean
   } = {}) => {
+    vi.stubEnv('VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL', overrides.optIn === false ? undefined : '1')
     vi.stubEnv('VITE_DESIGN_CANVAS_BLUR_FLOAT', overrides.envZero ? '0' : undefined)
     const driver = {
       name: 'webgpu',
@@ -66,7 +68,10 @@ test('canUseCanvasTexture admits only SDR WebGPU canvas presentation and preserv
   const node = sampleNode()
   const fx = sampleTextureEffect()
 
-  // Positive control: SDR WebGPU presentation with seed-0 procedural texture
+  // Default-off negative control: exact CPU displacement field remains active unless opted in
+  expect(make({ optIn: false }).canUseCanvasTexture(node, fx)).toBe(false)
+
+  // Positive control: explicit opt-in SDR WebGPU presentation with seed-0 procedural texture
   expect(make().canUseCanvasTexture(node, fx)).toBe(true)
   expect(make().canUseCanvasTexture(node, sampleTextureEffect({ texture: { noiseSize: [0.5, 0.5], clipToShape: true } }))).toBe(true)
 

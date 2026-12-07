@@ -76,17 +76,16 @@ test('unknown physical resource, fractional phase, HDR, exact and small work ret
     (f:any)=>{f.kernel.resource={...f.kernel.resource}},
     (f:any)=>{f.u[0]=.25},(f:any)=>{f.driver.hdr=true},
     (f:any)=>{f.raw.canvasBlurRequested=false},(f:any)=>{f.raw.gaussianAutoEnabled=false},
-    (f:any)=>{f.u[39]=4},(f:any)=>{f.u[36]=513},
+    (f:any)=>{f.u[39]=1},(f:any)=>{f.u[36]=513},
     (f:any)=>{f.target.width=f.target.height=16;f.u[2]=f.u[3]=16},
   ]){const f=fixture();mutate(f);f.driver.prepareCanvasBoxPass(f.target,f.u,[f.source,f.kernel],15,BOX_PREFIX_BYTES);expect(f.reserve).not.toHaveBeenCalled()}
 })
 
-test('SDR canvas policy-1/2/3 uniform boxes use float BoxPrefix while exact/non-canvas retains integer prefix',()=>{
+test('policy-1 uniform boxes reserve the integer prefix by default and policy 2 stays on the float selector',()=>{
   const reserveScratch=vi.fn()
-  const run=(marker:number,clamp=0,radius=marker===1?80:32,canvasBlur=true)=>{
+  const run=(marker:number,clamp=0,radius=marker===1?80:32)=>{
     const before=reserveScratch.mock.calls.length
     const f=fixture()
-    f.raw.canvasBlurRequested=canvasBlur
     f.u[36]=radius
     f.raw.boxKernels.set(f.kernel,{radius,resource:f.kernel.resource,width:f.kernel.width,height:f.kernel.height})
     f.raw.blank={resource:{}}
@@ -96,19 +95,12 @@ test('SDR canvas policy-1/2/3 uniform boxes use float BoxPrefix while exact/non-
     f.driver.prepareCanvasBoxPass(f.target,f.u,[f.source,f.kernel],15,PREFIX_SCRATCH_BYTES)
     return {integer:reserveScratch.mock.calls.length-before,float:f.reserve.mock.calls.length}
   }
-  // SDR canvas presentation routes uniform boxes (r <= 512, u[38] === 0) to float BoxPrefix.
-  expect(run(1)).toEqual({integer:0,float:1})
-  expect(run(1,0,64)).toEqual({integer:0,float:1})
+  expect(run(1)).toEqual({integer:1,float:0})
+  expect(run(1,0,64)).toEqual({integer:0,float:0})
   expect(run(1,1)).toEqual({integer:0,float:0})
   expect(run(2)).toEqual({integer:0,float:1})
-  expect(run(3)).toEqual({integer:0,float:1})
+  expect(run(3)).toEqual({integer:1,float:0})
   expect(run(4)).toEqual({integer:0,float:0})
-  // Exact / non-canvas negative control (readback/export/PNG/VITE_DESIGN_CANVAS_BLUR_FLOAT=0):
-  // never touches float BoxPrefix and preserves exact integer prefix policy.
-  expect(run(1,0,80,false)).toEqual({integer:1,float:0})
-  expect(run(1,0,64,false)).toEqual({integer:0,float:0})
-  expect(run(2,0,32,false)).toEqual({integer:0,float:0})
-  expect(run(3,0,32,false)).toEqual({integer:1,float:0})
 })
 
 test('automatic box execution does not enable regional or reduced geometry policies',()=>{

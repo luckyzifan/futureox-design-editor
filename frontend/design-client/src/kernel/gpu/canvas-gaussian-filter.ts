@@ -4,10 +4,12 @@
  * RGBA (`layerFormat`) and scalar alpha (`r32float`) targets as well as
  * edge-clamped background blurs.
  *
- * Strictly gated on SDR WebGPU canvas presentation (`!readback && present &&
- * managed && !hdr && !displayMath && !softwareRaster && !displayFilters &&
- * VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'`). All PNG, readback, export, HDR,
- * displayMath, and software outputs retain the exact rational box filter path. */
+ * Strictly gated on explicit opt-in (`VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1'`)
+ * and SDR WebGPU canvas presentation (`!readback && present && managed && !hdr &&
+ * !displayMath && !softwareRaster && !displayFilters &&
+ * VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'`). All default display, PNG, readback,
+ * export, HDR, displayMath, and software outputs retain the exact rational box
+ * filter path. */
 export const canvasGaussianWgsl = `struct Params {values:array<vec4<f32>,64>}
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var sourceA:texture_2d<f32>;

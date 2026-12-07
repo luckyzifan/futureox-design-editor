@@ -19,13 +19,15 @@ test('canvasGaussianWgsl exposes RGBA and scalar entry points and avoids reserve
   expect(canvasGaussianWgsl).not.toMatch(/\b(common|meta)\b/)
 })
 
-test('canUseCanvasGaussian admits only SDR WebGPU canvas presentation and preserves exact negative controls', () => {
+test('canUseCanvasGaussian stays default-off and admits only explicit opt-in SDR WebGPU canvas presentation', () => {
   const make = (overrides: {
     driver?: Record<string, unknown>
     scene?: Record<string, unknown>
     outputFrame?: Record<string, unknown>
     envZero?: boolean
+    optIn?: boolean
   } = {}) => {
+    vi.stubEnv('VITE_DESIGN_CANVAS_GAUSSIAN_2PASS', overrides.optIn === false ? undefined : '1')
     vi.stubEnv('VITE_DESIGN_CANVAS_BLUR_FLOAT', overrides.envZero ? '0' : undefined)
     const driver = {
       name: 'webgpu',
@@ -44,7 +46,10 @@ test('canUseCanvasGaussian admits only SDR WebGPU canvas presentation and preser
 
   const surf = sampleSurface()
 
-  // Positive controls: SDR WebGPU presentation with 0 < sigma <= 6 (RGBA or scalar)
+  // Default-off negative control: exact rational box blur remains active unless opted in
+  expect(make({ optIn: false }).canUseCanvasGaussian(surf, 4)).toBe(false)
+
+  // Positive controls: explicit opt-in SDR WebGPU presentation with 0 < sigma <= 6 (RGBA or scalar)
   expect(make().canUseCanvasGaussian(surf, 4)).toBe(true)
   expect(make().canUseCanvasGaussian(surf, 6)).toBe(true)
   expect(make().canUseCanvasGaussian(sampleSurface({ texture: { width: 64, height: 64, bytes: 64 * 64 * 4, scalarCoverage: true, binaryCoverage: false } }), 5)).toBe(true)

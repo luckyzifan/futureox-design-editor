@@ -3,7 +3,7 @@ import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '.
 import {compactSourceAxes,hostedDenseByteFrame,readSourceGrid,readSourceWindow,readDenseSourceGrid,readDenseSourceGridBytes} from './source-bitmap-grid'
 import {sourceBitmap} from '../../source-bitmap'
 import {DENSE_PAINT_MODE} from './dense-paint-shader'
-import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,SOURCE_LAYER_FLOATS,sourceLayer,radialCorners,linearPlaneCorners, type SourceLayerProgram} from './source-layer'
+import {SOURCE_LAYER_MODE,SOURCE_IMAGE_LAYER_MODE,SOURCE_LAYER_FLOATS,sourceLayer,radialCorners, type SourceLayerProgram} from './source-layer'
 import { ResourceLedger, type ResourceClass } from './resource-ledger'
 import { ImageAssetRetirement } from './image-asset-retirement'
 import {sourceSolidLayerDisplay,sourceSolidLayer} from './source-solid-layers'
@@ -432,7 +432,7 @@ export class GpuRenderer {
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
           const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            this.scene?.queuedClippedMotion === true ? 1.5 : 12
+            this.scene?.queuedClippedMotion === true ? 1.5 : 4
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
@@ -1152,7 +1152,7 @@ export class GpuRenderer {
   private denseAtlas?:Surface
   private sourceTileOcclusion=false
   private sourceSolidLayers=false
-  private opaquePrefixEnabled=import.meta.env.VITE_DESIGN_OPAQUE_PAINTER_PREFIX!=='0'
+  private opaquePrefixEnabled=import.meta.env.VITE_DESIGN_OPAQUE_PAINTER_PREFIX==='1'
   private uniformColorSurfaces=import.meta.env.VITE_DESIGN_UNIFORM_COLOR_SURFACES==='1'
   private sequentialGaussian=import.meta.env.VITE_DESIGN_SEQUENTIAL_GAUSSIAN==='1'
   private skippedPainterVisits=0
@@ -1985,7 +1985,7 @@ export class GpuRenderer {
    * incremental scratch reclamation instead of waiting for a 96 MiB backlog.
    */
   private retireLeafMasks(n: GpuNode, masks: Surface[] | undefined, clip: Surface[] | undefined, targets: Surface[], completed = false) {
-    if (this.bytes < this.frameBudget * .65 || n.children.length && !completed) return
+    if (this.bytes < this.frameBudget * .25 || n.children.length && !completed) return
     if(this.driver.captureDisplay&&this.scene.interactionRetained&&
       (this.interactionWarm||this.workingBytes<this.frameBudget*.875))return
     const protectedTextures = new Set([...targets, ...(clip || [])].map((surface) => surface.texture))
@@ -3352,36 +3352,26 @@ export class GpuRenderer {
     return surface
   }
   private gradientAxisGrid(n:GpuNode,p:GpuPaint):Surface|undefined {
-    const displayGradientPlanes = this.sourceTileOcclusion || (
-      this.outputFrame?.present === true && !this.outputFrame.readback &&
-      this.driver.name === 'webgpu' && !!this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
-      !this.scene.softwareRaster && !this.scene.resolve && !this.scene.presentation &&
-      import.meta.env.VITE_DESIGN_GRADIENT_PHASE_FIELDS !== '0'
-    )
-    const sample=this.sampleIndex??4
-    if(displayGradientPlanes && p.kind==='radial' && !p.paintProjection && !p.colorInterpolation &&
-        this.driver.gradientPhaseFields && this.driver.uploadParameters &&
-        sample<=4 && p.stops.length>=2 && p.stops.length<=32 &&
-        p.blend==='normal'&&p.opacity>=0&&p.opacity<=1&&
-        n.rect.w>=2&&n.rect.h>=2&&(this.sourceTileOcclusion||n.rect.w*n.rect.h>=4096)&&
-        p.stops.every((stop,i)=>(!i||stop.offset-p.stops[i-1].offset>=1/64)&&
+    if(this.sourceTileOcclusion && p.kind==='radial' && this.driver.gradientPhaseFields && this.driver.uploadParameters &&
+        this.sampleIndex!==undefined && this.sampleIndex<4 && p.stops.length>=2 && p.stops.length<=32 &&
+        p.blend==='normal'&&p.stops.every((stop,i)=>(!i||stop.offset-p.stops[i-1].offset>=1/64)&&
           this.color(stop.color).every(v=>v>=0&&v<=1)&&this.alpha(stop.color)>=0&&this.alpha(stop.color)<=1)){
       const source=n.previewSource||n
       if(source.rect.w!==n.rect.w||source.rect.h!==n.rect.h)return
-      const values=radialCorners(source,p,sample)
+      const values=radialCorners(source,p,this.sampleIndex)
       if(values){
         const field=this.materialField(['source-radial',values,p.stops.length],rect(0,0,2,1),()=>new Float32Array(values),this.driver.uploadParameters)
         this.gradientFieldProofs.set(field.texture,{resource:field.texture.resource,maximumStop:p.stops.length-1})
         const surface:Surface={texture:field.texture,rect:n.rect,radialParameterPlane:true}
-        this.setImageGrid(p,sample,surface)
+        this.setImageGrid(p,this.sampleIndex,surface)
         return surface
       }
     }
     if(p.kind!=='linear'||import.meta.env.VITE_DESIGN_GRADIENT_AXES==='0'||!this.driver.uploadLinear)return
-    const source=n.previewSource||n
+    const source=n.previewSource||n,sample=this.sampleIndex??4
     if(source.rect.w!==n.rect.w||source.rect.h!==n.rect.h)return
-    if(displayGradientPlanes && !p.paintProjection && !p.colorInterpolation && this.driver.gradientPhaseFields &&
-        sample<=4 && p.stops.length>=2 && p.stops.length<=32 &&
+    if(this.sourceTileOcclusion && this.driver.gradientPhaseFields &&
+        sample<4 && p.stops.length>=2 && p.stops.length<=32 &&
         p.blend==='normal' && p.opacity>=0 && p.opacity<=1 &&
         p.stops.every((stop,i)=>Number.isFinite(stop.offset)&&stop.offset>=0&&stop.offset<=1&&
           (!i||stop.offset>=p.stops[i-1].offset)&&this.color(stop.color).every(v=>v>=0&&v<=1)&&
@@ -3523,7 +3513,7 @@ export class GpuRenderer {
     if(bounds.w<2 || bounds.h<2 || bounds.w>1024 || bounds.h>1024 || bounds.w*bounds.h<4096)return
     // Bound coordinate cancellation in very distant or near-singular paints.
     const axes=matrix.slice(0,4), norm=Math.hypot(...axes)
-    if(!norm || !axes.every(v=>Math.abs(v)<=4096) || norm<1e-4 || Math.abs(matrix[0]*matrix[3]-matrix[1]*matrix[2])<norm*norm*1e-4 ||
+    if(!norm || !axes.every(v=>Math.abs(v)<=4096) || Math.abs(matrix[0]*matrix[3]-matrix[1]*matrix[2])<norm ||
         ![bounds.x,bounds.y,matrix[4],matrix[5]].every(v=>Math.abs(v)<=2**22) || !n.size.every(v=>v>=1&&v<=65536) ||
         transform && (!transform.every(v=>Math.abs(v)<=4)||Math.abs(transform[0]*transform[3]-transform[1]*transform[2])<1/16))return
     const original=JSON.stringify(bounds), placement=new Float64Array(matrix), size=new Float64Array(n.size)
@@ -3550,14 +3540,12 @@ export class GpuRenderer {
   private sourceGradientPlane(n:GpuNode,p:GpuPaint,sample:number):Surface|undefined{
     const source=n.previewSource||n,b=source.rect,t=p.transform,m=source.matrix
     const norm=Math.hypot(...m.slice(0,4))
-    if(b.w<2||b.h<2||(this.sourceTileOcclusion?b.w*b.h<4096:b.w*b.h<256)||!norm||norm<1e-4||norm>8192||Math.abs(m[0]*m[3]-m[1]*m[2])<norm*norm*1e-4||
+    if(b.w<2||b.h<2||b.w*b.h<4096||!norm||norm>8192||Math.abs(m[0]*m[3]-m[1]*m[2])<norm||
         !n.size.every(v=>v>=1&&v<=65536)||![b.x,b.y,m[4],m[5]].every(v=>Math.abs(v)<=2**22)||
         t&&(!t.every(v=>Math.abs(v)<=4)||Math.abs(t[0]*t[3]-t[1]*t[2])<1/16))return
     const paint=JSON.stringify({kind:p.kind,color:'#000000',angle:p.angle,transform:t,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))})
-    const weights=sample<4
-      ? source_linear_parameters(JSON.stringify(b),new Float64Array(m),new Float64Array(n.size),paint,sample)
-      : linearPlaneCorners(source,p,sample)
-    if(!weights||weights.length!==4)return
+    const weights=source_linear_parameters(JSON.stringify(b),new Float64Array(m),new Float64Array(n.size),paint,sample)
+    if(weights.length!==4)return
     const lo=Math.min(...weights)-1e-6,hi=Math.max(...weights)+1e-6
     for(let i=1;i<p.stops.length;i++){
       const a=p.stops[i-1].offset,b=p.stops[i].offset
@@ -4238,7 +4226,7 @@ export class GpuRenderer {
   private analyticSolidBatchEnabled(){
     return import.meta.env.VITE_DESIGN_ANALYTIC_SOLID_BATCH!=='0'&&this.optimized&&this.driver.name==='webgpu'&&
       !!this.driver.managed&&!this.driver.hdr&&!this.driver.displayMath&&!!this.driver.drawAnalyticSolids&&
-      !!this.driver.analyticSolidsReady&&!this.scene.coherentSamples&&
+      !!this.driver.analyticSolidsReady&&!this.scene.coherentSamples&&!this.scene.interactionRetained&&
       !this.scene.softwareRaster&&!this.scene.resolve&&!this.scene.presentation&&
       this.outputFrame?.present===true&&this.outputFrame.readback!==true
   }
@@ -4611,7 +4599,7 @@ export class GpuRenderer {
     // coordinates, including tile origins and filter halos. Do not compare
     // n.rect to a world-space or origin-zero viewport here.
 
-    if(this.optimized&&(this.driver.displayMath||import.meta.env.VITE_DESIGN_EXACT_NEUTRAL!=='0'&&
+    if(this.optimized&&(this.driver.displayMath||import.meta.env.VITE_DESIGN_EXACT_NEUTRAL==='1'&&
        exactBlendLattice([n.rect,target.rect,...n.children.map(id=>this.scene.nodes[id]?.rect).filter((r):r is Rect=>!!r)]))&&!this.scene.coherentSamples&&
        (!this.scene.interactionRetained||this.nativeChanging.has(id))&&
        import.meta.env.VITE_DESIGN_NEUTRAL_REGIONS!=='0'&&disjointNeutralGroup(this.scene,n,clip))
@@ -5531,7 +5519,7 @@ export class GpuRenderer {
       const dense=this.scene.densePaint
       if(dense&&this.denseAtlas&&Object.hasOwn(dense.nodes,id)&&
           (!clip||clip.every(c=>c.texture.binaryCoverage))){
-        const crossGaps=import.meta.env.VITE_DESIGN_DENSE_SPARSE_BATCH!=='0' &&
+        const crossGaps=import.meta.env.VITE_DESIGN_DENSE_SPARSE_BATCH==='1' &&
           !prefix && !compactSource && !opticalPrefix && !this.interactionCapturing && !this.poseDemand
         const {starts,write,last}=denseBatch(ids,at,this.scene.nodes,dense.nodes,dense.width*dense.height,crossGaps)
         if(starts.length){
@@ -6262,9 +6250,7 @@ export class GpuRenderer {
   private async drawBackdropLeaf(n: GpuNode, targets: Surface[], clip: Surface[] | undefined, fx: Effect, opticalInputs?:Surface[]) {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const cropped = fx.kind === 'background-blur', box = n.backdropBox
-    const sigma = fx.sketchBackdrop
-      ? fx.radius * scale(n.matrix) * Math.SQRT2
-      : (backdropRadius(fx) * scale(n.matrix)) / 2
+    const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
     const resolvedGlass = evaluatedGlass(fx)
     let capture = cropped && box ? rect(box[0], box[1], box[2], box[3]) : n.rect
     if (!cropped && resolvedGlass && !fx.sketchBackdrop && !this.scene.disableSparseGlass && !n.opaqueCoverage && n.fill.count && !n.captureReplay &&
@@ -8661,7 +8647,8 @@ export class GpuRenderer {
     return current
   }
   private canUseCanvasGaussian(input: Surface, sigma: number): boolean {
-    return !!this.driver.canvasGaussianReady && !!this.driver.canvasGaussianPass &&
+    return import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' &&
+      !!this.driver.canvasGaussianReady && !!this.driver.canvasGaussianPass &&
       this.canvasBlurEnabled && this.outputFrame?.present === true && !this.outputFrame.readback &&
       this.driver.name === 'webgpu' && !!this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
       !this.scene.softwareRaster && !this.scene.displayFilters &&
@@ -8688,7 +8675,8 @@ export class GpuRenderer {
     return vert
   }
   private canUseCanvasTexture(n: GpuNode, fx: Effect): boolean {
-    if (fx.kind !== 'texture' || !fx.texture || fx.texture.noise ||
+    if (import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL !== '1' ||
+        fx.kind !== 'texture' || !fx.texture || fx.texture.noise ||
         !this.driver.canvasTextureReady || !this.driver.canvasTexturePass ||
         !this.canvasBlurEnabled || this.outputFrame?.present !== true || this.outputFrame.readback ||
         this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
@@ -9018,11 +9006,9 @@ export class GpuRenderer {
         return this.analyticGaussianBackdrop(background, n, fx)
       return this.floatBackdropEndpoints(background, n, fx, cropped)
     }
-    const sigma = fx.sketchBackdrop
-      ? fx.radius * scale(n.matrix) * Math.SQRT2
-      : (backdropRadius(fx) * scale(n.matrix)) / 2
+    const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
     const blurred = fx.sketchBackdrop && fx.kind === 'glass'
-      ? this.blur(background, sigma, false)
+      ? this.blur(background, fx.radius * scale(n.matrix) * Math.SQRT2, true, false, false, true, false, true)
       : cropped
         ? await this.blurBackdropRegion(background, sigma, n)
         : this.blur(background, sigma, false)
@@ -9943,9 +9929,7 @@ export class GpuRenderer {
       throw error
     }
     if (background && fill && !directBackdrop && !rotatedSketchProgressive) {
-      const sigma = background.sketchBackdrop
-        ? background.radius * scale(n.matrix) * Math.SQRT2
-        : (backdropRadius(background) * scale(n.matrix)) / 2
+      const sigma = (backdropRadius(background) * scale(n.matrix)) / 2
       const raw = preAnalyticRaw
         ? preAnalyticRaw
         : await this.interactionBackdropDisplay(n, backdrop, sigma)
@@ -10250,11 +10234,7 @@ export class GpuRenderer {
     this.activeRuntimeConfiguration = undefined
     this.skippedPainterVisits=0
     const managedDisplay=present&&!readback&&this.driver.name==='webgpu'&&!!this.driver.managed&&!this.driver.hdr&&!this.driver.displayMath
-    this.sourceSolidLayers=sourceSolidLayerDisplay(scene,this.driver,present&&!readback)||
-      (import.meta.env.VITE_DESIGN_SOURCE_SOLID_LAYERS!=='0'&&managedDisplay&&scene.coherentSamples===true&&
-        scene.colorManagement?.documentSpace==='srgb'&&!scene.softwareRaster&&!scene.interactionRetained&&
-        !scene.resolve&&!scene.presentation&&!!scene.output&&scene.output.w>0&&scene.output.h>0&&
-        scene.output.w<=1026&&scene.output.h<=1026)
+    this.sourceSolidLayers=sourceSolidLayerDisplay(scene,this.driver,present&&!readback)
     this.sourceTileOcclusion=managedDisplay && scene.sourceDetailTile===true && import.meta.env.VITE_DESIGN_OPAQUE_PAINTER_PREFIX!=='0' &&
       !!scene.output && scene.coherentSamples===true && scene.colorManagement?.documentSpace==='srgb' &&
       !scene.resolve && !scene.presentation && !scene.interactionRetained && !scene.softwareRaster

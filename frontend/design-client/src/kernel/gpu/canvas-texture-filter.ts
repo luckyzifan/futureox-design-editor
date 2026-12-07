@@ -3,10 +3,12 @@
  * `texture_noise.rs` directly on the GPU instead of building and uploading a
  * dense RGBA32F CPU displacement texture per node/tile.
  *
- * Strictly gated on SDR WebGPU canvas presentation (`!readback && present &&
- * managed && !hdr && !displayMath && !softwareRaster && !displayFilters &&
- * VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'`). All PNG, readback, export, HDR,
- * displayMath, and software outputs retain the exact CPU field + mode 8 path. */
+ * Strictly gated on explicit opt-in (`VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL === '1'`)
+ * and SDR WebGPU canvas presentation (`!readback && present && managed && !hdr &&
+ * !displayMath && !softwareRaster && !displayFilters &&
+ * VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'`). All default display, PNG, readback,
+ * export, HDR, displayMath, and software outputs retain the exact CPU field +
+ * mode 8 path. */
 export const canvasTextureWgsl = `struct Params {values:array<vec4<f32>,64>}
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var sourceA:texture_2d<f32>;

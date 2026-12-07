@@ -1498,21 +1498,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.gaussianPrefixRequested = true
       }
       if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&gaussianPrefixDemand(n))this.gaussianPrefixRequested=true
-      if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&!scene.integratedBlur&&n.rect.w*n.rect.h>=4096&&
-          n.matrix&&n.matrix.length>=4){
-        const [a,b,c,d]=n.matrix,s=a*a+b*b+c*c+d*d,det=a*d-b*c
-        const nodeScale=Math.sqrt((s+Math.sqrt(Math.max(0,s*s-4*det*det)))/2)
-        if(n.effects.some(e=>e.visible&&(e.kind==='blur'||e.kind==='shadow'||e.kind==='inner-shadow'||e.kind==='background-blur')&&
-            Number.isFinite(e.radius*nodeScale)&&e.radius*nodeScale>=32))
-          this.gaussianPrefixRequested=true
-      }
       if (n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur')) this.requiresExactBoxFilters = true
-      if (!scene.integratedBlur && this.canvasBlurRequested && n.effects.some(effect =>
+      if (import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' && !scene.integratedBlur && this.canvasBlurRequested && n.effects.some(effect =>
           effect.visible && (effect.kind === 'blur' || effect.kind === 'shadow' || effect.kind === 'inner-shadow' || effect.kind === 'background-blur') && effect.radius > 0)) {
-        this.requiresExactBoxFilters = true
         this.canvasGaussianRequested = true
       }
-      if (this.canvasBlurRequested && n.effects.some(effect => effect.visible && effect.kind === 'texture' && !!effect.texture && !effect.texture.noise))
+      if (import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL === '1' && this.canvasBlurRequested && n.effects.some(effect => effect.visible && effect.kind === 'texture' && !!effect.texture && !effect.texture.noise))
         this.canvasTextureRequested = true
       const field=n.sourceFilterField
       const filterMasks=field?[field,...(field.additional??[])].flatMap(f=>f.masks.map(m=>m.path)):[]
@@ -1556,15 +1547,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !this.hdr && !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && scene.colorManagement?.documentSpace==='srgb'
     if (this.gestureSoftEffects||this.sourceSoftEffects) { modes.add(74); modes.add(75) }
     if(displayOnly && this.canvasBlurRequested && scene.sourceDetailTile && hasSourceFilters)modes.add(74)
-    const canvasSourceSolidLayers = import.meta.env.VITE_DESIGN_SOURCE_SOLID_LAYERS !== '0' && displayOnly &&
-      this.managed && !this.hdr && !this.displayMath && scene.coherentSamples === true &&
-      scene.colorManagement?.documentSpace === 'srgb' && !scene.softwareRaster && !scene.interactionRetained &&
-      !scene.resolve && !scene.presentation && !!scene.output && scene.output.w > 0 && scene.output.h > 0 &&
-      scene.output.w <= 1026 && scene.output.h <= 1026
-    if(displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly)||canvasSourceSolidLayers)await this.prepareSourceLayers()
+    if(displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly))await this.prepareSourceLayers()
     if (displayOnly && scene.densePaint) {
       await this.prepareDensePaint()
-      if (Object.keys(scene.densePaint.sources ?? {}).length >= 2 || Object.keys(scene.densePaint.nodes ?? {}).length >= 2) await this.prepareDensePairs()
+      if (Object.keys(scene.densePaint.sources ?? {}).length >= 8) await this.prepareDensePairs()
     }
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
@@ -2154,24 +2140,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if(!proof||!this.textures.has(kernel!)||kernel!.resource!==proof.resource||kernel!.width!==proof.width||kernel!.height!==proof.height)return 0
     return widePrefixBoundBits(proof.packet,radius)
   }
-  private verifiedCanvasUniformBox(target:Texture,u:Float32Array,inputs:Texture[]){
-    const [source,kernel]=inputs,proof=kernel&&this.boxKernels?.get(kernel)
-    return !!(this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&
-      u[16]===22&&(u[39]===1||u[39]===2||u[39]===3)&&u[38]===0&&(u[37]===0||u[37]===1)&&
-      Number.isInteger(u[36])&&u[36]>=1&&u[36]<=512&&canvasBlurGeometry(u)&&
-      proof&&proof.radius===u[36]&&proof.resource===kernel.resource&&proof.width===kernel.width&&proof.height===kernel.height&&
-      this.textures.has(kernel)&&!!source&&this.textures.has(source)&&this.textures.has(target))
-  }
   private boxPrefixEligible(target:Texture,u:Float32Array,inputs:Texture[],channels:number){
     const [source,kernel]=inputs,proof=kernel&&this.boxKernels?.get(kernel)
     const wideRegionalBox = this.fullDensityRegionalGaussian && u[36] > 512 && u[36] <= 1024
-    const policyUniformBox = u[39] === 2 || ((u[39] === 1 || u[39] === 3) && u[36] <= 512)
-    return !!(this.boxPrefix&&(import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||wideRegionalBox||this.gaussianAutoEnabled&&gaussianPrefixWorthwhile(u[36],u[37]===0?source?.width:source?.height,u[37]===0?target.width:target.height,target.width*target.height))&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&(channels===15||channels===8)&&
-      u[16]===22&&policyUniformBox&&u[38]===0&&[0,1].includes(u[37])&&u[36]>=32&&
+    return !!(this.boxPrefix&&(import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||wideRegionalBox||this.gaussianAutoEnabled&&gaussianPrefixWorthwhile(u[36],u[37]===0?source?.width:source?.height,u[37]===0?target.width:target.height,target.width*target.height))&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&channels===15&&
+      u[16]===22&&u[39]===2&&u[38]===0&&[0,1].includes(u[37])&&u[36]>=32&&
       proof&&proof.radius===u[36]&&proof.resource===kernel.resource&&proof.width===kernel.width&&proof.height===kernel.height&&
       this.textures.has(kernel)&&this.textures.has(source)&&this.textures.has(target)&&
       !source.uniformColor&&!source.transparentZero&&!source.scalarCoverage&&!source.binaryCoverage&&
-      !target.scalarCoverage&&!target.binaryCoverage&&
       (source.resource as GPUTexture).format==='rgba32float'&&(target.resource as GPUTexture).format==='rgba32float'&&
       u.subarray(0,8).every(v=>Number.isSafeInteger(v)&&Math.abs(v)<=1048576)&&
       source.width===u[6]&&source.height===u[7]&&target.width===u[2]&&target.height===u[3]&&
@@ -2181,10 +2157,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const [source, kernel] = inputs
     const proof = kernel && this.boxKernels.get(kernel)
     const coordinates = smallExact ? (u[39] === 1 || u[39] === 2) && (u[38] === 0 || u[38] === 1) :
-      (u[39] === 1 || u[39] === 2 || u[39] === 3) && u[38] === 0
-    const maxRadius = smallExact ? 24 : 31
+      u[39] === 2 && u[38] === 0
     return coordinates && (u[37] === 0 || u[37] === 1) &&
-      Number.isInteger(u[36]) && u[36] >= 1 && u[36] <= maxRadius &&
+      Number.isInteger(u[36]) && u[36] >= 1 && u[36] <= 24 &&
       !!proof && proof.radius === u[36] && proof.resource === kernel.resource &&
       proof.width === kernel.width && proof.height === kernel.height && this.textures.has(kernel) &&
       !!source && !source.scalarCoverage && !source.binaryCoverage &&
@@ -2216,14 +2191,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   supportsGaussianRegions(){return !!((import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||this.fullDensityRegionalGaussian)&&this.boxPrefix&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath)}
   prepareCanvasBoxPass(target:Texture,u:Float32Array,inputs:Texture[],channels:number,availableBytes:number){
-    if(this.boxPrefixEligible(target,u,inputs,channels)){
-      if(!this.boxPrefix!.scratchBytes&&availableBytes>=BOX_PREFIX_BYTES)this.boxPrefix!.reserve()
-      return
-    }
     const exact = this.exactRegionalBoxPrefix(target, u, inputs, channels)
     if (exact && !exact.scratchBytes && availableBytes >= PREFIX_SCRATCH_BYTES &&
         exact.canEncode(target.resource as GPUTexture, [inputs[0], inputs[1], this.blank].map(t => t.resource as GPUTexture),
           u, u[36], 'box', {x:u[0],y:u[1],w:u[2],h:u[3]}, channels)) exact.reserveScratch()
+    if(this.boxPrefixEligible(target,u,inputs,channels)&&!this.boxPrefix!.scratchBytes&&availableBytes>=BOX_PREFIX_BYTES)this.boxPrefix!.reserve()
   }
   prepareFilterPass(target: Texture, u: Float32Array, inputs: Texture[], channels: number, filter: {kind: 'tent'; radius: number}, availableBytes: number) {
     this.prepareWindowFilterPass(target, u, inputs, channels, filter, availableBytes)
@@ -3811,17 +3783,17 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         if(wideRational)recordGpuDiagnostic('prefix',{wideTentPasses:1,radius:filter.radius,width:target.width,height:target.height})
         if(certifiedTent){this.certifiedTentPasses++;recordGpuDiagnostic('prefix',{certifiedTentPasses:1,radius:filter.radius,width:target.width,height:target.height})}
         this.noteDraw(22,this.prefix!.lastRenderPasses); return }
-    if(!region&&!sourceWindow&&this.boxPrefixEligible(target,u,inputs,channels)&&this.boxPrefix!.scratchBytes&&
-        this.boxPrefix!.encode(()=>this.encoder,params=>this.uniform(params),target.resource as GPUTexture,
-          inputs[0].resource as GPUTexture,inputs[1].resource as GPUTexture,this.blank.resource as GPUTexture,u)){
-      this.noteDraw(22,this.boxPrefix!.lastPasses,target.width*target.height);this.canvasGaussianPrefixPasses++;return
-    }
     const regionalBox = !region && !sourceWindow && this.exactRegionalBoxPrefix(target, u, inputs, channels)
     if (regionalBox && regionalBox.scratchBytes && regionalBox.encode(() => this.encoder, target.resource as GPUTexture,
         [inputs[0], inputs[1], this.blank].map(t => t.resource as GPUTexture), u, u[36], 'box',
         { x:u[0], y:u[1], w:u[2], h:u[3] }, channels)) {
       this.noteDraw(22, regionalBox.lastRenderPasses)
       return
+    }
+    if(!region&&!sourceWindow&&this.boxPrefixEligible(target,u,inputs,channels)&&this.boxPrefix!.scratchBytes&&
+        this.boxPrefix!.encode(()=>this.encoder,params=>this.uniform(params),target.resource as GPUTexture,
+          inputs[0].resource as GPUTexture,inputs[1].resource as GPUTexture,this.blank.resource as GPUTexture,u)){
+      this.noteDraw(22,this.boxPrefix!.lastPasses,target.width*target.height);this.canvasGaussianPrefixPasses++;return
     }
     // Managed float boxes above 512 stay on the prefix. A byte target may use
     // the compositor's existing integer uniform box through the regional cap.
@@ -3886,14 +3858,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       sampleCreation.format === sampleFormat && sampleCreation.width === target.width && sampleCreation.height === target.height &&
       target.bytes === target.width * target.height * formatBytesPerPixel(sampleFormat) &&
       resource.format === sampleFormat && resource.width === target.width && resource.height === target.height
-    const canvasBlurPipelineReady = this.canvasBlurRequested && (channels===8 ? !!this.canvasBlurAlphaPipeline :
-      !!this.canvasBlurRgbaPipeline || this.canvasBlurPipelines.length===4)
     const canvasBlur = !displayFilter && !sourceWindow && !target.binaryCoverage &&
       (!target.scalarCoverage || channels === 8 && !!this.canvasBlurScalarPipeline) &&
       ((filter?.radius ?? u[36]) <= 2048 || !!filter && !!this.shadowKernelProof(inputs[1], filter.radius)) &&
-      (canvasBlurPassEligible(canvasBlurPipelineReady, u, channels, filter) ||
-        (canvasBlurPipelineReady && !filter && (channels === 15 || channels === 8) &&
-          this.verifiedCanvasUniformBox(target, u, inputs)))
+      canvasBlurPassEligible(this.canvasBlurRequested && (channels===8 ? !!this.canvasBlurAlphaPipeline :
+        !!this.canvasBlurRgbaPipeline || this.canvasBlurPipelines.length===4), u, channels, filter)
     const canvasSpatial = this.canvasBlurRequested && !sourceWindow && !target.scalarCoverage && !target.binaryCoverage &&
       channels === 15 && canvasBlurGeometry(u) && this.canvasSpatialPipelines.has(u[16])
     const rgbaBlur=canvasBlur&&!target.scalarCoverage&&channels===15&&!!this.canvasBlurRgbaPipeline
