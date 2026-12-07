@@ -1939,8 +1939,8 @@ impl SseLineParser {
         }
         if line_start > 0 {
             self.bytes.drain(..line_start);
-            self.scanned -= line_start;
         }
+        self.scanned = self.bytes.len();
         events
     }
 }
@@ -2007,6 +2007,9 @@ mod tests {
         }
         raw.push_str("\n");
         let mut out = Vec::new();
+        assert!(parser.push(&raw.as_bytes()[..4]).is_empty());
+        assert_eq!(parser.scanned, 4, "the unfinished prefix has already been scanned");
+        raw.drain(..4);
         // Feed a partial line first, then the remainder in small chunks; the
         // parser must not rescan or lose buffered bytes between pushes.
         for chunk in raw.as_bytes().chunks(97) {
