@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
 import { documentChildEnvironment } from './document-capacity.mjs'
+import { killProcessTree } from './process-tree.mjs'
 import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
@@ -24,10 +25,12 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, spawnProcess = spawn, protocol = 'json' } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     this.protocol = protocol
+    this.platform = platform
+    this.killTree = killTree
     this.sessionId = randomUUID()
     this.nextId = 1
     this.binaryFrame = undefined
@@ -59,7 +62,7 @@ export class NativeRenderProcess {
     // has no runtime reading and the kernel falls back to 512 MiB.
     this.proc = this.spawn(this.binaryPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      ...(process.platform === 'win32' ? {
+      ...(this.platform === 'win32' ? {
         windowsHide: true,
         env: documentChildEnvironment(process.env),
       } : {}),
@@ -188,12 +191,17 @@ export class NativeRenderProcess {
     this.queue = []
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
     this.stopping = new Promise(resolve => {
-      const force = setTimeout(() => child.kill('SIGKILL'), 2000)
+      const useTreeKill = this.platform === 'win32' && Number.isInteger(child.pid) && child.pid > 0
+      const force = setTimeout(() => child.kill('SIGKILL'), useTreeKill ? 5000 : 2000)
       force.unref()
       child.once('close', () => { clearTimeout(force); resolve() })
       // Stop is an ownership boundary: do not queue a graceful command behind
       // an expensive frame and leave a closed window's renderer alive.
-      child.kill('SIGTERM')
+      if (useTreeKill) {
+        void this.killTree(child.pid).catch(() => {})
+      } else {
+        child.kill('SIGTERM')
+      }
     })
     return this.stopping
   }
