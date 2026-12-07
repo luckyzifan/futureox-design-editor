@@ -888,6 +888,32 @@ enum TiledAssembly {
     Preview,
     BudgetFallback,
 }
+
+/// Cached analytic display-budget verdict: the document-wide effect-halo walk
+/// behind [`Engine::should_budget_display`]. The walk reads the document graph
+/// and the camera scale, so every term it reads is part of the key. A dirty
+/// layout never publishes (or consumes) a verdict, because resolving it can
+/// still rewrite the graph without a revision bump.
+struct DisplayBudgetKey {
+    revision: u64,
+    page_id: String,
+    zoom_bits: u64,
+    width: u32,
+    height: u32,
+    coherent: bool,
+    exceeds: bool,
+}
+
+impl DisplayBudgetKey {
+    fn matches(&self, page_id: &str, options: &RenderOptions, coherent: bool, revision: u64) -> bool {
+        self.revision == revision
+            && self.page_id == page_id
+            && self.zoom_bits == options.view.zoom.to_bits()
+            && self.width == options.width
+            && self.height == options.height
+            && self.coherent == coherent
+    }
+}
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
@@ -1011,6 +1037,10 @@ pub struct Engine {
     scene_features: Option<(u64, SceneFeatures)>,
     /// Cached per-revision root cull classification for the unplanned path.
     plain_root_cache: Option<(u64, String, std::sync::Arc<Vec<Option<crate::display_cull::PlainBox>>>)>,
+    /// Cached per-revision analytic display-budget verdict. The walk behind
+    /// it is document-wide; a pan changes only the camera, and the key
+    /// carries every camera term the walk reads.
+    display_budget: Option<DisplayBudgetKey>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
     /// captured while the previous frame was painted.
@@ -1082,6 +1112,7 @@ impl Engine {
             analytic_backdrop_page: None,
             scene_features: None,
             plain_root_cache: None,
+            display_budget: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
             false_half_fixes: Vec::new(),
@@ -3238,7 +3269,7 @@ impl Engine {
     /// Analytic display whose viewport-plus-halo working set cannot hold the
     /// live surfaces. Figma profiles already tile inside `render_once`; color
     /// managed and pixel-preview frames keep that exact entry.
-    fn should_budget_display(&self, options: &RenderOptions) -> bool {
+    fn should_budget_display(&mut self, options: &RenderOptions) -> bool {
         if self.display_degrade || options.pixel_preview.is_some() {
             return false;
         }
@@ -3257,7 +3288,34 @@ impl Engine {
         {
             return false;
         }
-        self.exact_display_exceeds_budget(options)
+        // A pan moves the camera, not the document. The verdict is a pure
+        // function of the content revision, the page, the camera scale, the
+        // frame size and the sample-coherence gate below, so a miss walks the
+        // graph once instead of once per frame. A dirty layout never publishes
+        // a verdict: resolving it can still rewrite the graph at this revision.
+        let coherent = self
+            .doc
+            .as_ref()
+            .is_some_and(|doc| crate::fidelity::coherent_samples(doc, options));
+        if !self.layout_dirty
+            && let Some(key) = self.display_budget.as_ref()
+            && key.matches(&options.page_id, options, coherent, self.geo_revision)
+        {
+            return key.exceeds;
+        }
+        let exceeds = self.exact_display_exceeds_budget(options);
+        if !self.layout_dirty {
+            self.display_budget = Some(DisplayBudgetKey {
+                revision: self.geo_revision,
+                page_id: options.page_id.clone(),
+                zoom_bits: options.view.zoom.to_bits(),
+                width: options.width,
+                height: options.height,
+                coherent,
+                exceeds,
+            });
+        }
+        exceeds
     }
     fn exact_display_exceeds_budget(&self, options: &RenderOptions) -> bool {
         let Some(doc) = self.doc.as_ref() else {
@@ -3267,9 +3325,11 @@ impl Engine {
             return false;
         };
         let mut max_halo = 0.0f64;
+        // Borrowed ids keep the walk allocation-free on a cache miss (a dirty
+        // layout still walks the whole graph every frame it is called on).
         let mut seen = HashSet::new();
-        fn walk(doc: &Document, id: &str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<String>) -> bool {
-            if !seen.insert(id.to_owned()) {
+        fn walk<'a>(doc: &'a Document, id: &'a str, scale: f64, max_halo: &mut f64, seen: &mut HashSet<&'a str>) -> bool {
+            if !seen.insert(id) {
                 return false;
             }
             let Some(n) = doc.nodes.get(id) else {
@@ -3288,8 +3348,7 @@ impl Engine {
                 return true;
             }
             *max_halo = max_halo.max(halo);
-            let children = n.children.clone();
-            children.into_iter().any(|child| walk(doc, &child, next, max_halo, seen))
+            n.children.iter().any(|child| walk(doc, child, next, max_halo, seen))
         }
         let unbounded = page
             .children
@@ -5445,6 +5504,7 @@ impl Engine {
             analytic_backdrop_page: None,
             scene_features: None,
             plain_root_cache: None,
+            display_budget: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
             false_half_fixes: Vec::new(),
@@ -9143,5 +9203,117 @@ mod source_load_measurement_tests {
         let mut invalid=document.clone();invalid.nodes.get_mut("n").unwrap().width=-1.;
         assert!(crate::capacity::with_source_storage_scope(true,||native.load_source_document(invalid)).is_err());
         assert_eq!(native.source_doc.as_deref(),Some(&document));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod display_budget_cache_tests {
+    use super::*;
+
+    fn document(blur: f64, second_page: bool) -> String {
+        let effects = if blur > 0. {
+            serde_json::json!([{"kind": "gaussian-blur", "radius": blur, "color": "#000000", "visible": true}])
+        } else {
+            serde_json::json!([])
+        };
+        let mut pages = vec![serde_json::json!({
+            "id": "p", "name": "p", "background": "#ffffff", "children": ["n"]
+        })];
+        if second_page {
+            pages.push(serde_json::json!({
+                "id": "q", "name": "q", "background": "#ffffff", "children": []
+            }));
+        }
+        serde_json::json!({
+            "schemaVersion": 20, "id": "budget", "name": "budget",
+            "pages": pages,
+            "nodes": {"n": {
+                "id": "n", "kind": "rectangle", "width": 200., "height": 160.,
+                "fills": [{"kind": "solid", "color": "#3366cc"}],
+                "effects": effects,
+            }},
+        })
+        .to_string()
+    }
+
+    fn options(page: &str, width: u32, height: u32, zoom: f64) -> RenderOptions {
+        RenderOptions {
+            page_id: page.into(),
+            width,
+            height,
+            view: View { x: 0., y: 0., zoom },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: crate::fidelity::RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        }
+    }
+
+    /// The verdict is cached per revision/page/scale/size, and every one of
+    /// those terms reopens the walk instead of reusing a stale answer.
+    #[test]
+    fn display_budget_verdict_invalidates_with_camera_page_and_revision() {
+        let mut engine = Engine::new();
+        engine.load_document(&document(700., true)).unwrap();
+        engine.resolve_layout().unwrap();
+        let wide = options("p", 640, 480, 1.);
+        assert!(engine.should_budget_display(&wide), "a 700px blur halo exceeds the live-surface budget");
+        let cached = engine.display_budget.as_ref().expect("published verdict");
+        assert!(cached.exceeds);
+        assert_eq!(cached.revision, engine.geo_revision);
+
+        // The same camera reuses the published verdict.
+        let before = engine.display_budget.as_ref().unwrap().zoom_bits;
+        assert!(engine.should_budget_display(&wide));
+        assert_eq!(engine.display_budget.as_ref().unwrap().zoom_bits, before);
+
+        // A camera scale change at the same revision recomputes: a quarter
+        // zoom shrinks the halo into the budget, so the answer flips.
+        let small = options("p", 640, 480, 0.25);
+        assert!(!engine.should_budget_display(&small), "0.25 zoom fits the halo");
+        let cached = engine.display_budget.as_ref().expect("recomputed verdict");
+        assert!(!cached.exceeds);
+        assert_eq!(cached.zoom_bits, 0.25f64.to_bits());
+
+        // A frame-size change at the same revision and scale recomputes too.
+        let narrow = options("p", 320, 240, 1.);
+        assert!(engine.should_budget_display(&narrow));
+        let cached = engine.display_budget.as_ref().unwrap();
+        assert_eq!((cached.width, cached.height), (320, 240));
+
+        // Another page has its own graph; the cached verdict is page-scoped.
+        let empty = options("q", 640, 480, 1.);
+        assert!(!engine.should_budget_display(&empty), "an empty page has no effects");
+        let cached = engine.display_budget.as_ref().unwrap();
+        assert_eq!(cached.page_id, "q");
+        assert!(!cached.exceeds);
+
+        // An install bumps the revision and drops the halo entirely.
+        engine.load_document(&document(0., true)).unwrap();
+        engine.resolve_layout().unwrap();
+        assert!(!engine.should_budget_display(&wide));
+        let cached = engine.display_budget.as_ref().unwrap();
+        assert_eq!(cached.revision, engine.geo_revision);
+        assert!(!cached.exceeds);
+    }
+
+    /// The cache changes nothing about what the default display path emits:
+    /// a warm verdict and a cold verdict render identical bytes.
+    #[test]
+    fn cached_budget_verdict_keeps_default_display_bytes() {
+        let mut warm = Engine::new();
+        warm.load_document(&document(0., false)).unwrap();
+        warm.resolve_layout().unwrap();
+        let options = options("p", 320, 240, 1.);
+        let first = warm.render(&options).unwrap();
+        assert!(warm.display_budget.is_some(), "the default display path publishes a verdict");
+        let second = warm.render(&options).unwrap();
+        let mut cold = Engine::new();
+        cold.load_document(&document(0., false)).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(second, cold.render(&options).unwrap());
     }
 }
