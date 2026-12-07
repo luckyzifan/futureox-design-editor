@@ -284,21 +284,74 @@ struct ImageDomain {
 /// Cap for device-resident decoded images; they share the frame surface
 /// budget conceptually and evict least-recently-used beyond it.
 const PERSISTENT_IMAGE_BYTES: u64 = 96 * 1024 * 1024;
+
+/// Rank enumerated adapters by capability for this renderer. The CPU fallback
+/// device is never acceptable because these programs exceed its practical
+/// compile budget.
+fn adapter_rank(device_type: wgpu::DeviceType) -> Option<u8> {
+    match device_type {
+        wgpu::DeviceType::DiscreteGpu => Some(0),
+        wgpu::DeviceType::IntegratedGpu => Some(1),
+        wgpu::DeviceType::VirtualGpu => Some(2),
+        wgpu::DeviceType::Other => Some(3),
+        wgpu::DeviceType::Cpu => None,
+    }
+}
+
+fn best_adapter(adapters: Vec<wgpu::Adapter>) -> Option<wgpu::Adapter> {
+    adapters
+        .into_iter()
+        .filter_map(|adapter| {
+            adapter_rank(adapter.get_info().device_type).map(|rank| (rank, adapter))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, adapter)| adapter)
+}
+
 impl NativeGpu {
     pub async fn new(backends: wgpu::Backends) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: None,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("No native GPU adapter: {e}"))?;
+        let adapter = {
+            #[cfg(windows)]
+            {
+                // Both DX12 and Vulkan expose the same hardware on Windows, and
+                // Vulkan enumerates first. Its vendor compiler needs minutes for
+                // these large vector programs, so an auto instance prefers the
+                // DX12 adapter; explicit single-backend requests are unaffected.
+                let preferred = if backends.contains(wgpu::Backends::DX12) {
+                    best_adapter(instance.enumerate_adapters(wgpu::Backends::DX12).await)
+                } else {
+                    None
+                };
+                match preferred {
+                    Some(adapter) => adapter,
+                    None => instance
+                        .request_adapter(&wgpu::RequestAdapterOptions {
+                            power_preference: wgpu::PowerPreference::HighPerformance,
+                            force_fallback_adapter: false,
+                            compatible_surface: None,
+                            ..Default::default()
+                        })
+                        .await
+                        .map_err(|e| format!("No native GPU adapter: {e}"))?,
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::HighPerformance,
+                        force_fallback_adapter: false,
+                        compatible_surface: None,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|e| format!("No native GPU adapter: {e}"))?
+            }
+        };
         let info = adapter.get_info();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -2293,6 +2346,37 @@ pub(crate) fn present_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_rank_prefers_discrete_and_rejects_cpu() {
+        assert_eq!(adapter_rank(wgpu::DeviceType::DiscreteGpu), Some(0));
+        assert_eq!(adapter_rank(wgpu::DeviceType::IntegratedGpu), Some(1));
+        assert_eq!(adapter_rank(wgpu::DeviceType::VirtualGpu), Some(2));
+        assert_eq!(adapter_rank(wgpu::DeviceType::Other), Some(3));
+        assert_eq!(adapter_rank(wgpu::DeviceType::Cpu), None);
+    }
+
+    #[test]
+    fn composed_shader_sources_parse_and_validate() {
+        use futureox_design_kernel::gpu;
+        let sources: Vec<(&str, String)> = vec![
+            ("vector", gpu::VECTOR_SHADER.to_owned()),
+            ("byte-vector", gpu::BYTE_VECTOR_SHADER.to_owned()),
+            ("solid-batch", gpu::SOLID_BATCH_SHADER.to_owned()),
+            ("exact-filter", gpu::exact_filter_shader()),
+            ("area", gpu::area_shader()),
+        ];
+        for (name, source) in &sources {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|error| panic!("{name} WGSL parse: {error:?}"));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{name} WGSL validation: {error:?}"));
+        }
+    }
 
     #[test]
     fn float_paint_modes_are_bounded_exact_command_codes() {
