@@ -18,6 +18,10 @@ pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
 pub(crate) const SCENE_WORK_BUDGET_ERROR: &str = "GPU scene work budget exceeded";
 const MAX_SURFACES: u64 = 256 * 1024 * 1024;
 const MAX_INSTANCES: usize = 20_000 * 20;
+/// Live staging budget for one batched readback. A group of dirty tiles
+/// allocates at most this many blob bytes; a larger run is split into
+/// successive groups instead of growing host memory with the viewport.
+pub(crate) const MAX_READBACK_BATCH_BYTES: u64 = 32 * 1024 * 1024;
 // Bound native command-buffer work independently of uniform memory. Mobile
 // and Metal watchdogs must not receive a frame's thousands of layer passes as
 // one uninterrupted submission. Ordered queue submissions preserve sampling.
@@ -695,6 +699,66 @@ impl NativeGpu {
     pub fn memory_ledger(&self) -> &GpuMemoryLedger {
         &self.ledger
     }
+    /// Allocate one staging buffer for a group of rectangle readbacks. The
+    /// bytes are charged to the blob bucket for the batch's whole lifetime and
+    /// capped by [`MAX_READBACK_BATCH_BYTES`]; a caller with more dirty tiles
+    /// starts another batch rather than exceeding the budget.
+    pub(crate) fn begin_readback(
+        &self,
+        rects: &[Rect],
+        bytes_per_pixel: u32,
+    ) -> Result<ReadbackBatch, String> {
+        let (bytes, slots) = readback_plan(rects, bytes_per_pixel)?;
+        if bytes > MAX_READBACK_BATCH_BYTES {
+            return Err("GPU readback staging exceeds its batch budget".into());
+        }
+        // Constructor-side ledger hook: padded readback buffer — a GPU buffer
+        // whose mapped range becomes a CPU copy (Figma category 4). The guard
+        // frees it on every exit path, including a failed composition.
+        self.ledger.alloc(GpuMemoryCategory::Blob, bytes);
+        let blob = LedgerBlob(self.ledger.clone(), bytes);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Batched RGBA readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Ok(ReadbackBatch {
+            buffer,
+            slots,
+            _blob: blob,
+        })
+    }
+    /// One completion wait and one mapping for every copy recorded in `batch`.
+    /// The returned mapping splits rectangles lazily, so the caller can present
+    /// each tile and release its bytes before reading the next one.
+    pub(crate) fn map_readback<'a>(
+        &self,
+        batch: &'a ReadbackBatch,
+    ) -> Result<ReadbackMapping<'a>, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        batch.buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .map_err(|e| format!("GPU completion: {e}"))?;
+        rx.recv_timeout(Duration::from_secs(1))
+            .map_err(|e| format!("GPU mapping callback: {e}"))?
+            .map_err(|e| format!("GPU readback: {e}"))?;
+        let view = batch
+            .buffer
+            .get_mapped_range(..)
+            .map_err(|e| format!("GPU mapped range: {e}"))?;
+        Ok(ReadbackMapping {
+            buffer: &batch.buffer,
+            view,
+            slots: &batch.slots,
+        })
+    }
     /// Toggle mip-level selection for image fills. Both the CPU reference and
     /// this compositor derive the level from the same pure geometry, so parity
     /// holds with the switch in either state.
@@ -989,6 +1053,155 @@ struct LedgerBlob(GpuMemoryLedger, u64);
 impl Drop for LedgerBlob {
     fn drop(&mut self) {
         self.0.free(GpuMemoryCategory::Blob, self.1);
+    }
+}
+
+/// Padded row stride of a texture readback: wgpu requires every row of a
+/// texture-to-buffer copy to begin on a [`wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`]
+/// boundary. A 512-pixel RGBA tile is already aligned, a 100-pixel one is not.
+pub(crate) fn readback_stride(width: u32, bytes_per_pixel: u32) -> u32 {
+    (width * bytes_per_pixel).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
+}
+
+/// Placement of one rectangle inside a batched readback staging buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadbackSlot {
+    pub offset: u64,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_pixel: u32,
+}
+
+impl ReadbackSlot {
+    pub(crate) fn bytes(&self) -> u64 {
+        u64::from(self.stride) * u64::from(self.height)
+    }
+}
+
+/// Pack `rects` one after another, each row padded to the copy alignment.
+/// Offsets are therefore multiples of 256, which satisfies the buffer copy
+/// alignment. Every rectangle needs a non-empty size; an empty plan is an
+/// error because a zero-length staging buffer cannot be mapped.
+pub(crate) fn readback_plan(
+    rects: &[Rect],
+    bytes_per_pixel: u32,
+) -> Result<(u64, Vec<ReadbackSlot>), String> {
+    if rects.is_empty() {
+        return Err("GPU readback batch without rectangles".into());
+    }
+    let mut total = 0u64;
+    let mut slots = Vec::with_capacity(rects.len());
+    for rect in rects {
+        if rect.empty() {
+            return Err("GPU readback batch with an empty rectangle".into());
+        }
+        let stride = readback_stride(rect.w, bytes_per_pixel);
+        slots.push(ReadbackSlot {
+            offset: total,
+            stride,
+            width: rect.w,
+            height: rect.h,
+            bytes_per_pixel,
+        });
+        total = u64::from(stride)
+            .checked_mul(u64::from(rect.h))
+            .and_then(|bytes| total.checked_add(bytes))
+            .ok_or_else(|| "GPU readback batch overflow".to_owned())?;
+    }
+    Ok((total, slots))
+}
+
+/// Pack the padded rows of one mapped staging range into tightly packed bytes.
+/// A row that already meets the copy alignment (a 512-pixel RGBA tile) leaves
+/// its rows contiguous, so one copy replaces one copy per row; a padded row
+/// keeps the row loop.
+pub(crate) fn unpad_readback_rows(
+    mapped: &[u8],
+    row_bytes: usize,
+    stride: usize,
+) -> Result<Vec<u8>, String> {
+    if stride == 0 || row_bytes > stride || !mapped.len().is_multiple_of(stride) {
+        return Err("GPU readback rows do not match their padded stride".into());
+    }
+    let mut out = Vec::with_capacity(row_bytes * (mapped.len() / stride));
+    if row_bytes == stride {
+        out.extend_from_slice(mapped);
+        return Ok(out);
+    }
+    for line in mapped.chunks_exact(stride) {
+        out.extend_from_slice(&line[..row_bytes]);
+    }
+    Ok(out)
+}
+
+/// Split one mapped staging range into per-rectangle tightly packed bytes.
+/// Rows are unpadded exactly as [`Frame::read_surface_rect`] unpads them.
+pub(crate) fn split_mapped_rects(
+    mapped: &[u8],
+    slots: &[ReadbackSlot],
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let row = slot.width as usize * slot.bytes_per_pixel as usize;
+        let stride = slot.stride as usize;
+        let start = usize::try_from(slot.offset)
+            .map_err(|_| "GPU readback offset outside the host address space".to_owned())?;
+        let len = usize::try_from(slot.bytes())
+            .map_err(|_| "GPU readback length outside the host address space".to_owned())?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| "GPU readback range overflow".to_owned())?;
+        let span = mapped
+            .get(start..end)
+            .ok_or_else(|| "GPU readback range outside the mapping".to_owned())?;
+        out.push(unpad_readback_rows(span, row, stride)?);
+    }
+    Ok(out)
+}
+
+/// One staging buffer shared by a group of dirty-tile readbacks. The copy
+/// commands live in the encoders of the frames that drew each tile, so a batch
+/// outlives those frames but never the device. Dropping it returns the blob
+/// bytes to the ledger even when composition fails midway.
+pub(crate) struct ReadbackBatch {
+    buffer: wgpu::Buffer,
+    slots: Vec<ReadbackSlot>,
+    _blob: LedgerBlob,
+}
+
+/// A mapped batch. One rectangle is copied out per [`Self::slot`] call, so the
+/// caller presents each tile while the staging range stays mapped and holds
+/// no more than one tile of readback bytes at a time. Dropping the mapping
+/// unmaps the buffer.
+pub(crate) struct ReadbackMapping<'a> {
+    buffer: &'a wgpu::Buffer,
+    view: wgpu::BufferView,
+    slots: &'a [ReadbackSlot],
+}
+
+impl ReadbackMapping<'_> {
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Tightly packed bytes of one rectangle, unpadded like the per-tile path.
+    pub(crate) fn slot(&self, index: usize) -> Result<Vec<u8>, String> {
+        let slot = self
+            .slots
+            .get(index)
+            .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
+        let mut bytes = split_mapped_rects(&self.view, std::slice::from_ref(slot))?;
+        bytes
+            .pop()
+            .ok_or_else(|| "GPU readback slot returned no bytes".to_owned())
+    }
+}
+
+impl Drop for ReadbackMapping<'_> {
+    fn drop(&mut self) {
+        self.buffer.unmap();
     }
 }
 pub(crate) fn extend_floats(out: &mut Vec<u8>, data: &[f32]) {
@@ -2195,13 +2408,72 @@ impl<'a> Frame<'a> {
         let mapped = buffer
             .get_mapped_range(..)
             .map_err(|e| format!("GPU mapped range: {e}"))?;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * bpp as usize);
-        for row in mapped.chunks_exact(stride as usize) {
-            rgba.extend_from_slice(&row[..width as usize * bpp as usize]);
-        }
+        let rgba = unpad_readback_rows(&mapped, width as usize * bpp as usize, stride as usize);
         drop(mapped);
         buffer.unmap();
-        Ok(rgba)
+        rgba
+    }
+    /// Record a cropped copy of `output` into one slot of a shared readback
+    /// batch, then submit this frame's encoder. The batch owner polls once for
+    /// every copy it collected, so a run of dirty tiles pays one completion
+    /// wait and one mapping instead of one per tile. The copied bytes are the
+    /// same bytes [`Self::read_surface_rect`] would have mapped.
+    pub(crate) fn copy_rect_to(
+        &mut self,
+        output: Surface,
+        region: Rect,
+        batch: &ReadbackBatch,
+        slot: usize,
+    ) -> Result<(), String> {
+        let slot = batch
+            .slots
+            .get(slot)
+            .ok_or_else(|| "GPU readback slot outside batch".to_owned())?;
+        self.flush_pending_draws();
+        let region = region.intersect(output.rect);
+        if region.empty() {
+            return Err("GPU readback rectangle outside its surface".into());
+        }
+        let bpp = if self.textures[output.id].floating {
+            16
+        } else {
+            4
+        };
+        let stride = readback_stride(region.w, bpp);
+        if region.w != slot.width
+            || region.h != slot.height
+            || bpp != slot.bytes_per_pixel
+            || stride != slot.stride
+        {
+            return Err("GPU readback slot does not match the copied rectangle".into());
+        }
+        self.encoder.as_mut().unwrap().copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.textures[output.id].texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: (region.x - output.rect.x) as u32,
+                    y: (region.y - output.rect.y) as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &batch.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: slot.offset,
+                    bytes_per_row: Some(slot.stride),
+                    rows_per_image: Some(region.h),
+                },
+            },
+            wgpu::Extent3d {
+                width: region.w,
+                height: region.h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.submit();
+        Ok(())
     }
     /// Counters for callers composing sub-frames (the tile cache).
     pub(crate) fn stats(&self) -> FrameStats {
@@ -2387,6 +2659,87 @@ mod tests {
         for raw in [-1., 2.5, 99., f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
             assert!(float_paint_mode(raw).is_err());
         }
+    }
+
+    #[test]
+    fn readback_plan_pads_rows_and_keeps_offsets_copy_aligned() {
+        let rects = [
+            Rect::new(0, 0, 512, 4),
+            Rect::new(0, 0, 100, 3),
+            Rect::new(0, 0, 512, 2),
+        ];
+        let (bytes, slots) = readback_plan(&rects, 4).unwrap();
+        assert_eq!(slots[0].stride, 2048, "a 512-pixel RGBA row is aligned");
+        assert_eq!(slots[1].stride, 512, "a 100-pixel RGBA row is padded");
+        assert_eq!(slots[0].offset, 0);
+        assert_eq!(slots[1].offset, 2048 * 4);
+        assert_eq!(slots[2].offset, 2048 * 4 + 512 * 3);
+        assert_eq!(bytes, 2048 * 4 + 512 * 3 + 2048 * 2);
+        assert!(slots.iter().all(|slot| slot.offset % 4 == 0));
+        assert!(slots.iter().all(|slot| slot.stride as u64 % 256 == 0));
+        assert_eq!(
+            readback_plan(&[], 4).err().as_deref(),
+            Some("GPU readback batch without rectangles")
+        );
+        assert_eq!(
+            readback_plan(&[Rect::new(0, 0, 0, 4)], 4).err().as_deref(),
+            Some("GPU readback batch with an empty rectangle")
+        );
+    }
+
+    #[test]
+    fn split_mapped_rects_unpads_exactly_like_a_row_loop() {
+        let rects = [
+            Rect::new(0, 0, 512, 3),
+            Rect::new(0, 0, 100, 2),
+            Rect::new(0, 0, 4, 1),
+        ];
+        let (bytes, slots) = readback_plan(&rects, 4).unwrap();
+        // Fill the staging range with a position-dependent pattern; padding
+        // bytes hold values the split must drop.
+        let mut mapped = vec![0u8; bytes as usize];
+        for (index, byte) in mapped.iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        let split = split_mapped_rects(&mapped, &slots).unwrap();
+        for (slot, out) in slots.iter().zip(&split) {
+            let row = slot.width as usize * 4;
+            let mut expected = Vec::new();
+            for line in mapped[slot.offset as usize..]
+                .chunks_exact(slot.stride as usize)
+                .take(slot.height as usize)
+            {
+                expected.extend_from_slice(&line[..row]);
+            }
+            assert_eq!(out, &expected);
+            assert_eq!(out.len(), row * slot.height as usize);
+        }
+        assert!(split_mapped_rects(&mapped[..bytes as usize - 1], &slots).is_err());
+    }
+
+    #[test]
+    fn unpad_readback_rows_copies_an_aligned_tile_once() {
+        // A 512-pixel RGBA tile needs no padding: the copy returns the very
+        // same bytes, and the row loop would have produced that too.
+        let aligned: Vec<u8> = (0..2048 * 3).map(|index| (index % 253) as u8).collect();
+        let single = unpad_readback_rows(&aligned, 2048, 2048).unwrap();
+        assert_eq!(single, aligned);
+
+        // A 100-pixel RGBA tile keeps the per-row fallback and drops padding.
+        let mut padded = vec![0xEEu8; 512 * 2];
+        for row in 0..2 {
+            for column in 0..400 {
+                padded[row * 512 + column] = (row * 7 + column) as u8;
+            }
+        }
+        let looped = unpad_readback_rows(&padded, 400, 512).unwrap();
+        let mut expected = Vec::new();
+        for line in padded.chunks_exact(512) {
+            expected.extend_from_slice(&line[..400]);
+        }
+        assert_eq!(looped, expected);
+        assert_eq!(&looped[400..], &padded[512..912]);
+        assert!(unpad_readback_rows(&padded, 400, 300).is_err());
     }
 
     #[test]
