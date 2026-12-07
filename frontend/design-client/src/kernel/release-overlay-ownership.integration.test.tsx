@@ -278,3 +278,98 @@ test.each([1,8,16])('exact command snapshot reuse performs linear owner membersh
  expect(owner.overlayCaptureDiagnostics.snapshotCopies-after.snapshotCopies).toBe(1)
  if(process.env.OVERLAY_WORK_COUNTS)appendFileSync(process.env.OVERLAY_WORK_COUNTS,JSON.stringify({selectedCount,iterations,before,after,fresh:owner.overlayCaptureDiagnostics})+'\n')
 })
+
+test('atomic holdCommitTransition does not deadlock settled tiles when presentation has not promoted yet', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event'])
+    vi.stubGlobal(k, k === 'window' ? dom.window : (dom.window as any)[k])
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('OffscreenCanvas', class {})
+  vi.stubGlobal('ImageBitmapRenderingContext', class {})
+  HTMLCanvasElement.prototype.getContext = ((kind: string) =>
+    kind === 'bitmaprenderer' ? ({ transferFromImageBitmap() {} } as any) : null) as any
+  const frames: any[] = []
+  let client: any
+  const gpu = descriptorPresenter(stats => client.onPresentation?.(stats))
+  client = {
+    attachPresentation() {},
+    present(frame: any) { frames.push(frame); queueMicrotask(() => gpu.presenter.draw(frame)) },
+    releasePresented(ids: number[]) { gpu.presenter.release(ids) },
+    presentationDiagnosticsEnabled: () => false,
+    stopResidentInteraction: vi.fn(),
+    moveResidentInteraction: vi.fn(),
+    render: () => new Promise(() => {}),
+  }
+  const beforeDoc = blank(), createdRect = node('rectangle', 10, 20, 80, 60)
+  const createdDoc = {
+    ...beforeDoc,
+    nodes: { ...beforeDoc.nodes, [createdRect.id]: createdRect },
+    pages: [{ ...beforeDoc.pages[0], children: [createdRect.id] }],
+  }
+  const oldSlot = gpu.presenter.capture(100, 100).id
+  const newSlot = gpu.presenter.capture(100, 100).id
+  const oldItem = {
+    tile: { key: 'page:before', serial: 1, gpuTile: oldSlot, x: 0, y: 0, width: 100, height: 100, zoom: 1, bytes: new Uint8Array() },
+    active: true, layer: 0, gutter: 0,
+  }
+  const newItem = {
+    tile: { key: 'page:created', serial: 2, gpuTile: newSlot, x: 0, y: 0, width: 100, height: 100, zoom: 1, bytes: new Uint8Array() },
+    active: true, layer: 0, gutter: 0,
+  }
+  const view = { x: 0, y: 0, zoom: 1 }
+  const onPresented = vi.fn()
+  const makePresentation = (doc: typeof beforeDoc, preview: boolean) => ({
+    document: doc, pageId: beforeDoc.pages[0].id, epoch: 1, view,
+    width: 100, height: 100, pixelRatio: 1, managed: false,
+    grid: false, checkerboard: false, pixelPreview: false,
+    rasterProfile: 'analytic' as const, computeBackend: 'webgpu' as const, preview,
+  })
+  const baseProps: any = {
+    client, items: [oldItem], view, width: 100, height: 100, dpr: 1,
+    pageId: beforeDoc.pages[0].id, rasterProfile: 'analytic', backend: 'webgpu',
+    sourceDocument: beforeDoc, settledDocument: beforeDoc, contentRevision: 1,
+    translationItems: [], allowPageTranslation: true,
+    onReady: vi.fn(), onGone: vi.fn(), onFailure: vi.fn(), onPresented,
+    presentation: makePresentation(beforeDoc, false),
+  }
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  cleanup.push(async () => { await act(async () => root.unmount()); gpu.presenter.dispose(); dom.window.close() })
+
+  // Render 0: initial document is acknowledged on the atomic bitmaprenderer canvas.
+  await act(async () => { root.render(<ResidentCompositeSurface {...baseProps} />); await Promise.resolve() })
+  expect(frames).toHaveLength(1)
+  expect(onPresented.mock.lastCall?.[1]?.document).toBe(beforeDoc)
+
+  // Render 1: createdDoc tiles have settled (settledDocument === createdDoc), while
+  // presentation still holds beforeDoc awaiting tile ACK (e.g. non-exactCommitPlan).
+  // holdCommitTransition must not block this submission.
+  await act(async () => {
+    root.render(<ResidentCompositeSurface
+      {...baseProps}
+      items={[newItem]}
+      sourceDocument={createdDoc}
+      settledDocument={createdDoc}
+      contentRevision={2}
+      presentation={makePresentation(beforeDoc, true)}
+    />)
+    await Promise.resolve()
+  })
+  expect(frames).toHaveLength(2)
+
+  // Render 2: after ACK promotes displayed -> createdDoc, exact presentation publishes createdDoc.
+  await act(async () => {
+    root.render(<ResidentCompositeSurface
+      {...baseProps}
+      items={[newItem]}
+      sourceDocument={createdDoc}
+      settledDocument={createdDoc}
+      contentRevision={2}
+      presentation={makePresentation(createdDoc, false)}
+    />)
+    await Promise.resolve()
+  })
+  expect(frames).toHaveLength(3)
+  expect(onPresented.mock.lastCall?.[1]?.document).toBe(createdDoc)
+  expect(onPresented.mock.lastCall?.[1]?.preview).toBe(false)
+})

@@ -148,7 +148,7 @@ import { cropImageNode, imageNaturalSize } from './image-crop'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings, DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
 import { NumberField } from './fields'
-import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationPreviewPoints, creationVisiblePaint, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind, type ShapeCreationSeed } from './shape-creation'
+import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind, type ShapeCreationSeed } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
@@ -1136,9 +1136,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return seed
   }
   const drawingPreview = pencilPreview || shapePreview
-  useEffect(() => {
-    if (heldCreation && !state.doc.nodes[heldCreation.id]) setHeldCreation(null)
-  }, [heldCreation, state.doc])
+  useLayoutEffect(() => {
+    if (!heldCreation) return
+    // Forget the ghost synchronously once its committed pixels are on screen.
+    // Leaving it latched made later drags replay that shape over unmoved siblings.
+    if (!retainHeldCreation(!!state.doc.nodes[heldCreation.id], presented?.document === state.doc))
+      setHeldCreation(null)
+  }, [heldCreation, presented, state.doc])
   function cancelPencil(recordCancellation = true) {
     if (pencil.current?.actionToken && recordCancellation) actionTrace.finish(pencil.current.actionToken, ActionOutcome.cancelled, ActionReason.unobserved)
     if (pencil.current) editor.cancel()
@@ -1764,8 +1768,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       size: selectionSizeLabel(shared?.box ?? null, box, shared?.basis),
     }
   }, [marqueePreview, entries, zoom, state.doc])
-  const creationGhost = creationGhostNode(shapePreview, heldCreation && state.doc.nodes[heldCreation.id] ? heldCreation : null,
+  const committedHeldCreation = heldCreation ? state.doc.nodes[heldCreation.id] ?? null : null
+  const creationGhost = creationGhostNode(shapePreview, committedHeldCreation,
     id => !!state.doc.nodes[id] && presented?.document === state.doc)
+  const creationGhostTransform = creationGhost
+    ? creationGhostWorldTransform(state.doc, creationGhost, shapePreview === creationGhost)
+    : null
   const creationPolygonPoints = creationGhost && creationPreviewPoints(creationGhost)
   const gpuOverlay = canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
   // Angle, size and other chrome can change before the new pixels arrive.
@@ -5843,7 +5851,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           ))}
         </g>
         {creationGhost && <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
-          <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhost.transform)}>
+          <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhostTransform!)}>
             {creationGhost.kind === 'ellipse' ? <ellipse cx={creationGhost.width / 2} cy={creationGhost.height / 2} rx={Math.max(creationGhost.width, 0.01) / 2} ry={Math.max(creationGhost.height, 0.01) / 2} fill={creationVisiblePaint(creationGhost)} stroke="#0d99ff" strokeWidth={1 / zoom} />
               : creationGhost.kind === 'line' && creationGhost.network?.vertices.length === 2 ? <line x1={creationGhost.network.vertices[0].x} y1={creationGhost.network.vertices[0].y} x2={creationGhost.network.vertices[1].x} y2={creationGhost.network.vertices[1].y} stroke={creationVisiblePaint(creationGhost)} strokeWidth={Math.max(creationGhost.strokes[0]?.width || 1, 1)} strokeLinecap="round" />
               : creationPolygonPoints ? <polygon points={creationPolygonPoints} fill={creationVisiblePaint(creationGhost)}
