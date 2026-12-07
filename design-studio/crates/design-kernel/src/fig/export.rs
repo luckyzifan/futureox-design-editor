@@ -128,16 +128,6 @@ fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static
     None
 }
 
-/// Figma registers a local variable or style when `key` is 40 lowercase hex
-/// characters, matching its published asset key format.
-fn figma_asset_key(id: &str) -> String {
-    if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return id.to_ascii_lowercase();
-    }
-    let digest = Sha1::digest(format!("futureox-fig-asset\0{id}").as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
     Ok(match scope {
         "ALL_SCOPES" => "ALL_SCOPES",
@@ -201,14 +191,18 @@ fn color_json(rgba: [f64; 4]) -> Value {
     json!({ "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] })
 }
 
-/// Hidden canvas that holds variable records for Sketch's converter.
-///
-/// fig2sketch treats every document child that is not `internalOnly` as a page
-/// and looks the type up in `converter/tree.py` `convert_node`. A
-/// `VARIABLE_SET` there raises `KeyError: 'VARIABLE_SET'` and aborts. Parking
-/// the records on one internal canvas keeps the Figma variable payload and
-/// stays out of that page walk. The name is the recognizable carrier.
-const SKETCH_VARIABLE_CANVAS: &str = "Futureox Variables";
+/// Figma's canonical hidden internal canvas holding local variables, variable
+/// collections, and shared styles (`guid = (0, 2)`, `position = "~"`).
+const INTERNAL_CANVAS_NAME: &str = "Internal Only Canvas";
+const INTERNAL_CANVAS_GUID: (u32, u32) = (0, 2);
+
+fn figma_sort_position(idx: usize) -> String {
+    if idx < 90 {
+        ((b'!' + idx as u8) as char).to_string()
+    } else {
+        format!("{{{:06x}", idx)
+    }
+}
 
 /// Figma paints `backgroundColor.a * backgroundOpacity` and skips the page when
 /// `backgroundEnabled` is false. fig2sketch before the optional lookup reads
@@ -649,6 +643,7 @@ struct StyleParts {
 struct FigExporter<'a> {
     doc: &'a Document,
     node_guids: HashMap<String, (u32, u32)>,
+    internal_canvas_guid: Option<(u32, u32)>,
     var_col_guids: HashMap<String, (u32, u32)>,
     var_mode_guids: HashMap<(String, String), (u32, u32)>,
     var_guids: HashMap<String, (u32, u32)>,
@@ -668,6 +663,7 @@ impl<'a> FigExporter<'a> {
         let mut exp = Self {
             doc,
             node_guids: HashMap::new(),
+            internal_canvas_guid: None,
             var_col_guids: HashMap::new(),
             var_mode_guids: HashMap::new(),
             var_guids: HashMap::new(),
@@ -681,6 +677,24 @@ impl<'a> FigExporter<'a> {
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
         };
+        let wants_internal_assets = doc
+            .design_system
+            .as_ref()
+            .is_some_and(|system| !system.collections.is_empty() || !system.styles.is_empty());
+        let imported_internal_pages: HashSet<&str> = doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.sketch_containers.get("figDocument"))
+            .filter(|r| r["source"] == "figma")
+            .and_then(|r| r["internalPages"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let has_existing_internal_page = doc
+            .pages
+            .iter()
+            .any(|page| imported_internal_pages.contains(page.id.as_str()));
         let mut sorted_ids: Vec<&String> = doc.nodes.keys().collect();
         sorted_ids.sort();
         // Reserve every imported layer and page before allocating IDs to new content.
@@ -699,21 +713,36 @@ impl<'a> FigExporter<'a> {
                 needs_guid.push((id, session));
             }
         }
+        // Prefer Figma's canonical (0, 2) GUID for the hidden internal canvas
+        // whenever no imported layer or page already owns it.
+        if wants_internal_assets && !has_existing_internal_page && exp.used_guids.insert(INTERNAL_CANVAS_GUID) {
+            exp.internal_canvas_guid = Some(INTERNAL_CANVAS_GUID);
+        }
         for (id, session) in needs_guid {
-            let guid = exp.alloc_guid(session);
+            let guid = if session == 0
+                && imported_internal_pages.contains(id.as_str())
+                && exp.used_guids.insert(INTERNAL_CANVAS_GUID)
+            {
+                INTERNAL_CANVAS_GUID
+            } else {
+                exp.alloc_guid(session)
+            };
             exp.node_guids.insert(id.clone(), guid);
         }
         if let Some(ds) = &doc.design_system {
+            let mut next_mode_session = 1u32;
             for (col_id, col) in &ds.collections {
-                let c_gid = exp.alloc_guid(9);
+                let c_gid = exp.alloc_guid(1);
                 exp.var_col_guids.insert(col_id.clone(), c_gid);
                 for mode in &col.modes {
-                    let m_gid = exp.alloc_guid(9);
+                    let m_gid = (next_mode_session, 0);
+                    next_mode_session = next_mode_session.saturating_add(1);
+                    exp.used_guids.insert(m_gid);
                     exp.var_mode_guids.insert((col_id.clone(), mode.clone()), m_gid);
                 }
             }
             for var_id in ds.variables.keys() {
-                let v_gid = exp.alloc_guid(9);
+                let v_gid = exp.alloc_guid(1);
                 exp.var_guids.insert(var_id.clone(), v_gid);
             }
         }
@@ -1003,13 +1032,15 @@ impl<'a> FigExporter<'a> {
         let Some(ds) = &self.doc.design_system else {
             return Ok(());
         };
-        let mut variable_pos = 0usize;
-        for (col_index, (col_id, col)) in ds.collections.iter().enumerate() {
+        let mut version_seq = 0usize;
+        for (col_id, col) in &ds.collections {
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
-            let pos = position_key(*next_child);
+            let pos = figma_sort_position(*next_child);
             *next_child += 1;
+            let ver = format!("1:{version_seq}");
+            version_seq += 1;
             let modes: Vec<Value> = col
                 .modes
                 .iter()
@@ -1019,7 +1050,7 @@ impl<'a> FigExporter<'a> {
                     Some(json!({
                         "id": guid_json(m_gid),
                         "name": mode,
-                        "sortPosition": position_key(mi),
+                        "sortPosition": figma_sort_position(mi),
                     }))
                 })
                 .collect();
@@ -1028,16 +1059,15 @@ impl<'a> FigExporter<'a> {
                 "phase": "CREATED",
                 "parentIndex": { "guid": guid_json(carrier), "position": pos },
                 "type": "VARIABLE_SET",
-                "key": figma_asset_key(col_id),
                 "name": col.name,
-                "version": "1:1",
-                "userFacingVersion": "1:1",
-                "sortPosition": position_key(col_index),
                 "isPublishable": true,
+                "version": ver,
+                "userFacingVersion": ver,
                 "variableSetModes": modes,
+                "isCollectionExtendable": true,
             }));
         }
-        for (var_index, (var_id, var)) in ds.variables.iter().enumerate() {
+        for (var_id, var) in &ds.variables {
             let Some(&v_gid) = self.var_guids.get(var_id) else {
                 continue;
             };
@@ -1113,19 +1143,20 @@ impl<'a> FigExporter<'a> {
                     "variableData": vdata,
                 }));
             }
-            let pos = position_key(variable_pos);
-            variable_pos += 1;
+            let pos = figma_sort_position(*next_child);
+            *next_child += 1;
+            let ver = format!("1:{version_seq}");
+            version_seq += 1;
             let mut node = json!({
                 "guid": guid_json(v_gid),
                 "phase": "CREATED",
-                "parentIndex": { "guid": guid_json(col_gid), "position": pos },
+                "parentIndex": { "guid": guid_json(carrier), "position": pos },
                 "type": "VARIABLE",
-                "key": figma_asset_key(var_id),
                 "name": var.name,
-                "version": "1:1",
-                "userFacingVersion": "1:1",
-                "sortPosition": position_key(var_index),
                 "isPublishable": true,
+                "version": ver,
+                "userFacingVersion": ver,
+                "sortPosition": pos,
                 "variableSetID": { "guid": guid_json(col_gid) },
                 "variableResolvedType": resolved_type,
                 "variableDataValues": { "entries": entries },
@@ -1206,13 +1237,13 @@ impl<'a> FigExporter<'a> {
                         ))
                     })?;
                 if !fills.is_empty() || (style.strokes.is_empty() && style.effects.is_empty()) {
-                    parts.fill = Some(self.alloc_guid(10));
+                    parts.fill = Some(self.alloc_guid(1));
                 }
                 if !style.strokes.is_empty() {
-                    parts.stroke = Some(self.alloc_guid(10));
+                    parts.stroke = Some(self.alloc_guid(1));
                 }
                 if !style.effects.is_empty() {
-                    parts.effect = Some(self.alloc_guid(10));
+                    parts.effect = Some(self.alloc_guid(1));
                 }
             }
             "effect" => {
@@ -1231,7 +1262,7 @@ impl<'a> FigExporter<'a> {
                             ))
                         })?;
                 }
-                parts.effect = Some(self.alloc_guid(10));
+                parts.effect = Some(self.alloc_guid(1));
             }
             "text" => {
                 let text: crate::font::TextStyle = serde_json::from_value(style.value.clone())
@@ -1247,7 +1278,7 @@ impl<'a> FigExporter<'a> {
                         style.name
                     )));
                 }
-                parts.text = Some(self.alloc_guid(10));
+                parts.text = Some(self.alloc_guid(1));
             }
             other => {
                 return Err(Error::Unsupported(format!(
@@ -1278,19 +1309,28 @@ impl<'a> FigExporter<'a> {
             })
             .unwrap_or_default();
         let mut style_sort = 0usize;
+        let mut rect_blob_idx: Option<usize> = None;
+        let mut ensure_rect_blob = |blobs: &mut Vec<Vec<u8>>| -> usize {
+            if let Some(idx) = rect_blob_idx {
+                return idx;
+            }
+            let rect_path = Path {
+                commands: vec![
+                    Command::Move(Point::new(0., 0.)),
+                    Command::Line(Point::new(100., 0.)),
+                    Command::Line(Point::new(100., 100.)),
+                    Command::Line(Point::new(0., 100.)),
+                    Command::Close,
+                ],
+                ..Path::default()
+            };
+            let idx = blobs.len();
+            blobs.push(encode_commands_blob(&rect_path));
+            rect_blob_idx = Some(idx);
+            idx
+        };
         for (id, style) in styles {
             let parts = self.style_parts.get(&id).cloned().unwrap_or_default();
-            let part_count = usize::from(parts.fill.is_some())
-                + usize::from(parts.stroke.is_some())
-                + usize::from(parts.effect.is_some())
-                + usize::from(parts.text.is_some());
-            let part_key = |suffix: &str| {
-                if part_count == 1 {
-                    id.clone()
-                } else {
-                    format!("{id}\0{suffix}")
-                }
-            };
             if let Some(gid) = parts.fill {
                 let fills: Vec<Paint> =
                     serde_json::from_value(style.value.clone()).map_err(|_| {
@@ -1304,17 +1344,20 @@ impl<'a> FigExporter<'a> {
                     carrier,
                     next_child,
                     &mut style_sort,
-                    "RECTANGLE",
+                    "ROUNDED_RECTANGLE",
                     &style.name,
-                    &part_key("fill"),
                     "FILL",
                 );
-                node.insert("isFillStyle".into(), json!(true));
                 let mut paints = Vec::new();
                 for fill in &fills {
                     paints.push(self.encode_paint(fill, None)?);
                 }
                 node.insert("fillPaints".into(), Value::Array(paints));
+                let blob_idx = ensure_rect_blob(&mut self.blobs);
+                node.insert(
+                    "fillGeometry".into(),
+                    json!([{ "windingRule": "NONZERO", "commandsBlob": blob_idx, "styleID": 0 }]),
+                );
                 out.push(Value::Object(node));
             }
             if let Some(gid) = parts.stroke {
@@ -1323,12 +1366,10 @@ impl<'a> FigExporter<'a> {
                     carrier,
                     next_child,
                     &mut style_sort,
-                    "RECTANGLE",
+                    "ROUNDED_RECTANGLE",
                     &style.name,
-                    &part_key("stroke"),
                     "STROKE",
                 );
-                node.insert("isStrokeStyle".into(), json!(true));
                 self.write_style_strokes(&style.strokes, &style.name, &mut node)?;
                 out.push(Value::Object(node));
             }
@@ -1349,9 +1390,8 @@ impl<'a> FigExporter<'a> {
                     carrier,
                     next_child,
                     &mut style_sort,
-                    "RECTANGLE",
+                    "ROUNDED_RECTANGLE",
                     &style.name,
-                    &part_key("effect"),
                     "EFFECT",
                 );
                 let encoded = effects
@@ -1359,6 +1399,11 @@ impl<'a> FigExporter<'a> {
                     .map(|effect| self.encode_effect(effect))
                     .collect::<Result<Vec<_>, _>>()?;
                 node.insert("effects".into(), Value::Array(encoded));
+                let blob_idx = ensure_rect_blob(&mut self.blobs);
+                node.insert(
+                    "fillGeometry".into(),
+                    json!([{ "windingRule": "NONZERO", "commandsBlob": blob_idx, "styleID": 0 }]),
+                );
                 out.push(Value::Object(node));
             }
             if let Some(gid) = parts.text {
@@ -1376,9 +1421,9 @@ impl<'a> FigExporter<'a> {
                     &mut style_sort,
                     "TEXT",
                     &style.name,
-                    &part_key("text"),
                     "TEXT",
                 );
+                node.insert("strokeWeight".into(), json!(0.0));
                 self.write_text_style(&text, &mut node)?;
                 out.push(Value::Object(node));
             }
@@ -1395,14 +1440,13 @@ impl<'a> FigExporter<'a> {
         style_sort: &mut usize,
         node_type: &str,
         name: &str,
-        key_id: &str,
         style_type: &str,
     ) -> Map<String, Value> {
-        let pos = position_key(*next_child);
+        let pos = figma_sort_position(*next_child);
         *next_child += 1;
-        let sort_pos = position_key(*style_sort);
+        let sort_pos = figma_sort_position(*style_sort);
         *style_sort += 1;
-        let key = figma_asset_key(key_id);
+        let ver = format!("1:{}", *style_sort);
         let mut node = Map::new();
         node.insert("guid".into(), guid_json(gid));
         node.insert("phase".into(), json!("CREATED"));
@@ -1415,22 +1459,16 @@ impl<'a> FigExporter<'a> {
         node.insert("visible".into(), json!(false));
         node.insert("locked".into(), json!(true));
         node.insert("opacity".into(), json!(1.0));
-        node.insert("blendMode".into(), json!("PASS_THROUGH"));
         node.insert("size".into(), json!({ "x": 100.0, "y": 100.0 }));
         node.insert("transform".into(), matrix_json(Transform::default()));
-        node.insert("strokeWeight".into(), json!(0.0));
-        node.insert("strokeAlign".into(), json!("CENTER"));
-        node.insert("strokeJoin".into(), json!("BEVEL"));
-        node.insert("key".into(), json!(key.clone()));
-        node.insert("version".into(), json!("1:1"));
-        node.insert("userFacingVersion".into(), json!("1:1"));
-        node.insert("sortPosition".into(), json!(sort_pos.clone()));
+        node.insert("strokeWeight".into(), json!(1.0));
+        node.insert("strokeAlign".into(), json!("INSIDE"));
+        node.insert("strokeJoin".into(), json!("MITER"));
+        node.insert("version".into(), json!(ver.clone()));
+        node.insert("userFacingVersion".into(), json!(ver));
+        node.insert("sortPosition".into(), json!(sort_pos));
         node.insert("isPublishable".into(), json!(true));
         node.insert("styleType".into(), json!(style_type));
-        node.insert(
-            "sharedStyleMasterData".into(),
-            json!({ "styleKey": key, "sortPosition": sort_pos }),
-        );
         node
     }
 
@@ -3398,7 +3436,7 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
         ),
         ("Number", 1, vec![("value", "float", false), ("units", "NumberUnits", false)]),
         ("FontName", 1, vec![("family", "string", false), ("style", "string", false), ("postscript", "string", false)]),
-        ("DocumentColorProfile", 0, vec![("SRGB", "", false), ("DISPLAY_P3", "", false)]),
+        ("DocumentColorProfile", 0, vec![("LEGACY", "", false), ("SRGB", "", false), ("DISPLAY_P3", "", false)]),
         ("Blob", 1, vec![("bytes", "byte", true)]),
         // Messages (kind = 2)
         ("OptionalVector", 2, vec![("value", "Vector", false)]),
@@ -3799,6 +3837,7 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
             ("styleIdForEffect", "StyleId", false),
             ("variableScopes", "VariableScope", true),
             ("codeSyntax", "CodeSyntaxMap", false),
+            ("isCollectionExtendable", "bool", false),
             ("userFacingVersion", "string", false),
         ]);
     }
@@ -3869,9 +3908,18 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
                         ("NodeChange", "styleIdForEffect") => 335,
                         ("NodeChange", "variableScopes") => 353,
                         ("NodeChange", "codeSyntax") => 358,
+                        ("NodeChange", "isCollectionExtendable") => 385,
                         ("NodeChange", "userFacingVersion") => 399,
                         ("NodeChange", "textWrapStyle") => 594,
+                        ("Paint", "imageScaleMode") => 10,
+                        ("Paint", "rotation") => 11,
+                        ("Paint", "scale") => 12,
+                        ("Paint", "paintFilter") => 14,
                         ("Paint", "colorVar") => 21,
+                        ("Paint", "patternTileType") => 28,
+                        ("Paint", "verticalAlignment") => 29,
+                        ("Paint", "horizontalAlignment") => 30,
+                        ("Paint", "patternSpacing") => 37,
                         ("Message", "blobs") => 6,
                         ("VariableResolvedDataType", "COLOR") => 4,
                         ("VariableField", "LETTER_SPACING") => 34,
@@ -4034,14 +4082,16 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         .into_iter().flatten().filter_map(Value::as_str).collect();
     let mut has_internal_page = false;
     let mut root_pos = 0usize;
+    let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> = Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
         let canvas_gid = exporter.node_guids[&page.id];
         let mut canvas = Map::new();
         canvas.insert("guid".into(), guid_json(canvas_gid));
         canvas.insert("phase".into(), json!("CREATED"));
+        let is_internal = internal.contains(page.id.as_str());
         canvas.insert(
             "parentIndex".into(),
-            json!({ "guid": guid_json((0, 0)), "position": position_key(root_pos) }),
+            json!({ "guid": guid_json((0, 0)), "position": figma_sort_position(root_pos) }),
         );
         root_pos += 1;
         canvas.insert("type".into(), json!("CANVAS"));
@@ -4051,14 +4101,14 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         canvas.insert("strokeWeight".into(), json!(0.0));
         canvas.insert("strokeAlign".into(), json!("CENTER"));
         canvas.insert("strokeJoin".into(), json!("BEVEL"));
-        if internal.contains(page.id.as_str()) {
+        if is_internal {
             canvas.insert("internalOnly".into(), json!(true));
             canvas.insert("visible".into(), json!(false));
             has_internal_page = true;
         } else {
             canvas.insert("visible".into(), json!(true));
+            insert_page_background(&mut canvas, doc, &page.background)?;
         }
-        insert_page_background(&mut canvas, doc, &page.background)?;
         if !page.guides.is_empty() {
             let guides: Vec<Value> = page
                 .guides
@@ -4097,17 +4147,13 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             }
         }
         node_changes.push(Value::Object(canvas));
-        for (ci, child_id) in page.children.iter().enumerate() {
-            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
-        }
+        page_trees.push((canvas_gid, page));
     }
 
-    // Variable collections and shared style masters live on the hidden
-    // `internalOnly` canvas rather than directly under DOCUMENT (0, 0):
-    // official Figma Desktop's file/plugin API enumerates non-internal
-    // document children as PageNodes (`createVMObject` rejects `VARIABLE`
-    // under DOCUMENT), and `fig2sketch` walks non-internal document children
-    // as Sketch pages.
+    // Variable collections, variables, and shared style masters live directly on
+    // Figma's canonical `Internal Only Canvas` (`guid = (0, 2)`, `internalOnly = true`,
+    // `position = "~"`) emitted before user page layers so every local GUID is
+    // registered before any layer references it.
     let wants_internal_assets = doc
         .design_system
         .as_ref()
@@ -4121,16 +4167,18 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         {
             Some((exporter.node_guids[&page.id], page.children.len()))
         } else {
-            let gid = exporter.alloc_guid(2);
+            let gid = exporter
+                .internal_canvas_guid
+                .unwrap_or_else(|| exporter.alloc_guid(0));
             let mut canvas = Map::new();
             canvas.insert("guid".into(), guid_json(gid));
             canvas.insert("phase".into(), json!("CREATED"));
             canvas.insert(
                 "parentIndex".into(),
-                json!({ "guid": guid_json((0, 0)), "position": position_key(root_pos) }),
+                json!({ "guid": guid_json((0, 0)), "position": "~" }),
             );
             canvas.insert("type".into(), json!("CANVAS"));
-            canvas.insert("name".into(), json!(SKETCH_VARIABLE_CANVAS));
+            canvas.insert("name".into(), json!(INTERNAL_CANVAS_NAME));
             canvas.insert("internalOnly".into(), json!(true));
             canvas.insert("visible".into(), json!(false));
             canvas.insert("opacity".into(), json!(1.0));
@@ -4138,7 +4186,6 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             canvas.insert("strokeWeight".into(), json!(0.0));
             canvas.insert("strokeAlign".into(), json!("CENTER"));
             canvas.insert("strokeJoin".into(), json!("BEVEL"));
-            insert_page_background(&mut canvas, doc, "#ffffff")?;
             node_changes.push(Value::Object(canvas));
             has_internal_page = true;
             Some((gid, 0usize))
@@ -4149,6 +4196,11 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     if let Some((gid, mut next_child)) = carrier {
         exporter.build_variable_changes(&mut node_changes, gid, &mut next_child)?;
         exporter.build_style_changes(&mut node_changes, gid, &mut next_child)?;
+    }
+    for (canvas_gid, page) in page_trees {
+        for (ci, child_id) in page.children.iter().enumerate() {
+            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
+        }
     }
 
     let extended_text = node_changes.iter().any(|n|
@@ -4298,6 +4350,13 @@ mod schema_ordinals {
         assert_eq!(ordinal("VariableDataType", "ALIAS"), 3);
         assert_eq!(ordinal("VariableDataType", "COLOR"), 4);
         assert_eq!(ordinal("StyleType", "FILL"), 1);
+        assert_eq!(ordinal("DocumentColorProfile", "LEGACY"), 0);
+        assert_eq!(ordinal("DocumentColorProfile", "SRGB"), 1);
+        assert_eq!(ordinal("DocumentColorProfile", "DISPLAY_P3"), 2);
+        assert_eq!(ordinal("Paint", "imageScaleMode"), 10);
+        assert_eq!(ordinal("Paint", "rotation"), 11);
+        assert_eq!(ordinal("Paint", "scale"), 12);
+        assert_eq!(ordinal("Paint", "paintFilter"), 14);
         assert_eq!(ordinal("Paint", "colorVar"), 21);
         assert_eq!(ordinal("Message", "blobs"), 6);
         assert_eq!(ordinal("NodeChange", "internalOnly"), 142);
@@ -4321,6 +4380,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "styleIdForStrokeFill"), 333);
         assert_eq!(ordinal("NodeChange", "styleIdForText"), 334);
         assert_eq!(ordinal("NodeChange", "styleIdForEffect"), 335);
+        assert_eq!(ordinal("NodeChange", "isCollectionExtendable"), 385);
         assert_eq!(ordinal("NodeChange", "userFacingVersion"), 399);
         assert_eq!(ordinal("VariableDataMapEntry", "nodeField"), 1);
         assert_eq!(ordinal("VariableDataMapEntry", "variableData"), 2);

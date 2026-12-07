@@ -89,15 +89,6 @@ fn by_type<'a>(nodes: &'a [Value], kind: &str) -> Vec<&'a Value> {
     nodes.iter().filter(|node| node["type"] == kind).collect()
 }
 
-fn hex_key(value: &Value) -> bool {
-    value.as_str().is_some_and(|key| {
-        key.len() == 40
-            && key
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    })
-}
-
 fn same_srgb(color: &str, rgb: [u8; 3]) {
     let lower = color.to_ascii_lowercase();
     if let Some(hex) = lower.strip_prefix('#') {
@@ -139,7 +130,12 @@ fn orbit_export_writes_internal_canvas_variables_styles_and_dual_style_bindings(
         .iter()
         .find(|node| node["type"] == "CANVAS" && node["internalOnly"] == json!(true))
         .expect("internalOnly carrier canvas");
+    assert_eq!(internal_canvas["guid"], json!({"sessionID": 0, "localID": 2}));
+    assert_eq!(internal_canvas["name"], "Internal Only Canvas");
+    assert_eq!(internal_canvas["parentIndex"]["position"], "~");
     assert_eq!(internal_canvas["visible"], false);
+    assert!(internal_canvas.get("backgroundColor").is_none());
+    assert!(internal_canvas.get("backgroundOpacity").is_none());
 
     let sets = by_type(nodes, "VARIABLE_SET");
     let variables = by_type(nodes, "VARIABLE");
@@ -150,15 +146,20 @@ fn orbit_export_writes_internal_canvas_variables_styles_and_dual_style_bindings(
     assert_eq!(set["name"], "Orbit palette");
     assert_eq!(variable["name"], "Orbit/Accent");
     assert_eq!(variable["variableResolvedType"], "COLOR");
-    assert!(hex_key(&set["key"]));
-    assert!(hex_key(&variable["key"]));
-    assert_ne!(set["key"], variable["key"]);
+    // Local unpublished assets must omit synthetic library `key` so Figma treats
+    // them as editable local collections/variables instead of remote library entries.
+    assert!(set.get("key").is_none(), "local VARIABLE_SET must not set key: {set}");
+    assert!(
+        variable.get("key").is_none(),
+        "local VARIABLE must not set key: {variable}"
+    );
     assert_eq!(set["parentIndex"]["guid"], internal_canvas["guid"]);
-    assert_eq!(variable["parentIndex"]["guid"], set["guid"]);
+    assert_eq!(variable["parentIndex"]["guid"], internal_canvas["guid"]);
+    assert_eq!(set["isCollectionExtendable"], true);
+    assert!(variable["sortPosition"].as_str().is_some());
     for record in [set, variable] {
-        assert!(record["sortPosition"].as_str().is_some());
-        assert_eq!(record["version"], "1:1");
-        assert_eq!(record["userFacingVersion"], "1:1");
+        assert!(record["version"].as_str().is_some_and(|v| v.starts_with("1:")));
+        assert_eq!(record["userFacingVersion"], record["version"]);
         assert_eq!(record["isPublishable"], true);
     }
 
@@ -202,13 +203,23 @@ fn orbit_export_writes_internal_canvas_variables_styles_and_dual_style_bindings(
     assert_eq!(styles.len(), 1);
     let style = styles[0];
     assert_eq!(style["name"], "Orbit/Violet surface");
-    assert_eq!(style["type"], "RECTANGLE");
-    assert_eq!(style["isFillStyle"], true);
+    assert_eq!(style["type"], "ROUNDED_RECTANGLE");
+    assert!(style.get("isFillStyle").is_none());
+    assert!(style.get("key").is_none());
+    assert!(style.get("sharedStyleMasterData").is_none());
     assert_eq!(style["visible"], false);
-    assert!(hex_key(&style["key"]));
-    assert_eq!(style["sharedStyleMasterData"]["styleKey"], style["key"]);
+    assert_eq!(style["locked"], true);
+    assert_eq!(style["isPublishable"], true);
     assert_eq!(style["parentIndex"]["guid"], internal_canvas["guid"]);
     assert!((channel(&style["fillPaints"][0]["color"], "r") - 124. / 255.).abs() < 1e-5);
+    assert_eq!(style["fillGeometry"].as_array().unwrap().len(), 1);
+
+    // Local assets on Internal Only Canvas must be emitted before user page layers.
+    let style_pos = nodes.iter().position(|n| n["guid"] == style["guid"]).unwrap();
+    let var_pos = nodes.iter().position(|n| n["guid"] == variable["guid"]).unwrap();
+    let accent_pos = nodes.iter().position(|n| n["name"] == "Accent").unwrap();
+    let master_pos = nodes.iter().position(|n| n["name"] == "Surface").unwrap();
+    assert!(var_pos < accent_pos && style_pos < master_pos);
 
     let master = nodes.iter().find(|node| node["name"] == "Surface").unwrap();
     assert_eq!(master["type"], "SYMBOL");

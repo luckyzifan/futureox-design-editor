@@ -403,23 +403,31 @@ test('shared styles on an internalOnly canvas stay out of scene layers and resol
   const records = new Map<string, Record<string, unknown>>([
     ['0:0', { type: 'DOCUMENT', name: 'Orbit', guid: { sessionID: 0, localID: 0 } }],
     ['0:1', { type: 'CANVAS', name: 'Page 1', guid: { sessionID: 0, localID: 1 }, parentIndex: { guid: { sessionID: 0, localID: 0 } } }],
-    ['2:1', { type: 'CANVAS', name: 'Futureox Variables', internalOnly: true, visible: false, guid: { sessionID: 2, localID: 1 }, parentIndex: { guid: { sessionID: 0, localID: 0 } } }],
-    ['10:1', {
-      type: 'RECTANGLE', name: 'Orbit/Violet surface', styleType: 'FILL', isFillStyle: true,
-      key: styleAssetKey, sharedStyleMasterData: { styleKey: styleAssetKey, sortPosition: 'p000000' },
-      parentIndex: { guid: { sessionID: 2, localID: 1 }, position: 'p000000' },
+    ['0:2', { type: 'CANVAS', name: 'Internal Only Canvas', internalOnly: true, visible: false, guid: { sessionID: 0, localID: 2 }, parentIndex: { guid: { sessionID: 0, localID: 0 }, position: '~' } }],
+    ['1:20', {
+      type: 'ROUNDED_RECTANGLE', name: 'Orbit/Violet surface', styleType: 'FILL', isPublishable: true,
+      parentIndex: { guid: { sessionID: 0, localID: 2 }, position: '!' },
       fillPaints: [{ type: 'SOLID' }],
     }],
-    ['1:10', { type: 'RECTANGLE', styleIdForFill: { guid: { sessionID: 10, localID: 1 } } }],
+    ['1:21', {
+      type: 'ROUNDED_RECTANGLE', name: 'Published/Violet surface', styleType: 'FILL', isPublishable: false,
+      key: styleAssetKey,
+      parentIndex: { guid: { sessionID: 0, localID: 2 }, position: '"' },
+      fillPaints: [{ type: 'SOLID' }],
+    }],
+    ['1:10', { type: 'RECTANGLE', styleIdForFill: { guid: { sessionID: 1, localID: 20 } } }],
     ['1:11', { type: 'RECTANGLE', styleIdForFill: { assetRef: { key: styleAssetKey } } }],
   ])
-  expect(includeFigRecord(records.get('2:1'), records, guid)).toBe(true)
-  expect(includeFigRecord(records.get('10:1'), records, guid)).toBe(false)
-  const styleId = uid()
+  expect(includeFigRecord(records.get('0:2'), records, guid)).toBe(true)
+  expect(includeFigRecord(records.get('1:20'), records, guid)).toBe(false)
+  expect(includeFigRecord(records.get('1:21'), records, guid)).toBe(false)
+  const localStyleId = uid()
+  const publishedStyleId = uid()
   const ids = new Map([
     ['0:1', doc.pages[0].id],
-    ['2:1', uid()],
-    ['10:1', styleId],
+    ['0:2', uid()],
+    ['1:20', localStyleId],
+    ['1:21', publishedStyleId],
     ['1:10', card.id],
     ['1:11', pill.id],
   ])
@@ -431,7 +439,8 @@ test('shared styles on an internalOnly canvas stay out of scene layers and resol
     fallbackName: 'Orbit',
   }, { add() { return undefined } })
   validateDocument(doc)
-  expect(doc.designSystem?.styles[styleId]).toMatchObject({ name: 'Orbit/Violet surface', kind: 'paint' })
-  expect(card.styleRefs?.fills).toBe(styleId)
-  expect(pill.styleRefs?.fills).toBe(styleId)
+  expect(doc.designSystem?.styles[localStyleId]).toMatchObject({ name: 'Orbit/Violet surface', kind: 'paint' })
+  expect(doc.designSystem?.styles[publishedStyleId]).toMatchObject({ name: 'Published/Violet surface', kind: 'paint' })
+  expect(card.styleRefs?.fills).toBe(localStyleId)
+  expect(pill.styleRefs?.fills).toBe(publishedStyleId)
 })
