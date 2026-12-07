@@ -242,6 +242,111 @@ function hitsBox(box: { x: number; y: number; width: number; height: number }, c
     return Math.hypot(circle.x - x, circle.y - y) <= circle.r
   })
 }
+/** A box more than this many cells wide is kept out of the grid; those nodes
+ * are box-tested directly, which stays cheap because there are few of them. */
+const MAX_GRID_CELLS = 64
+
+type Box = { x: number; y: number; width: number; height: number }
+
+/** World-space boxes, a uniform grid over them, and the edits already planned.
+ * Each frame only nodes whose box meets a newly added brush sample are
+ * re-planned; the rest keep their previous answer. */
+export type EraserPlanCache = {
+  source: DesignDocument
+  pageId: string
+  radius: number
+  cell: number
+  parents: ReturnType<typeof allParents>
+  order: Map<string, number>
+  boxes: Map<string, Box>
+  grid: Map<string, string[]>
+  overflow: string[]
+  edits: Map<string, EraserEdit>
+  rejected: Set<string>
+  prev: EraserCircle[]
+}
+
+function cellKey(gx: number, gy: number) {
+  return `${gx},${gy}`
+}
+
+export function createEraserPlanCache(doc: DesignDocument, pageId: string, radius: number): EraserPlanCache {
+  const cell = Math.max(128, radius * 2)
+  const cache: EraserPlanCache = {
+    source: doc,
+    pageId,
+    radius,
+    cell,
+    parents: allParents(doc),
+    order: new Map(),
+    boxes: new Map(),
+    grid: new Map(),
+    overflow: [],
+    edits: new Map(),
+    rejected: new Set(),
+    prev: [],
+  }
+  pageNodeIds(doc, pageId).forEach((id, index) => {
+    cache.order.set(id, index)
+    const node = doc.nodes[id]
+    if (!node?.visible || !ERASABLE.has(node.kind)) return
+    const box = expandedBounds(doc, id, radius)
+    cache.boxes.set(id, box)
+    const gx0 = Math.floor(box.x / cell), gx1 = Math.floor((box.x + box.width) / cell)
+    const gy0 = Math.floor(box.y / cell), gy1 = Math.floor((box.y + box.height) / cell)
+    if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > MAX_GRID_CELLS) {
+      cache.overflow.push(id)
+      return
+    }
+    for (let gx = gx0; gx <= gx1; gx++)
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const key = cellKey(gx, gy)
+        const ids = cache.grid.get(key)
+        if (ids) ids.push(id)
+        else cache.grid.set(key, [id])
+      }
+  })
+  return cache
+}
+
+function gridCandidates(cache: EraserPlanCache, circle: EraserCircle, out: Set<string>) {
+  const gx0 = Math.floor((circle.x - circle.r) / cache.cell), gx1 = Math.floor((circle.x + circle.r) / cache.cell)
+  const gy0 = Math.floor((circle.y - circle.r) / cache.cell), gy1 = Math.floor((circle.y + circle.r) / cache.cell)
+  for (let gx = gx0; gx <= gx1; gx++)
+    for (let gy = gy0; gy <= gy1; gy++)
+      for (const id of cache.grid.get(cellKey(gx, gy)) ?? []) out.add(id)
+}
+
+/** Brush samples the cache has not seen. Downsampling is only prefix-stable
+ * below its 24-point cap, so a rewritten prefix invalidates every edit. */
+function addedCircles(cache: EraserPlanCache, circles: EraserCircle[]) {
+  const prev = cache.prev
+  const same = prev.length <= circles.length &&
+    prev.every((circle, index) => circle.x === circles[index].x && circle.y === circles[index].y && circle.r === circles[index].r)
+  if (same) return { fresh: circles.slice(prev.length), reset: false }
+  cache.edits.clear()
+  cache.rejected.clear()
+  return { fresh: circles, reset: true }
+}
+
+function eraseOne(
+  doc: DesignDocument,
+  id: string,
+  circles: EraserCircle[],
+  parents: ReturnType<typeof allParents>,
+): EraserEdit | 'unchanged' | 'locked' {
+  const node = doc.nodes[id]
+  if (!node?.visible || !ERASABLE.has(node.kind)) return 'unchanged'
+  if (lockedNode(doc, id, parents)) return 'locked'
+  let source: Network
+  try { source = editableNetwork(node) } catch { return 'unchanged' }
+  const local = localCircles(doc, id, circles)
+  const filled = node.fills.some(paint => paint.visible)
+  const erased = filled ? eraseFilledNetwork(source, local) : eraseStrokeNetwork(source, local)
+  if (erased === 'unchanged') return 'unchanged'
+  if (!erased) return { id, kind: 'delete' }
+  return { id, kind: 'update', node: materializeEditableNetwork(node, erased) }
+}
 
 function localCircles(doc: DesignDocument, id: string, circles: EraserCircle[]): Circle[] {
   const matrix = worldMatrix(doc, id)
@@ -252,9 +357,17 @@ function localCircles(doc: DesignDocument, id: string, circles: EraserCircle[]):
   return circles.map(circle => ({ c: apply(inverseMatrix, circle), r: circle.r * scale }))
 }
 
-export function planVectorEraser(doc: DesignDocument, pageId: string, points: Point[], radius: number): { edits: EraserEdit[]; rejected: number } {
+export function planVectorEraser(
+  doc: DesignDocument,
+  pageId: string,
+  points: Point[],
+  radius: number,
+  cache?: EraserPlanCache,
+): { edits: EraserEdit[]; rejected: number } {
   const samples = downsampleEraserPoints(points, radius)
   const circles = samples.map(point => ({ ...point, r: radius }))
+  if (cache && cache.source === doc && cache.pageId === pageId && cache.radius === radius)
+    return planWithCache(doc, cache, circles)
   const parents = allParents(doc)
   const edits: EraserEdit[] = []
   let rejected = 0
@@ -262,17 +375,37 @@ export function planVectorEraser(doc: DesignDocument, pageId: string, points: Po
     const node = doc.nodes[id]
     if (!node?.visible || !ERASABLE.has(node.kind)) continue
     if (!hitsBox(expandedBounds(doc, id, radius), circles)) continue
-    if (lockedNode(doc, id, parents)) { rejected++; continue }
-    let source: Network
-    try { source = editableNetwork(node) } catch { continue }
-    const local = localCircles(doc, id, circles)
-    const filled = node.fills.some(paint => paint.visible)
-    const erased = filled ? eraseFilledNetwork(source, local) : eraseStrokeNetwork(source, local)
-    if (erased === 'unchanged') continue
-    if (!erased) edits.push({ id, kind: 'delete' })
-    else edits.push({ id, kind: 'update', node: materializeEditableNetwork(node, erased) })
+    const outcome = eraseOne(doc, id, circles, parents)
+    if (outcome === 'locked') { rejected++; continue }
+    if (outcome === 'unchanged') continue
+    edits.push(outcome)
   }
   return { edits, rejected }
+}
+
+function planWithCache(doc: DesignDocument, cache: EraserPlanCache, circles: EraserCircle[]) {
+  const { fresh, reset } = addedCircles(cache, circles)
+  if (reset) cache.prev.length = 0
+  const candidates = new Set<string>()
+  for (const circle of fresh) gridCandidates(cache, circle, candidates)
+  for (const id of cache.overflow) if (hitsBox(cache.boxes.get(id)!, fresh)) candidates.add(id)
+  const ids = [...candidates]
+    .filter(id => hitsBox(cache.boxes.get(id)!, fresh))
+    .sort((a, b) => cache.order.get(a)! - cache.order.get(b)!)
+  for (const id of ids) {
+    const outcome = eraseOne(doc, id, circles, cache.parents)
+    if (outcome === 'unchanged') cache.edits.delete(id)
+    else if (outcome === 'locked') {
+      cache.edits.delete(id)
+      cache.rejected.add(id)
+    } else {
+      cache.edits.set(id, outcome)
+      cache.rejected.delete(id)
+    }
+  }
+  cache.prev = circles.slice()
+  const edits = [...cache.edits.values()].sort((a, b) => cache.order.get(a.id)! - cache.order.get(b.id)!)
+  return { edits, rejected: cache.rejected.size }
 }
 
 export function eraserPreviewPatches(edits: EraserEdit[]): Record<string, Partial<DesignNode>> {
