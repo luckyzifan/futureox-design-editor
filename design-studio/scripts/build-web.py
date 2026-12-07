@@ -98,7 +98,8 @@ def build(args):
     reject_unisolated_experiment(args)
     tools_bin = ROOT / '.local/design-tools/bin'
     binder = _tool('WASM_BINDGEN', 'wasm-bindgen', str(tools_bin / f'wasm-bindgen{EXE}'))
-    optimizer = _tool('WASM_OPT', 'wasm-opt', str(tools_bin / f'wasm-opt{EXE}')) if args.wasm_opt else None
+    optimizer_fallback = str(tools_bin / 'wasm-opt.exe') if os.name == 'nt' else None
+    optimizer = _tool('WASM_OPT', 'wasm-opt', optimizer_fallback) if args.wasm_opt else None
     env = build_environment(args.simd)
     target = Path(env['CARGO_TARGET_DIR']).resolve() if env.get('CARGO_TARGET_DIR') else ROOT / 'design-studio/target'
     profile_dir = 'debug' if args.profile == 'dev' else args.profile

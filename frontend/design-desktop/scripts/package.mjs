@@ -1,3 +1,4 @@
+import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
@@ -18,8 +19,10 @@ const buildTag = process.argv.find(value => value.startsWith('--build-tag='))?.s
 if (buildTag !== undefined && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(buildTag)) throw new Error('Invalid build tag')
 const local = process.argv.includes('--local')
 if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select only one package variant')
-const packageName = exact ? 'futureox-design Exact' : preview ? 'futureox-design Preview' : 'futureox-design'
-const bundleId = local ? 'com.futureox.design.local' : exact ? 'com.futureox.design.exact' : preview ? 'com.futureox.design.preview' : 'com.futureox.design'
+const product = desktopProductName()
+const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` : product
+const bundleIdBase = process.platform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
+const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
 // Fail before touching the staging directory or prior package.
 await assertCurrentDesktopBuild(root)
 if (!existsSync(path.join(root, 'third-party-notices/cargo')))
@@ -98,7 +101,7 @@ await writeFile(
   path.join(staging, 'package.json'),
   JSON.stringify(
     {
-      name: 'futureox-design',
+      name: product,
       productName: packageName,
       version: metadata.version,
       description: metadata.description,
@@ -136,12 +139,12 @@ const outputs = await packager({
   icon: path.join(root, 'assets/branding', `futureox-desgin.${process.platform === 'darwin' ? 'icns' : process.platform === 'win32' ? 'ico' : 'png'}`),
   extendInfo: {
     NSHighResolutionCapable: true,
-    CFBundleDocumentTypes: [{ CFBundleTypeName: 'futureox-design Document', CFBundleTypeRole: 'Editor',
-      LSHandlerRank: 'Alternate', LSItemContentTypes: ['com.futureox.design.document'], CFBundleTypeExtensions: ['fd'] }],
-    UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.design.document', UTTypeDescription: 'futureox-design Document',
-      UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-design'] } }],
+    CFBundleDocumentTypes: [{ CFBundleTypeName: 'futureox-desgin Document', CFBundleTypeRole: 'Editor',
+      LSHandlerRank: 'Alternate', LSItemContentTypes: ['com.futureox.desgin.document'], CFBundleTypeExtensions: ['fd'] }],
+    UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.desgin.document', UTTypeDescription: 'futureox-desgin Document',
+      UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-desgin'] } }],
   },
-  executableName: 'futureox-design',
+  executableName: product,
   platform: process.platform,
   arch: process.arch,
   electronVersion: metadata.devDependencies.electron,

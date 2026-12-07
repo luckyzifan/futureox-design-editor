@@ -70,7 +70,6 @@ export function electronPackageLayout(directory) {
     isFile(path.join(directory, 'icudtl.dat')) ||
     isFile(path.join(directory, 'resources.pak')) ||
     isFile(path.join(directory, 'futureox-desgin')) ||
-    isFile(path.join(directory, 'futureox-design')) ||
     isFile(path.join(directory, 'futureox-desgin.exe')) ||
     isFile(path.join(directory, 'futureox-design.exe'))
   )) {
@@ -156,7 +155,7 @@ function electronRole(relative) {
   if (base === 'version') return 'version'
   if (base === 'LICENSE' || base === 'LICENSES.chromium.html') return 'notice'
   if (base === 'libffmpeg.so' || base === 'ffmpeg.dll' || base === 'libffmpeg.dylib') return 'chromium-ffmpeg'
-  if (base === 'futureox-desgin' || base === 'futureox-desgin.exe' || base === 'futureox-design' || base === 'futureox-design.exe' || relative.endsWith('/MacOS/futureox-desgin') || relative.endsWith('/MacOS/futureox-design')) return 'binary'
+  if (base === 'futureox-desgin' || base === 'futureox-desgin.exe' || base === 'futureox-design.exe' || relative.endsWith('/MacOS/futureox-desgin')) return 'binary'
   if (/^Contents\/Frameworks\/Electron Framework\.framework\/Versions\/[^/]+\/Electron Framework$/.test(relative)) return 'framework-binary'
   if (relative.includes('/locales/')) return 'locale'
   if (base === 'Info.plist') return 'bundle-metadata'

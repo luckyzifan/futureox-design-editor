@@ -35,7 +35,7 @@ function directoryNames(directory) {
 }
 
 export function bundleExecutable(bundle, platform = process.platform) {
-  const name = platform === 'win32' ? 'futureox-design.exe' : 'futureox-design'
+  const name = platform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin'
   if (platform === 'darwin' && existsSync(bundle) && lstatSync(bundle).isDirectory()) {
     if (path.extname(bundle) === '.app') return path.join(bundle, 'Contents', 'MacOS', name)
     const apps = readdirSync(bundle).filter(name => name.endsWith('.app'))

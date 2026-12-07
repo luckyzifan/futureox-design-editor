@@ -37,7 +37,7 @@ assert.ok(requestedApp && path.isAbsolute(requestedApp), '--app must name the ne
 requirePlatform(import.meta.url, ['darwin'],
   'It inspects Contents/MacOS of a packaged macOS app; the Windows package is checked by windows-ci-test.mjs, release-windows-current.mjs, and the release workflow')
 const executable = await realpath(requestedApp)
-assert.equal(path.basename(executable), 'futureox-design')
+assert.equal(path.basename(executable), 'futureox-desgin')
 assert.equal(path.basename(path.dirname(executable)), 'MacOS')
 const contents = path.resolve(path.dirname(executable), '..')
 assert.equal(path.basename(contents), 'Contents')

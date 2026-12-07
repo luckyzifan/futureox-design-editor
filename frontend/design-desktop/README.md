@@ -275,7 +275,7 @@ node scripts/verify-package.mjs --local --build-tag=local-review
 The regular variant is under `release/` and the tagged local variant under `release/local/<build-tag>/`. Verification checks the package's JS, WASM and native identity and runs real-child file and SQLite cases. Keep the package and its verification files together while testing. The macOS packaged interaction check accepts the absolute executable path and an optional output directory:
 
 ```sh
-bun run test:canvas-interaction --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-design
+bun run test:canvas-interaction --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-desgin
 ```
 
 Pass `--output=/absolute/new-directory` to retain the screenshots and results for review. The check keeps its Electron profile in disposable storage. The release documentation lists the separate target-platform and signing requirements. Historical macOS results are available in early desktop validation. Release package acceptance

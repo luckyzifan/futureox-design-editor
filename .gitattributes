@@ -1,9 +1,4 @@
-# One line-ending policy for the whole repository. Text files are stored as LF
-# and checked out as LF on every platform, so a Windows clone does not turn
-# shell scripts, workflow files, or fixtures into CRLF and produce noisy diffs.
-* text=auto eol=lf
-
-# Explicit binary rules: never normalize or diff these.
+# Keep binary assets byte-exact across platforms.
 *.png binary
 *.jpg binary
 *.jpeg binary

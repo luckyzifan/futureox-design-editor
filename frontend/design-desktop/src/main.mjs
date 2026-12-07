@@ -1,5 +1,5 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
-import { appUserModelId } from './app-identity.mjs'
+import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -104,7 +104,7 @@ if (cpuOnly) {
 } else {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
 }
-const applicationName = app.isPackaged ? app.getName() : 'futureox-design'
+const applicationName = app.isPackaged ? app.getName() : desktopProductName(process.platform)
 app.setName(applicationName)
 // Windows taskbar identity. It is set before any window exists so the first
 // window already groups under the packaged product id registered by the installer.
@@ -162,7 +162,7 @@ if(peerWindowId!==undefined){
 const localChildren=new Set()
 let pendingPeerLaunches = 0
 if (!desktopProfile && peerWindowId === undefined) {
-  // 3917bba91 renamed the app (Forma* → futureox-design*), which re-homes every
+  // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
   // workspace, recovery and window state forward once — before the sidecar
   // opens the databases — so a rename never looks like lost work.
@@ -1030,7 +1030,7 @@ register('sketch-session-undo', value => sketchSessions.undo(value))
 register('sketch-session-redo', value => sketchSessions.redo(value))
 register('sketch-session-close', value => sketchSessions.close(value))
 
-// A separate, read-only native admission lane. It never grants a futureox-design save handle.
+// A separate, read-only native admission lane. It never grants a futureox-desgin save handle.
 register('sketch-inspect', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   if (sketchInspectionEpoch >= Number.MAX_SAFE_INTEGER) throw new Error('Sketch inspection epoch exhausted')

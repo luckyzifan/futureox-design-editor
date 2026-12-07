@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { PRODUCT_ID, appUserModelId } from '../src/app-identity.mjs'
+import { PRODUCT_ID, appUserModelId, desktopProductName } from '../src/app-identity.mjs'
 
 test('each packaged variant keeps its own Application User Model ID', () => {
   assert.equal(PRODUCT_ID, 'com.futureox.design')
@@ -24,10 +24,17 @@ test('the identity matches the packager, installer, and host call site', async (
     assert.ok(modelId < main.indexOf(later), `the taskbar identity must precede ${later}`)
 
   const packager = await readFile(new URL('../scripts/package.mjs', import.meta.url), 'utf8')
-  assert.match(packager, /'com\.futureox\.design'/, 'the packager bundle id and the host product id must agree')
-  assert.match(packager, /'com\.futureox\.design\.preview'/)
-  assert.match(packager, /'com\.futureox\.design\.exact'/)
+  assert.match(packager, /bundleIdBase = process\.platform === 'win32' \? PRODUCT_ID : 'com\.futureox\.desgin'/)
+  assert.match(packager, /const product = desktopProductName\(\)/)
+  assert.match(packager, /bundleIdBase \+ '\.preview'/)
+  assert.match(packager, /bundleIdBase \+ '\.exact'/)
 
   const installer = await readFile(new URL('../scripts/windows-installer.mjs', import.meta.url), 'utf8')
   assert.match(installer, /export const AUMID = 'com\.futureox\.design'/, 'the installer registers the same id the host sets')
+})
+
+test('Windows naming preserves the installed macOS and Linux identity', () => {
+  assert.equal(desktopProductName('win32'), 'futureox-design')
+  assert.equal(desktopProductName('darwin'), 'futureox-desgin')
+  assert.equal(desktopProductName('linux'), 'futureox-desgin')
 })

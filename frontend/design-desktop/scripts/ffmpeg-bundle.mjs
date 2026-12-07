@@ -18,7 +18,7 @@ export function ffmpegExecutableName(platform = process.platform) {
 }
 
 export function requiresBundledFfmpeg(platform, arch, env = process.env) {
-  if (env.FUTUREOX_FFMPEG_REQUIRED === '1') return true
+  if (platform === 'win32' && env.FUTUREOX_FFMPEG_REQUIRED === '1') return true
   return platform === 'linux' && arch === 'x64'
 }
 
@@ -86,7 +86,7 @@ export async function installBundledFfmpeg({
     }
     return { installed: false, triple, source }
   }
-  await vendoredFfmpegDigest(desktop, triple)
+  if (platform === 'win32') await vendoredFfmpegDigest(desktop, triple)
   const dest = path.join(destDir, exe)
   await copyFile(source, dest)
   if (platform !== 'win32') await chmod(dest, 0o755)

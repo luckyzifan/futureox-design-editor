@@ -49,6 +49,7 @@ export function treeSizeBytes(directory) {
 export function installerScript({ packageDir, version, installBytes, executable = 'futureox-design.exe' }) {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) throw new Error('A numeric installer version is required')
   const estimatedKb = Math.max(1, Math.ceil(installBytes / 1024))
+  const packagePath = path.win32.isAbsolute(packageDir) ? path.win32 : path
   const associations = OPEN_FILTERS.map(ext => [
     `  WriteRegStr HKCU "Software\\Classes\\${PROGID[ext]}" "" ${q(`${PRODUCT_NAME} ${ext.toUpperCase()} document`)}`,
     `  WriteRegStr HKCU "Software\\Classes\\${PROGID[ext]}\\DefaultIcon" "" "$INSTDIR\\${executable},0"`,
@@ -88,7 +89,7 @@ ShowUninstDetails show
 
 Section "Futureox Design" SecMain
   SetOutPath "$INSTDIR"
-  File /r ${q(path.join(packageDir, '*'))}
+  File /r ${q(packagePath.join(packageDir, '*'))}
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
 
   ; Per-user install location and uninstall registration.

@@ -1,3 +1,4 @@
+import { desktopProductName } from '../src/app-identity.mjs'
 import { assertPackagedFfmpeg } from './ffmpeg-bundle.mjs'
 import { verifyMcp } from './mcp-bundle.mjs'
 import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transport.mjs'
@@ -30,7 +31,8 @@ const buildTag = process.argv.find(value => value.startsWith('--build-tag='))?.s
 if (buildTag !== undefined && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(buildTag)) throw new Error('Invalid build tag')
 const local = process.argv.includes('--local')
 if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select only one package variant')
-const packageName = exact ? 'futureox-design Exact' : preview ? 'futureox-design Preview' : 'futureox-design'
+const product = desktopProductName()
+const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` : product
 const outputRoot = path.join(desktop, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : []))
 const bundle = path.resolve(
   process.argv.slice(2).find(value => !value.startsWith('--')) || path.join(outputRoot, `${packageName}-${process.platform}-${process.arch}`),
@@ -92,16 +94,16 @@ try {
     'Build inputs changed; rebuild before packaging',
   )
   manifest.build = build
-  if (local) assert.equal(build.profile, 'release', 'futureox-design must use a release Rust sidecar')
+  if (local) assert.equal(build.profile, 'release', 'The desktop package must use a release Rust sidecar')
   if (process.platform === 'darwin') {
     const plist = path.join(bundle, `${packageName}.app/Contents/Info.plist`)
     const result = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', shell: false })
     assert.equal(result.status, 0, 'Packaged Info.plist must be readable')
     const info = JSON.parse(result.stdout)
-    const expectedId = local ? 'com.futureox.design.local' : exact ? 'com.futureox.design.exact' : preview ? 'com.futureox.design.preview' : 'com.futureox.design'
+    const expectedId = local ? 'com.futureox.desgin.local' : exact ? 'com.futureox.desgin.exact' : preview ? 'com.futureox.desgin.preview' : 'com.futureox.desgin'
     assert.equal(info.CFBundleIdentifier, expectedId)
-    assert.ok(info.CFBundleDocumentTypes?.some(type => type.CFBundleTypeRole === 'Editor' && type.LSItemContentTypes?.includes('com.futureox.design.document')))
-    assert.ok(info.UTExportedTypeDeclarations?.some(type => type.UTTypeIdentifier === 'com.futureox.design.document' && type.UTTypeTagSpecification?.['public.filename-extension']?.includes('fd')))
+    assert.ok(info.CFBundleDocumentTypes?.some(type => type.CFBundleTypeRole === 'Editor' && type.LSItemContentTypes?.includes('com.futureox.desgin.document')))
+    assert.ok(info.UTExportedTypeDeclarations?.some(type => type.UTTypeIdentifier === 'com.futureox.desgin.document' && type.UTTypeTagSpecification?.['public.filename-extension']?.includes('fd')))
     manifest.checks.push('macOS bundle identity and .fd UTI document registration')
   }
   asar.extractAll(archive, temporary)
@@ -143,8 +145,8 @@ try {
     'Native executable format must match host',
   )
   await verifyMcp(core, path.join(resources, 'design-mcp'))
-  const executable = process.platform === 'darwin' ? path.join(resources, '../MacOS/futureox-design')
-    : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-design')
+  const executable = process.platform === 'darwin' ? path.join(resources, '../MacOS/futureox-desgin')
+    : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin')
   await verifyPackagedMcpTransport({ resources, executable, hostSource: temporary })
   manifest.checks.push('packaged Electron stdio + loopback HTTP discovery, reads and resource revocation')
   manifest.artifacts['app.asar'] = sha(await readFile(archive))

@@ -1785,12 +1785,12 @@ test('native filter display names follow locale while extensions, defaults and c
       await state.invoke('set-interface-locale', locale)
       const chinese = locale === 'zh-CN'
       assert.equal((await state.invoke('open')).status, 'cancelled')
-      assert.deepEqual(openOptions.at(-1).filters, [{ name: chinese ? 'Futureox Design 设计文件' : 'Futureox Design design', extensions: ['fd'] }])
+      assert.deepEqual(openOptions.at(-1).filters, [{ name: chinese ? 'futureox-desgin 设计文件' : 'futureox-desgin design', extensions: ['fd'] }])
       assert.deepEqual(openOptions.at(-1).properties, ['openFile'])
       assert.equal((await state.invoke('sketch-inspect')).status, 'cancelled')
       assert.deepEqual(openOptions.at(-1).filters, [{ name: chinese ? 'Sketch 原生文档' : 'Sketch native document', extensions: ['sketch'] }])
       assert.equal((await state.invoke('save', { documentJson: '{"name":"用户名称"}', saveAs: true })).status, 'cancelled')
-      assert.deepEqual(saveOptions.at(-1).filters, [{ name: chinese ? 'Futureox Design 设计文件' : 'Futureox Design design', extensions: ['fd'] }])
+      assert.deepEqual(saveOptions.at(-1).filters, [{ name: chinese ? 'futureox-desgin 设计文件' : 'futureox-desgin design', extensions: ['fd'] }])
       assert.equal(saveOptions.at(-1).defaultPath, 'Untitled.fd')
       assert.deepEqual(saveOptions.at(-1).properties, ['showOverwriteConfirmation', 'createDirectory'])
       let options, blocked = 0

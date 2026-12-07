@@ -6,6 +6,10 @@
 /** Base id, matching `bundleId` in scripts/package.mjs and `AUMID` in windows-installer.mjs. */
 export const PRODUCT_ID = 'com.futureox.design'
 
+export function desktopProductName(platform = process.platform) {
+  return platform === 'win32' ? 'futureox-design' : 'futureox-desgin'
+}
+
 const VARIANT_IDS = Object.freeze({
   'futureox-design': PRODUCT_ID,
   'futureox-design Preview': `${PRODUCT_ID}.preview`,
