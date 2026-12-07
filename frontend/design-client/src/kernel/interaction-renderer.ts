@@ -1840,12 +1840,15 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             y: -this.viewport.view.y / this.viewport.view.zoom, width: this.viewport.width / this.viewport.view.zoom,
             height: this.viewport.height / this.viewport.view.zoom } : undefined
           const viewZoom = this.viewport?.view.zoom ?? 1
+          const extremeZoomCapture = !!viewWorld && viewZoom >= 16
           let bounds = viewWorld ? { ...viewWorld } : offsets && roots && resident.plan.ids.every(id => roots.has(id))
             ? unionBounds([...roots].map(([id, b]) => ({ ...b, x: b.x + (offsets.get(id)?.x || 0), y: b.y + (offsets.get(id)?.y || 0) })))
             : unionBounds(scene(document, resident.plan.pageId).map(e => e.bounds))
           const basePad = coldInnerShadow ? 4 : 16
-          const pad = this.viewport ? Math.min(basePad, basePad / viewZoom) : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
-            .map(e => e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))))
+          const pad = this.viewport
+            ? (extremeZoomCapture ? Math.min(basePad, basePad / viewZoom) : basePad)
+            : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
+              .map(e => e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))))
           const paddedWidth = Math.ceil((bounds.width + 2 * pad) * resident.scale) + 1
           const paddedHeight = Math.ceil((bounds.height + 2 * pad) * resident.scale) + 1
           // A clipped bitmap can require the ordinary native patch path.
@@ -1972,12 +1975,20 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               b = resident.captureBounds = undefined
           }
           const epsilon = Math.max(1, bounds.width, bounds.height) * 1e-9
-          const needX = viewWorld ? Math.max(viewWorld.x, bounds.x - pad) : bounds.x - pad
-          const needY = viewWorld ? Math.max(viewWorld.y, bounds.y - pad) : bounds.y - pad
-          const needR = viewWorld ? Math.min(viewWorld.x + viewWorld.width, bounds.x + bounds.width + pad) : bounds.x + bounds.width + pad
-          const needB = viewWorld ? Math.min(viewWorld.y + viewWorld.height, bounds.y + bounds.height + pad) : bounds.y + bounds.height + pad
+          const needX = extremeZoomCapture ? Math.max(viewWorld!.x, bounds.x - pad) : bounds.x - pad
+          const needY = extremeZoomCapture ? Math.max(viewWorld!.y, bounds.y - pad) : bounds.y - pad
+          const needR = extremeZoomCapture ? Math.min(viewWorld!.x + viewWorld!.width, bounds.x + bounds.width + pad) : bounds.x + bounds.width + pad
+          const needB = extremeZoomCapture ? Math.min(viewWorld!.y + viewWorld!.height, bounds.y + bounds.height + pad) : bounds.y + bounds.height + pad
           const clipHighZoomCapture = (rect: Bounds): Bounds => {
-            if (!viewWorld || !(viewZoom > 1)) return rect
+            if (!viewWorld) return rect
+            if (!extremeZoomCapture) {
+              const areaExceeds = rect.width * rect.height * resident.scale ** 2 > 8_000_000
+              const minX = Math.floor(rect.x * resident.scale), minY = Math.floor(rect.y * resident.scale)
+              const maxX = Math.ceil((rect.x + rect.width) * resident.scale), maxY = Math.ceil((rect.y + rect.height) * resident.scale)
+              const originExceeds = Math.abs(minX) > 16_000_000 || Math.abs(minY) > 16_000_000 ||
+                Math.abs(maxX) > 16_000_000 || Math.abs(maxY) > 16_000_000
+              if (!areaExceeds && !originExceeds) return rect
+            }
             const margin = Math.max(pad, 256 / viewZoom)
             const x = Math.max(viewWorld.x - margin, rect.x)
             const y = Math.max(viewWorld.y - margin, rect.y)
@@ -2001,7 +2012,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               shortTravel && this.viewport ? pad + Math.max(16 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
-              pad + Math.max(this.viewport ? Math.min(64, 96 / viewZoom) : 64, this.viewport ? 96 / viewZoom : 0, bounds.width * .05, bounds.height * .05)
+              pad + Math.max(extremeZoomCapture ? Math.min(64, 96 / viewZoom) : 64, this.viewport ? 96 / viewZoom : 0, bounds.width * .05, bounds.height * .05)
             if (!maskedRotation && !bitmapViewport && !localizedContentEdit && !finalForeground && !localizedDesktop && !shortTravel &&
                 this.viewport && resident.plan.ids.every(id => resident.localizedBounds?.has(id))) {
               const travelGuard = Math.max(guard, pad + 256 / this.viewport.view.zoom)
@@ -2055,12 +2066,17 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           const adaptive = gestureScale !== resident.scale
           if(!adaptive && !reduced && b.width*b.height*resident.scale**2>8_000_000){
             // Spend the native pixel budget on visible output, not speculative
-            // movement guard. Keep all reserve that fits in 8M pixels so
-            // subsequent moves reuse the capture instead of thrashing.
+            // movement guard. At extreme zoom, keep all reserve that fits in 8M
+            // pixels so subsequent moves reuse the capture instead of thrashing.
             const area=8_000_000/resident.scale**2
-            const maxGuard=Math.max(0,(-(bounds.width+bounds.height)+Math.sqrt((bounds.width-bounds.height)**2+4*area))/4)
-            const clampedGuard=Math.max(0,Math.min(pad+96/viewZoom,maxGuard))
-            b=resident.captureBounds=clipHighZoomCapture({x:bounds.x-clampedGuard,y:bounds.y-clampedGuard,width:bounds.width+2*clampedGuard,height:bounds.height+2*clampedGuard})
+            if (extremeZoomCapture) {
+              const maxGuard=Math.max(0,(-(bounds.width+bounds.height)+Math.sqrt((bounds.width-bounds.height)**2+4*area))/4)
+              const clampedGuard=Math.max(0,Math.min(pad+96/viewZoom,maxGuard))
+              b=resident.captureBounds=clipHighZoomCapture({x:bounds.x-clampedGuard,y:bounds.y-clampedGuard,width:bounds.width+2*clampedGuard,height:bounds.height+2*clampedGuard})
+            } else {
+              const guard=Math.max(0,Math.min(pad,(-(bounds.width+bounds.height)+Math.sqrt((bounds.width-bounds.height)**2+4*area))/4))
+              b=resident.captureBounds={x:bounds.x-guard,y:bounds.y-guard,width:bounds.width+2*guard,height:bounds.height+2*guard}
+            }
           }
           let scale = reduced ? Math.min(resident.scale, 8192 / Math.max(1, b.width, b.height),
             Math.sqrt(4_194_304 / Math.max(1, b.width * b.height))) : gestureScale

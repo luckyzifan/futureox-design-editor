@@ -3678,8 +3678,20 @@ export class GpuRenderer {
     if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
     const finishBounded = (image: Surface) => {
       const origin = originFor()
-      if (this.driver.managed && this.prepareLargeImageAxes(n, p, image, level, 1, origin))
-        return this.paint(n, p, mask, undefined, true)
+      if (this.driver.managed) {
+        if (this.prepareLargeImageAxes(n, p, image, level, 1, origin))
+          return this.paint(n, p, mask, undefined, true)
+      } else {
+        // Axis-aligned unmanaged images use a 2-row compact field via
+        // image_byte_sampling_field_placed in one cached GPU pass even over 4M px.
+        // Only genuinely oversize non-separable fields (> 64 MiB) chunk regionally.
+        try {
+          this.imageGrid(n, p, image, level, origin, undefined, 1)
+          return this.paint(n, p, mask, undefined, true)
+        } catch (error) {
+          if (!isSamplingFieldOverGuardError(error)) throw error
+        }
+      }
       return this.paintImageFieldRegions(n, p, mask, image, level, origin)
     }
     if (raw) return finishBounded(raw)

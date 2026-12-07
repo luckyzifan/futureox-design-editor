@@ -98,6 +98,29 @@ test('oversized unmanaged coherent-sample image fill (>4M px) chunks regionally 
   expect(passes.at(-1)!.u[205]).toBeGreaterThan(20)
 })
 
+test('oversized axis-aligned unmanaged image (>4M px) keeps single-pass cached 2-row compact field', async () => {
+  const { renderer, passes, uploads } = rendererFixture(false)
+  const bigRect = { x: 10, y: 20, w: 4096, h: 1025 } // 4,198,400 > 4,194,304 px, axis-aligned
+  expect(samplingFieldOverGuard(bigRect)).toBe(true)
+  const paint = { kind: 'image', color: '#ffffff', fit: 'stretch', angle: 0, opacity: 1, stops: [], image: 'img://aligned', visible: true, blend: 'normal' } as unknown as GpuPaint
+  const node = { id: 'aligned-img', rect: bigRect, matrix: [1, 0, 0, 1, 0, 0], inverse: [1, 0, 0, 1, 0, 0], size: [4096, 1025], fills: [paint], strokes: [], children: [], effects: [] } as unknown as GpuNode
+  const imageTex = { width: 64, height: 64, bytes: 64 * 64 * 4, resource: {} } as Texture
+  const imageSurface = { rect: { x: 0, y: 0, w: 64, h: 64 }, texture: imageTex }
+  const maskSurface = { rect: bigRect, texture: { width: bigRect.w, height: bigRect.h, bytes: bigRect.w * bigRect.h, resource: {} } as Texture }
+  renderer.imageLevel = () => 0
+  renderer.baseDims = () => [64, 64]
+  renderer.admitImageFor = () => imageSurface
+  renderer.imageFor = () => imageSurface
+  renderer.sampleIndex = 0
+  const out = await renderer.paintWithBoundedImageFields(node, paint, maskSurface)
+  expect(out.rect).toEqual(bigRect)
+  // Axis-aligned unmanaged image uses 1 single GPU pass with a 2-row compact field (NOT slow chunked fallback!).
+  expect(passes).toHaveLength(1)
+  expect(uploads).toHaveLength(1)
+  expect(uploads[0]).toEqual({ width: 4096, height: 2, bytes: 4096 * 2 * 16 })
+  expect([passes[0].u[204], passes[0].u[205]]).toEqual([10, 20])
+})
+
 test('oversized managed gradient fill (>4M px) chunks in bounded bands even for non-present readback/export', async () => {
   const { renderer, passes, uploads } = rendererFixture(true)
   const bigRect = { x: 0, y: 0, w: 4096, h: 1025 } // 4,198,400 > 4,194,304 px

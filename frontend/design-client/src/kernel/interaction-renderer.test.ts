@@ -2332,3 +2332,23 @@ test('extreme 25600% zoom renderLive bounds pad/guard in device space, reuses re
     expect(Math.abs(farOpts.captureViewport.y)).toBeLessThanOrEqual(16_000_000)
   }
 })
+
+test('ordinary 200% zoom keeps full main pad/guard capture bounds unclipped (cold-111-reverse parity)', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 1000, 1000), child = node('ellipse', 100, 100, 55, 33)
+  child.effects = [{ ...effect('inner-shadow'), radius: 4 }]
+  root.blend = 'normal'; root.children = [child.id]
+  doc.nodes = { [root.id]: root, [child.id]: child }; doc.pages[0].children = [root.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient()); owners.push(owner)
+  const view = { x: -50, y: -50, zoom: 2 }, dpr = 2, size = { width: 1000, height: 800 }
+  const props: InteractionProps = { document: doc, selection: [child.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn() }
+  owner.prepare(props, doc.pages[0].id, view, dpr, 'analytic', 'webgpu', undefined, size)
+  // Cold inner shadow waits for the first moved pose; move immediately at zoom=2.
+  const moved = [1, 0, 0, 1, 95, 105] as typeof child.transform
+  owner.control.apply(doc, { [child.id]: { transform: moved } })
+  expect(worker.jobs).toHaveLength(1)
+  const opts = worker.jobs[0].options
+  // Bidirectional cold inner shadow reserve: pad=4 (not shrunk to 2), reserve=72/2=36 world px on both sides.
+  // Bounds width >= 55 + 5 + 2*4 = 68, capture width >= (68 + 72) * 4 = 560 device px.
+  expect(opts.width).toBeGreaterThanOrEqual(560)
+  expect(opts.height).toBeGreaterThanOrEqual((33 + 5 + 8 + 72) * 4)
+})

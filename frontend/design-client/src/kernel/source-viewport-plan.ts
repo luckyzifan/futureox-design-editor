@@ -238,9 +238,9 @@ export class SourceViewportPlanner {
     if(ceiling===undefined&&moving&&!dependent&&accepted?.dpr===ratio&&accepted.view.zoom===view.zoom&&
       [-view.x,width-view.x,-view.y,height-view.y].every(value=>Math.abs(value*ratio)<4_000_000))raster=accepted.raster
     // Keep the device-space filter halo and its 1/8-pixel samples representable
-    // on distant source pages (both color-managed and unmanaged). World tile
-    // addresses and fractional AA phase stay unchanged.
-    if(!dependent){
+    // on distant source pages. Managed pages and extreme-zoom (>= 16x) views
+    // rebase cleanly inside 2^20 while unmanaged ordinary zooms stay unchanged.
+    if(!dependent && (this.colorManaged || view.zoom >= 16)){
       const left=bounds.x*raster.scale,top=bounds.y*raster.scale
       const right=left+bounds.width*raster.scale,bottom=top+bounds.height*raster.scale
       if([left+raster.camera.x,right+raster.camera.x,top+raster.camera.y,bottom+raster.camera.y].some(v=>Math.abs(v)>983040)){
