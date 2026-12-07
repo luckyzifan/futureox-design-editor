@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
 import { documentChildEnvironment } from './document-capacity.mjs'
+import { killProcessTree } from './process-tree.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
@@ -23,9 +24,11 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = 120_000, spawnProcess = spawn, protocol = 'json' } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = 120_000, spawnProcess = spawn, protocol = 'json', platform = process.platform, killTree = killProcessTree } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
     this.protocol = protocol
+    this.platform = platform
+    this.killTree = killTree
     this.sessionId = randomUUID()
     this.nextId = 1
     this.binaryFrame = undefined
@@ -57,7 +60,7 @@ export class NativeRenderProcess {
     // has no runtime reading and the kernel falls back to 512 MiB.
     this.proc = this.spawn(this.binaryPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
-      ...(process.platform === 'win32' ? {
+      ...(this.platform === 'win32' ? {
         windowsHide: true,
         env: documentChildEnvironment(process.env),
       } : {}),
@@ -191,7 +194,11 @@ export class NativeRenderProcess {
       child.once('close', () => { clearTimeout(force); resolve() })
       // Stop is an ownership boundary: do not queue a graceful command behind
       // an expensive frame and leave a closed window's renderer alive.
-      child.kill('SIGTERM')
+      if (this.platform === 'win32' && Number.isInteger(child.pid)) {
+        void this.killTree(child.pid).catch(() => {})
+      } else {
+        child.kill('SIGTERM')
+      }
     })
     return this.stopping
   }

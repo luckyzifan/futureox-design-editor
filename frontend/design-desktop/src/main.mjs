@@ -18,6 +18,7 @@ import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
+import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage } from 'electron'
 import path from 'node:path'
@@ -2288,6 +2289,12 @@ async function shutdown() {
       if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))
         console.error('Backend termination did not complete within the timeout')
+      // Detached peer windows and their own sidecars are not reaped by the
+      // direct-child kill. Walk each peer tree on Windows before quitting.
+      if (process.platform === 'win32')
+        await Promise.all([...localChildren]
+          .filter(child => child.exitCode === null && child.signalCode === null && Number.isInteger(child.pid))
+          .map(child => killProcessTree(child.pid)))
       await sqliteCodec.close()
       await directoryGrants.clear()
       grants.clear()

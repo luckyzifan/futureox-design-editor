@@ -5,12 +5,14 @@ import { spawn } from 'node:child_process'
 import { NativePreparationFrame } from './preparation-frame.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
 import { documentWrites } from './document-transport.mjs'
-const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,
+import { killProcessTree } from './process-tree.mjs'
+const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,
   env:documentChildEnvironment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(k))))})
 const queue=[];let active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
 function fail(error){
  if(stopped)return;stopped=true
  parentPort.postMessage({fatal:error.message||String(error)})
+ if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid)
  child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),2000);timer.unref()
  child.once('close',()=>{clearTimeout(timer);parentPort.close()})
 }
