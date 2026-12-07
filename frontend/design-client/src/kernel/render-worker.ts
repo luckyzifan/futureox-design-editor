@@ -67,7 +67,7 @@ import { tileComputationDependsOnCamera } from './tile-computation-key'
 import { recoverFailedTileRenderer } from './tile-failure'
 import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, prepareWindowRetriable } from './preview-tiles'
-import { isDisplayBudgetError } from './gpu/display-budget'
+import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
@@ -4369,8 +4369,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               await recoverPreviewBudget(error, gpu, invalidateTileCache)) throw error
           if (canvasSequentialDisplay) {
             if (error instanceof Error && error.message === 'SEQUENTIAL_DISPLAY_UNSUPPORTED') throw error
-            if (isRecoverablePreviewBudget(error, gpu?.driver.lost)) {
-              if (gpu) await recoverPreviewBudget(error, gpu, invalidateTileCache)
+            if (isRecoverablePreviewBudget(error, gpu?.driver.lost) || isFloatImageBudgetError(error)) {
+              if (gpu && isRecoverablePreviewBudget(error, gpu.driver.lost)) await recoverPreviewBudget(error, gpu, invalidateTileCache)
               throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
             }
             throw error
@@ -4379,7 +4379,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             console.debug('DESIGN_RENDER_FAILURE ' + JSON.stringify({backend,error:String(error),tile:tileViewport}))
           // Display-cache pressure belongs to the surface owner. Destroying
           // this device would also destroy the last visible frame's textures.
-          if (isDisplayBudgetError(error)) throw error
+          if (isDisplayBudgetError(error) || isFloatImageBudgetError(error)) throw error
           // Optional navigation/interaction captures share the displayed
           // device. Allocation rejection must retire only their failed encoder
           // and scratch, rather than erasing the last complete viewport.

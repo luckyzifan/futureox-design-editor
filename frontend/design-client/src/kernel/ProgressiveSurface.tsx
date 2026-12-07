@@ -37,7 +37,7 @@ import { useSharpZoomActivity } from './use-sharp-zoom-activity'
 import { useNavigationZoom } from './use-navigation-zoom'
 import { inFlightPreviewCancelRatio, navigationPreviewDensity, zoomDetailInsteadOfViewportPreview } from './navigation-zoom'
 import { focusTileDuringZoom, focusTilesDuringZoom, hasCachedMaximumZoomCoverage } from './zoom-underlay'
-import { captureMostlyOffscreen, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
+import { captureMostlyOffscreen, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageBounds, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, ZOOM_OUT_DETAIL_MIN_ZOOM, type NavigationCoverageFlight } from './navigation-coverage'
 import { RenderMailbox } from './render-mailbox'
 import { scheduleRasterMaintenance } from './idle-raster-maintenance'
 import { panPrefetch } from './pan-prefetch'
@@ -2371,7 +2371,10 @@ export function ProgressiveSurfaceImpl(
       if (String(error).includes('PREVIEW_CANCELLED')) return
       // A retained camera image may cover the request. An empty or unrelated
       // tile cannot hide a failed first frame or suppress backend recovery.
-      if (retainedPressureError(error) && hasReadyCoverage()) return
+      if (retainedPressureError(error) && hasReadyCoverage()) {
+        setFailure(retainedPreviewStatus(error))
+        return
+      }
       // Recovery changes the renderer, not the fact that this GPU request failed.
       // Keep failure observers informed before handing off to the CPU surface.
       latestContext.current.onRenderFailure?.()

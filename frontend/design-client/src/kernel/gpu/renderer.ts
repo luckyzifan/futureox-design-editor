@@ -47,6 +47,7 @@ import { focusClipCovers, focusPrefixWitness, sameFocusPrefix, snapshotFocusPref
 import { planAnalyticPrefix, planNestedPrefix, type NestedPrefixPlan } from './nested-prefix-plan'
 import { planDisplayMaterialSource } from './display-material-source'
 import { planSequentialDisplay, type SequentialDisplayPlan } from './sequential-display-plan'
+import { isFloatImageBudgetError } from './display-budget'
 import { isRecoverablePreviewBudget } from '../preview-budget-recovery'
 import { planExactImageXTable } from './exact-image-x-table'
 import type { BackdropRegion, BoxRegion, ExactImageTable } from './types'
@@ -1225,7 +1226,7 @@ export class GpuRenderer {
           }catch(error){
             // An optional preflight cannot buy more residency. Ordinary
             // rendering still owns budget failure and invalid-source errors.
-            if(!(error instanceof Error)||!/^GPU (?:表面内存预算超限|浮点图片内存预算超限)/.test(error.message))throw error
+            if(!(error instanceof Error)||!(/^GPU (?:表面内存预算超限|浮点图片内存预算超限)|^Decoded image budget exceeded|^Invalid PNG row upload dimensions/.test(error.message)))throw error
           }
         }
       }
@@ -2960,71 +2961,120 @@ export class GpuRenderer {
     this.imageAxes.set(field.texture,!!grid)
     return {image,field}
   }
+  private canFallbackFromWholeImage(error: unknown): boolean {
+    if (isFloatImageBudgetError(error)) return true
+    if (this.driver.name !== 'webgpu' || this.outputFrame?.present !== true || this.outputFrame.readback || this.scene?.softwareRaster)
+      return false
+    const message = error instanceof Error ? error.message : String(error)
+    return /^Decoded image budget exceeded|^Invalid PNG row upload dimensions/.test(message)
+  }
   private sourceImagePaint(n:GpuNode,p:GpuPaint){
     if(!this.driver.managed||this.driver.hdr||this.driver.displayMath||
         !p.image||!this.managedImageLoader||!this.driver.uploadParameters||!this.driver.uploadLinear||
         this.scene.compactImageFields===false||this.imageAtlas)return
-    const uri=p.image,fullKey=this.imageKey(uri,0,false,p.adjust)
+    const uri=p.image
     const coherentWindow=this.scene.coherentSamples&&!this.filterImageFields&&this.sampleIndex!==undefined&&this.sampleIndex<=3
     const displayWindow=this.driver.name==='webgpu'&&this.outputFrame?.present===true&&!this.outputFrame.readback&&
       !this.scene.softwareRaster
     const sourceRef=displayWindow?sourceBitmap(uri):undefined
-    const sizeHint:[number,number]|undefined=!coherentWindow&&displayWindow
-      ? sourceRef?[sourceRef.width,sourceRef.height]:pngSourceDimensions(uri) : undefined
+    const isStreamablePng=!!sourceRef||uri.startsWith('data:image/png;base64,')
     const limit=this.driver.sourceImageLimit||16384
-    const needsWindow=(width:number,height:number)=>width*height*16>this.frameBudget||width>limit||height>limit||
-      (displayWindow&&(!!sourceRef||uri.startsWith('data:image/png;base64,'))&&!linearImageDimensionsSupported(width,height))
-    if((!coherentWindow&&(!sizeHint||!needsWindow(...sizeHint)))||this.imageLevel(n,p)!==0)return
-    if(this.images.has(fullKey)&&this.bytes<this.frameBudget/2)return
+    const mipDims=(width:number,height:number,steps:number):[number,number]=>{
+      for(let step=0;step<steps&&(width>1||height>1);step++){width=(width+1)>>1;height=(height+1)>>1}
+      return [Math.max(1,width),Math.max(1,height)]
+    }
+    const level=this.imageLevel(n,p)
+    if(level!==0&&!displayWindow)return
+    const sizeHint:[number,number]|undefined=!coherentWindow&&displayWindow
+      ? (this.imageDims.get(uri)??(sourceRef?[sourceRef.width,sourceRef.height]:sourceBitmapDimensions(uri))) : undefined
+    // Display only. When a full float upload at the geometric mip level does
+    // not fit the remaining host budget (or its base exceeds whole-image decode
+    // limits), sample the exact visible texels without raising frameBudget.
+    // Readback and export keep original full-image admission and the same budget.
+    const classifyDims=(width:number,height:number)=>{
+      const [mw,mh]=mipDims(width,height,level),mipBytes=mw*mh*16
+      const baseCannotMip=displayWindow&&level>0&&(width*height>16_777_216||width>limit||height>limit||
+        (isStreamablePng&&!linearImageDimensionsSupported(width,height)))
+      const oversize=baseCannotMip||mipBytes>this.frameBudget||mw>limit||mh>limit||
+        (level===0&&displayWindow&&isStreamablePng&&!linearImageDimensionsSupported(width,height))
+      const pressure=displayWindow&&this.workingBytes+mipBytes>this.frameBudget
+      return {oversize,pressure,baseCannotMip,mipWidth:mw,mipHeight:mh}
+    }
+    if(!coherentWindow){
+      if(!sizeHint)return
+      const check=classifyDims(...sizeHint)
+      if(!check.oversize&&!check.pressure)return
+    }
     const dims=this.baseDims(uri),source=n.previewSource||n,b=source.rect
-    const oversize=needsWindow(...dims)
-    if(!coherentWindow&&!oversize)return
-    if(!this.scene.sourceDetailTile&&!oversize)return
-    if((dims[0]*dims[1]<1024*1024&&!oversize)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
+    const state=classifyDims(...dims)
+    const wide=state.oversize||state.pressure
+    if(level!==0&&!wide)return
+    const levelFullKey=this.imageKey(uri,level,false,p.adjust)
+    if(this.images.has(levelFullKey)&&this.bytes<this.frameBudget/2&&!state.oversize)return
+    if(!coherentWindow&&!wide)return
+    if(!this.scene.sourceDetailTile&&!wide)return
+    if((dims[0]*dims[1]<1024*1024&&!wide)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
     // The analytic display may sample at the centre without a coherent AA
     // pass. Use the same phase as imageGridExact and retain all bilinear taps.
     const sample=this.sampleIndex??4
     const sketchBitmap=p.sketchBitmapSampling===true&&!this.imageMips&&!p.adjust
     const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile,paintProjection:p.paintProjection})
-    const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-      new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
-    const useBoundedPng=oversize&&displayWindow&&(!!sourceRef||uri.startsWith('data:image/png;base64,'))
-    const pngWindowBudget=Math.min(2_097_152,Math.floor(this.frameBudget/32))
-    const window=useBoundedPng
-      ? (sourceImageWindow(axes,b,dims[0],dims[1],256,pngWindowBudget,limit)
-        ??sourceImageWindow(axes,b,dims[0],dims[1],1,pngWindowBudget,limit))
-      : sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
-    if(!window){
-      // At overview scales the required taps can be scattered across too
-      // many rows for a contiguous window. The owner-checked native grid
-      // reads only those same integer taps, with the original fractions.
-      if(useBoundedPng&&sourceRef?.samples&&axes.length){
+    const baseMaxPixels=wide?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288
+    const maxWindowPixels=wide&&!this.hasEvictableImage()
+      ?Math.min(baseMaxPixels,Math.max(0,Math.floor((this.frameBudget-this.workingBytes)/16)))
+      :baseMaxPixels
+    const pickWindow=(axesVals:Float32Array,width:number,height:number,boundedPng:boolean)=>{
+      if(boundedPng)return boundedPngSourceWindow(axesVals,b,width,height,maxWindowPixels,limit)
+      const aligned=sourceImageWindow(axesVals,b,width,height,256,maxWindowPixels,wide?limit:undefined)
+      if(aligned&&(!wide||this.workingBytes+aligned.w*aligned.h*16<=this.frameBudget||this.hasEvictableImage()))
+        return aligned
+      return wide?(sourceImageWindow(axesVals,b,width,height,1,maxWindowPixels,limit)??aligned):aligned
+    }
+    let windowLevel=0,windowDims:[number,number]=dims
+    let axes:Float32Array=new Float32Array(0),window:Rect|undefined
+    const tryBaseWindow=level===0||state.baseCannotMip||isStreamablePng||!!this.managedImageLoader.sampleWindow
+    const useBoundedPng=state.oversize&&displayWindow&&isStreamablePng
+    if(tryBaseWindow){
+      axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
+        new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
+      window=pickWindow(axes,dims[0],dims[1],useBoundedPng||(level>0&&isStreamablePng))
+      if(!window&&displayWindow&&sourceRef?.samples&&axes.length&&(useBoundedPng||wide)){
         this.requireImageResidencyCurrent()
         const sparse=this.sourceBitmapGrid(n,p,{values:axes,key:[paint,sketchBitmap,motionAxis]})
         if(sparse)return sparse
       }
+    }
+    if(!window&&level>0&&!state.baseCannotMip){
+      windowLevel=level
+      windowDims=[state.mipWidth,state.mipHeight]
+      axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
+        new Uint32Array(dims),paint,sample,level,new Int32Array([0,0]),sketchBitmap,motionAxis)
+      window=pickWindow(axes,windowDims[0],windowDims[1],false)
+    }
+    if(!window){
       // An exact separable footprint can fit after spatial subdivision.
       // Unsupported mappings retain their original image-admission path.
       if(useBoundedPng&&axes.length)throw Error('GPU 表面内存预算超限 (PNG source window)')
       return
     }
     this.requireImageResidencyCurrent()
-    const {x,y,w,h}=window,local=[imageAdjustActive(p.adjust)?imageAdjustTag(p.adjust):'',x,y,w,h].join('/')
+    const windowFullKey=this.imageKey(uri,windowLevel,false,p.adjust)
+    const {x,y,w,h}=window,local=[windowLevel?`L${windowLevel}`:'',imageAdjustActive(p.adjust)?imageAdjustTag(p.adjust):'',x,y,w,h].join('/')
     let keys=this.sourceWindowKeys.get(uri)
     if(!keys){keys=new Map();this.sourceWindowKeys.set(uri,keys)}
     let key=keys.get(local)
     if(!key){
       if(keys.size>=64)keys.delete(keys.keys().next().value!)
-      key=fullKey+'#window/'+local;keys.set(local,key)
+      key=windowFullKey+'#window/'+local;keys.set(local,key)
     }
     let image=this.images.get(key)
     if(!image){
       if(this.overBudget(w*h*16,w,h))throw this.budgetError('GPU 浮点图片内存预算超限',4)
-      const full=this.images.get(fullKey)
+      const full=this.images.get(windowFullKey)
       let texture:Texture
-      if(full && full.rect.x===0 && full.rect.y===0 && full.texture.width===dims[0] && full.texture.height===dims[1] &&
-          this.driver.copyRegion && full.texture.bytes===dims[0]*dims[1]*16){
+      if(full && full.rect.x===0 && full.rect.y===0 && full.texture.width===windowDims[0] && full.texture.height===windowDims[1] &&
+          this.driver.copyRegion && full.texture.bytes===windowDims[0]*windowDims[1]*16){
         texture=this.driver.create(w,h)
         try{this.driver.copyRegion(texture,full.texture,window,[0,0])}
         catch(e){this.driver.destroy(texture);throw e}
@@ -3033,12 +3083,12 @@ export class GpuRenderer {
         // A native source publishes a seekable grid only for verified
         // straight sRGB bytes. Reuse it instead of inflating the full PNG
         // again for each displayed window. Other profiles keep the decoder.
-        const nativeWindow=displayWindow&&sourceRef?.samples&&(!this.scene.colorManagement||this.scene.colorManagement.documentSpace==='srgb')
+        const nativeWindow=windowLevel===0&&displayWindow&&sourceRef?.samples&&(!this.scene.colorManagement||this.scene.colorManagement.documentSpace==='srgb')
           ?readSourceWindow(uri,window,this.straightSourceTransfer()):undefined
-        const pixels=nativeWindow??(this.managedImageLoader.sampleWindow?this.managedImageLoader.sampleWindow(uri,dims,window):(()=>{
-        const decoded=this.managedImageLoader!(uri,false,0)
+        const pixels=nativeWindow??(windowLevel===0&&this.managedImageLoader.sampleWindow?this.managedImageLoader.sampleWindow(uri,dims,window):(()=>{
+        const decoded=this.managedImageLoader!(uri,false,windowLevel)
         try{
-          if(decoded.width!==dims[0]||decoded.height!==dims[1])throw Error('Source image dimensions changed')
+          if(decoded.width!==windowDims[0]||decoded.height!==windowDims[1])throw Error('Source image dimensions changed')
           return copySourceWindow(decoded,window)
         }finally{decoded.dispose?.()}
         })())
@@ -3052,7 +3102,7 @@ export class GpuRenderer {
     const span=Math.max(b.w,b.h)
     for(let i=0;i<b.w;i++)axes[4*i]-=x
     for(let i=0;i<b.h;i++)axes[4*(span+i)]-=y
-    const field=this.materialField(['source-window-axes',b,source.matrix,n.size,dims,paint,sample,sketchBitmap,motionAxis,x,y],
+    const field=this.materialField(['source-window-axes',b,source.matrix,n.size,dims,windowLevel,paint,sample,sketchBitmap,motionAxis,x,y],
       rect(n.rect.x,n.rect.y,span,2),()=>axes,this.driver.uploadParameters)
     return {image,field}
   }
@@ -6479,7 +6529,12 @@ export class GpuRenderer {
     const paint = { ...fills[0] }, node = { ...n, rect: region, fills: [paint] }
     this.sampleIndex = sample
     const level = this.imageLevel(node, paint), intoAtlas = this.imageAtlas
-    const image = this.imageFor(paint.image || '', level, intoAtlas, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image || '', level, intoAtlas, paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
     // Atlas partial writes deliberately carry no whole-texture finite proof.
     // Nonfinite or unknown uploads must keep integerSample's NaN-neighbour path.
     if (image.texture.finitePixels !== true || !exactBlendLattice([image.rect])) return
@@ -6513,7 +6568,12 @@ export class GpuRenderer {
         !this.filterSourceSupported(n) || !fullSampleCoverage(n.fill, this.scene.curves, input)) return
     const fills = n.fills.filter(p => p.visible), paint = fills[0]
     if (fills.length !== 1 || paint.kind !== 'image' || paint.blend !== 'normal' || paint.opacity !== 1) return
-    const image = this.imageFor(paint.image || '', 0, this.imageAtlas, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image || '', 0, this.imageAtlas, paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
     if (image.texture.finitePixels !== true || !exactBlendLattice([input, output, image.rect])) return
     const origin = this.imageAtlas
       ? this.imageOrigins.get(this.imageKey(paint.image || '', 0, true, paint.adjust)) ?? [0, 0]
@@ -6557,7 +6617,13 @@ export class GpuRenderer {
         !fullSampleCoverage(n.fill,this.scene.curves,input))return
     const fills=n.fills.filter(p=>p.visible),paint=fills[0]
     if(fills.length!==1 || paint.kind!=='image' || paint.blend!=='normal' || paint.opacity!==1)return
-    const image=this.imageFor(paint.image||'',0,this.imageAtlas,paint.adjust),range=this.driver.imageTableRange(image.texture)
+    let image: Surface
+    try { image = this.imageFor(paint.image||'',0,this.imageAtlas,paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
+    const range=this.driver.imageTableRange(image.texture)
     // The narrow display sampler uses the original four coordinate phases.
     // Do not build the exact interpolation table only to bypass it afterwards.
     if (this.driver.usesDisplayImageSource?.(image.texture)) return
@@ -6888,7 +6954,13 @@ export class GpuRenderer {
     const paint = n.fills.filter(p => p.visible)[0]
     if (!paint?.image) { this.sequentialRejected(611, input); return }
     if (!fullSampleCoverage(n.fill, this.scene.curves, input)) { this.sequentialRejected(604, input); return }
-    const image = this.imageFor(paint.image, 0, false, paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image, 0, false, paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      this.sequentialRejected(605, input)
+      return
+    }
     const range = this.driver.imageTableRange(image.texture)
     const plan = planDisplayMaterialSource(this.scene, n, input, image.rect.w, image.rect.h, range)
     if (!plan) {
@@ -7041,7 +7113,12 @@ export class GpuRenderer {
         if (!paints.length || n.effects.length || !region.w || !region.h) continue
         const admitted = paints.every(paint => {
           if (!paint.image) return false
-          const image = this.imageFor(paint.image, 0, false, paint.adjust)
+          let image: Surface
+          try { image = this.imageFor(paint.image, 0, false, paint.adjust) }
+          catch (error) {
+            if (!this.canFallbackFromWholeImage(error)) throw error
+            return false
+          }
           const range = this.driver.imageTableRange!(image.texture)
           const proven = !!range && range.pixels === image.rect.w * image.rect.h && range.opaqueAlpha === true &&
             range.nonnegativeRgb === true && range.maximum.length === 4 &&
@@ -7060,8 +7137,13 @@ export class GpuRenderer {
       onReject: code => { planRejection = code } })
     if (!plan) { this.sequentialRejected(602, output, { count: candidates.size, state: planRejection }); throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED') }
       for (const id of candidates)
-        for (const paint of scene.nodes[id].fills) if (paint.visible && paint.kind === 'image' && paint.image)
-          this.sequentialImagePins.add(this.imageFor(paint.image, 0, false, paint.adjust).texture)
+        for (const paint of scene.nodes[id].fills) if (paint.visible && paint.kind === 'image' && paint.image) {
+          try { this.sequentialImagePins.add(this.imageFor(paint.image, 0, false, paint.adjust).texture) }
+          catch (error) {
+            if (!this.canFallbackFromWholeImage(error)) throw error
+            throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
+          }
+        }
       frame = this.acquire(output, false, false, SurfaceAllocationSite.sequentialFrame)
       this.driver.clear(frame.texture)
       // The frame stays resident. Bounded bands avoid four full-frame planes
@@ -7280,7 +7362,12 @@ export class GpuRenderer {
     // The sampled image owns a complete upload certificate. Four positive
     // coverage/opacity samples remain bounded; HDR and unknown uploads keep
     // the original operator rather than borrow this SDR prefix arithmetic.
-    const image=this.imageFor(paint.image,this.imageLevel(n,paint),false,paint.adjust)
+    let image: Surface
+    try { image = this.imageFor(paint.image,this.imageLevel(n,paint),false,paint.adjust) }
+    catch (error) {
+      if (!this.canFallbackFromWholeImage(error)) throw error
+      return
+    }
     const range=this.driver.immutableImageRange(image.texture)
     if(!range?.unitAlpha||range.maximum.length!==4||
       !range.maximum.every(v=>Number.isInteger(v)&&v>=0&&v<=127))return
@@ -10566,7 +10653,7 @@ export class GpuRenderer {
         // immutable uploads; complete source keys still decide every reuse.
         cancelledUploadsComplete=this.driver.name==='webgpu'&&error instanceof Error&&error.message==='PREVIEW_CANCELLED'
       }
-      if (scene.sequentialDisplay && isRecoverablePreviewBudget(error, this.driver.lost))
+      if (scene.sequentialDisplay && (isRecoverablePreviewBudget(error, this.driver.lost) || this.canFallbackFromWholeImage(error)))
         throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED', { cause: error })
       throw error
     } finally {
