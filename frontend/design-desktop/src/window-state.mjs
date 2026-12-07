@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { open, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 
@@ -95,10 +95,10 @@ export async function writeWindowState(filename, state) {
 export function writeWindowStateSync(filename, state) {
   if (state?.version !== 1 || !rect(state.bounds)) throw new Error('Invalid window state')
   const temporary = `${filename}.${randomUUID()}.tmp`
-  let descriptor
+  let descriptor, created = false
   try {
-    descriptor = openSync(temporary, 'wx', 0o600)
-    writeSync(descriptor, JSON.stringify({
+    descriptor = openSync(temporary, 'wx', 0o600); created = true
+    writeFileSync(descriptor, JSON.stringify({
       version: 1, bounds: state.bounds, maximized: !!state.maximized, fullscreen: !!state.fullscreen,
       ...layoutPreferences(state),
     }))
@@ -107,6 +107,8 @@ export function writeWindowStateSync(filename, state) {
     renameSync(temporary, filename)
   } finally {
     if (descriptor !== undefined) closeSync(descriptor)
-    try { unlinkSync(temporary) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (created) {
+      try { unlinkSync(temporary) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
   }
 }

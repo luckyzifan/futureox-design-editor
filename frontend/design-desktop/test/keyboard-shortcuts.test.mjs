@@ -99,5 +99,5 @@ test('a macOS-only menu chord carries its non-macOS form instead of dying on Win
   // it must name a modifier Windows understands. The remaining Command chords
   // live in sketchMenu branches that only exist on macOS.
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(main, /label: 'Use as Mask', accelerator: crossPlatformAccelerator\('Control\+Command\+M', 'CmdOrCtrl\+Alt\+M'\)/)
+  assert.match(main, /label: 'Use as Mask', accelerator: crossPlatformAccelerator\('Control\+Command\+M', 'CmdOrCtrl\+Alt\+M', process\.platform\)/)
 })

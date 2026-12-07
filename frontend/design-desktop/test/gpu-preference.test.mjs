@@ -63,14 +63,19 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
 })
 
-test('the native render request bound is host-owned and defaults to four minutes', () => {
-  assert.equal(DEFAULT_NATIVE_RENDER_TIMEOUT_MS, 240_000)
+test('Windows defaults to four minutes and the other platforms retain two minutes', () => {
+  assert.equal(DEFAULT_NATIVE_RENDER_TIMEOUT_MS, 120_000)
   assert.equal(MIN_NATIVE_RENDER_TIMEOUT_MS, 10_000)
   assert.equal(MAX_NATIVE_RENDER_TIMEOUT_MS, 600_000)
-  // Every platform shares the default: a document or caller cannot select it.
-  assert.equal(selectNativeRenderTimeoutMs(undefined), 240_000)
-  assert.equal(selectNativeRenderTimeoutMs('auto'), 240_000)
-  assert.equal(selectNativeRenderTimeoutMs('300000'), 300_000)
+  const windows = { platform: 'win32' }
+  assert.equal(selectNativeRenderTimeoutMs(undefined, windows), 240_000)
+  assert.equal(selectNativeRenderTimeoutMs('auto', windows), 240_000)
+  assert.equal(selectNativeRenderTimeoutMs('300000', windows), 300_000)
+  for (const platform of ['darwin', 'linux']) {
+    for (const value of [undefined, 'auto', '300000', 'invalid']) {
+      assert.equal(selectNativeRenderTimeoutMs(value, { platform }), 120_000)
+    }
+  }
   assert.equal(parseNativeRenderTimeoutMs('10000'), 10_000)
   assert.equal(parseNativeRenderTimeoutMs('600000'), 600_000)
 })
@@ -79,12 +84,12 @@ test('explicit invalid native render bounds fail closed instead of falling back'
   for (const value of ['', ' 300000', '300000\n', '0300000', '+300000', '-300000', '300000.0', '0x493e0',
     '9999', '600001', '9007199254740992', 'NaN', 'Infinity', '1e6', null, 300_000, {}, []])
     assert.throws(() => parseNativeRenderTimeoutMs(value), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
-  assert.throws(() => selectNativeRenderTimeoutMs('700000'), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
+  assert.throws(() => selectNativeRenderTimeoutMs('700000', { platform: 'win32' }), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
 })
 
 test('main forwards the configured native render bound to every bridge request', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(main, /const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs\(process\.env\.CORE_NATIVE_RENDER_TIMEOUT_MS\)/)
+  assert.match(main, /const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs\(process\.env\.CORE_NATIVE_RENDER_TIMEOUT_MS, \{ platform: process\.platform \}\)/)
   assert.ok(main.indexOf('const nativeRenderTimeoutMs = ') < main.indexOf('.whenReady()'), 'The bound is fixed before the first window')
   assert.match(main, /registerNativeRender\(ipcMain, \{\s*resourcesRoot: [^\n]*\n\s*cpuOnly,\s*\n\s*timeoutMs: nativeRenderTimeoutMs,/)
 })

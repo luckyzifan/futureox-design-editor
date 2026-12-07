@@ -68,10 +68,10 @@ test('an event without preventDefault is not treated as a refused query', () => 
 
 test('the host wires the query to a synchronous flush before its own shutdown', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  assert.match(main, /app\.on\('query-session-end', \(event\) => \{\s*handleQuerySessionEnd\(event, \{/)
-  const handler = main.slice(main.indexOf("app.on('query-session-end'"))
-  assert.ok(handler.indexOf('writeWindowStateSync(') < handler.indexOf('saveWindowState(window)'))
-  assert.match(handler.slice(0, 1600), /quitAfterFlush: \(\) => \{[\s\S]*?void shutdown\(\)/)
+  assert.match(main, /ownedWindow\.on\('query-session-end', event => \{\s*handleQuerySessionEnd\(event, \{/)
+  const handler = main.slice(main.indexOf("ownedWindow.on('query-session-end'"), main.indexOf("window.on('closed'"))
+  assert.ok(handler.indexOf('writeWindowStateSync(') < handler.indexOf('quitAfterFlush:'))
+  assert.match(handler, /quitAfterFlush: \(\) => ownedWindow\.close\(\)/)
   // The flush is host-owned: no renderer IPC channel may trigger it.
   assert.doesNotMatch(main, /register\('session-end'/)
 })

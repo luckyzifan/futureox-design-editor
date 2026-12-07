@@ -95,7 +95,7 @@ const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
-const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS)
+const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
   app.commandLine.appendSwitch('disable-gpu')
@@ -1670,6 +1670,25 @@ async function buildWindow() {
     event.preventDefault()
     requestRendererClose()
   })
+  if (process.platform === 'win32') {
+    let sessionEndRefused = false
+    // Flush the latest placement synchronously, then use the regular close
+    // handshake to drain pending renderer and backend writes.
+    ownedWindow.on('query-session-end', event => {
+      handleQuerySessionEnd(event, {
+        platform: process.platform,
+        shutdownComplete,
+        alreadyRefused: sessionEndRefused,
+        flush: () => {
+          sessionEndRefused = true
+          quitRequested = true
+          writeWindowStateSync(path.join(app.getPath('userData'), 'window-state-v1.json'), currentWindowState(ownedWindow))
+        },
+        quitAfterFlush: () => ownedWindow.close(),
+        warn: () => console.warn('Could not flush the session-end window state'),
+      })
+    })
+  }
   window.on('closed', () => {
     prototypeWindow.close()
     designAi.dispose()
@@ -2105,7 +2124,7 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
-          { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M'), registerAccelerator: false, click: () => sendCommand('mask-selection') },
+          { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', process.platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
           { type: 'separator' },
           { label: 'Show/Hide Selection', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
           { label: 'Lock/Unlock Selection', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
@@ -2228,31 +2247,6 @@ else {
     if (window && !window.isDestroyed()) window.close()
     else if (windowOpening) void windowOpening.then(() => window ? window.close() : shutdown())
     else void shutdown()
-  })
-  // A Windows logoff/shutdown skips `before-quit`. Refuse the query once, put the
-  // window placement on disk synchronously (window-state-v1.json), then run the
-  // ordinary bounded shutdown: it awaits the pending state writes, drains the
-  // backend's own write queue (commits are already durable per commit) and
-  // leaves the workspace presence lease before quitting.
-  let sessionEndRefused = false
-  app.on('query-session-end', (event) => {
-    handleQuerySessionEnd(event, {
-      shutdownComplete,
-      alreadyRefused: sessionEndRefused,
-      flush: () => {
-        sessionEndRefused = true
-        quitRequested = true
-        if (window && !window.isDestroyed())
-          writeWindowStateSync(path.join(app.getPath('userData'), 'window-state-v1.json'), currentWindowState(window))
-        saveWindowState(window)
-      },
-      quitAfterFlush: () => {
-        if (window && !window.isDestroyed()) window.close()
-        else if (windowOpening) void windowOpening.then(() => window ? window.close() : shutdown())
-        else void shutdown()
-      },
-      warn: error => console.warn('Could not flush the session-end state:', error.message),
-    })
   })
   app
     .whenReady()
