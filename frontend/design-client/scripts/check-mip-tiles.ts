@@ -75,7 +75,7 @@ try {
   browser = await chromium.launch({
     headless: true,
     chromiumSandbox: true,
-    args: ['--use-angle=metal'],
+    args: process.platform === 'darwin' ? ['--use-angle=metal'] : [],
   })
   const page = await browser.newPage()
   await page.goto(base + '/gpu-check.html')

@@ -1,4 +1,5 @@
 import type { Rect } from './types'
+import { formatBytesPerPixel } from './render-bundle-cache'
 import { MAX_NAVIGATION_GAPS, NAVIGATION_BACKING_BYTES } from '../navigation-backing'
 import { PresenterPayloadLedger, type PayloadToken } from './presenter-payload-ledger'
 import { deviceDiagnosticFields, registerDeviceDiagnosticOwner, recordDeviceLifecycle, recordDeviceCallback, deviceLostReason, deviceLifecyclePhase } from './device-lifecycle-diagnostics'
@@ -319,7 +320,12 @@ export class ResidentPresenter {
       deviceLogicalPayloadBytes: this.residentBytes, deviceRetiringPayloadBytes: payload.retiringBytes }
   }
   attachCanvas(canvas: OffscreenCanvas, atomic = false) {
-    if (this.canvas === canvas && this.atomic === atomic) return
+    if (this.canvas === canvas && this.atomic === atomic) {
+      // A lost or reconfigured context (device revival) must not be reported
+      // as attached while getCurrentTexture() would throw.
+      const configured = this.context.getConfiguration()
+      if (configured?.device === this.device && configured.format === this.format) return
+    }
     this.clearBitmapPresentation();this.atomic=atomic
     this.context.unconfigure()
     this.canvas = canvas
@@ -867,6 +873,7 @@ export class ResidentPresenter {
   }
   async readContentPixel(u:number,v:number,expected?:import('../resident-presentation').ResidentAcknowledgement) {
     if(!this.backbuffer||![u,v].every(Number.isFinite)||u<0||v<0||u>=1||v>=1)throw Error('Invalid content sample')
+    if(formatBytesPerPixel(this.format)!==4)throw Error('Float display formats require the float sampling path')
     const owner = this.backbuffer
     const payload = await this.payload.reserveAsync(256, 'readback')
     let buffer: GPUBuffer | undefined, submitted = false, completed = false
@@ -903,6 +910,8 @@ export class ResidentPresenter {
   async captureContentBitmap() {
     const owner = this.backbuffer
     if (!owner) throw Error('No displayed document content')
+    if (formatBytesPerPixel(this.format) !== 4)
+      throw Error('Float display formats require the float snapshot path')
     const payload = await this.payload.reserveAsync(owner.width * owner.height * 4, 'capture')
     return this.copyOwnedBitmap(owner, payload, () => {
       if (this.backbuffer !== owner) throw Error('Content snapshot owner changed')
@@ -1526,7 +1535,7 @@ export class ResidentPresenter {
     let backPayload: PayloadToken | undefined, linearPayload: PayloadToken | undefined, bitmapPayload: PayloadToken | undefined
     let nextBack: typeof this.backbuffer, nextLinear: typeof this.linearTarget
     try {
-      if (replaceBack) backPayload = this.payload.reserve(w * h * 4)
+      if (replaceBack) backPayload = this.payload.reserve(w * h * formatBytesPerPixel(this.format))
       if (replaceLinear) linearPayload = this.payload.reserve(w * h * 8*samples)
       if (this.atomic && !capture) bitmapPayload = this.bitmapReserved = this.payload.reserve(w * h * 4)
       if (backPayload) {

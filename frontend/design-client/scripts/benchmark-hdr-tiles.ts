@@ -95,7 +95,7 @@ try {
   browser = await chromium.launch({
     headless: true,
     chromiumSandbox: true,
-    args: ['--use-angle=metal'],
+    args: process.platform === 'darwin' ? ['--use-angle=metal'] : [],
   })
   const page = await browser.newPage()
   page.on('console', (message: any) => {
