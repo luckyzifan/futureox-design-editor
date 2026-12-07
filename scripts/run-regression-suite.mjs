@@ -120,6 +120,7 @@ export const REGRESSION_STAGES = [
           'src/kernel/release-overlay-ownership.integration.test.tsx',
           'src/shape-creation.test.ts',
           'src/document-opening.test.tsx',
+          'src/workspace-tab-cache.test.ts',
           'src/fig-document.test.ts',
           'src/figma-root-references.test.ts',
         ],

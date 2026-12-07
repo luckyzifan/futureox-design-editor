@@ -369,9 +369,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useLayoutEffect(() => {
     if (ownedOpening !== undefined && activeCanvasOpening === undefined) settleOpening(ownedOpening, 'failed')
   }, [activeCanvasOpening, ownedOpening, settleOpening])
-  const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
-    if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
-  }, [activeCanvasOpening, settleOpening])
   const largeOpeningToken = openingActivity && openingActivity.phase !== 'ready' &&
     openingActivity.token === largeDocument?.openingToken ? openingActivity.token : undefined
   const onLargeOpening = useCallback((stage: DocumentOpeningStage) => {
@@ -379,13 +376,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (stage === 'canvas') openingCanvas(largeOpeningToken, 'source')
     else settleOpening(largeOpeningToken, stage)
   }, [largeOpeningToken, openingCanvas, settleOpening])
-  async function withOpening(open: () => Promise<boolean>) {
+  const beginDesktopOpening = useCallback(() => {
     const token = beginOpening('open')
+    return {
+      adopted: () => prepareOpeningCanvas(token),
+      finish: (opened: boolean) => {
+        if (opened) cancelOpeningRead(token)
+        else settleOpening(token, 'failed')
+      },
+    }
+  }, [beginOpening, prepareOpeningCanvas, cancelOpeningRead, settleOpening])
+  async function openWebDesign(open: () => Promise<boolean>) {
+    const progress = beginDesktopOpening()
+    let opened = false
     try {
-      const opened = await open()
-      if (opened) prepareOpeningCanvas(token)
+      opened = await open()
+      if (opened) progress.adopted()
       return opened
-    } finally { cancelOpeningRead(token) }
+    } finally { progress.finish(opened) }
   }
   useLayoutEffect(() => {
     if (!showShapeBuilder) return
@@ -706,8 +714,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         startTransition(() => setDesktopStatus(next))
       } else setDesktopStatus(next)
     },
+    beginDesktopOpening,
   ) : undefined)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const workspaceFramePending = desktopSession?.workspaceFramePending(s.doc)
+  const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
+    if (status === 'ready' && workspaceFramePending) desktopSession?.markWorkspaceFrame(s.doc)
+    if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
+  }, [desktopSession, s.doc, workspaceFramePending, activeCanvasOpening, settleOpening])
   useEffect(() => { setShowPrototype(false) }, [s.doc.id, s.page, showHome])
   const variablesVisible = variableWorkspace !== null && uiMode === 'figma' && !showHome
   const variablesExpanded = variablesVisible && variableWorkspace === 'expanded'
@@ -1789,7 +1803,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } finally { request.finish() }
     },
   })
-  const homeSource = { ...fileSource, open: (id: string) => withOpening(() => fileSource.open(id)) }
+  const homeSource = desktopSession ? fileSource : {
+    ...fileSource, open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id)),
+  }
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const chooseTool = (tool: Tool) => { void activateTool(editor,tool);focusCanvas() }
   const openToolbarMenu = (name: 'move' | 'regions' | 'shapes' | 'drawing' | 'commands' | 'utility', open: boolean) => {
@@ -1825,7 +1841,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} />
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
-    (!ready || switching || (transitionBlocksInput && !desktopPrompt))
+    (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file}
@@ -2239,7 +2255,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }} />}
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
-        onContinue={desktopSession?.canResumeLatestWorkspace ? id => withOpening(() => desktopSession.resumeLatestWorkspace(id)) : undefined}
+        onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => switchDocument(blank())}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
@@ -2471,7 +2487,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <FolderOpen size={15} />
               {menuText.importFormats}
             </button>
-            {!source&&desktop?.largeDocument&&<button type="button" disabled={!ready||switching||desktopStatus.busy||editor.interactionActive} onClick={()=>{if(!commitPendingEdits(editor))return;setMenu(false);setLargeDocument({})}}>{menuText.openLarge}</button>}
+            {!source&&desktop?.largeDocument&&<button type="button" disabled={!ready||switching||desktopStatus.busy||editor.interactionActive} onClick={()=>{if(!commitPendingEdits(editor))return;setMenu(false);setLargeDocument({ openingToken: beginOpening('open') })}}>{menuText.openLarge}</button>}
             {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode}
               disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]}
               title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable}
@@ -2538,7 +2554,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (/\.fd$/i.test(f.name) && importMode.current === 'open' && desktopSession && desktop?.openPickedFile) {
             setHomeImportError('')
             try {
-              const opened = await withOpening(() => desktopSession.openPicked(f))
+              const opened = await desktopSession.openPicked(f)
               if (opened) resumeEditor()
               else if (showHome && desktopSession.status.error) setHomeImportError(desktopSession.status.error)
             } catch (error) {
@@ -2674,7 +2690,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
-            onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined ? onOpeningStatus : undefined)}
+            onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}

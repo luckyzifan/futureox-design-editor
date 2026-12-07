@@ -9,7 +9,7 @@ const ok = { status: 'ok' } as const
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
 const busy = { status: 'error' as const, code: 'BUSY', message: 'Another file operation is in progress' }
 
-function fixture() {
+function fixture(onOpening?: () => { adopted: () => void; finish: (opened: boolean) => void }) {
   const alpha = blank('Alpha'), beta = blank('Beta'), editor = new Editor(blank()), rows = new Map<string, WorkspaceOpened>()
   const row = (d: DesignDocument, revision = 1) => ({ id: d.id, name: d.name, revision, hash: `hash-${revision}`, updatedAt: revision, deleted: false, documentJson: JSON.stringify(d) })
   rows.set(alpha.id, row(alpha)); rows.set(beta.id, row(beta))
@@ -17,11 +17,52 @@ function fixture() {
   const open = vi.fn(async ({ id }: { id: string }) => block.has(id) ? busy : rows.has(id) ? { ...ok, ...rows.get(id)! } : { status: 'error' as const, code: 'WORKSPACE_NOT_FOUND', message: 'missing' })
   const decode = vi.fn(async (json: string) => JSON.parse(json))
   const bridge = { version: 1, documentCodec: { decode, encode: async (d: DesignDocument) => JSON.stringify(d) }, workspace: { open, commit: async () => ({ ...ok, ...row(alpha, 2) }), list: async () => ({ ...ok, documents: [] }) }, readRecovery: async () => ({ status: 'cancelled' }), clearRecovery: async () => ok, writeRecovery: async () => ok, setDirty: async () => {} } as unknown as DesktopBridge
-  const session = new DesktopSession(bridge, editor, async (): Promise<LeaveDecision> => 'discard')
+  const session = new DesktopSession(bridge, editor, async (): Promise<LeaveDecision> => 'discard', undefined, onOpening)
   sessions.push(session)
   return { alpha, beta, editor, rows, open, session, block }
 }
 afterEach(() => { sessions.splice(0).forEach(session => session.dispose()); vi.restoreAllMocks() })
+
+test('only a revision shown on the canvas can revisit without opening progress', async () => {
+  const stages: string[] = []
+  const f = fixture(() => {
+    stages.push('reading')
+    return { adopted: () => stages.push('canvas'), finish: opened => stages.push(opened ? 'opened' : 'cancelled') }
+  })
+  const firstOpen = ['reading', 'canvas', 'opened']
+  expect(await f.session.openWorkspace(f.alpha.id)).toBe(true)
+  expect(stages.splice(0)).toEqual(firstOpen)
+  expect(f.session.workspaceFramePending(f.editor.state.doc)).toBe(true)
+  // A read and a cached snapshot alone do not prove that a frame was presented.
+  expect(await f.session.openWorkspace(f.alpha.id)).toBe(true)
+  expect(stages.splice(0)).toEqual(firstOpen)
+  f.session.markWorkspaceFrame(f.editor.state.doc)
+  expect(f.session.workspaceFramePending(f.editor.state.doc)).toBe(false)
+  expect(await f.session.openWorkspace(f.beta.id)).toBe(true)
+  expect(stages.splice(0)).toEqual(firstOpen)
+  expect(await f.session.requestWorkspaceTab(f.alpha.id)).toBe(true)
+  expect(stages).toEqual([])
+  expect(await f.session.openWorkspace(f.beta.id)).toBe(true)
+  expect(stages.splice(0)).toEqual(firstOpen)
+  f.rows.set(f.alpha.id, { ...f.rows.get(f.alpha.id)!, revision: 2, hash: 'updated' })
+  expect(await f.session.requestWorkspaceTab(f.alpha.id)).toBe(true)
+  expect(stages.splice(0)).toEqual(firstOpen)
+  f.session.markWorkspaceFrame(f.editor.state.doc)
+  expect(await f.session.closeWorkspaceTab(f.alpha.id)).toBe(true)
+  stages.splice(0)
+  expect(await f.session.openWorkspace(f.alpha.id)).toBe(true)
+  expect(stages.splice(0)).toEqual(firstOpen)
+})
+
+test('a failed workspace read retires progress while preserving the current document', async () => {
+  const finish = vi.fn(), adopted = vi.fn()
+  const f = fixture(() => ({ adopted, finish }))
+  const previous = f.editor.state.doc
+  expect(await f.session.openWorkspace('missing')).toBe(false)
+  expect(finish).toHaveBeenCalledWith(false)
+  expect(adopted).not.toHaveBeenCalled()
+  expect(f.editor.state.doc).toBe(previous)
+})
 
 test('a BUSY workspace read switches to the cached tab and does not report the file-lock error', async () => {
   const f = fixture()
