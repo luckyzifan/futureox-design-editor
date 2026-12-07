@@ -43,6 +43,28 @@ struct Navigation {
     roots: Vec<usize>,
     names: Vec<Option<String>>,
 }
+/// Lowercase name table budget. Every row name is already capped at 160
+/// characters, so the cache stays bounded whatever the document size.
+const NAME_CACHE_BYTES: usize = 4 * 1024 * 1024;
+/// Names at or below this lowercase length are always cached; the common case
+/// is cheap and avoids a per-search allocation for almost every row.
+const NAME_CACHE_SHORT: usize = 24;
+fn cached_names(rows: &[Row], budget: usize) -> Vec<Option<String>> {
+    let mut remaining = budget;
+    rows.iter()
+        .map(|row| {
+            let name = row.name.to_lowercase();
+            if name.len() <= NAME_CACHE_SHORT {
+                return Some(name);
+            }
+            if name.len() > remaining {
+                return None;
+            }
+            remaining -= name.len();
+            Some(name)
+        })
+        .collect()
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct DiskIndex {
     #[serde(skip)]
@@ -402,15 +424,11 @@ impl DiskIndex {
             }
         }
         // Native-width locators do not impose a product row-count quota.
-        // Cache only short lowercase names; long names are searched on demand.
-        let names = self
-            .entries
-            .iter()
-            .map(|row| {
-                let name = row.name.to_lowercase();
-                (name.len() <= 24).then_some(name)
-            })
-            .collect();
+        // Short lowercase names are always cached; longer ones are cached while
+        // this bounded allowance lasts, so repeated searches of a large document
+        // do not re-lowercase the whole name table. Anything left out is
+        // lowercased on demand, exactly as before.
+        let names = cached_names(&self.entries, NAME_CACHE_BYTES);
         self.navigation = Arc::new(Navigation {
             offsets,
             children,
@@ -672,5 +690,63 @@ mod stream_pipeline_tests {
         impl Read for Counting {fn read(&mut self,out:&mut [u8])->io::Result<usize>{out.fill(b'x');if self.bytes==0{out[0]=b'!';}self.bytes+=out.len();Ok(out.len())}}
         let d=Directory::new();let mut reader=Counting{bytes:0};assert!(DiskIndex::build_pipelined(&mut reader,16*1024*1024,&d.0).is_err());
         assert!(reader.bytes<=4*STREAM_CHUNK,"read ahead {}",reader.bytes);
+    }
+}
+
+#[cfg(test)]
+mod name_cache_tests {
+    use super::*;
+    struct Directory(PathBuf);
+    impl Directory {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "futureox-index-names-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn bounded_lowercase_cache_never_changes_search_results() {
+        let d = Directory::new();
+        let long = "İstanbul Çok Uzun Katman Adı 🙂 With Mixed Case";
+        let source = serde_json::to_vec(&json!({"layers": [
+            {"id":"a","name":"Short"},
+            {"id":"b","name":long},
+            {"id":"c","name":"ΑΣ ΛΟΓΟΣ"},
+        ]})).unwrap();
+        let mut index = DiskIndex::build(source.as_slice(), 1024 * 1024, &d.0).unwrap();
+        let full = cached_names(&index.entries, NAME_CACHE_BYTES);
+        let empty = cached_names(&index.entries, 0);
+        let short = index.entries.iter().position(|row| row.name == "Short").unwrap();
+        let uncached = index.entries.iter().position(|row| row.name == long).unwrap();
+        assert!(full.iter().all(Option::is_some), "the default budget caches every capped row name");
+        assert!(empty[short].is_some(), "short names stay cached without a budget");
+        assert_eq!(empty[uncached], None, "long names are not cached without budget");
+        assert_eq!(full[uncached].clone().unwrap(), long.to_lowercase());
+        let offsets = index.navigation.offsets.clone();
+        let children = index.navigation.children.clone();
+        let roots = index.navigation.roots.clone();
+        for table in [full, empty] {
+            let cached = table.iter().filter(|n| n.is_some()).count();
+            index.navigation = Arc::new(Navigation { offsets: offsets.clone(), children: children.clone(), roots: roots.clone(), names: table });
+            for n in 0..index.entries.len() {
+                for query in ["istanbul", "çok uzun", "ασ λογοσ", "with mixed case", "missing", "s"] {
+                    assert_eq!(
+                        index.name_matches(n, query),
+                        index.entries[n].name.to_lowercase().contains(query),
+                        "row {n} query {query} with {cached} cached names"
+                    );
+                }
+            }
+        }
     }
 }
