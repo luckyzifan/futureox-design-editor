@@ -151,30 +151,38 @@ pub fn variable_endpoint_tent(
     // pixels share this pass's radius only when the first pass ran along the
     // segment. `|b| > |a|` is a vertical segment.
     let passes = if field.b.abs() > field.a.abs() { [false, true] } else { [true, false] };
+    // Both passes and every scanline share one scratch set. Each scanline is
+    // quantized once here instead of on every tap that samples it.
+    let mut line_pixels: Vec<Pixel> = Vec::new();
+    let mut sums: Vec<[f64; 4]> = Vec::new();
+    let mut moments: Vec<[f64; 4]> = Vec::new();
     for horizontal in passes {
         let rect = current.rect;
         let (lines, len) = if horizontal { (rect.h as i32, rect.w as i32) } else { (rect.w as i32, rect.h as i32) };
         let _scanline = current.reserve_scratch::<Pixel>(len.max(0) as usize)?;
         let _scratch = current.reserve_scratch::<[f64; 4]>((len.max(0) as usize + 1) * 2)?;
-        let mut line_pixels = vec![Pixel::default(); len.max(0) as usize];
-        let mut sums = vec![[0_f64; 4]; len.max(0) as usize + 1];
-        let mut moments = sums.clone();
+        line_pixels.clear();
+        line_pixels.resize(len.max(0) as usize, Pixel::default());
+        sums.clear();
+        sums.resize(len.max(0) as usize + 1, [0_f64; 4]);
+        moments.clear();
+        moments.resize(len.max(0) as usize + 1, [0_f64; 4]);
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
-                line_pixels[at as usize] = if horizontal {
+                let p = if horizontal {
                     current.at(rect.x + at, rect.y + line)
                 } else {
                     current.at(rect.x + line, rect.y + at)
                 };
+                line_pixels[at as usize] = Pixel(p.0.map(|v| (v * 255.).round_ties_even()));
             }
             let sample = |at: i32| {
                 let at = if clamp_edges { at.clamp(0, len - 1) } else { at };
                 if at < 0 || at >= len {
                     Pixel::default()
                 } else {
-                    let p = line_pixels[at as usize];
-                    Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
+                    line_pixels[at as usize]
                 }
             };
             for at in 0..len {
@@ -531,6 +539,12 @@ fn tent_blur_impl_core(
     if !linear {
         current.quantize_rgba8();
     }
+    // One scratch set for both passes and every scanline. A scanned line is
+    // quantized once here, where each tap used to quantize it again.
+    let quantize_line = integer || portable;
+    let mut line_pixels: Vec<Pixel> = Vec::new();
+    let mut sums: Vec<[f64; 4]> = Vec::new();
+    let mut moments: Vec<[f64; 4]> = Vec::new();
     for horizontal in [true, false] {
         let output_profile = if horizontal { None } else { dither_pass2 };
         let rect = current.rect;
@@ -543,7 +557,8 @@ fn tent_blur_impl_core(
         // previous full-frame destination was the 32 MiB allocation that
         // a radius-64 export could not admit.
         let _scanline = current.reserve_scratch::<Pixel>(len.max(0) as usize)?;
-        let mut line_pixels = vec![Pixel::default(); len.max(0) as usize];
+        line_pixels.clear();
+        line_pixels.resize(len.max(0) as usize, Pixel::default());
         // Conservative rounding guard: only pixels whose nearest half-byte lies
         // inside this conservative error interval need the exact integer dot
         // product. The common path retains O(1) prefix moments per pixel.
@@ -556,15 +571,22 @@ fn tent_blur_impl_core(
         // f64 prevents cancellation from the first moments on long scanlines.
         // Scratch is O(scanline length); work no longer grows with blur radius.
         let _scratch = current.reserve_scratch::<[f64; 4]>((len as usize + 1) * 2)?;
-        let mut sums = vec![[0_f64; 4]; len as usize + 1];
-        let mut moments = sums.clone();
+        sums.clear();
+        sums.resize(len as usize + 1, [0_f64; 4]);
+        moments.clear();
+        moments.resize(len as usize + 1, [0_f64; 4]);
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
-                line_pixels[at as usize] = if horizontal {
+                let p = if horizontal {
                     current.at(rect.x + at, rect.y + line)
                 } else {
                     current.at(rect.x + line, rect.y + at)
+                };
+                line_pixels[at as usize] = if quantize_line {
+                    Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
+                } else {
+                    p
                 };
             }
             let byte = |p: Pixel| {
@@ -578,12 +600,11 @@ fn tent_blur_impl_core(
                 } else {
                     at
                 };
-                let p = if at < 0 || at >= len {
+                if at < 0 || at >= len {
                     Pixel::default()
                 } else {
                     line_pixels[at as usize]
-                };
-                byte(p)
+                }
             };
             let guard = trailing_samples[usize::from(!horizontal)]
                 .and_then(|edge| edge.get(line as usize)).copied().map(byte);
