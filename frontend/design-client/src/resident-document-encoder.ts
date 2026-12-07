@@ -362,15 +362,21 @@ export class ResidentDocumentEncoder {
     const changed = previous ? documentPatch(previous, document) : undefined
     const fieldOrder = Object.keys(document).filter(key => document[key as keyof DesignDocument] !== undefined)
     const nodeOrder = Object.keys(document.nodes)
-    const request = (install: boolean): CodecDelta => ({
-      owner: this.owner, base: install ? 0 : this.sequence, sequence: this.sequence + 1, install,
-      ...(install && installJson !== undefined ? { installJson } : {}),
-      fieldOrder, nodeOrder,
-      fields: fieldOrder.filter(key => key !== 'nodes' && (install && installJson === undefined || Object.hasOwn(changed!.fields, key)))
-        .map(key => [key, document[key as keyof DesignDocument]]),
-      nodes: (install && installJson === undefined ? nodeOrder : Object.keys(changed!.nodes).filter(id => !!document.nodes[id]))
-        .map(id => [id, document.nodes[id]]),
-    })
+    const request = (install: boolean): CodecDelta => {
+      const effectiveInstallJson = install
+        ? (installJson ?? (nodeOrder.length >= 2048 ? JSON.stringify(document) : undefined))
+        : undefined
+      const syntheticInstallJson = install && installJson === undefined && effectiveInstallJson !== undefined
+      return {
+        owner: this.owner, base: install ? 0 : this.sequence, sequence: this.sequence + 1, install,
+        ...(effectiveInstallJson !== undefined ? { installJson: effectiveInstallJson } : {}),
+        fieldOrder, nodeOrder,
+        fields: syntheticInstallJson ? [] : fieldOrder.filter(key => key !== 'nodes' && (install && effectiveInstallJson === undefined || Object.hasOwn(changed!.fields, key)))
+          .map(key => [key, document[key as keyof DesignDocument]]),
+        nodes: syntheticInstallJson ? [] : (install && effectiveInstallJson === undefined ? nodeOrder : Object.keys(changed!.nodes).filter(id => !!document.nodes[id]))
+          .map(id => [id, document.nodes[id]]),
+      }
+    }
     let receipt: CodecReceipt
     try { receipt = await this.send(request(!previous || installJson !== undefined)) }
     catch (error) {
