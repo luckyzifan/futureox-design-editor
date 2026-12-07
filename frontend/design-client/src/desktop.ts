@@ -407,6 +407,7 @@ export interface DesktopBridge {
   readonly preparation?: {
     readonly terminalPortV1?: boolean
     readonly canvasPatchPortV1?: boolean
+    readonly canvasCompilePortV1?: boolean
     cancel?(session: string, cancellationId: number): Promise<void>
     open(): Promise<string>
     request(session: string, request: { lane: string; method: string; args: unknown[]; cancellationId?: number; diagnostics?: { originChannelId: number; requestId: number; preparationId: number } }): Promise<import('./kernel/preparation-channel').PreparationReply>

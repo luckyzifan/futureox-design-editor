@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { inflateSync } from 'node:zlib'
 import { MessageChannel } from 'node:worker_threads'
-import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, bindCanvasPatchPort, poseReplyTransfers } from '../src/preparation.mjs'
+import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, bindCanvasPatchPort, bindCanvasCompilePort, poseReplyTransfers } from '../src/preparation.mjs'
 import { DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 
 test('host admits the shared interaction pose query without admitting unknown methods or private snapshots', async () => {
@@ -457,6 +457,70 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
     port2.postMessage({ id: 2, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}'] })
     const nonMonotonic = await nextMessage()
     assert.match(nonMonotonic.error, /Invalid canvas patch preparation request/)
+    assert.equal(requestedCount, 1)
+  } finally {
+    port1.close()
+    port2.close()
+  }
+})
+
+test('canvas compile port admits only single-flight monotonic canvas compile_gpu_packet calls with cancellation and zero-copy transfer', async () => {
+  const { port1, port2 } = new MessageChannel()
+  const received = []
+  port2.on('message', message => received.push(message))
+  port2.start()
+  const nextMessage = () => new Promise(resolve => {
+    const poll = () => (received.length > 0 ? resolve(received.shift()) : setImmediate(poll))
+    poll()
+  })
+  let resolveJob
+  let requestedCount = 0
+  const cancels = []
+  let onRequested
+  const worker = {
+    closed: false,
+    request() {
+      requestedCount++
+      onRequested?.()
+      return new Promise(resolve => { resolveJob = resolve })
+    },
+    cancel(id) { cancels.push(id) },
+  }
+  try {
+    bindCanvasCompilePort(port1, worker, () => true, () => {})
+    assert.deepEqual(await nextMessage(), { canvasCompileReady: true })
+
+    for (const invalid of [
+      { id: 1, lane: 'interaction', method: 'compile_gpu_packet', args: ['{}'] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}'] },
+      { id: 1, lane: 'canvas', method: 'load_document', args: ['{}'] },
+      { id: 1, lane: 'canvas', method: 'compile_gpu_packet', args: [123] },
+      { id: 1, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}', 1] },
+      { id: 1, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}', 2, 'extra'] },
+    ]) {
+      port2.postMessage(invalid)
+      const reply = await nextMessage()
+      assert.match(reply.error, /Invalid canvas compile preparation request/)
+    }
+    assert.equal(requestedCount, 0)
+
+    const started = new Promise(resolve => { onRequested = resolve })
+    port2.postMessage({ id: 2, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}', 3], cancellable: true })
+    await started
+    port2.postMessage({ cancel: 2 })
+    port2.postMessage({ id: 3, lane: 'canvas', method: 'compile_gpu_packet', args: ['{}'] })
+    const concurrentReply = await nextMessage()
+    assert.equal(concurrentReply.id, 3)
+    assert.match(concurrentReply.error, /Invalid canvas compile preparation request/)
+
+    const packet = new Uint8Array([0x46, 0x47, 0x53, 0x43])
+    const buf = packet.buffer
+    resolveJob({ value: packet })
+    const okReply = await nextMessage()
+    assert.equal(okReply.id, 2)
+    assert.equal(buf.byteLength, 0)
+    assert.deepEqual([...okReply.value], [0x46, 0x47, 0x53, 0x43])
+    assert.deepEqual(cancels, [2])
     assert.equal(requestedCount, 1)
   } finally {
     port1.close()

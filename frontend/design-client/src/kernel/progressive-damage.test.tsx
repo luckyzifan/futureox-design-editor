@@ -2644,6 +2644,8 @@ test('transparent current-revision viewport replaces old color without drawing b
 
 test.each(['0','1'])('cold resident preview repairs by replacement while exact tiles are incomplete (progressive=%s)', async flag => {
   vi.stubEnv('VITE_DESIGN_PROGRESSIVE_NATIVE_REPAIR',flag)
+  vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE','0')
+  vi.stubEnv('VITE_DESIGN_ATOMIC_VIEWPORT_REFINE','0')
   vi.stubGlobal('WebGL2RenderingContext', class {})
   vi.stubGlobal('navigator', { gpu: {} })
   worker.plan = planTiles({ x: 0, y: 0, width: 512, height: 256 }, 4)
@@ -2723,6 +2725,7 @@ test.each(['0','1',undefined])('quiet native repair does not redraw a covering c
 test('a rejected viewport crop retries the original cells at the same density', async () => {
   nativeNavigationHost()
   vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
+  vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE', '0')
   worker.dynamicPlan = true
   const view = { x: 0, y: 0, zoom: .25 }, size = { width: 512, height: 256 }
   const seeds = planTiles({ x: 0, y: 0, width: 2048, height: 1024 }, .5)
@@ -3039,3 +3042,148 @@ test.each(['native reuse', 'camera change', 'feature disabled', 'quick refresh']
     expect(worker.calls).toHaveLength(3)
   },
 )
+
+test('default-on wholeViewportCommit commits atomically with physical camera, accepts 150% ULP coverage, and hits cache on revisit', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+  const h = harness(false)
+  const device = () => ({ client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  const view100 = { x: 40, y: 40, zoom: 1 }
+  const opts100 = { backend: 'webgpu', width: 905, height: 922, view: view100, rasterProfile: 'analytic' }
+  h.render(opts100)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  // First sync carries wholeViewportCommit with canonical renderCamera ({0,0,2}) + wholeViewportOrigin ({80,80}) and skips livePreview/coverageTiles.
+  expect(worker.calls[0].options).toMatchObject({
+    wholeViewportCommit: true,
+    wholeViewportOrigin: { x: 80, y: 80 },
+    tileViewport: [],
+    width: 1810,
+    height: 1844,
+    view: { x: 0, y: 0, zoom: 2 },
+  })
+  expect(worker.calls[0].options.livePreview).toBeUndefined()
+  expect(worker.calls[0].options.coverageTiles).toBeUndefined()
+  worker.calls[0].progress({
+    key: 'whole-100', x: -80, y: -80, width: 1810, height: 1844, zoom: 2, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 901, backend: 'webgpu', cached: false,
+  })
+  worker.calls[0].resolve({ retainedCommit: true, milliseconds: 12, compileMs: 4, graphMs: 5, finishMs: 1 })
+  await flushRasterWork()
+  let parts = surfaceParts(h.render(opts100))
+  parts.compositor.props.onPresented({ view: view100, width: 905, height: 922, dpr: 2, interaction: false, ids: [901] },
+    parts.compositor.props.presentation, device())
+  parts = surfaceParts(h.render(opts100))
+  expect(parts.wrapper.props['data-detail-ready']).toBe('true')
+  expect(worker.calls).toHaveLength(1)
+
+  // Jump to 150% (zoom=1.5, dpr=2 -> /3 fractional ULP edge): must commit in 1 wholeViewport request without tiled fallback!
+  const view150 = { x: -166.25, y: -170.5, zoom: 1.5 }
+  const opts150 = { ...opts100, view: view150, commandCamera: true }
+  h.render(opts150)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  expect(worker.calls[1].options).toMatchObject({
+    wholeViewportCommit: true,
+    wholeViewportOrigin: { x: -332.5, y: -341 },
+    tileViewport: [],
+    width: 1810,
+    height: 1844,
+    view: { x: -332.5, y: -341, zoom: 3 },
+  })
+  worker.calls[1].progress({
+    key: 'whole-150', x: 332.5, y: 341, width: 1810, height: 1844, zoom: 3, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 902, backend: 'webgpu', cached: false,
+  })
+  worker.calls[1].resolve({ retainedCommit: true, milliseconds: 9, compileMs: 3, graphMs: 4, finishMs: 1 })
+  await flushRasterWork()
+  parts = surfaceParts(h.render(opts150))
+  parts.compositor.props.onPresented({ view: view150, width: 905, height: 922, dpr: 2, interaction: false, ids: [902] },
+    parts.compositor.props.presentation, device())
+  parts = surfaceParts(h.render(opts150))
+  expect(parts.wrapper.props['data-detail-ready']).toBe('true')
+  expect(worker.calls).toHaveLength(2)
+
+  // Revisiting 100% hits the resident committedViewport cache with 0 worker round-trips.
+  h.render({ ...opts100, commandCamera: true })
+  await flushRasterWork()
+  parts = surfaceParts(h.render({ ...opts100, commandCamera: true }))
+  expect(parts.compositor.props.items.some((item: any) => item.active && item.tile.gpuTile === 901)).toBe(true)
+  expect(worker.calls).toHaveLength(2)
+})
+
+test('wholeViewportCommit budget fallback delivers replacement tiles atomically without piecemeal partial exposure', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 1
+  worker.plan = planTiles({ x: 0, y: 0, width: 512, height: 256 }, 4)
+  const h = harness(false)
+  const opts = { backend: 'webgpu', width: 2048, height: 1024, view: { x: 0, y: 0, zoom: 4 }, rasterProfile: 'analytic' }
+  h.render(opts)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options.wholeViewportCommit).toBe(true)
+  // Simulate budget rejection: wholeViewportCommit resolves without retainedCommit -> falls back cleanly to tiled plan.
+  worker.calls[0].resolve({ retainedCommit: false })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  const tiled = worker.calls[1]
+  expect(tiled.options.tileViewport.length).toBeGreaterThanOrEqual(4)
+  // Deliver all tiles except the last one: atomic batching keeps piecemeal partial tiles unpublished until full batch completes.
+  const allTiles = tiled.options.tileViewport as RasterTile[]
+  for (let i = 0; i < allTiles.length - 1; i++) {
+    tiled.progress({ ...allTiles[i], bytes: new Uint8Array(), backend: 'webgpu', gpuTile: 950 + i, cached: false })
+  }
+  let parts = surfaceParts(h.render(opts))
+  expect(parts.wrapper.props['data-detail-ready']).toBe('false')
+  expect(parts.compositor.props.items.filter((item: any) => item.active && item.tile.gpuTile >= 950)).toHaveLength(0)
+  // Deliver the final tile and resolve -> entire cohort publishes atomically together.
+  const lastIndex = allTiles.length - 1
+  tiled.progress({ ...allTiles[lastIndex], bytes: new Uint8Array(), backend: 'webgpu', gpuTile: 950 + lastIndex, cached: false })
+  tiled.resolve({ backend: 'webgpu' })
+  await flushRasterWork()
+  parts = surfaceParts(h.render(opts))
+  const activeIds = parts.compositor.props.items.filter((item: any) => item.active).map((item: any) => item.tile.gpuTile)
+  expect(activeIds).toHaveLength(allTiles.length)
+})
+
+test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/figmaSubpixel filtered pages keep it', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  const filteredDoc = blank('unmanaged filtered sketch')
+  filteredDoc.nodes['fx-rect'] = {
+    id: 'fx-rect', kind: 'rectangle', name: 'Card', visible: true, locked: false, opacity: 1, blend: 'normal',
+    width: 200, height: 120, transform: [1, 0, 0, 1, 0, 0], children: [], fills: [], strokes: [],
+    effects: [{ kind: 'shadow', visible: true, radius: 12, spread: 0, offset: [0, 4], color: [0, 0, 0, 0.25] } as any],
+  } as any
+  filteredDoc.pages[0].children = ['fx-rect']
+
+  // Unmanaged analytic + visible shadow -> must NOT request wholeViewportCommit
+  const hSketch = harness(false, filteredDoc)
+  hSketch.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'analytic' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options.wholeViewportCommit).toBeUndefined()
+
+  // Same filtered page under figmaSubpixel (or color-managed) -> keeps wholeViewportCommit with canonical renderCamera
+  worker.calls.length = 0
+  const hFigma = harness(false, { ...filteredDoc, colorManagement: { documentSpace: 'srgb', displaySpace: 'srgb' } as any })
+  hFigma.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'figmaSubpixel' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options).toMatchObject({
+    wholeViewportCommit: true,
+    wholeViewportOrigin: { x: 80, y: 80 },
+    view: { x: 0, y: 0, zoom: 2 },
+  })
+})
