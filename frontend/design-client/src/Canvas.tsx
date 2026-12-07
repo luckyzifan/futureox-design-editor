@@ -1,7 +1,7 @@
 import { blurStopOffset, insertBlurStop } from './blur-settings'
 import {SourceMaterialHover} from './SourceMaterialHover'
 import {SourceOverviewImage} from './source-overview-image'
-import {SourceOpeningSurface,sourcePageClip,type OpeningView} from './source-opening-preview'
+import {SourceOpeningSurface,sourcePageClip,type OpeningView,type SourceThumbnailCoverage} from './source-opening-preview'
 import {acceptedSourceNativeRegions,visibleSourceNativeRegions,type SourceNativeCoverage} from './source-native-coverage'
 import {MATERIAL_MARGIN} from './kernel/source-overview-window'
 import {renderExecutionPolicy} from './kernel/client'
@@ -430,7 +430,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
+export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
   sketchPrototype?: boolean
   editor: Editor; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
@@ -438,6 +438,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   onToggleUi?: () => void
   onPreviewFlow?: (startNode: string) => void
   startupPreview?: StartupPixels; loading?: boolean
+  onOpeningStatus?: (status: 'ready' | 'failed') => void
   focusedMaterial?:number;onSourceDetail?:(roots:number[])=>void;onSourceViewport?:(box:import('./desktop').SourceCanvasBox,anchor?:Point,density?:number)=>void;hideNative?:boolean;parkNative?:boolean
   openingPage?:string
   sourcePageBoxes?:import('./desktop').SourceCanvasBox[]
@@ -481,7 +482,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   blurEditActive.current = blurEffectIndex !== undefined
   exitBlurEditor.current = onExitBlurEdit
   const retainedMove = useRef<RetainedMoveControl|null>(null)
-  const thumbnailCoverage=useRef<((view:CanvasCamera,width:number,height:number)=>boolean)|undefined>(undefined)
+  const thumbnailCoverage=useRef<SourceThumbnailCoverage['current']>(undefined)
   const [sourceNativeCoverage,setSourceNativeCoverage]=useState<SourceNativeCoverage>()
   const overviewAnchor=useRef<Point|undefined>(undefined)
   const sourceWheel = useRef<{token:string; view:CanvasCamera} | undefined>(undefined)
@@ -761,6 +762,23 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     document: state.doc, session: editor.sessionGeneration, preview: startupPreview!,
   }
   const exactCurrent = presentationScopeMatches && presented.document === state.doc && !presented.preview && !editPreviewVisible
+  const openingFrame = onOpeningStatus && !loading && !nativeSource && !openingSource &&
+    exactCurrent && !presented.interactionDocument ? presented : null
+  useEffect(() => {
+    if (!onOpeningStatus || !openingFrame) return
+    const view = editor.effectiveView()
+    if (openingFrame.view.x === view.x && openingFrame.view.y === view.y && openingFrame.view.zoom === view.zoom)
+      onOpeningStatus('ready')
+  }, [editor, onOpeningStatus, openingFrame])
+  const openingThumbnailReady = useCallback(() => {
+    if (onOpeningStatus && thumbnailCoverage.current?.(editor.effectiveView(), sizeRef.current.width, sizeRef.current.height, 'any'))
+      onOpeningStatus('ready')
+  }, [editor, onOpeningStatus])
+  const openingPreviewView = openingSource && onOpeningStatus ? state.view : undefined
+  useEffect(() => {
+    if (openingPreviewView) openingThumbnailReady()
+  }, [openingPreviewView, openingThumbnailReady])
+  const openingRenderFailed = useCallback(() => onOpeningStatus?.('failed'), [onOpeningStatus])
   useEffect(() => {
     if (loading || editor.historyBackend !== 'uninitialized') return
     const document = state.doc, session = editor.sessionGeneration
@@ -4971,7 +4989,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return interceptGuide
       })()}/>
-      {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,state.view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={state.view} width={size.width} height={size.height}/>}
+      {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} onImageReady={onOpeningStatus ? openingThumbnailReady : undefined} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,state.view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={state.view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
         <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={state.view} width={size.width} height={size.height}/>}
       {nativeSource||openingSource||prepareSourceDisplay?<NativeSourceSurface hover={pickSourceMaterial?sourceHover:undefined} overviewBoxes={openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys?sourcePageBoxes:undefined} contentFrames={openingSource?.items?.map(item=>item.placed)} panGestureActive={panning} parked={parkNative} underlay={openingSource&&nativeSource?.revision===0&&openingSource.owner.documentId===nativeSource.owner.documentId&&openingSource.owner.sessionEpoch===nativeSource.owner.sessionEpoch?thumbnailCoverage:undefined} wheelView={sourceWheel.current?.token===nativeSource?.token?sourceWheel.current?.view:undefined} warm={!!openingSource||prepareSourceDisplay} hidden={hideNative&&!renderExecutionPolicy.cpuOnly} clipPath={sourcePageClip(sourcePageBoxes,state.view,size.width,size.height)} source={nativeSource} view={state.view} width={size.width} height={size.height} onStatus={onNativeSourceStatus} onPresented={(frame,complete,regions)=>{
@@ -4979,7 +4997,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           const accepted=acceptedSourceNativeRegions(nativeSource,regions,openingSource?.items??[],openingPage,sourcePageBoxes)
           setSourceNativeCoverage({source:nativeSource,frame,regions:accepted.map(b=>({x:b.x-MATERIAL_MARGIN,y:b.y-MATERIAL_MARGIN,width:b.width+2*MATERIAL_MARGIN,height:b.height+2*MATERIAL_MARGIN}))})
         }
-        if(complete||nativeSource?.materialKeys&&frame.ids.length&&(!frame.preview||frame.previewGaps))onSourcePresented?.(frame.view)
+        if(complete||nativeSource?.materialKeys&&frame.ids.length&&(!frame.preview||frame.previewGaps)){
+          onSourcePresented?.(frame.view)
+          if (onOpeningStatus) {
+            const view = editor.effectiveView()
+            if (view.x === frame.view.x && view.y === frame.view.y && view.zoom === frame.view.zoom) onOpeningStatus('ready')
+          }
+        }
       }}/>:<KernelSurface
         navigationInputOwner={editor}
         subscribeHistoryChanges={subscribeHistoryChanges}
@@ -4991,6 +5015,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         // Nudges present the edited document through the canvas tile path.
         interaction={canvasFilterEdit || keyboardNudgeActive(editor) ? undefined : gpuInteraction}
         onPresentation={recordPresentation}
+        onRenderFailure={onOpeningStatus ? openingRenderFailed : undefined}
         overview={refineOverview} overviewNodes={entries.length}
         presentationEpoch={editor.sessionGeneration}
         document={displayedSurface}

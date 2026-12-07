@@ -116,6 +116,7 @@ import { canvasText } from './canvas-interface-messages'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
+import { DocumentOpening, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -274,7 +275,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [pluginLaunch, setPluginLaunch] = useState<{ grant: string; token: number } | null>(null)
   const pluginLaunchToken = useRef(0)
   const [sketchMode, setSketchMode] = useState<'inspect' | 'edit' | null>(null)
-  const [largeDocument, setLargeDocument] = useState<{file?:File}|null>(null)
+  const [largeDocument, setLargeDocument] = useState<{ file?: File; openingToken?: number } | null>(null)
   const sketchCapabilities = nativeSketchCapabilities(desktopBridge())
   const [workspaceRootBusy, setWorkspaceRootBusy] = useState(false)
   const workspaceRootPending = useRef(false)
@@ -354,6 +355,38 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
   const [editor] = useState(() => source?.editor || new Editor(blank()))
+  const {
+    activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
+    settle: settleOpening, cancelReading: cancelOpeningRead,
+  } = useDocumentOpening()
+  const prepareOpeningCanvas = useCallback((token: number) => {
+    openingCanvas(token, { document: editor.state.doc, pageId: editor.state.page, epoch: editor.sessionGeneration })
+  }, [editor, openingCanvas])
+  const ownedOpening = openingActivity?.phase === 'canvas' && openingActivity.target !== 'source' ? openingActivity.token : undefined
+  const activeCanvasOpening = openingActivity?.phase === 'canvas' && openingActivity.target !== 'source' && openingMatches(openingActivity.target, {
+    document: editor.state.doc, pageId: editor.state.page, epoch: editor.sessionGeneration,
+  }) ? openingActivity.token : undefined
+  useLayoutEffect(() => {
+    if (ownedOpening !== undefined && activeCanvasOpening === undefined) settleOpening(ownedOpening, 'failed')
+  }, [activeCanvasOpening, ownedOpening, settleOpening])
+  const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
+    if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
+  }, [activeCanvasOpening, settleOpening])
+  const largeOpeningToken = openingActivity && openingActivity.phase !== 'ready' &&
+    openingActivity.token === largeDocument?.openingToken ? openingActivity.token : undefined
+  const onLargeOpening = useCallback((stage: DocumentOpeningStage) => {
+    if (largeOpeningToken === undefined) return
+    if (stage === 'canvas') openingCanvas(largeOpeningToken, 'source')
+    else settleOpening(largeOpeningToken, stage)
+  }, [largeOpeningToken, openingCanvas, settleOpening])
+  async function withOpening(open: () => Promise<boolean>) {
+    const token = beginOpening('open')
+    try {
+      const opened = await open()
+      if (opened) prepareOpeningCanvas(token)
+      return opened
+    } finally { cancelOpeningRead(token) }
+  }
   useLayoutEffect(() => {
     if (!showShapeBuilder) return
     setShowShapeBuilder(false)
@@ -536,7 +569,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(source){if(mode==='open')await source.openFile(f);else editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return}
     if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>64*1024**2){
       if(!ready||switching||desktopStatus.busy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
-      setLargeDocument({file:f});return
+      setLargeDocument({ file: f, openingToken: beginOpening('import') });return
     }
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 312)
     const diagnostic = beginImportDiagnostic(f, mode, trace)
@@ -547,12 +580,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     trackImport = true
     setImporting(true)
     const request = fileImports.begin(editor)
+    const openingToken = beginOpening('import')
+    let openingSourceFile = false
+    const showImportedCanvas = () => {
+      if (!request.isLatest()) return
+      prepareOpeningCanvas(openingToken)
+      setImporting(false)
+    }
     setHomeImportError('')
     setLibraryGap(null)
     diagnostic.bindRequest(request)
     try {
       const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
-        const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request))
+        const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
         if (opened) trace.result(ActionOutcome.observed)
         if (opened && request.isLatest() && editor.state.doc.id === document.id && warnings.length) {
           setImportReport({ documentId: document.id, warnings })
@@ -582,6 +622,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         request.assertCurrent()
         const revision = editor.state.version
         const roots = diagnostic.run(ImportStage.commit, () => editor.appendDocument(document))
+        if (editor.state.version !== revision) showImportedCanvas()
         trace.result(editor.state.version !== revision ? ActionOutcome.committed : ActionOutcome.unchanged)
         setImportReport(imported.warnings.length ? { documentId: editor.state.doc.id, warnings: imported.warnings } : null)
         editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length })
@@ -593,15 +634,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const cancelled = diagnostic.fail(error, retired) === ImportFailure.cancelled
       trace.result(cancelled ? ActionOutcome.cancelled : ActionOutcome.rejected, cancelled ? ActionReason.superseded : ActionReason.validation)
       if (!cancelled && request.isCurrent()) {
-        if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&/Sketch archive: Limit|archive resource limit:/.test(String(error))){setLargeDocument({file:f});return}
+        if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&/Sketch archive: Limit|archive resource limit:/.test(String(error))){
+          openingSourceFile = true
+          setLargeDocument({ file: f, openingToken });return
+        }
         desktopPet.event('error')
         const reason = error instanceof Error ? error.message : String(error)
         if (mode === 'open' && /\.sketch$/i.test(f.name) && sketchOpenBlock(reason)) setLibraryGap({ file: f, error: reason })
         editor.notify(reason, importInputStatus(error))
         if (showHome) setHomeImportError(reason)
       }
+      settleOpening(openingToken, 'failed')
     }
-    finally { request.finish() }
+    finally {
+      request.finish()
+      if (!openingSourceFile) cancelOpeningRead(openingToken)
+    }
     } finally { if (trackImport) setImporting(false); trace.finish() }
   }
   async function importImageFiles(files: File[]) {
@@ -1126,6 +1174,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     record?: LocalRecord,
     preserveCurrent = true,
     request?: ImportRequest,
+    onAdopted?: () => void,
   ) {
     if(source){editor.notify('当前正在编辑独立工作副本，请先返回文档列表。');return false}
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.lifecycle, 314)
@@ -1140,9 +1189,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // The prepared FIG is already adopted when the callback runs. Let its
       // first frame render while the existing recovery queue persists it.
       const opened = await desktopSession.replace(input, adoption.isCurrent, isPreparedDocument(input) ? () => {
-        if (adoption.isLatest() && editor.state.doc.id === input.id) setShowHome(false)
+        if (adoption.isLatest() && editor.state.doc.id === input.id) {
+          onAdopted?.()
+          setShowHome(false)
+        }
       } : undefined)
-      if (opened && adoption.isLatest()) setMenu(false)
+      if (opened && adoption.isLatest()) {
+        onAdopted?.()
+        setMenu(false)
+      }
       if (opened) { trace.result(ActionOutcome.observed); setShowHome(false) }
       return opened
     }
@@ -1198,6 +1253,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       saver.open(next, editor.state.version)
       await localSelect(document.id)
       if (!ownsSession()) return false
+      onAdopted?.()
       setMenu(false)
       setLocalFiles(null)
       setShowHome(false)
@@ -1719,7 +1775,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     file.current?.click()
     return 'pending'
   }
-  const homeSource = localHomeSource(desktopSession, {
+  const fileSource = localHomeSource(desktopSession, {
     list: localList,
     open: async id => {
       if (!ready || switching || editor.interactionActive || !commitPendingEdits(editor)) return false
@@ -1733,6 +1789,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } finally { request.finish() }
     },
   })
+  const homeSource = { ...fileSource, open: (id: string) => withOpening(() => fileSource.open(id)) }
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const chooseTool = (tool: Tool) => { void activateTool(editor,tool);focusCanvas() }
   const openToolbarMenu = (name: 'move' | 'regions' | 'shapes' | 'drawing' | 'commands' | 'utility', open: boolean) => {
@@ -1766,17 +1823,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const item = toolbarCommands.find(item => item.command === command)
     return !item || !!item.disabled
   }
-  const showFileActivity = !showHome && !source?.openingPreview && (!ready || switching || (desktopStatus.transitioning && !desktopPrompt))
+  const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} />
+  const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
+    (!ready || switching || (transitionBlocksInput && !desktopPrompt))
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
-  if (largeDocument && desktop?.largeDocument) return <LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file}
+  if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file}
+    onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
-    onExit={file=>{setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
+    onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
       const approved=!!desktopSession&&await desktopSession.requestClose()
       const allow=approved&&!!desktopSession?.closeReady
       const response=await desktop.respondToClose({allow,requestId})
       if(!allow||!response.accepted)desktopSession?.cancelClose()
-    }}/>
+    }}/>{openingOverlay}</>
   const saveStatusSource = source
     ? (source.error ? '自动保存或加载失败' : source.busy ? '处理中…' : source.dirty ? '自动保存中…' : '已自动保存到工作副本')
     : desktopSession
@@ -2066,7 +2126,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <FolderOpen size={16} />{panelText.localFiles}
     </button>}
   </>
-  return (
+  return (<>
     <div
       ref={panelHost}
       onFocusCapture={event => {
@@ -2088,7 +2148,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-editor-ready={String(ready)}
       data-source-document={source?"true":undefined}
       data-color-picking={s.tool==='eyedropper'}
-      aria-busy={switching || desktopStatus.busy}
+      aria-busy={switching || desktopStatus.busy || !!openingActivity && openingActivity.phase !== 'ready'}
       onKeyUp={e=>{if(showHome)e.stopPropagation()}}
       onDragOverCapture={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
       onDropCapture={e=>{
@@ -2146,35 +2206,40 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showFileActivity && <ActivityBanner activity={fileActivity} label={(!ready && startupError) || activityLabel(fileActivity, locale, source ? 'source' : desktopSession ? 'desktop' : 'web', source?.notice)}>
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}
-      {importing && !showHome && !showFileActivity && <ActivityBanner activity="import" label={activityText[locale].importing} />}
+      {importing && !openingActivity && !showHome && !showFileActivity && <ActivityBanner activity="import" label={activityText[locale].importing} />}
       {libraryGap && sketchOpenBlock(libraryGap.error) && <SketchLibraryLocate block={sketchOpenBlock(libraryGap.error)!} error={libraryGap.error} busy={importing} onClose={() => setLibraryGap(null)} onOpenSource={desktop?.largeDocument && !source ? () => {
-        setLargeDocument({ file: libraryGap.file })
+        setLargeDocument({ file: libraryGap.file, openingToken: beginOpening('import') })
         setLibraryGap(null)
         setHomeImportError('')
       } : undefined} onAttach={async libraries => {
         const request = fileImports.begin(editor)
+        const openingToken = beginOpening('import')
         setImporting(true)
         try {
           const imported = await importStep(request, () => importSketchWithLibraries(libraryGap.file, libraries, libraryGap.file.name.replace(/\.sketch$/i, ''), request.signal))
           request.assertCurrent()
           const document = createImportedCopy(imported.document)
-          const opened = await switchDocument(document, undefined, true, request)
+          const opened = await switchDocument(document, undefined, true, request, () => {
+            prepareOpeningCanvas(openingToken)
+            setImporting(false)
+          })
           if (!opened || !request.isCurrent()) return
           setLibraryGap(null)
           setHomeImportError('')
           if (imported.warnings.length) setImportReport({ documentId: document.id, warnings: imported.warnings })
           editor.notify('已按库中的真实 ID 补齐并打开')
         } catch (error) {
+          settleOpening(openingToken, 'failed')
           if (request.signal.aborted || !request.isCurrent()) return
           const reason = error instanceof Error ? error.message : String(error)
           setLibraryGap({ file: libraryGap.file, error: reason })
           if (showHome) setHomeImportError(reason)
           editor.notify(reason, importInputStatus(error))
-        } finally { request.finish(); setImporting(false) }
+        } finally { request.finish(); cancelOpeningRead(openingToken); setImporting(false) }
       }} />}
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
-        onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
+        onContinue={desktopSession?.canResumeLatestWorkspace ? id => withOpening(() => desktopSession.resumeLatestWorkspace(id)) : undefined}
         onNew={() => switchDocument(blank())}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
@@ -2473,7 +2538,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (/\.fd$/i.test(f.name) && importMode.current === 'open' && desktopSession && desktop?.openPickedFile) {
             setHomeImportError('')
             try {
-              const opened = await desktopSession.openPicked(f)
+              const opened = await withOpening(() => desktopSession.openPicked(f))
               if (opened) resumeEditor()
               else if (showHome && desktopSession.status.error) setHomeImportError(desktopSession.status.error)
             } catch (error) {
@@ -2609,6 +2674,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+            onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
@@ -2794,5 +2860,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       )}
 
     </div>
-  )
+    {openingOverlay}
+  </>)
 }

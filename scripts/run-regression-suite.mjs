@@ -119,6 +119,7 @@ export const REGRESSION_STAGES = [
           'src/kernel/interaction-renderer.test.ts',
           'src/kernel/release-overlay-ownership.integration.test.tsx',
           'src/shape-creation.test.ts',
+          'src/document-opening.test.tsx',
           'src/fig-document.test.ts',
           'src/figma-root-references.test.ts',
         ],
