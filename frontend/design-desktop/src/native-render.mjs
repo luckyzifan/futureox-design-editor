@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
 import { documentChildEnvironment } from './document-capacity.mjs'
+import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
@@ -23,8 +24,9 @@ export function nativeRenderPaths(resourcesRoot) {
 }
 
 export class NativeRenderProcess {
-  constructor(binaryPath, fontPath, backend, { timeoutMs = 120_000, spawnProcess = spawn, protocol = 'json' } = {}) {
+  constructor(binaryPath, fontPath, backend, { timeoutMs = DEFAULT_NATIVE_RENDER_TIMEOUT_MS, spawnProcess = spawn, protocol = 'json' } = {}) {
     if (protocol !== 'json' && protocol !== 'frb1') throw new Error('Unknown native render protocol')
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid native render request timeout')
     this.protocol = protocol
     this.sessionId = randomUUID()
     this.nextId = 1
@@ -203,12 +205,14 @@ export class NativeRenderProcess {
  * process.resourcesPath when packaged). A missing binary is not fatal: the
  * handlers report { ok: false } and the renderer keeps its WASM worker path.
  */
-export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, assertSender }) {
+export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, timeoutMs, assertSender }) {
   const { binary, font } = nativeRenderPaths(resourcesRoot)
   const binaryPath = existsSync(binary) ? binary : undefined
   if (!binaryPath) console.warn(`原生渲染桥:design-render 未安装于 ${binary},native-render:* 调用将返回错误`)
   const fontPath = existsSync(font) ? font : undefined
   const backend = cpuOnly ? 'cpu' : process.platform === 'darwin' ? 'metal' : 'auto'
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))
+    throw new Error('Invalid native render request timeout')
   let bridge
   let owner
   const retiring = new Set()
@@ -240,7 +244,10 @@ export function registerNativeRender(ipcMain, { resourcesRoot, cpuOnly = false, 
   }
   const session = () => {
     if (!binaryPath) throw new Error(`design-render binary not installed at ${binary}`)
-    if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, { protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL ?? 'json' })
+    if (!bridge) bridge = new NativeRenderProcess(binaryPath, fontPath, backend, {
+      protocol: process.env.CORE_NATIVE_RENDER_PROTOCOL ?? 'json',
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    })
     return bridge
   }
   const handle = (name, action) => {

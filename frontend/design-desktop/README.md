@@ -146,6 +146,22 @@ both raster work and resident presentation, retaining exact desktop arithmetic;
 it does not send frame pixels through the sidecar. A missing utility binary is not fatal: the IPC handlers
 report `{ ok: false }` and the editor stays on the worker path.
 
+On Windows, the host can configure the request bound for one serve-mode command.
+
+```sh
+CORE_NATIVE_RENDER_TIMEOUT_MS=120000 npm start    # strict two-minute request bound
+CORE_NATIVE_RENDER_TIMEOUT_MS=600000 npm start    # very slow cold program cache
+```
+
+The Windows default is 240000 ms to accommodate first-time native program
+compilation. macOS and Linux use the fixed 120000 ms bound. On Windows the
+value accepts `auto` or a decimal integer from 10000
+through 600000 ms; an unset value or `auto` selects the default, and any other value
+fails closed with a launch error instead of silently falling back. The bound applies
+to every `native-render:load/frame/stats` request and only decides when the host
+stops waiting and retires the sidecar. It changes no pixel and never relaxes an
+export, readback or reference path.
+
 Use `design-render --cpu-tiled` with `--backend auto` or `--backend cpu` to
 select the CPU tile host before native GPU initialization. A batch render with
 `--compare-cpu` requires a native GPU frame. On Windows, an `auto` comparison
