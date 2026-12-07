@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 await assertCurrentDesktopBuild(desktop)
 const { _electron, expect: assertions } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
 const expect = assertions.configure({ timeout: 20000 })

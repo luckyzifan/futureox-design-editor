@@ -24,6 +24,17 @@ if (gpuColdStartArguments.length) {
   gpuColdStartFallbackMs = Number(raw)
   if (!Number.isSafeInteger(gpuColdStartFallbackMs) || String(gpuColdStartFallbackMs) !== raw || gpuColdStartFallbackMs < 1000 || gpuColdStartFallbackMs > 29000) throw invalid()
 }
+// A bare launch flag, exactly as the host passes it: named once, never with a value.
+const gpuColdStartReferenceFlag = '--core-gpu-cold-start-reference'
+const gpuColdStartReferenceArguments = process.argv.filter(value => value === gpuColdStartReferenceFlag || value.startsWith(gpuColdStartReferenceFlag + '='))
+if (gpuColdStartReferenceArguments.length > 1 || gpuColdStartReferenceArguments.some(value => value !== gpuColdStartReferenceFlag))
+  throw new TypeError('--core-gpu-cold-start-reference must occur once without a value')
+const gpuColdStartReference = gpuColdStartReferenceArguments.length === 1
+const gpuColdStartProgramsFlag = '--core-gpu-cold-start-programs'
+const gpuColdStartProgramsArguments = process.argv.filter(value => value === gpuColdStartProgramsFlag || value.startsWith(gpuColdStartProgramsFlag + '='))
+if (gpuColdStartProgramsArguments.length > 1 || gpuColdStartProgramsArguments.some(value => value !== gpuColdStartProgramsFlag))
+  throw new TypeError('--core-gpu-cold-start-programs must occur once without a value')
+const gpuColdStartPrograms = gpuColdStartProgramsArguments.length === 1
 const documentBudgetPrefix = '--core-document-memory-bytes='
 const documentBudgetArguments = process.argv.filter(value => value.startsWith(documentBudgetPrefix))
 let documentMemoryBytes
@@ -227,6 +238,12 @@ contextBridge.exposeInMainWorld(
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
+    // Launch policy, not an execution policy: a canvas may show its exact CPU
+    // picture while its first GPU programs compile; the GPU takes over after.
+    ...(gpuColdStartReference ? { gpuColdStartReference: true } : {}),
+    // Launch policy, not an execution policy: Windows HLSL/DXC cold-start
+    // shader specialization, loop compaction and post-first-frame upgrades.
+    ...(gpuColdStartPrograms ? { gpuColdStartPrograms: true } : {}),
     preparation: Object.freeze({
       terminalPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',
       canvasPatchPortV1: typeof window !== 'undefined' && typeof ipcRenderer.postMessage === 'function',

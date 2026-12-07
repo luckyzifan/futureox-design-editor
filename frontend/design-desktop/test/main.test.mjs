@@ -29,6 +29,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     requests: [],
     backends: [],
     children: [],
+    switches: new Map(),
     relaunchCalls: 0,
     documents: new Map(),
     recoveries: new Map(),
@@ -62,6 +63,11 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     },
     getPath: () => root,
     getAppPath: () => root,
+    // Chromium switches the host adds before ready; the harness only records them.
+    commandLine: {
+      getSwitchValue: name => state.switches.get(name) ?? '',
+      appendSwitch(name, value) { state.switches.set(name, value ?? '') },
+    },
     addRecentDocument: value => state.recent.push(value),
     quit() { state.quitCalls++ },
     relaunch() { state.relaunchCalls++; if (state.relaunchFailure) throw new Error('Relaunch failed') },
@@ -1539,6 +1545,24 @@ test('diagnostics fixed-path IPC persists sanitized local records and rejects un
   assert.equal((await h.invoke('diagnostics-write', 'broken')).status,'error')
   await assert.rejects(h.invoke('diagnostics-read', undefined, {sender:h.window.webContents,senderFrame:{url:'design-app://app/index.html'}}))
  } finally { await h.dispose() }
+})
+
+test('the real host switches on the larger program cache before the first window: win32 by default, elsewhere only when asked', async () => {
+  const saved = process.env.CORE_GPU_SHADER_CACHE_LIMITS
+  try {
+    for (const [platform, value, expected] of [
+      ['win32', undefined, 'AggressiveShaderCacheLimits'], ['darwin', undefined, undefined], ['linux', undefined, undefined],
+      ['win32', 'off', undefined], ['darwin', 'on', 'AggressiveShaderCacheLimits'],
+    ]) {
+      if (value === undefined) delete process.env.CORE_GPU_SHADER_CACHE_LIMITS
+      else process.env.CORE_GPU_SHADER_CACHE_LIMITS = value
+      const state = await host({ platform })
+      try { assert.equal(state.switches.get('enable-features'), expected, `${platform} ${value}`) } finally { await state.dispose() }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CORE_GPU_SHADER_CACHE_LIMITS
+    else process.env.CORE_GPU_SHADER_CACHE_LIMITS = saved
+  }
 })
 
 for (const platform of ['darwin', 'win32', 'linux']) {

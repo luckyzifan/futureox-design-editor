@@ -11,7 +11,7 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
   console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export]')

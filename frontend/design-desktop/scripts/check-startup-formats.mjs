@@ -11,7 +11,7 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 import { assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 await assertCurrentDesktopBuild(desktop)
 const option = name => process.argv.slice(2).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const largeSketch = option('large-sketch')

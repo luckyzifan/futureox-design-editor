@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 await assertCurrentDesktopBuild(desktop)
 const requireClient = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect } = requireClient('@playwright/test')
