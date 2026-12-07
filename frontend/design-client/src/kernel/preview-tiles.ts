@@ -18,10 +18,24 @@ export function isScenePathBudget(error: unknown) {
   return failure.failureCategory === 3 && failure.failureCode === 131
 }
 
-/** A wide prepare window is optional. Either aggregate admission failure can
- * retry the same crop without that window; per-path and device failures cannot. */
+/** A dense tile packet that exceeds the host's 128 MiB preparation response
+ * ceiling can be prepared in smaller exact spatial regions without relaxing
+ * the response limit. */
+export function isPreparationResponseBudget(error: unknown) {
+  const failure = renderFailureFields(error)
+  return failure.failureCategory === 3 && failure.failureCode === 147
+}
+
+/** Pure CPU aggregate spatial admission failures that never touch the GPU
+ * device and recover identically by subdividing the spatial crop. */
+export function isCompilerSpatialBudget(error: unknown) {
+  return isAnalyticProgramBudget(error) || isScenePathBudget(error) || isPreparationResponseBudget(error)
+}
+
+/** A wide prepare window is optional. Any aggregate spatial admission failure
+ * can retry the same crop without that window; per-path and device failures cannot. */
 export function prepareWindowRetriable(error: unknown) {
-  return isScenePathBudget(error) || isAnalyticProgramBudget(error)
+  return isCompilerSpatialBudget(error)
 }
 
 /** Remember allocation failures only within one unchanged rendering contract.
@@ -36,7 +50,7 @@ export class PreviewAdmission {
   observe(error: unknown, tile: PreviewTile) {
     const message=String(error)
     if (/device lost|GPU device|has been lost|设备已丢失/i.test(message) ||
-        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(message) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) ||
+        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(message) && !isCompilerSpatialBudget(error) ||
         Math.max(tile.width,tile.height)<=64) return
     this.failed=this.failed.filter(size=>size.width<tile.width||size.height<tile.height)
     if(!this.failed.some(size=>size.width<=tile.width&&size.height<=tile.height))
@@ -90,7 +104,7 @@ export async function renderPreviewRegions(
       // reuses the parked (non-lost) device and its compiled pipelines.
       if (
         /device lost|GPU device|has been lost|设备已丢失/i.test(message) ||
-        !/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(message) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) ||
+        !/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(message) && !isCompilerSpatialBudget(error) ||
         Math.max(tile.width, tile.height) <= 64
       )
         throw error

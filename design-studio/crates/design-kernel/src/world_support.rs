@@ -134,6 +134,139 @@ fn world_entry(doc:&Document,n:&Node,m:Transform,absolute:Transform,depth:u32,fo
         },other=>other,
     };entry
 }
+fn eval_subtree_output(
+    doc: &Document,
+    root_id: &str,
+    stage_matrix: Transform,
+    stage_abs: Transform,
+    root_depth: u32,
+    fonts: &Fonts,
+    frame_limit: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Option<Entry>, String> {
+    struct Frame<'a> {
+        children: &'a [String],
+        next_child: usize,
+        matrix: Transform,
+        absolute: Transform,
+        depth: u32,
+        entry: Entry,
+        child_halo: f64,
+        child_fixed: u32,
+    }
+    let fold_child = |parent: &mut Frame<'_>, c: Entry| {
+        parent.entry.bounds = parent.entry.bounds.union(c.bounds);
+        parent.entry.max_depth = parent.entry.max_depth.max(c.max_depth);
+        for axis in 0..2 {
+            parent.entry.magnitude[axis] = parent.entry.magnitude[axis].max(c.magnitude[axis]);
+        }
+        parent.entry.linear = parent.entry.linear.max(c.linear);
+        parent.entry.translation = parent.entry.translation.max(c.translation);
+        parent.child_halo = parent.child_halo.max(c.path_halo);
+        parent.child_fixed = parent.child_fixed.max(c.fixed_path);
+    };
+    let finalize = |mut entry: Entry, child_halo: f64, child_fixed: u32| -> Entry {
+        entry.path_halo = add(entry.own_halo, child_halo);
+        entry.fixed_path = entry.own_fixed.saturating_add(child_fixed);
+        if let Bounds::Box(b) = entry.bounds {
+            let h = entry.own_halo;
+            entry.bounds = Bounds::Box([
+                (b[0] - h).next_down(),
+                (b[1] - h).next_down(),
+                (b[2] + h).next_up(),
+                (b[3] + h).next_up(),
+            ]);
+            entry.magnitude[0] = add(entry.magnitude[0], h);
+            entry.magnitude[1] = add(entry.magnitude[1], h);
+        }
+        entry
+    };
+    let make_entry = |n: &Node, m: Transform, abs: Transform, depth: u32| -> Entry {
+        if n.visible {
+            world_entry(doc, n, m, abs, depth, fonts, true)
+        } else {
+            Entry {
+                bounds: Bounds::Empty,
+                magnitude: [0.; 2],
+                linear: 0.,
+                translation: 0.,
+                depth,
+                max_depth: depth,
+                own_halo: 0.,
+                path_halo: 0.,
+                own_fixed: 0,
+                fixed_path: 0,
+            }
+        }
+    };
+    let root = &doc.nodes[root_id];
+    let root_m = stage_matrix.concat(root.transform);
+    let root_abs = absolute_concat(stage_abs, root.transform);
+    let root_entry = make_entry(root, root_m, root_abs, root_depth);
+    if !root.visible {
+        return Ok(Some(root_entry));
+    }
+    let frame_bytes = std::mem::size_of::<Frame<'_>>();
+    if frame_bytes > frame_limit {
+        return Ok(None);
+    }
+    let mut stack = vec![Frame {
+        children: root.render_children(),
+        next_child: 0,
+        matrix: root_m,
+        absolute: root_abs,
+        depth: root_depth,
+        entry: root_entry,
+        child_halo: 0.,
+        child_fixed: 0,
+    }];
+    while let Some(top) = stack.last_mut() {
+        crate::render_cancellation::checkpoint()?;
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Scene support publication cancelled".into());
+        }
+        if top.next_child < top.children.len() {
+            let child_id = top.children[top.next_child].as_str();
+            top.next_child += 1;
+            let child = &doc.nodes[child_id];
+            let m = top.matrix.concat(child.transform);
+            let abs = absolute_concat(top.absolute, child.transform);
+            let depth = top.depth.saturating_add(1);
+            let entry = make_entry(child, m, abs, depth);
+            if !child.visible {
+                fold_child(top, entry);
+            } else {
+                let children = child.render_children();
+                if children.is_empty() {
+                    fold_child(top, finalize(entry, 0., 0));
+                } else {
+                    if (stack.len() + 1).saturating_mul(frame_bytes) > frame_limit {
+                        return Ok(None);
+                    }
+                    stack.push(Frame {
+                        children,
+                        next_child: 0,
+                        matrix: m,
+                        absolute: abs,
+                        depth,
+                        entry,
+                        child_halo: 0.,
+                        child_fixed: 0,
+                    });
+                }
+            }
+        } else {
+            let done = stack.pop().unwrap();
+            let finished = finalize(done.entry, done.child_halo, done.child_fixed);
+            if let Some(parent) = stack.last_mut() {
+                fold_child(parent, finished);
+            } else {
+                return Ok(Some(finished));
+            }
+        }
+    }
+    unreachable!("non-empty stack must return via root pop")
+}
 pub(crate) struct WorldSupport {entries:HashMap<String,Entry>,bytes:usize}
 impl WorldSupport {
     /// Validated leaf transforms change only their own support and ancestor
@@ -182,8 +315,118 @@ impl WorldSupport {
     pub(crate) fn build(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize)->Result<Option<Self>,String>{
         Self::build_mode(doc,roots,fonts,budget,false)
     }
+    #[cfg(test)]
     pub(crate) fn build_output(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize)->Result<Option<Self>,String>{
         Self::build_mode(doc,roots,fonts,budget,true)
+    }
+    /// Compute output support strictly for the immediate children of `stage`
+    /// without retaining a transient map of every descendant. Each root entry
+    /// is bit-identical to `build_output(doc, &[stage], ...)` followed by
+    /// `retain_roots(roots)`.
+    pub(crate) fn build_output_roots(
+        doc: &crate::renderer::SharedDocument,
+        stage: &str,
+        roots: &[String],
+        fonts: &Fonts,
+        budget: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<Self>, String> {
+        let limit = LIMIT.min(budget);
+        let stage_node = doc.nodes.get(stage).ok_or("Missing source stage")?;
+        let root_entry_bytes = std::mem::size_of::<(String, Entry)>() + 32;
+        let root_keys: usize = roots.iter().map(String::len).sum();
+        if roots.len().saturating_mul(2 * root_entry_bytes).saturating_add(root_keys) > limit {
+            return Ok(None);
+        }
+        if !stage_node.visible || roots.is_empty() {
+            return Ok(Some(Self { entries: HashMap::new(), bytes: 0 }));
+        }
+        let stage_matrix = Transform::default().concat(stage_node.transform);
+        let stage_abs = absolute_concat(Transform::default(), stage_node.transform);
+        let frame_limit = limit / 2;
+        #[cfg(not(target_arch = "wasm32"))]
+        let computed: Vec<Option<Entry>> = {
+            let pool = crate::worker_pool::global();
+            if roots.len() >= 8 && pool.concurrency() >= 2 {
+                let total = roots.len();
+                let roots_arc = std::sync::Arc::new(roots.to_vec());
+                let doc_arc = doc.clone();
+                let fonts_clone = fonts.clone();
+                let batch_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                    cancel.load(std::sync::atomic::Ordering::Acquire),
+                ));
+                let external_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let budget_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let results = std::sync::Arc::new(std::sync::Mutex::new(vec![None; total]));
+                let per_worker_limit = (frame_limit / pool.concurrency()).max(64 * 1024);
+                let roots_ref = std::sync::Arc::clone(&roots_arc);
+                let results_ref = std::sync::Arc::clone(&results);
+                let budget_ref = std::sync::Arc::clone(&budget_exceeded);
+                let ext_ref = std::sync::Arc::clone(&external_cancelled);
+                pool.execute_indexed(total, std::sync::Arc::clone(&batch_cancel), move |index, cancel_flag| {
+                    let id = &roots_ref[index];
+                    match eval_subtree_output(&doc_arc, id, stage_matrix, stage_abs, 1, &fonts_clone, per_worker_limit, cancel_flag) {
+                        Ok(Some(entry)) => {
+                            if let Ok(mut guard) = results_ref.lock() {
+                                guard[index] = Some(entry);
+                            }
+                        }
+                        Ok(None) => {
+                            budget_ref.store(true, std::sync::atomic::Ordering::Release);
+                            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        Err(_) => {
+                            ext_ref.store(true, std::sync::atomic::Ordering::Release);
+                            cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                })?;
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Scene support publication cancelled".into());
+                }
+                if budget_exceeded.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(None);
+                }
+                if external_cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("PREVIEW_CANCELLED".into());
+                }
+                match std::sync::Arc::try_unwrap(results) {
+                    Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
+                    Err(shared) => shared.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect(),
+                }
+            } else {
+                let mut out = Vec::with_capacity(roots.len());
+                for id in roots {
+                    match eval_subtree_output(doc, id, stage_matrix, stage_abs, 1, fonts, frame_limit, cancel)? {
+                        Some(entry) => out.push(Some(entry)),
+                        None => return Ok(None),
+                    }
+                }
+                out
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let computed: Vec<Option<Entry>> = {
+            let mut out = Vec::with_capacity(roots.len());
+            for id in roots {
+                match eval_subtree_output(doc, id, stage_matrix, stage_abs, 1, fonts, frame_limit, cancel)? {
+                    Some(entry) => out.push(Some(entry)),
+                    None => return Ok(None),
+                }
+            }
+            out
+        };
+        let mut entries = HashMap::with_capacity(roots.len());
+        for (id, entry) in roots.iter().zip(computed) {
+            if let Some(entry) = entry {
+                entries.insert(id.clone(), entry);
+            }
+        }
+        let bytes = entries.capacity().saturating_mul(root_entry_bytes).saturating_add(entries.keys().map(String::len).sum::<usize>());
+        if bytes > limit {
+            return Ok(None);
+        }
+        Ok(Some(Self { entries, bytes }))
     }
     #[cfg(all(not(target_arch="wasm32"),feature="mapped-source-snapshot"))]
     pub(crate) fn build_source_roots(doc:&Document,stage:&str,roots:&[String],budget:usize,cancel:&std::sync::atomic::AtomicBool)->Result<Option<Self>,String> {
@@ -199,6 +442,7 @@ impl WorldSupport {
         words[9]=e.depth as u64;words[10]=e.max_depth as u64;words[11]=e.own_halo.to_bits();words[12]=e.path_halo.to_bits();
         words[13]=e.own_fixed as u64;words[14]=e.fixed_path as u64;Some(words)
     }
+    #[cfg(test)]
     pub(crate) fn retain_roots(&mut self,roots:&[String]) {
         let mut kept=HashMap::with_capacity(roots.len());
         for id in roots {if let Some(entry)=self.entries.remove(id){kept.insert(id.clone(),entry);}}
@@ -500,6 +744,67 @@ mod tests {
             let options=json!({"pageId":"p","width":16,"height":16,"view":{"x":0,"y":0,"zoom":1},"rasterProfile":"figmaSubpixel","gpuViewport":{"x":0,"y":0,"w":16,"h":16}}).to_string();
             let a=actual.compile_gpu_request(&options).unwrap();let b=reference.compile_gpu_request(&options).unwrap();
             assert_eq!(serde_json::to_string(&serde_json::to_value(a).unwrap()).unwrap(),serde_json::to_string(&serde_json::to_value(b).unwrap()).unwrap(),"clip={clip}");
+        }
+    }
+    #[test]
+    fn build_output_roots_is_bit_exact_with_build_output_and_retain_roots() {
+        let mut nodes = serde_json::Map::new();
+        let mut stage_children = Vec::new();
+        for i in 0..16 {
+            let root = format!("artboard-{i}");
+            let child = format!("rect-{i}");
+            let hidden = format!("hidden-{i}");
+            stage_children.push(json!(root));
+            nodes.insert(root.clone(), json!({
+                "id": root, "kind": "frame", "width": 120, "height": 80,
+                "transform": [1.0, 0.0, 0.0, 1.0, (i as f64) * 150.5, (i as f64) * 23.25],
+                "children": [child, hidden],
+                "effects": if i % 3 == 0 { json!([{"kind": "shadow", "radius": 4.5, "x": 1.5, "y": 2.0, "color": "#000000"}]) } else { json!([]) }
+            }));
+            nodes.insert(child.clone(), json!({
+                "id": child, "kind": "rectangle", "width": 40, "height": 30,
+                "transform": [0.75, 0.125, -0.125, 0.75, 10.25, 8.5],
+                "fills": [{"kind": "solid", "color": "#3366ff"}],
+                "strokes": if i % 2 == 0 { json!([{"width": 2.0, "paint": {"kind": "solid", "color": "#111111"}}]) } else { json!([]) },
+                "effects": if i % 4 == 0 { json!([{"kind": "gaussian-blur", "radius": 3.0, "color": "#000000"}]) } else { json!([]) }
+            }));
+            nodes.insert(hidden.clone(), json!({
+                "id": hidden, "kind": "ellipse", "visible": false, "width": 20, "height": 20,
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            }));
+        }
+        nodes.insert("stage".into(), json!({
+            "id": "stage", "kind": "frame", "width": 4000, "height": 1000,
+            "transform": [1.0, 0.0, 0.0, 1.0, 12.0, -7.0],
+            "children": stage_children
+        }));
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 20, "id": "roots-exact", "name": "roots-exact",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["stage"]}],
+            "nodes": nodes
+        })).unwrap();
+        let roots = doc.nodes["stage"].children.clone();
+        let fonts = Fonts::new();
+        let mut reference = WorldSupport::build_output(&doc, &["stage".into()], &fonts, LIMIT).unwrap().unwrap();
+        reference.retain_roots(&roots);
+        let shared = crate::renderer::SharedDocument::from(doc);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let fast = WorldSupport::build_output_roots(&shared, "stage", &roots, &fonts, LIMIT, &cancel).unwrap().unwrap();
+        assert_eq!(fast.entries.len(), reference.entries.len());
+        for id in &roots {
+            let a = fast.entries.get(id).expect("fast root");
+            let b = reference.entries.get(id).expect("reference root");
+            let bounds_bits = |bounds: Bounds| match bounds {
+                Bounds::Unknown => (0u8, [0u64; 4]),
+                Bounds::Empty => (1u8, [0u64; 4]),
+                Bounds::Box(v) => (2u8, v.map(f64::to_bits)),
+            };
+            assert_eq!(bounds_bits(a.bounds), bounds_bits(b.bounds), "bounds mismatch on {id}");
+            assert_eq!(a.magnitude.map(f64::to_bits), b.magnitude.map(f64::to_bits), "magnitude mismatch on {id}");
+            assert_eq!(a.linear.to_bits(), b.linear.to_bits(), "linear mismatch on {id}");
+            assert_eq!(a.translation.to_bits(), b.translation.to_bits(), "translation mismatch on {id}");
+            assert_eq!((a.depth, a.max_depth, a.own_fixed, a.fixed_path), (b.depth, b.max_depth, b.own_fixed, b.fixed_path));
+            assert_eq!((a.own_halo.to_bits(), a.path_halo.to_bits()), (b.own_halo.to_bits(), b.path_halo.to_bits()));
         }
     }
 
