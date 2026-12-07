@@ -3,7 +3,7 @@ import { defaultLayout, defaultSizing, defaultTextStyle, supportsIndividualStrok
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
 import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
-import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, type FigInstanceTextLayout } from './import-fig-text'
+import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
   if (kind === 'boolean' && typeof value?.boolValue === 'boolean') return value.boolValue
@@ -503,12 +503,7 @@ function letterSpacingPixels(value: any, size: number) {
 }
 
 function styleWeight(style: string) {
-  const name = style.toLowerCase().replace(/[\s_-]/g, '').replace(/italic$/, '')
-  const table: Record<string, number> = {
-    thin: 100, extralight: 200, ultralight: 200, light: 300, regular: 400, normal: 400, book: 400,
-    medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, heavy: 800, black: 900,
-  }
-  return table[name]
+  return parseFigFontStyle(style).weight
 }
 
 function applyText(fields: Record<string, unknown>, override: any, target: { text?: string; textStyle?: ReturnType<typeof defaultTextStyle>; fontSize?: number; textRuns?: import('./model').TextRun[] } | undefined, warnings?: { add(message: string): unknown }) {

@@ -2636,9 +2636,27 @@ impl Engine {
             self.images.retain_document(&doc);
             self.image_planes = crate::image_plane::ImagePlaneCache::default();
         }
-        if self.doc.as_ref().is_some_and(|old| old.fonts != doc.fonts) {
-            self.paths.clear();
+        if let Some(old_doc) = self.doc.as_ref()
+            && old_doc.fonts != doc.fonts
+        {
+            // When doc.fonts only adds new resources without removing or mutating
+            // any existing font entry, non-text vector/shape paths stay valid;
+            // only text nodes and pending CPU/camera caches need invalidation.
+            let pure_addition = old_doc
+                .fonts
+                .iter()
+                .all(|(id, font)| doc.fonts.get(id) == Some(font));
+            if pure_addition {
+                self.paths
+                    .retain(|id, _| doc.nodes.get(id).is_some_and(|n| n.kind != "text"));
+            } else {
+                self.paths.clear();
+            }
             self.line_basis.clear();
+            self.pending_camera = None;
+            self.pending_cpu_geometry = None;
+            self.camera_prepare = None;
+            self.cpu_geometry.clear();
         }
         let same_path = |id: &String| {
             self.doc
@@ -2666,6 +2684,10 @@ impl Engine {
         if self.doc.as_ref().is_some_and(|document| self.fonts.adopt_sketch_source_fonts(document)) {
             self.paths.clear();
             self.line_basis.clear();
+            self.pending_camera = None;
+            self.pending_cpu_geometry = None;
+            self.camera_prepare = None;
+            self.cpu_geometry.clear();
         }
         self.animation_base = None;
         self.animation_sample = None;

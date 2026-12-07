@@ -8,8 +8,9 @@ export type SvgFaceMetrics = {
   axes?: ReadonlyArray<{ tag: string; min: number; max: number }>
 }
 
-export function cssFontStyle(family: string): 'italic' | 'normal' {
-  return /italic|oblique/i.test(family) ? 'italic' : 'normal'
+export function cssFontStyle(family: string, postscript?: string, italic?: boolean): 'italic' | 'normal' {
+  if (italic) return 'italic'
+  return /italic|oblique/i.test(family) || (!!postscript && /italic|oblique/i.test(postscript)) ? 'italic' : 'normal'
 }
 
 function weightToken(value: number): string | undefined {
@@ -22,7 +23,7 @@ function weightToken(value: number): string | undefined {
 export function svgFontFaceCss(family: string, data: string, mime: string, format: string, face?: SvgFaceMetrics, legacy = false): string {
   const quoted = '"' + Array.from(family, character => `\\${character.codePointAt(0)!.toString(16)} `).join('') + '"'
   if (legacy) return `@font-face{font-family:${quoted};src:url("data:${mime};base64,${data}") format("${format}");}`
-  const style = cssFontStyle(family)
+  const style = cssFontStyle(family, undefined, face?.italic)
   const axis = face?.axes?.find(item => item.tag === 'wght')
   const range = face?.variable && axis && axis.min < axis.max ? [weightToken(axis.min), weightToken(axis.max)] : undefined
   const weight = range?.[0] && range[1] ? `${range[0]} ${range[1]}` : weightToken(face?.weight ?? NaN)

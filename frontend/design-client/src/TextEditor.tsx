@@ -12,6 +12,7 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource, type FontSourceRecord } from './font-matching'
 import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
+import { splitFamilyAndStyle } from './font-family-groups'
 import { boundedBatchFacesForDocument, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
 import { withFontResource } from './font-management'
@@ -460,7 +461,7 @@ export function CanvasTextEditor({
     finishAfterFont.current = false
     const range = selection
     if (range[0] < range[1]) {
-      style({ fontId: resolved.fontId, weight: resolved.weight }, range, resolved.resource)
+      style({ fontId: resolved.fontId, weight: resolved.weight, italic: resolved.italic }, range, resolved.resource)
       pendingEditsChanged(editor)
       return
     }
@@ -468,7 +469,7 @@ export function CanvasTextEditor({
     const existingPending = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
     typingStyle.current = {
       offset: range[0],
-      patch: { ...existingPending, fontId: resolved.fontId, weight: resolved.weight },
+      patch: { ...existingPending, fontId: resolved.fontId, weight: resolved.weight, italic: resolved.italic },
     }
     pendingEditsChanged(editor)
     if (!blurred.current) select(...range)
@@ -666,7 +667,13 @@ export function CanvasTextEditor({
   const runFontId = pendingAtCaret?.fontId ?? activeRun?.fontId ?? '',
     effectiveRunFontId = runFontId || draft.textStyle?.fontId || 'default',
     runWeight = pendingAtCaret?.weight ?? activeRun?.weight ?? draft.textStyle?.weight ?? 400,
-    runItalic = !!(pendingAtCaret?.italic ?? activeRun?.italic)
+    effectiveRunFontMeta = stagedFonts?.[effectiveRunFontId] ?? document.fonts?.[effectiveRunFontId],
+    runItalic =
+      pendingAtCaret?.italic ??
+      activeRun?.italic ??
+      (effectiveRunFontMeta
+        ? splitFamilyAndStyle(effectiveRunFontMeta.family ?? '', effectiveRunFontMeta.postscript).italic
+        : false)
   // Matrix maps document coordinates into canvas CSS pixels. Only the anchor
   // uses it: controls remain outside the transformed text surface.
   const selectionPoint = point(selection[0])
@@ -732,42 +739,38 @@ export function CanvasTextEditor({
             if (e.target.value) style({ fontSize: Number(e.target.value) / propertyUnits(editor.state.doc, node.id).style })
           }}
         />
-        {uiMode === 'figma' && (
-          <>
-            <FigmaFontPicker
-              variant="toolbar"
-              portalContainer={root.current}
-              editor={editor}
-              docFonts={document.fonts}
-              draftFonts={stagedFonts}
-              activeFontId={effectiveRunFontId}
-              activeWeight={runWeight}
-              activeItalic={runItalic}
-              allowInherit
-              isInherited={runFontId === ''}
-              onSelectResolved={applyToolbarFont}
-              onSelectInherit={clearToolbarFont}
-              onImportFiles={importToolbarFonts}
-              onBeforeOpen={sync}
-              onRestoreFocus={() => select(...selection)}
-            />
-            <FigmaFontStyleSelect
-              variant="toolbar"
-              editor={editor}
-              docFonts={document.fonts}
-              draftFonts={stagedFonts}
-              activeFontId={effectiveRunFontId}
-              activeWeight={runWeight}
-              activeItalic={runItalic}
-              onSelectResolved={applyToolbarFont}
-            />
-          </>
-        )}
+        <FigmaFontPicker
+          variant="toolbar"
+          portalContainer={root.current}
+          editor={editor}
+          docFonts={document.fonts}
+          draftFonts={stagedFonts}
+          activeFontId={effectiveRunFontId}
+          activeWeight={runWeight}
+          activeItalic={runItalic}
+          allowInherit
+          isInherited={runFontId === ''}
+          onSelectResolved={applyToolbarFont}
+          onSelectInherit={clearToolbarFont}
+          onImportFiles={importToolbarFonts}
+          onBeforeOpen={sync}
+          onRestoreFocus={() => select(...selection)}
+        />
+        <FigmaFontStyleSelect
+          variant="toolbar"
+          editor={editor}
+          docFonts={document.fonts}
+          draftFonts={stagedFonts}
+          activeFontId={effectiveRunFontId}
+          activeWeight={runWeight}
+          activeItalic={runItalic}
+          onSelectResolved={applyToolbarFont}
+        />
         <select
           ref={typeface}
           aria-label={tr('选中文字字体')}
-          tabIndex={uiMode === 'figma' ? -1 : undefined}
-          className={uiMode === 'figma' ? 'sr-only-typeface-select' : undefined}
+          tabIndex={-1}
+          className="sr-only-typeface-select"
           value={runFontId}
           onChange={(e) => void chooseFont(e.target.value)}
           onKeyDown={e => {

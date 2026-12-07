@@ -1,0 +1,66 @@
+{
+  "family": "Roboto",
+  "version": "Version 3.015; 2026",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/roboto",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/roboto/OFL.txt",
+      "bytes": 4394,
+      "sha1": "8bb4fe6d98df62b3a8d082c438b393d961ca94a6",
+      "sha256": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41"
+    },
+    {
+      "file": "Roboto-Variable.ttf",
+      "upstreamFile": "Roboto[wdth,wght].ttf",
+      "style": "Regular",
+      "postscript": "Roboto-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          400.0,
+          900.0
+        ],
+        [
+          "wdth",
+          75.0,
+          100.0,
+          100.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 488584,
+      "sha1": "764a6afeae3101d6ca0299e9de789d4921ea1126",
+      "sha256": "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134"
+    },
+    {
+      "file": "Roboto-Italic.ttf",
+      "upstreamFile": "Roboto-Italic[wdth,wght].ttf",
+      "style": "Italic",
+      "postscript": "Roboto-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          400.0,
+          900.0
+        ],
+        [
+          "wdth",
+          75.0,
+          100.0,
+          100.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/roboto/Roboto-Italic%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 530944,
+      "sha1": "36da2dbaee97d51e21bf934c58a9e4581462b830",
+      "sha256": "9725a847af6b460ffca162ae66d20dad48b01876137947180b42d7dcd7887182"
+    }
+  ]
+}

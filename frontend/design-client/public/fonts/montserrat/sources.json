@@ -1,0 +1,54 @@
+{
+  "family": "Montserrat",
+  "version": "Version 9.000",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/montserrat",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/montserrat/OFL.txt",
+      "bytes": 4400,
+      "sha1": "c6e5a0782514a498ac406c73aee2c0fe4170188b",
+      "sha256": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e"
+    },
+    {
+      "file": "Montserrat-Variable.ttf",
+      "upstreamFile": "Montserrat[wght].ttf",
+      "style": "Regular",
+      "postscript": "Montserrat-Thin",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          100.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/montserrat/Montserrat%5Bwght%5D.ttf",
+      "bytes": 744936,
+      "sha1": "071f7ef85781d3df3e9611d8a25fb677e08b9c76",
+      "sha256": "0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7"
+    },
+    {
+      "file": "Montserrat-Italic.ttf",
+      "upstreamFile": "Montserrat-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Montserrat-ThinItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          100.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/montserrat/Montserrat-Italic%5Bwght%5D.ttf",
+      "bytes": 762376,
+      "sha1": "b57f6aa601698c7c8c9f43218ff85f3f7664d53f",
+      "sha256": "51607f316bc020e59f03cbf51543eecffbea501c0b31d73e5b82927c5cca442c"
+    }
+  ]
+}

@@ -90,7 +90,7 @@ export async function parseFontFileBytes(
     const styleName = (face.typographicStyle || '').trim() || (face.style || '').trim()
     if (!familyName) continue
     const index = Number.isSafeInteger(face.index) && face.index >= 0 ? face.index : 0
-    const id = index > 0 ? `${digest}-${index}` : digest
+    const id = `${digest}-${index}`
     const postscript = (face.postscript || '').trim()
     const fullLabel = `${familyName} ${styleName}`.trim().slice(0, 200)
     faces.push({
@@ -259,9 +259,9 @@ export function installAndApplyImportedFonts(
   // in ONE atomic undoable Editor.change!
   const sourceMatches = new Map<string, { id: string; resource: FontResource }>()
   for (const face of accepted) {
-    if (face.postscript) sourceMatches.set(face.postscript, { id: face.id, resource: face.resource })
-    sourceMatches.set(face.resource.family, { id: face.id, resource: face.resource })
-    sourceMatches.set(face.familyName, { id: face.id, resource: face.resource })
+    if (face.postscript && !sourceMatches.has(face.postscript)) sourceMatches.set(face.postscript, { id: face.id, resource: face.resource })
+    if (!sourceMatches.has(face.resource.family)) sourceMatches.set(face.resource.family, { id: face.id, resource: face.resource })
+    if (!sourceMatches.has(face.familyName)) sourceMatches.set(face.familyName, { id: face.id, resource: face.resource })
   }
 
   // If text layers are selected, run applySelectionFont with a batch companion installer so shared-style

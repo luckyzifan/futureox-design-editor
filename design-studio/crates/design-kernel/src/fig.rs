@@ -1202,21 +1202,39 @@ fn blank_paint(kind: &str) -> Paint {
     }
 }
 
+/// Whether a fig `FontName.style` or PostScript font name denotes an italic/oblique cut.
+pub(crate) fn style_italic(fig_style: &str) -> bool {
+    let lower = fig_style.to_ascii_lowercase();
+    lower.contains("italic") || lower.contains("oblique")
+}
+
 /// Numeric CSS-like font weight for a fig `FontName.style` string
-/// ("Bold", "Semi Bold", "Light Italic", …). `None` keeps the base weight.
-fn style_weight(fig_style: &str) -> Option<f32> {
-    let lower = fig_style.to_ascii_lowercase().replace([' ', '-'], "");
-    let lower = lower.trim_end_matches("italic").to_string();
-    Some(match lower.as_str() {
-        "thin" => 100.,
+/// ("Bold", "Semi Bold", "Light Italic", "Italic", …). `None` keeps the base weight.
+pub(crate) fn style_weight(fig_style: &str) -> Option<f32> {
+    let raw = fig_style.to_ascii_lowercase().replace([' ', '-', '_'], "");
+    if raw.is_empty() {
+        return None;
+    }
+    let has_italic = raw.contains("italic") || raw.contains("oblique");
+    let stripped = raw
+        .replace("italic", "")
+        .replace("oblique", "")
+        .replace("condensed", "")
+        .replace("narrow", "")
+        .replace("expanded", "")
+        .replace("extended", "");
+    Some(match stripped.as_str() {
+        "" if has_italic => 400.,
+        "hairline" | "thin" => 100.,
         "extralight" | "ultralight" => 200.,
         "light" => 300.,
-        "regular" | "normal" | "book" => 400.,
+        "regular" | "normal" | "book" | "roman" => 400.,
         "medium" => 500.,
         "semibold" | "demibold" => 600.,
         "bold" => 700.,
-        "extrabold" | "ultrabold" | "heavy" => 800.,
-        "black" => 900.,
+        "extrabold" | "ultrabold" => 800.,
+        "heavy" | "black" => 900.,
+        "extrablack" | "ultrablack" => 950.,
         _ => return None,
     })
 }
@@ -3663,6 +3681,7 @@ pub(crate) fn styled_text_runs(
             Some((axes, weight)) => (Some(axes), weight),
             None => (None, None),
         };
+        let run_style = entry.get("fontName").and_then(|f| str_of(f, "style"));
         let mut run = crate::font::TextRun {
             variations: axes,
             features: None,
@@ -3670,7 +3689,7 @@ pub(crate) fn styled_text_runs(
             text_case: text_case_of(str_of(entry, "textCase")),
             color: None,
             underline: false,
-            italic: false,
+            italic: run_style.is_some_and(style_italic),
             strikethrough: false,
             link: None,
             start,
@@ -3684,11 +3703,7 @@ pub(crate) fn styled_text_runs(
         if let Some(size) = entry.get("fontSize").and_then(Value::as_f64) {
             run.font_size = Some(size.max(1.));
         }
-        if let Some(weight) = entry
-            .get("fontName")
-            .and_then(|f| str_of(f, "style"))
-            .and_then(style_weight)
-        {
+        if let Some(weight) = run_style.and_then(style_weight) {
             run.weight = Some(weight);
         }
         if let Some((slot, value)) = axis_weight {

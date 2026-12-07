@@ -1,4 +1,4 @@
-import { bundledImportFonts, digestSourceFonts, isBundledTypeface } from './bundled-import-fonts'
+import { bundledFontPath, bundledImportFonts, digestSourceFonts, isBundledTypeface } from './bundled-import-fonts'
 import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, FONT_CATALOG, parseFontStyle, recognizedFontStyle } from './font-catalog'
 import type { FontResource } from './font-matching'
 import type { DesignDocument } from './model'
@@ -225,24 +225,45 @@ export function buildUnifiedFontFamilies(params: {
     }
   }
 
-  // 2. Bundled OFL faces (Poppins, Inter, ABeeZee, DejaVu Sans)
+  // 2. Bundled OFL & Bitstream Vera faces (static cuts + variable weight presets)
   for (const face of bundledImportFonts) {
     const id = `${face.sha}-0`
     const inDoc = Object.hasOwn(mergedDocFonts, id)
     const group = ensureGroup(face.family)
     group.sources.builtin = true
     if (inDoc) group.sources.document = true
-    group.samplePostscript ??= face.postscript
+    if (!group.samplePostscript || face.style === 'Regular') group.samplePostscript = face.postscript
     const parsed = parseFontStyle(face.style)
-    group.styles.push({
-      key: `builtin:${id}`,
-      label: face.style,
-      weight: parsed.weight ?? 400,
-      italic: parsed.italic,
-      source: inDoc ? 'document' : 'builtin',
-      fontId: id,
-      postscript: face.postscript,
-    })
+    if (face.variable && face.wght) {
+      group.variable = true
+      const [minW, maxW] = face.wght
+      for (const [weightLabel, weight] of VARIABLE_WEIGHT_PRESETS) {
+        if (weight < minW || weight > maxW) continue
+        const styleLabel = parsed.italic
+          ? (weight === 400 ? 'Italic' : `${weightLabel} Italic`)
+          : weightLabel
+        group.styles.push({
+          key: `builtin:${id}:${weight}:${parsed.italic ? 'i' : 'n'}`,
+          label: styleLabel,
+          weight,
+          italic: parsed.italic,
+          source: inDoc ? 'document' : 'builtin',
+          fontId: id,
+          postscript: face.postscript,
+          variable: true,
+        })
+      }
+    } else {
+      group.styles.push({
+        key: `builtin:${id}`,
+        label: face.style,
+        weight: parsed.weight ?? 400,
+        italic: parsed.italic,
+        source: inDoc ? 'document' : 'builtin',
+        fontId: id,
+        postscript: face.postscript,
+      })
+    }
   }
 
   // Include Inter Variable (v3.19) extra weights (Thin/ExtraLight/Light/ExtraBold/Black) in Inter family,
@@ -484,7 +505,7 @@ export function resolveActiveFamilyAndStyle(
 // --- Live Font Preview Registration (Browser & Electron Chromium) ---
 
 const registeredPreviewIds = new Set<string>()
-let bundledPreviewRegistered = false
+const registeredBundledPreviewFamilies = new Set<string>()
 
 export function previewCssFamilyForId(id: string): string {
   const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
@@ -501,32 +522,44 @@ function canRegisterBrowserFontFaces(): boolean {
   )
 }
 
-const BUNDLED_PREVIEW_URLS: ReadonlyArray<readonly [string, string]> = [
-  ['Noto Sans SC', './fonts/NotoSansSC.ttf'],
-  ['Inter', './fonts/inter/Inter-Regular.ttf'],
-  ['Poppins', './fonts/poppins/Poppins-Regular.ttf'],
-  ['ABeeZee', './fonts/abeezee/ABeeZee-Regular.ttf'],
-  ['DejaVu Sans', './fonts/dejavu/DejaVuSans.ttf'],
-]
+const BUNDLED_PREVIEW_BY_FAMILY: ReadonlyMap<string, string> = (() => {
+  const urls = new Map<string, string>([
+    ['Noto Sans SC', './fonts/NotoSansSC.ttf'],
+  ])
+  for (const face of bundledImportFonts) {
+    if (face.style !== 'Regular' || urls.has(face.family)) continue
+    urls.set(face.family, `./fonts/${bundledFontPath(face)}?v=${face.sha}`)
+  }
+  return urls
+})()
+
+/** Lazily register CSS preview FontFaces only for currently visible bundled families
+ * when the font picker popover is opened. Avoids eager multi-MB font downloads on text selection. */
+export function ensureBundledFamilyPreviews(families: readonly Pick<UnifiedFontFamily, 'family'>[]): void {
+  if (!canRegisterBrowserFontFaces()) return
+  for (const item of families) {
+    if (registeredBundledPreviewFamilies.has(item.family)) continue
+    const url = BUNDLED_PREVIEW_BY_FAMILY.get(item.family)
+    if (!url) continue
+    registeredBundledPreviewFamilies.add(item.family)
+    try {
+      const face = new FontFace(item.family, `url("${url}")`)
+      void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
+    } catch {
+      // Ignore preview-only load failures in restricted sandboxes
+    }
+  }
+}
 
 export function ensureLiveFontPreviews(
   docFonts?: DesignDocument['fonts'],
   draftFonts?: Record<string, FontResource>,
 ): void {
   if (!canRegisterBrowserFontFaces()) return
-  if (!bundledPreviewRegistered) {
-    bundledPreviewRegistered = true
-    for (const [family, url] of BUNDLED_PREVIEW_URLS) {
-      try {
-        const face = new FontFace(family, `url("${url}")`)
-        void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
-      } catch {
-        // Ignore preview-only load failures in restricted sandboxes
-      }
-    }
-  }
   const merged = { ...(docFonts ?? {}), ...(draftFonts ?? {}) }
   for (const [id, resource] of Object.entries(merged)) {
+    // Bundled fonts are previewed lazily via immutable-cached URLs rather than main-thread atob().
+    if (isBundledTypeface(id)) continue
     if (registeredPreviewIds.has(id) || (resource.index && resource.index > 0)) continue
     if (registeredPreviewIds.size >= 96) break
     registeredPreviewIds.add(id)

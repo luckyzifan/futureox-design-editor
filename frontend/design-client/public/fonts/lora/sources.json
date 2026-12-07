@@ -1,0 +1,54 @@
+{
+  "family": "Lora",
+  "version": "Version 3.008",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lora",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lora/OFL.txt",
+      "bytes": 4423,
+      "sha1": "ab2ab106f272cbda28040912339aacc462d87419",
+      "sha256": "1d9a970809ac804b582a6ce7f0ebc4e7fefcbfd7ff6299cad35ee656a21be716"
+    },
+    {
+      "file": "Lora-Variable.ttf",
+      "upstreamFile": "Lora[wght].ttf",
+      "style": "Regular",
+      "postscript": "Lora-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400.0,
+          400.0,
+          700.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lora/Lora%5Bwght%5D.ttf",
+      "bytes": 212196,
+      "sha1": "2b770fae41c7e1ee781ed458bd3df94e3dc0fce3",
+      "sha256": "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7"
+    },
+    {
+      "file": "Lora-Italic.ttf",
+      "upstreamFile": "Lora-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Lora-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400.0,
+          400.0,
+          700.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lora/Lora-Italic%5Bwght%5D.ttf",
+      "bytes": 221232,
+      "sha1": "eaebae22bb425221932ec05e297ae74504891012",
+      "sha256": "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "family": "Oswald",
+  "version": "Version 4.103;gftools[0.9.33.dev8+g029e19f]",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/oswald",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/oswald/OFL.txt",
+      "bytes": 4483,
+      "sha1": "1f876e658ea94655f710e739ca884b111d9910c2",
+      "sha256": "0fd731a904b729a4e02eaf5e8ebd06783edd9abe400e8882760160230675b652"
+    },
+    {
+      "file": "Oswald-Variable.ttf",
+      "upstreamFile": "Oswald[wght].ttf",
+      "style": "Regular",
+      "postscript": "Oswald-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          400.0,
+          700.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/oswald/Oswald%5Bwght%5D.ttf",
+      "bytes": 172088,
+      "sha1": "915239d305bb1c5505590264a619e97f8b1918a7",
+      "sha256": "5b38c246e255a12f5712d640d56bcced0472466fc68983d2d0410ec0457c2817"
+    }
+  ]
+}

@@ -10,6 +10,21 @@
 | Inter 3.19 | `inter/v3.19/Inter.ttf` | OFL-1.1，见同目录 `LICENSE.txt` | https://github.com/rsms/inter/releases/tag/v3.19 中的 `Inter Variable/Inter.ttf`。FIG 摘要匹配时使用这份可变字体，校验值见 `inter/sources.json`。 |
 | ABeeZee | `abeezee/ABeeZee-{Regular,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/5bb28733cec313b63fbd415b574b5ae35c8aa8b8/ofl/abeezee |
 | DejaVu Sans / Serif | `dejavu/DejaVu{Sans,Serif}.ttf` | Bitstream Vera + DejaVu 变更，见 `dejavu/COPYRIGHT.txt` | https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37 （发行版 `fonts-dejavu-core` 2.37 同一文件，校验见 `dejavu/sources.json`） |
+| Roboto | `roboto/Roboto-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/roboto （可变字重 100–900，校验见 `roboto/sources.json`） |
+| Open Sans | `opensans/OpenSans-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/opensans （可变字重 300–800，校验见 `opensans/sources.json`） |
+| Montserrat | `montserrat/Montserrat-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/montserrat （可变字重 100–900，校验见 `montserrat/sources.json`） |
+| Source Sans 3 | `sourcesans3/SourceSans3-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcesans3 （可变字重 200–900，校验见 `sourcesans3/sources.json`） |
+| DM Sans | `dmsans/DMSans-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmsans （可变字重 100–1000，校验见 `dmsans/sources.json`） |
+| Plus Jakarta Sans | `plusjakartasans/PlusJakartaSans-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/plusjakartasans （可变字重 200–800，校验见 `plusjakartasans/sources.json`） |
+| Nunito | `nunito/Nunito-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/nunito （可变字重 200–1000，校验见 `nunito/sources.json`） |
+| Playfair Display | `playfairdisplay/PlayfairDisplay-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/playfairdisplay （可变字重 400–900，校验见 `playfairdisplay/sources.json`） |
+| Lora | `lora/Lora-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/lora （可变字重 400–700，校验见 `lora/sources.json`） |
+| JetBrains Mono | `jetbrainsmono/JetBrainsMono-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/jetbrainsmono （可变字重 100–800，校验见 `jetbrainsmono/sources.json`） |
+| Roboto Mono | `robotomono/RobotoMono-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/robotomono （可变字重 100–700，校验见 `robotomono/sources.json`） |
+| Oswald | `oswald/Oswald-Variable.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/oswald （可变字重 200–700，校验见 `oswald/sources.json`） |
+| Work Sans | `worksans/WorkSans-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/worksans （可变字重 100–900，校验见 `worksans/sources.json`） |
+| Manrope | `manrope/Manrope-Variable.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/manrope （可变字重 200–800，校验见 `manrope/sources.json`） |
+| Raleway | `raleway/Raleway-{Variable,Italic}.ttf` | OFL-1.1 | https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/raleway （可变字重 100–900，校验见 `raleway/sources.json`） |
 | Noto Sans SC | `NotoSansSC.ttf` | OFL-1.1 | 画布中文渲染已经使用。约 17MB，不复制进每一份导入文档。上游：https://github.com/notofonts/noto-cjk |
 
 还没打进仓库、但可以自行下载的家族：

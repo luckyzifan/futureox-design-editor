@@ -1668,6 +1668,7 @@ export class Editor {
     }
     this.undoStack.pop()
     this.redoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,
@@ -1708,6 +1709,7 @@ export class Editor {
     }
     this.redoStack.pop()
     this.undoStack.push({ page: this.state.page, selection: this.state.selection, label: h.label })
+    activateDocumentFonts(doc)
     const editIdentity = { documentId: doc.id, session: this.sessionGeneration, revision: this.state.version + 1 }
     const result = { status: 'committed' as const, revision: editIdentity.revision }
     this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: doc, pageId: h.page,

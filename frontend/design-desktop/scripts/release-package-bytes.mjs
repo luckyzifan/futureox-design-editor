@@ -352,10 +352,8 @@ function packagedFfmpegName(repoRelative) {
 
 function fontLicense(relative) {
   const value = relative.toLowerCase()
-  if (value.includes('/poppins/')) return 'OFL-1.1'
-  if (value.includes('/inter/')) return 'OFL-1.1'
   if (value.includes('/dejavu/')) return 'Bitstream Vera'
-  if (value.includes('/abeezee/')) return 'OFL-1.1'
+  if (value.includes('/fonts/')) return 'OFL-1.1'
   if (value.includes('notosanssc')) return 'OFL-1.1'
   return null
 }

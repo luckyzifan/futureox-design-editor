@@ -154,3 +154,47 @@ test('verified font memoization isolates caller mutations and still rejects tamp
   expect(tampered.fonts?.[fontId]).toBeUndefined()
   expect(res.missing).toContain('Inter Regular')
 })
+
+test('expanded Figma/Sketch variable font families match natively without false weight-substitution warnings', async () => {
+  const doc = blank('Expanded Built-in Fonts')
+  const cases = [
+    { source: 'Roboto SemiBold', expectedFamily: 'Roboto', expectedPostscript: 'Roboto-Regular' },
+    { source: 'Roboto Bold Italic', expectedFamily: 'Roboto', expectedPostscript: 'Roboto-Italic' },
+    { source: 'Open Sans Light', expectedFamily: 'Open Sans', expectedPostscript: 'OpenSans-Regular' },
+    { source: 'Montserrat ExtraBold', expectedFamily: 'Montserrat', expectedPostscript: 'Montserrat-Thin' },
+    { source: 'Source Sans Pro Medium', expectedFamily: 'Source Sans 3', expectedPostscript: 'SourceSans3-Roman' },
+    { source: 'DM Sans Bold', expectedFamily: 'DM Sans', expectedPostscript: 'DMSans-9ptRegular' },
+    { source: 'Plus Jakarta Sans SemiBold', expectedFamily: 'Plus Jakarta Sans', expectedPostscript: 'PlusJakartaSans-Regular' },
+    { source: 'Nunito Bold', expectedFamily: 'Nunito', expectedPostscript: 'Nunito-ExtraLight' },
+    { source: 'Playfair Display Italic', expectedFamily: 'Playfair Display', expectedPostscript: 'PlayfairDisplay-Italic' },
+    { source: 'Lora Medium Italic', expectedFamily: 'Lora', expectedPostscript: 'Lora-Italic' },
+    { source: 'JetBrains Mono Bold', expectedFamily: 'JetBrains Mono', expectedPostscript: 'JetBrainsMono-Regular' },
+    { source: 'Roboto Mono Medium', expectedFamily: 'Roboto Mono', expectedPostscript: 'RobotoMono-Regular' },
+    { source: 'Oswald SemiBold', expectedFamily: 'Oswald', expectedPostscript: 'Oswald-Regular' },
+    { source: 'Work Sans SemiBold', expectedFamily: 'Work Sans', expectedPostscript: 'WorkSans-Regular' },
+    { source: 'Manrope Bold', expectedFamily: 'Manrope', expectedPostscript: 'Manrope-ExtraLight' },
+    { source: 'Raleway Light', expectedFamily: 'Raleway', expectedPostscript: 'Raleway-Thin' },
+    { source: 'DejaVu Serif', expectedFamily: 'DejaVu Serif', expectedPostscript: 'DejaVuSerif' },
+  ]
+  const fontSources: NonNullable<ReturnType<typeof emptySystem>['fontSources']> = {}
+  const nodesBySource = new Map<string, ReturnType<typeof node>>()
+  for (let i = 0; i < cases.length; i++) {
+    const t = node('text', 0, i * 28, 180, 24)
+    t.text = cases[i].source
+    t.textStyle = defaultTextStyle()
+    doc.nodes[t.id] = t
+    fontSources[t.id] = { style: cases[i].source }
+    nodesBySource.set(cases[i].source, t)
+  }
+  doc.designSystem = { ...emptySystem(), fontSources }
+  const matched = await matchBundledImportFonts(doc)
+  expect(matched.missing).toEqual([])
+  expect(matched.substitutions).toEqual([])
+  for (const item of cases) {
+    const t = nodesBySource.get(item.source)!
+    const fontId = t.textStyle!.fontId
+    expect(fontId, item.source).toMatch(/^[0-9a-f]{64}-0$/)
+    expect(doc.fonts?.[fontId]?.postscript, item.source).toBe(item.expectedPostscript)
+    expect(matched.families).toContain(item.expectedFamily)
+  }
+})

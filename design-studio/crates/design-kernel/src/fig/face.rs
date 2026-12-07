@@ -32,7 +32,11 @@ impl Name {
         let name = Self {
             family: fields.get("family")?.as_str()?.to_string(),
             style: fields.get("style")?.as_str()?.to_string(),
-            postscript: fields.get("postscript")?.as_str()?.to_string(),
+            postscript: fields
+                .get("postscript")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         };
         name.valid().then_some(name)
     }
@@ -51,18 +55,13 @@ impl Name {
         use ttf_parser::name_id as id;
         let bytes = STANDARD.decode(resource.data.rsplit(',').next()?).ok()?;
         let face = ttf_parser::Face::parse(&bytes, resource.index).ok()?;
-        let name = |key| {
-            face.names()
-                .into_iter()
-                .filter(|n| n.name_id == key)
-                .filter_map(|n| n.to_string())
-                .find(|s| plain(s))
+        let name = |keys: &[u16]| {
+            crate::font::face_name_value(&face, keys).filter(|s| plain(s))
         };
-        let family = name(id::TYPOGRAPHIC_FAMILY)
-            .or_else(|| name(id::FAMILY))
+        let family = name(&[id::TYPOGRAPHIC_FAMILY, id::FAMILY])
             .unwrap_or_else(|| resource.family.clone());
-        let style = name(id::TYPOGRAPHIC_SUBFAMILY).or_else(|| name(id::SUBFAMILY))?;
-        let postscript = name(id::POST_SCRIPT_NAME)
+        let style = name(&[id::TYPOGRAPHIC_SUBFAMILY, id::SUBFAMILY])?;
+        let postscript = name(&[id::POST_SCRIPT_NAME])
             .or_else(|| resource.postscript.clone())
             .unwrap_or_default();
         let selected = Self {
