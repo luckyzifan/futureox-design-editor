@@ -2968,7 +2968,7 @@ export class GpuRenderer {
     const message = error instanceof Error ? error.message : String(error)
     return /^Decoded image budget exceeded|^Invalid PNG row upload dimensions/.test(message)
   }
-  private sourceImagePaint(n:GpuNode,p:GpuPaint){
+  private sourceImagePaint(n:GpuNode,p:GpuPaint,deferPressure=false){
     if(!this.driver.managed||this.driver.hdr||this.driver.displayMath||
         !p.image||!this.managedImageLoader||!this.driver.uploadParameters||!this.driver.uploadLinear||
         this.scene.compactImageFields===false||this.imageAtlas)return
@@ -2987,6 +2987,8 @@ export class GpuRenderer {
     if(level!==0&&!displayWindow)return
     const sizeHint:[number,number]|undefined=!coherentWindow&&displayWindow
       ? (this.imageDims.get(uri)??(sourceRef?[sourceRef.width,sourceRef.height]:sourceBitmapDimensions(uri))) : undefined
+    const canStreamNativeWindow=level===0&&displayWindow&&!!sourceRef?.samples&&
+      (!this.scene.colorManagement||this.scene.colorManagement.documentSpace==='srgb')
     // Display only. When a full float upload at the geometric mip level does
     // not fit the remaining host budget (or its base exceeds whole-image decode
     // limits), sample the exact visible texels without raising frameBudget.
@@ -2997,8 +2999,9 @@ export class GpuRenderer {
         (isStreamablePng&&!linearImageDimensionsSupported(width,height)))
       const oversize=baseCannotMip||mipBytes>this.frameBudget||mw>limit||mh>limit||
         (level===0&&displayWindow&&isStreamablePng&&!linearImageDimensionsSupported(width,height))
-      const pressure=displayWindow&&this.workingBytes+mipBytes>this.frameBudget
-      return {oversize,pressure,baseCannotMip,mipWidth:mw,mipHeight:mh}
+      const dominantNative=canStreamNativeWindow&&mipBytes*2>this.frameBudget
+      const pressure=dominantNative||(!deferPressure&&displayWindow&&this.workingBytes+mipBytes>this.frameBudget)
+      return {oversize,pressure,dominantNative,baseCannotMip,mipWidth:mw,mipHeight:mh,mipBytes}
     }
     if(!coherentWindow){
       if(!sizeHint)return
@@ -3007,10 +3010,17 @@ export class GpuRenderer {
     }
     const dims=this.baseDims(uri),source=n.previewSource||n,b=source.rect
     const state=classifyDims(...dims)
-    const wide=state.oversize||state.pressure
-    if(level!==0&&!wide)return
     const levelFullKey=this.imageKey(uri,level,false,p.adjust)
-    if(this.images.has(levelFullKey)&&this.bytes<this.frameBudget/2&&!state.oversize)return
+    if(!state.oversize&&this.images.has(levelFullKey)&&(!this.scene.sourceDetailTile||this.bytes<this.frameBudget/2))return
+    let pressure=state.pressure
+    if(pressure&&!state.oversize&&!state.dominantNative&&(this.images.size||this.free.size)){
+      // Only treat the image as under display budget pressure if its full mip
+      // still cannot fit after evicting stale, unpinned cached resources.
+      pressure=this.overBudget(state.mipBytes,state.mipWidth,state.mipHeight)
+      this.lastBudgetFailure=undefined
+    }
+    const wide=state.oversize||pressure
+    if(level!==0&&!wide)return
     if(!coherentWindow&&!wide)return
     if(!this.scene.sourceDetailTile&&!wide)return
     if((dims[0]*dims[1]<1024*1024&&!wide)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
@@ -3021,24 +3031,31 @@ export class GpuRenderer {
     const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile,paintProjection:p.paintProjection})
     const baseMaxPixels=wide?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288
-    const maxWindowPixels=wide&&!this.hasEvictableImage()
+    const evictable=this.hasEvictableImage()
+    const maxWindowPixels=wide&&!evictable
       ?Math.min(baseMaxPixels,Math.max(0,Math.floor((this.frameBudget-this.workingBytes)/16)))
       :baseMaxPixels
     const pickWindow=(axesVals:Float32Array,width:number,height:number,boundedPng:boolean)=>{
-      if(boundedPng)return boundedPngSourceWindow(axesVals,b,width,height,maxWindowPixels,limit)
+      if(boundedPng){
+        const pngBudget=Math.min(2_097_152,maxWindowPixels)
+        return sourceImageWindow(axesVals,b,width,height,256,pngBudget,limit)
+          ??sourceImageWindow(axesVals,b,width,height,1,pngBudget,limit)
+      }
       const aligned=sourceImageWindow(axesVals,b,width,height,256,maxWindowPixels,wide?limit:undefined)
-      if(aligned&&(!wide||this.workingBytes+aligned.w*aligned.h*16<=this.frameBudget||this.hasEvictableImage()))
+      if(aligned&&(!wide||evictable||this.workingBytes+aligned.w*aligned.h*16<=this.frameBudget))
         return aligned
       return wide?(sourceImageWindow(axesVals,b,width,height,1,maxWindowPixels,limit)??aligned):aligned
     }
     let windowLevel=0,windowDims:[number,number]=dims
     let axes:Float32Array=new Float32Array(0),window:Rect|undefined
-    const tryBaseWindow=level===0||state.baseCannotMip||isStreamablePng||!!this.managedImageLoader.sampleWindow
+    // Never substitute raw level-0 bilinear texels when a box-filtered mip
+    // level > 0 is selected and its base can produce that mip chain.
+    const tryBaseWindow=level===0||state.baseCannotMip
     const useBoundedPng=state.oversize&&displayWindow&&isStreamablePng
     if(tryBaseWindow){
       axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
         new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
-      window=pickWindow(axes,dims[0],dims[1],useBoundedPng||(level>0&&isStreamablePng))
+      window=pickWindow(axes,dims[0],dims[1],useBoundedPng)
       if(!window&&displayWindow&&sourceRef?.samples&&axes.length&&(useBoundedPng||wide)){
         this.requireImageResidencyCurrent()
         const sparse=this.sourceBitmapGrid(n,p,{values:axes,key:[paint,sketchBitmap,motionAxis]})
@@ -3687,9 +3704,10 @@ export class GpuRenderer {
       return this.paint(n, p, mask, undefined, true)
     const level = this.imageLevel(n, p)
     const raw = this.sourceSrgbImage(p, level)
+    const deferPressure = Boolean(this.driver.checkpoint)
     let window: ReturnType<GpuRenderer['sourceImagePaint']>
     if (!raw) {
-      try { window = this.sourceImagePaint(n, p) }
+      try { window = this.sourceImagePaint(n, p, deferPressure) }
       catch (error) {
         if (!(error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
           throw error
@@ -3697,7 +3715,7 @@ export class GpuRenderer {
         this.admissionPins.set(mask.texture, (this.admissionPins.get(mask.texture) || 0) + 1)
         return this.reclaimScratch(Math.min(this.frameBudget, 64 * 1024 * 1024)).then(() => {
           this.checkFrameCurrent()
-          const retried = this.sourceImagePaint(n, p)
+          const retried = this.sourceImagePaint(n, p, false)
           if (retried) return this.paint(n, p, mask, retried.image, true, retried.field)
           const sample = this.sampleIndex ?? 4
           if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
@@ -3719,8 +3737,20 @@ export class GpuRenderer {
       return this.paintImageFieldRegions(n, p, mask, image, level)
     }
     if (raw) return finishBounded(raw)
-    const admitted = this.admitImageFor(p.image || '', level, false, p.adjust, [mask])
-    return admitted instanceof Promise ? admitted.then(finishBounded) : finishBounded(admitted)
+    const recoverFromAdmitBudget = (error: unknown) => {
+      if (!deferPressure || !this.canFallbackFromWholeImage(error)) throw error
+      const fallback = this.sourceImagePaint(n, p, false)
+      if (fallback) return this.paint(n, p, mask, fallback.image, true, fallback.field)
+      throw error
+    }
+    try {
+      const admitted = this.admitImageFor(p.image || '', level, false, p.adjust, [mask])
+      return admitted instanceof Promise
+        ? admitted.then(finishBounded, recoverFromAdmitBudget)
+        : finishBounded(admitted)
+    } catch (error) {
+      return recoverFromAdmitBudget(error)
+    }
   }
   private async paintWithCooperativeGradient(n:GpuNode,p:GpuPaint,mask:Surface):Promise<Surface> {
     const sample=this.sampleIndex??4,source=n.previewSource||n
@@ -3990,9 +4020,10 @@ export class GpuRenderer {
       imageLevel = this.imageLevel(n, p)
       const external=material?undefined:this.sourceBitmapGrid(n,p)
       const raw=material||external?.image||this.sourceSrgbImage(p,imageLevel)
+      const deferPressure = Boolean(admit && this.driver.checkpoint)
       let window: ReturnType<GpuRenderer['sourceImagePaint']>
       if (!raw) {
-        try { window = this.sourceImagePaint(n, p) }
+        try { window = this.sourceImagePaint(n, p, deferPressure) }
         catch (error) {
           if (!(admit && error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
             throw error
@@ -4000,7 +4031,7 @@ export class GpuRenderer {
           this.admissionPins.set(mask.texture, (this.admissionPins.get(mask.texture) || 0) + 1)
           return this.reclaimScratch(Math.min(this.frameBudget, 64 * 1024 * 1024)).then(() => {
             this.checkFrameCurrent()
-            const retried = this.sourceImagePaint(n, p)
+            const retried = this.sourceImagePaint(n, p, false)
             windowedImage = !!(material || external || retried)
             if (external) parameterField = external.field
             if (retried) parameterField = retried.field
@@ -4018,8 +4049,24 @@ export class GpuRenderer {
       const immediate = raw || window?.image
       if (immediate) return completePaint(immediate)
       if (admit) {
-        const admitted = this.admitImageFor(uri, imageLevel, intoAtlas, p.adjust, [mask])
-        return admitted instanceof Promise ? admitted.then(completePaint) : completePaint(admitted)
+        const recoverFromAdmitBudget = (error: unknown) => {
+          if (!deferPressure || !this.canFallbackFromWholeImage(error)) throw error
+          const fallback = this.sourceImagePaint(n, p, false)
+          if (fallback) {
+            windowedImage = true
+            parameterField = fallback.field
+            return completePaint(fallback.image)
+          }
+          throw error
+        }
+        try {
+          const admitted = this.admitImageFor(uri, imageLevel, intoAtlas, p.adjust, [mask])
+          return admitted instanceof Promise
+            ? admitted.then(completePaint, recoverFromAdmitBudget)
+            : completePaint(admitted)
+        } catch (error) {
+          return recoverFromAdmitBudget(error)
+        }
       }
       return completePaint(this.imageFor(uri, imageLevel, intoAtlas, p.adjust))
     }
@@ -7106,7 +7153,8 @@ export class GpuRenderer {
     // A node ID is not a range proof. Bind admission to this driver's actual
     // immutable level-zero uploads, just as the material source path does.
     // Mip/atlas policies keep their original sampling-dependent fallback.
-    if (!this.imageMips && !this.imageAtlas && this.driver.imageTableRange) {
+    if (candidates.size <= 1 && !this.imageMips && !this.imageAtlas && this.driver.imageTableRange) {
+      let abortedImages = false
       for (const n of Object.values(scene.nodes)) {
         const paints = n.fills.filter(paint => paint.visible && paint.kind === 'image')
         const region = intersect(n.rect, output)
@@ -7117,6 +7165,7 @@ export class GpuRenderer {
           try { image = this.imageFor(paint.image, 0, false, paint.adjust) }
           catch (error) {
             if (!this.canFallbackFromWholeImage(error)) throw error
+            abortedImages = true
             return false
           }
           const range = this.driver.imageTableRange!(image.texture)
@@ -7128,6 +7177,7 @@ export class GpuRenderer {
           if (proven) this.sequentialImagePins.add(image.texture)
           return proven
         })
+        if (abortedImages) break
         if (admitted) preparedImages.add(n.id)
       }
     }
