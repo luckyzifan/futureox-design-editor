@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, paint } from './model'
 import { pointInContours } from './geometry'
-import { applyEraserEdits, eraseStrokeNetwork, planVectorEraser } from './vector-eraser'
+import { applyEraserEdits, createEraserPlanCache, eraseStrokeNetwork, planVectorEraser } from './vector-eraser'
 import type { Network } from './model'
 
 test('a brush across an open stroke removes only the covered span and keeps both ends', () => {
@@ -92,4 +92,58 @@ function walks(network: Network) {
     if (points.length >= 3) contours.push(points)
   }
   return contours
+}
+
+/** Edits must match a from-scratch plan on every frame of a growing gesture. */
+test('cached eraser plans match a full recompute as samples accumulate', () => {
+  const doc = blank('eraser cache')
+  const rect = node('rectangle', 0, 0, 160, 120)
+  rect.fills = [paint('#ff0000')]
+  const ellipse = node('ellipse', 120, 70, 120, 80)
+  ellipse.fills = [paint('#00ff00')]
+  const star = node('star', 240, 10, 90, 90)
+  const line = node('line', 0, 96, 260, 0)
+  line.fills = []
+  const far = node('line', 900, 900, 120, 0)
+  far.fills = []
+  const locked = node('rectangle', 40, 30, 40, 40)
+  locked.locked = true
+  for (const shape of [rect, ellipse, star, line, far, locked]) doc.nodes[shape.id] = shape
+  doc.pages[0].children = [rect.id, ellipse.id, star.id, line.id, far.id, locked.id]
+
+  const path = Array.from({ length: 40 }, (_, index) => ({ x: 10 + index * 6, y: 20 + (index % 7) * 14 }))
+  const radius = 9
+  const cache = createEraserPlanCache(doc, doc.pages[0].id, radius)
+  const touched = new Set<string>()
+  let sawRejection = false
+  for (let count = 1; count <= path.length; count++) {
+    const samples = path.slice(0, count)
+    const full = planVectorEraser(doc, doc.pages[0].id, samples, radius)
+    const cached = planVectorEraser(doc, doc.pages[0].id, samples, radius, cache)
+    expect(cached.rejected).toBe(full.rejected)
+    expect(cached.edits.map(shape)).toEqual(full.edits.map(shape))
+    for (const edit of full.edits) touched.add(edit.id)
+    sawRejection ||= full.rejected > 0
+  }
+  // The gesture must really cross both shapes and the locked layer, and reach
+  // enough samples that the 24-point resample rewrites earlier brush circles.
+  expect([...touched]).toContain(rect.id)
+  expect([...touched]).toContain(ellipse.id)
+  expect([...touched]).toContain(line.id)
+  expect(sawRejection).toBe(true)
+  expect(cache.prev.length).toBe(24)
+})
+
+function shape(edit: { id: string; kind: 'delete' } | { id: string; kind: 'update'; node: { network?: Network; kind: string; name: string } }) {
+  if (edit.kind === 'delete') return { id: edit.id, kind: 'delete' }
+  const network = edit.node.network
+  const vertices = network?.vertices.map(vertex => `${Number(vertex.x.toFixed(6))},${Number(vertex.y.toFixed(6))}`) ?? []
+  const points = new Map(network?.vertices.map(vertex => [vertex.id, `${Number(vertex.x.toFixed(6))},${Number(vertex.y.toFixed(6))}`]) ?? [])
+  return {
+    id: edit.id,
+    kind: 'update',
+    node: { kind: edit.node.kind, name: edit.node.name },
+    vertices,
+    edges: network?.edges.map(edge => `${points.get(edge.from)}->${points.get(edge.to)}`) ?? [],
+  }
 }

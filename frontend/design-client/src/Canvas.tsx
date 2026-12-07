@@ -135,6 +135,7 @@ import {
   networkD,
   toNetwork,
   edgeD,
+  vertexIndex,
   distance,
   lerp,
   pointInContours,
@@ -1115,8 +1116,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     page: string
     zoom: number
     map: (p: { clientX: number; clientY: number }) => Point
+    /** Samples the current preview node was fitted from. */
+    fitted?: { array: PencilInput['samples']; count: number; last?: PencilInput['samples'][number]; pressure?: number }
   } | null>(null)
   const pencilFrame = useRef<number | null>(null)
+  const pencilFitTick = useRef(0)
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
   const [heldCreation, setHeldCreation] = useState<DesignNode | null>(null)
@@ -1187,9 +1191,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     pencilFrame.current = null
     const draft = pencil.current
     if (!draft) return
+    const samples = draft.input.samples, last = samples.at(-1), fitted = draft.fitted
+    // Coalesced moves can schedule a frame without appending a sample.
+    if (fitted && fitted.array === samples && fitted.count === samples.length &&
+        fitted.last === last && fitted.pressure === last?.pressure) return
+    // Fitting a long stroke costs O(samples); refresh it on every other frame.
+    // The released stroke is always fitted from the full samples, so the
+    // committed geometry never depends on the throttled preview.
+    if (samples.length > 1024 && pencilFitTick.current++ % 2 === 0) {
+      pencilFrame.current = requestAnimationFrame(pencilPreviewFrame)
+      return
+    }
     try {
       const previewSettings = draft.tool === 'brush' ? brushPreviewSettings(draft.settings) : draft.settings
-      setPencilPreview(freehandNode(draft.id, draft.input.samples, previewSettings, draft.zoom, draft.tool, draft.uiMode))
+      draft.fitted = { array: samples, count: samples.length, last, pressure: last?.pressure }
+      setPencilPreview(freehandNode(draft.id, samples, previewSettings, draft.zoom, draft.tool, draft.uiMode))
     } catch (error) {
       cancelPencil()
       editor.notify(String(error))
@@ -4506,6 +4522,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
     try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editableNetwork(n,uiMode === 'sketch') } : null}catch{return null}
   }, [state.tool, state.selection, state.doc, uiMode])
+  const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
     const n=state.doc.nodes[state.selection[0]]
@@ -5714,7 +5731,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               {vectorNode.network.edges.map((edge) => (
                 <React.Fragment key={edge.id}>
                   <path
-                    d={edgeD(vectorNode.network!, edge)}
+                    d={edgeD(vectorNode.network!, edge, false, true, vectorVertices)}
                     fill="none"
                     stroke="transparent"
                     strokeWidth={12 / zoom}

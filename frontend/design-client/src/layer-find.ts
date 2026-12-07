@@ -43,20 +43,40 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function matcher(query: string, matchCase: boolean, wholeWords: boolean): ((value: string) => boolean) | null {
+type Matcher = (value: string, lowered: string) => boolean
+
+function matcher(query: string, matchCase: boolean, wholeWords: boolean): Matcher | null {
   const needle = matchCase ? query : query.toLocaleLowerCase()
   if (!needle) return null
   if (!wholeWords) {
-    return value => (matchCase ? value : value.toLocaleLowerCase()).includes(needle)
+    return (value, lowered) => (matchCase ? value : lowered).includes(needle)
   }
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(needle)}(?![\\p{L}\\p{N}_])`, 'u')
-  return value => pattern.test(matchCase ? value : value.toLocaleLowerCase())
+  return (value, lowered) => pattern.test(matchCase ? value : lowered)
 }
 
-function nodeMatches(node: DesignNode, match: (value: string) => boolean) {
-  if (match(node.name)) return true
+/** Locale lowering allocates on every keystroke; reuse it per node object while
+ * the source string is unchanged (nodes can be mutated in place by previews). */
+const loweredCache = new WeakMap<DesignNode, { name: string; lowerName: string; text?: string; lowerText?: string }>()
+
+function loweredNode(node: DesignNode) {
+  const cached = loweredCache.get(node)
+  if (cached && cached.name === node.name && cached.text === node.text) return cached
+  const entry = {
+    name: node.name,
+    lowerName: node.name.toLocaleLowerCase(),
+    text: node.text,
+    lowerText: node.text === undefined ? undefined : node.text.toLocaleLowerCase(),
+  }
+  loweredCache.set(node, entry)
+  return entry
+}
+
+function nodeMatches(node: DesignNode, match: Matcher) {
+  const lower = loweredNode(node)
+  if (match(node.name, lower.lowerName)) return true
   // Only text layers have searchable copy. Other kinds keep a placeholder string.
-  return node.kind === 'text' && !!node.text && match(node.text)
+  return node.kind === 'text' && !!node.text && match(node.text, lower.lowerText ?? '')
 }
 
 /**

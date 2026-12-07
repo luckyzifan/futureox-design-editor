@@ -177,3 +177,21 @@ test('foreign pointers cannot toggle a straight segment and straight samples ret
   bounded.append(Array.from({length:8192},(_,i)=>event(i,0)),identity,false,true)
   expect(()=>bounded.append([event(8193,0)],identity,false,true)).toThrow('8192')
 })
+
+/** The canvas preview may skip frames, but every coalesced batch still lands in
+ * the input, and release fits the committed stroke from those full samples. */
+test('batched appends keep every sample so a skipped preview frame cannot drop points', () => {
+  const batched = new PencilInput(1, true), single = new PencilInput(1, true)
+  const batches = [
+    [event(100, 40, 0.2), event(104, 41, 0.3)],
+    [event(110, 46, 0.4)],
+    [event(120, 52, 0.5), event(121, 53, 0.6), event(126, 60, 0.7)],
+  ]
+  for (const batch of batches) batched.append(batch, map)
+  for (const batch of batches) for (const sample of batch) single.append([sample], map)
+  expect(batched.samples).toEqual(single.samples)
+  batched.append([event(130, 62, 0)], map, true)
+  const committed = freehandNode('id', batched.samples, defaultPencil(), 1)
+  expect(committed.network!.vertices.length).toBeGreaterThan(1)
+  expect(fitFreehand(batched.samples, 0.8).inputSamples).toBe(batched.samples.length)
+})

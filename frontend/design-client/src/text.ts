@@ -83,14 +83,31 @@ export function importFonts(target: DesignDocument, source: DesignDocument, node
     target.fonts = { ...target.fonts, [id]: resource }
   }
 }
-const boundaries = (text: string) =>
-  new Set([
-    text.length,
-    ...Array.from(
-      new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text),
-      (g) => g.index,
-    ),
-  ])
+const graphemeSegmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
+/** Ascending grapheme starts, plus the end offset. */
+export function graphemeBoundaries(text: string): number[] {
+  const out = [0]
+  for (const part of graphemeSegmenter.segment(text)) if (part.index) out.push(part.index)
+  if (text.length) out.push(text.length)
+  return out
+}
+const boundaries = (text: string) => new Set(graphemeBoundaries(text))
+/** Step to the neighbouring grapheme boundary without materializing them all.
+ * `index` must be a boundary; anything else clamps to the start like the
+ * previous full scan did. */
+export function adjacentGraphemeBoundary(text: string, index: number, direction: -1 | 1): number {
+  let previous = 0
+  const segments = graphemeSegmenter.segment(text)[Symbol.iterator]()
+  for (let step = segments.next(); !step.done; step = segments.next()) {
+    if (step.value.index === index) {
+      if (direction < 0) return previous
+      const next = segments.next()
+      return next.done ? text.length : next.value.index
+    }
+    previous = step.value.index
+  }
+  return index === text.length && text.length ? (direction < 0 ? previous : text.length) : 0
+}
 export function styleTextRange(
   node: DesignNode, start: number, end: number, patch: Partial<Omit<TextRun, 'start' | 'end'>>,
   source?: FontSourceRecord,

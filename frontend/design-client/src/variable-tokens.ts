@@ -83,9 +83,10 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
     seen.add(token.name)
   }
   const reserved = new Set(Object.keys(system.variables))
+  const index = variableNameIndex(system)
   const planned = tokens.map(token => {
     const existing = token.variableId && system.variables[token.variableId]?.collection === collectionId
-      ? token.variableId : findByName(system, collectionId, token.name)
+      ? token.variableId : findByName(system, collectionId, token.name, index)
     if (existing) return { token, id: existing, created: false }
     let id = token.variableId && !reserved.has(token.variableId) ? token.variableId : ''
     if (!id) {
@@ -101,12 +102,13 @@ export function importVariableModeTokens(doc: DesignDocument, collectionId: stri
       name: item.token.name, collection: collectionId, kind: item.token.kind,
       values: Object.fromEntries(collection.modes.map(name => [name, fallback])),
     }
+    addToNameIndex(index, item.id, system.variables[item.id])
   }
   for (const item of planned) {
     const variable = system.variables[item.id]
     if (variable.kind !== item.token.kind || variable.collection !== collectionId)
       throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
-    variable.values[mode] = tokenValue(system, collectionId, item.token, !!doc.colorManagement)
+    variable.values[mode] = tokenValue(system, collectionId, item.token, !!doc.colorManagement, index)
     if (item.token.description !== undefined) {
       if (item.token.description) variable.description = item.token.description
       else delete variable.description
@@ -214,10 +216,32 @@ function safeId(value: unknown) {
   return value
 }
 
-function findByName(system: DesignSystem, collectionId: string, name: string) {
-  const hits = Object.entries(system.variables).filter(([, variable]) => variable.collection === collectionId && variable.name === name)
+/** collectionId -> variable name -> ids in `Object.entries` order, so `hits[0]`
+ * matches the linear scan it replaces. */
+type VariableNameIndex = Map<string, Map<string, string[]>>
+
+function addToNameIndex(index: VariableNameIndex, id: string, variable: DesignSystem['variables'][string]) {
+  let names = index.get(variable.collection)
+  if (!names) index.set(variable.collection, (names = new Map()))
+  const ids = names.get(variable.name)
+  if (ids) ids.push(id)
+  else names.set(variable.name, [id])
+}
+
+function variableNameIndex(system: DesignSystem): VariableNameIndex {
+  const index: VariableNameIndex = new Map()
+  for (const [id, variable] of Object.entries(system.variables)) addToNameIndex(index, id, variable)
+  return index
+}
+
+function findByName(system: DesignSystem, collectionId: string, name: string, index?: VariableNameIndex) {
+  const hits = index
+    ? index.get(collectionId)?.get(name) ?? []
+    : Object.entries(system.variables)
+      .filter(([, variable]) => variable.collection === collectionId && variable.name === name)
+      .map(([id]) => id)
   if (hits.length > 1) throw new Error(`集合内有多个名为「${name}」的变量`)
-  return hits[0]?.[0]
+  return hits[0]
 }
 
 function fallbackValue(kind: TokenKind): VariableValue {
@@ -231,10 +255,10 @@ function aliasBody(value: unknown) {
   return body
 }
 
-function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken, managed = false): VariableValue {
+function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken, managed = false, index?: VariableNameIndex): VariableValue {
   const body = aliasBody(token.value)
   if (body) {
-    const target = resolveAlias(system, collectionId, body)
+    const target = resolveAlias(system, collectionId, body, index)
     if (target) {
       if (system.variables[target]?.kind !== token.kind) throw new Error(`别名「${token.name}」的类型不一致`)
       return { alias: target }
@@ -248,8 +272,8 @@ function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken
   throw new Error(`变量「${token.name}」的值无效`)
 }
 
-function resolveAlias(system: DesignSystem, collectionId: string, body: string) {
-  const direct = findByName(system, collectionId, body) || findByName(system, collectionId, body.replaceAll('.', '/'))
+function resolveAlias(system: DesignSystem, collectionId: string, body: string, index?: VariableNameIndex) {
+  const direct = findByName(system, collectionId, body, index) || findByName(system, collectionId, body.replaceAll('.', '/'), index)
   if (direct) return direct
   const dot = body.indexOf('.')
   if (dot <= 0) return
@@ -257,5 +281,5 @@ function resolveAlias(system: DesignSystem, collectionId: string, body: string) 
   const rest = body.slice(dot + 1)
   const collection = Object.entries(system.collections).find(([, value]) => value.name === collectionName)?.[0]
   if (!collection) return
-  return findByName(system, collection, rest) || findByName(system, collection, rest.replaceAll('.', '/'))
+  return findByName(system, collection, rest, index) || findByName(system, collection, rest.replaceAll('.', '/'), index)
 }

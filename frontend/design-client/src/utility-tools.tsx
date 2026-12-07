@@ -14,7 +14,7 @@ import {
 } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
 import { creationToolStaysArmed } from './shape-creation'
-import { ERASER_SCREEN_PX, applyEraserEdits, eraserPreviewPatches, planVectorEraser, type EraserEdit } from './vector-eraser'
+import { ERASER_SCREEN_PX, applyEraserEdits, createEraserPlanCache, eraserPreviewPatches, planVectorEraser, type EraserEdit, type EraserPlanCache } from './vector-eraser'
 import { PEN_BLUE } from './pen-geometry'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -62,6 +62,7 @@ type Gesture = {
   parameter?: number
   erased: Set<string>
   eraserSource?: DesignDocument
+  eraserPlan?: EraserPlanCache
   eraserEdits?: EraserEdit[]
   scale: number
   origin: Point
@@ -363,7 +364,9 @@ export function useUtilityTools(
       } else if (g.tool === 'eraser' && g.eraserSource) {
         const last = g.points.at(-1)
         const samples = !last || Math.hypot(p.x - last.x, p.y - last.y) > 1e-6 ? [...g.points, p] : g.points
-        const plan = planVectorEraser(g.eraserSource, g.page, samples, ERASER_SCREEN_PX / g.scale)
+        const radius = ERASER_SCREEN_PX / g.scale
+        g.eraserPlan ??= createEraserPlanCache(g.eraserSource, g.page, radius)
+        const plan = planVectorEraser(g.eraserSource, g.page, samples, radius, g.eraserPlan)
         g.eraserEdits = plan.edits
         g.erased = new Set(plan.edits.map(edit => edit.id))
         g.rejectedTargets = plan.rejected

@@ -11,6 +11,7 @@ import {
   area,
   edgePoints,
   strokeWalks,
+  vertexIndex,
 } from './geometry'
 export type BooleanOp = 'union' | 'subtract' | 'intersect' | 'exclude'
 export function dashNetwork(g: Network, dash: string): Network {
@@ -27,9 +28,10 @@ export function dashNetwork(g: Network, dash: string): Network {
     out.edges.push(...vs.slice(0, -1).map((v, i) => ({ id: uid(), from: v.id, to: vs[i + 1].id })))
     if (out.edges.length > 5000) throw new Error('虚线轮廓超过单次运算限制')
   }
+  const index = vertexIndex(g)
   for (const walk of strokeWalks(g)) {
     const points = walk.edges.flatMap((h, i) =>
-      edgePoints(g, h.edge, h.reverse, 0.15).slice(i ? 1 : 0),
+      edgePoints(g, h.edge, h.reverse, 0.15, index).slice(i ? 1 : 0),
     )
     let phase = 0,
       remaining = pattern[0],
@@ -198,8 +200,9 @@ export function outlineNetwork(
     degree.set(e.from, (degree.get(e.from) || 0) + 1)
     degree.set(e.to, (degree.get(e.to) || 0) + 1)
   }
+  const index = vertexIndex(g)
   for (const e of g.edges) {
-    const ps = edgePoints(g, e, false, 0.15)
+    const ps = edgePoints(g, e, false, 0.15, index)
     for (let i = 0; i < ps.length - 1; i++) {
       let a = ps[i],
         b = ps[i + 1]
@@ -221,7 +224,7 @@ export function outlineNetwork(
     else if (deg > 1) {
       const normals: Point[] = []
       for (const e of g.edges.filter((e) => e.from === v.id || e.to === v.id)) {
-        const ps = edgePoints(g, e, e.to === v.id)
+        const ps = edgePoints(g, e, e.to === v.id, 0.2, index)
         const tangent = sub(ps[1], ps[0])
         const len = Math.hypot(tangent.x, tangent.y) || 1
         normals.push(
