@@ -272,3 +272,39 @@ test('switching presentation presets updates selected rectangles and retires the
     await act(async () => { interfacePreference.set({ uiMode: previous }) })
   }
 })
+
+test('Sketch move drag preserves resting uiIdentity without flipping size badge while resize releases GPU outline ownership', async () => {
+  const { interfacePreference } = await import('./interface-preference')
+  const previous = interfacePreference.getSnapshot().uiMode
+  const board = node('frame', 20, 20, 40, 40)
+  const sibling = node('frame', 100, 20, 40, 40)
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    await render([board, sibling])
+    await act(async () => editor.select([board.id]))
+    const before = boundary.props.overlay
+    await present(before)
+    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).toBeNull()
+    expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('0')
+
+    // Starting and moving a drag in Sketch keeps restingSketchBox true so uiIdentity does not flip
+    // and unrelated stationary artboard titles do not flicker off GPU ownership.
+    await act(async () => pointer('pointerdown', 120, 120))
+    await act(async () => pointer('pointermove', 160, 140))
+    await flushFrames()
+    expect(boundary.props.overlay.uiIdentity).toBe(before.uiIdentity)
+    expect(mount.querySelector(`[data-frame-title="${sibling.id}"]`)?.getAttribute('opacity')).toBe('0')
+    await act(async () => pointer('pointercancel', 160, 140))
+
+    // Starting and moving a resize drag releases stale gpuSelectionOwnsOutline so DOM box tracks live resize.
+    const handle = mount.querySelector('[data-testid="resize-2"]')!
+    await act(async () => pointer('pointerdown', 240, 240, {}, handle))
+    await act(async () => pointer('pointermove', 280, 280))
+    await flushFrames()
+    expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('1')
+    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).not.toBeNull()
+    await act(async () => pointer('pointercancel', 280, 280))
+  } finally {
+    await act(async () => { interfacePreference.set({ uiMode: previous }) })
+  }
+})

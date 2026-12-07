@@ -59,7 +59,7 @@ export function stickyPresentedAffines<T>(affines: T | undefined, _rebaseInFligh
 }
 
 /** The worker chooses the compiled basis belonging to the sampled slot.
- * A requested slot with no private proof must not draw untransformed chrome. */
+ * A requested slot or interactive pose overlay with no private proof must not draw untransformed chrome. */
 export function resolveResidentOverlayFrame(frame:ResidentFrame,owner:object,
   active:{slot:number;scene:GpuScene;renderedRoot?:RenderedRootPose}|undefined,frozen:FrozenResidentOverlayPoses){
   const transforms=frame.overlay?.transforms
@@ -70,8 +70,13 @@ export function resolveResidentOverlayFrame(frame:ResidentFrame,owner:object,
     if(!result||!transforms||!Object.keys(transforms).length||Object.keys(result).length!==Object.keys(transforms).length){frame.overlay=undefined;return}
     return result
   }
-  if(!transforms||!active||!frame.interaction||!frame.items.some(item=>item.active&&item.tile.gpuTile===active.slot))return
-  return residentOverlayAffines(active.scene,transforms,active.renderedRoot)
+  if(!frame.interaction||!transforms)return
+  const keys=Object.keys(transforms)
+  if(!keys.length)return
+  if(!active||!frame.items.some(item=>item.active&&item.tile.gpuTile===active.slot)){frame.overlay=undefined;return}
+  const result=residentOverlayAffines(active.scene,transforms,active.renderedRoot)
+  if(Object.keys(result).length!==keys.length){frame.overlay=undefined;return}
+  return result
 }
 
 /** Delta from authored world chrome to the already compiled resident pose. */

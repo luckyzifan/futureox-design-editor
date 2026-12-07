@@ -657,13 +657,16 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             !current.panGestureActive && !actual.preview && !actual.interaction && !projected?.active
           if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview)
+          const pageInputOwner = usePageTranslation.current || (!!pageTranslation.current?.handingOff && !interaction.current?.ready)
           flushSync(() => {
-            if(input?.sequence&&!(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
-              interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
-            if(input?.sequence&&(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
-              pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
+          })
+          flushSync(() => {
+            if(input?.sequence&&!pageInputOwner)
+              interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
+            if(input?.sequence&&pageInputOwner)
+              pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
           })
           if (deferNavigationCapture && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && actualPresentation.current === actual)
@@ -707,7 +710,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         renderer.prepare({ ...p.interaction, document: displayed,
           ...(clipped ? { clippedBoardHandoff: true } : {}) }, p.pageId, p.view, p.dpr,
           p.rasterProfile, p.backend, clipped ? displayed : p.settledDocument, { width: p.width, height: p.height },
-          clipped ? p.overlay : undefined)
+          p.overlay)
         return renderer.control.apply(document, patches, undefined, guides)
       }, p.client.presentationDiagnosticsEnabled?.() ? fields=>latest.current.client.recordViewportDiagnostic(fields) : undefined,
         (source,offset,sequence,failed,region)=>latest.current.onTranslatedCoverage?.(source,offset,sequence,failed,region)===true,

@@ -454,3 +454,114 @@ test('ResidentPresentation assigns distinct presentationIds as interactionDocume
   expect(resolvedC2?.document).toBe(docS)
   expect(resolvedC2?.interactionDocument).toBe(docC2)
 })
+
+test('frame title wrapper and rotation-origin compose moveCanvasFeedback without wiping authored SVG transforms', async () => {
+  const board = node('frame', 120, 80, 200, 140)
+  board.name = 'Main Board'
+  const other = node('frame', 400, 80, 180, 140)
+  other.name = 'Other Board'
+  await mountScene([board, other])
+  await act(async () => editor.select([board.id]))
+  await presentFrame({ document: editor.state.doc, gpuOverlay: false })
+
+  const owner = mount.querySelector<SVGElement>(`[data-frame-title-owner="${board.id}"]`)!
+  const inner = owner.firstElementChild as SVGElement
+  expect(owner.getAttribute('transform')).toBeNull()
+  expect(inner.getAttribute('transform')).toContain('120 80')
+
+  const otherOwner = mount.querySelector<SVGElement>(`[data-frame-title-owner="${other.id}"]`)!
+  expect(otherOwner.getAttribute('transform')).toBeNull()
+
+  // Toggle rotation origin visible with Alt+R and verify it also uses an outer wrapper without transform attribute.
+  await act(async () => {
+    host().dispatchEvent(new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', altKey: true, bubbles: true, cancelable: true }))
+  })
+  const pivotOuter = mount.querySelector<SVGElement>('[data-testid="rotation-origin"]')!
+  expect(pivotOuter).not.toBeNull()
+  expect(pivotOuter.getAttribute('transform')).toBeNull()
+  const pivotInner = pivotOuter.firstElementChild as SVGElement
+  expect(pivotInner.getAttribute('transform')).toContain('translate(220 150)')
+
+  // Move drag + pose presentation sets CSS transform on outer wrappers while inner world matrices stay intact.
+  await act(async () => pointer('pointerdown', 150, 120, host()))
+  await act(async () => pointer('pointermove', 190, 145, host()))
+  await flushFrames()
+  await act(async () => {
+    boundary.props?.interaction?.onPosePresented?.({
+      sequence: 1,
+      offset: { x: 40, y: 25 },
+      document: editor.state.doc,
+      epoch: boundary.props.interaction.epoch,
+      control: boundary.props.interaction.control.current!,
+      latencyMs: 1,
+    })
+  })
+  expect(owner.style.transform).toBe('translate(40px,25px)')
+  expect(inner.getAttribute('transform')).toContain('120 80')
+  expect(pivotOuter.style.transform).toBe('translate(40px,25px)')
+  expect(pivotInner.getAttribute('transform')).toContain('translate(220 150)')
+  expect(otherOwner.style.transform).toBe('')
+  await act(async () => pointer('pointercancel', 190, 145, host()))
+  expect(owner.style.transform).toBe('')
+  expect(pivotOuter.style.transform).toBe('')
+})
+
+test('resize releases stale gpuSelectionOwnsOutline and stationary unrelated frame titles stay visible when exactOverlayMatches drops', async () => {
+  const moving = node('frame', 80, 80, 160, 120)
+  moving.name = 'Moving'
+  const stationary = node('frame', 340, 80, 160, 120)
+  stationary.name = 'Stationary'
+  await mountScene([moving, stationary])
+  await act(async () => editor.select([moving.id]))
+  const docS = editor.state.doc
+  await presentFrame({ document: docS, gpuOverlay: true, gpuSelection: true })
+
+  expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('0')
+
+  // Active resize with stale GPU selection ACK must immediately expose DOM selection outline.
+  boundary.gpuCovers = false
+  const handleSE = mount.querySelector('[data-testid="resize-2"]')!
+  await act(async () => pointer('pointerdown', 240, 200, handleSE))
+  await act(async () => pointer('pointermove', 300, 240, host()))
+  await flushFrames()
+
+  expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('1')
+  const stationaryTitle = mount.querySelector<SVGElement>(`[data-frame-title="${stationary.id}"]`)!
+  const titleGroup = stationaryTitle.closest('svg > g')!
+  expect(titleGroup.getAttribute('visibility')).toBe('visible')
+  expect(stationaryTitle.getAttribute('opacity')).toBe('1')
+  await act(async () => pointer('pointercancel', 300, 240, host()))
+})
+
+test('heldGpuRelease clears gpuMovedOverlays immediately if chromeDocument advances to state.doc', async () => {
+  const box = node('rectangle', 80, 90, 120, 90)
+  await mountScene([box])
+  await act(async () => editor.select([box.id]))
+  const docS = editor.state.doc
+  await presentFrame({ document: docS, gpuOverlay: false })
+
+  await act(async () => pointer('pointerdown', 120, 130, host()))
+  await act(async () => pointer('pointermove', 200, 180, host()))
+  await flushFrames()
+  await act(async () => {
+    boundary.props?.interaction?.onPosePresented?.({
+      sequence: 1,
+      offset: { x: 80, y: 50 },
+      document: editor.state.doc,
+      epoch: boundary.props.interaction.epoch,
+      control: boundary.props.interaction.control.current!,
+      latencyMs: 1,
+    })
+  })
+  const outline = mount.querySelector<SVGElement>('[data-testid="canvas-selection-outline"]')!
+  expect(outline.style.transform).toBe('translate(80px,50px)')
+
+  // Commit move (heldGpuRelease active), then lose GPU coverage so chromeDocument switches to state.doc (B):
+  // outline transform must clear immediately so SVG is never double-shifted.
+  await act(async () => pointer('pointerup', 200, 180, host()))
+  expect(outline.style.transform).toBe('translate(80px,50px)')
+  await act(async () => {
+    boundary.props?.onPresentation?.(null)
+  })
+  expect(outline.style.transform).toBe('')
+})

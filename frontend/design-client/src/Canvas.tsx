@@ -1648,21 +1648,23 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
   shownPixelDocumentRef.current = shownPixelDocument
-  useLayoutEffect(() => {
-    if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0 &&
-        shownPixelDocument && gpuMovedBaseDoc.current && shownPixelDocument !== gpuMovedBaseDoc.current) {
-      restoreGpuOverlays()
-    }
-  }, [shownPixelDocument])
+  const domEditPreviewActive =
+    editPreviewVisible && !gpuPreviewAvailable &&
+    (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view)))
   const domPreviewShowsLiveDoc =
-    (editPreviewVisible && !gpuPreviewAvailable &&
-      (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view)))) ||
+    domEditPreviewActive ||
     (!!gestureFollow.current && !gestureFollow.current.holding)
   const chromeDocument = !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
     selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
     ? shownPixelDocument
     : state.doc
+  useLayoutEffect(() => {
+    if (gpuMovedOverlays.current.size > 0 && gpuMovedBaseDoc.current &&
+        chromeDocument !== gpuMovedBaseDoc.current) {
+      restoreGpuOverlays()
+    }
+  }, [chromeDocument])
   const chromeScene = chromeDocument === state.doc ? currentScene : snapshots.displayedScene(chromeDocument, state.page)!
   const chromeSelected = useMemo(() => chromeScene === currentScene ? selected : chromeScene.selected(selectionFeedback.ids),
     [chromeScene, currentScene, selected, selectionFeedback.ids])
@@ -1754,14 +1756,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
   const activeGesture = !!ownedDrag
+  const activeOverlayGesture = !!ownedDrag && !['move', 'pan', 'zoom', 'pivot'].includes(ownedDrag.kind)
   const overlay = useMemo(() => canvasOverlayCommands({
     document:interactionDocument,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
-    directMeasurement, zoom, uiMode, activeGesture,
+    directMeasurement, zoom, uiMode, activeGesture: activeOverlayGesture,
   }), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeOverlayGesture])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -1802,8 +1805,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const gpuOverlay = canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
   // Angle, size and other chrome can change before the new pixels arrive.
   // Keep the acknowledged outline with its pixels while its selection and
-  // handles are still current.
-  const gpuSelectionOwnsOutline = presentationScopeMatches && overlay.selectionIdentity !== undefined &&
+  // handles are still current, except during geometry-mutating non-pose
+  // gestures (such as resize).
+  const nonPoseGesture = !!ownedDrag && !['move', 'rotate', 'scale', 'pan', 'zoom', 'pivot'].includes(ownedDrag.kind)
+  const gpuSelectionOwnsOutline = presentationScopeMatches && !nonPoseGesture &&
+    overlay.selectionIdentity !== undefined &&
     presented.gpuSelectionIdentity === overlay.selectionIdentity
   useLayoutEffect(() => {
     if (gpuSelectionOwnsOutline && gestureFollow.current) keepGpuGesture(ownedDrag)
@@ -5175,7 +5181,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           </g>
         )}
         <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
-          visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}>
+          visibility={presentationScopeMatches ? 'visible' : 'hidden'}>
           {(size.width > 0 && size.height > 0 && sliceEntries.length > 64
             ? sliceEntries.filter(e => {
                 if (selection.has(e.id) || hover === e.id) return true
@@ -5185,10 +5191,65 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   e.bounds.y + e.bounds.height >= minY && e.bounds.y <= maxY
               })
             : sliceEntries
-          ).map(e=><g key={e.id} pointerEvents="none" transform={matrixString(e.matrix)}>
-            <rect x={0} y={0} width={state.doc.nodes[e.id].width} height={state.doc.nodes[e.id].height} fill="none" stroke="#f09625" strokeWidth={1/zoom} strokeDasharray={`${4/zoom} ${4/zoom}`} />
-            <text x={0} y={-5/zoom} fontSize={11/zoom} fill="#c56e00">{state.doc.nodes[e.id].name}</text>
-          </g>)}
+          ).map(e=>{
+            const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
+            if (!sliceEntry && !exactOverlayMatches) return null
+            const slicePose = sliceEntry ?? e
+            const sliceNode = chromeDocument.nodes[e.id] ?? state.doc.nodes[e.id]
+            return <g key={e.id} pointerEvents="none" transform={matrixString(slicePose.matrix)}>
+              <rect x={0} y={0} width={sliceNode.width} height={sliceNode.height} fill="none" stroke="#f09625" strokeWidth={1/zoom} strokeDasharray={`${4/zoom} ${4/zoom}`} />
+              <text x={0} y={-5/zoom} fontSize={11/zoom} fill="#c56e00">{sliceNode.name}</text>
+            </g>
+          })}
+          {(size.width > 0 && size.height > 0 && frameTitles.length > 64
+            ? frameTitles.filter(entry => {
+                if (selection.has(entry.id) || hover === entry.id || frameTitleEdit?.id === entry.id) return true
+                const minX = (-256 - displayView.x) / zoom, maxX = (size.width + 256 - displayView.x) / zoom
+                const minY = (-256 - displayView.y) / zoom, maxY = (size.height + 256 - displayView.y) / zoom
+                return entry.bounds.x + entry.bounds.width >= minX && entry.bounds.x <= maxX &&
+                  entry.bounds.y + entry.bounds.height >= minY && entry.bounds.y <= maxY
+              })
+            : frameTitles
+          ).map(entry => {
+            const label = frameTitleLabels.get(entry.id)
+            const matchedEntry = chromeScene === currentScene ? entry : chromeScene.entry(entry.id)
+            if (!matchedEntry && !exactOverlayMatches) return null
+            const chromeEntry = matchedEntry ?? entry
+            if (!label) {
+              const node = state.doc.nodes[entry.id], owner = variantOwner(state.doc, node.id, editor.parentMap())
+              if (uiMode !== 'sketch' || !node.component || !owner) return null
+              return <g key={entry.id} transform={matrixString(chromeEntry.matrix) + ' scale(' + (1 / zoom) + ')'}>
+                <foreignObject x={0} y={-21} width={Math.max(80, node.width * zoom)} height={17} overflow="visible">
+                  <SketchVariantPills editor={editor} node={node} owner={owner} english={locale === 'en'}
+                    selected={selection.has(node.id) && state.selection.length === 1}
+                    editable={state.tool === 'select' && !entry.locked && !state.busy && !editor.interactionActive} />
+                </foreignObject>
+              </g>
+            }
+            const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
+            const shown = gpuOverlay ? 0 : 1
+            return (
+              <g key={entry.id} data-frame-title-owner={entry.id}>
+                <g transform={matrixString(chromeEntry.matrix)}>
+                  {section && !section.fills.length && !section.strokes.length && !section.effects.length &&
+                    <rect data-section-outline={section.id} width={section.width} height={section.height}
+                      fill="none" stroke="#8e8e93" strokeWidth="1" strokeDasharray="4 4"
+                      vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+                  {label.chip && <rect data-section-chip={entry.id} opacity={shown} pointerEvents="none"
+                    x={(label.offset.x - 6) / zoom} y={(label.offset.y - 14) / zoom}
+                    width={(Math.max(label.text.length, 1) * 11 + 12) / zoom} height={18 / zoom} rx={4 / zoom} fill={label.chip} />}
+                  <text data-frame-title={entry.id} opacity={shown} x={label.offset.x / zoom} y={label.offset.y / zoom}
+                    fontWeight={label.bold ? 'bold' : undefined} fontSize={label.size / zoom} fill={!hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? selectionColor : label.color} pointerEvents="all"
+                    style={{cursor:entry.locked?'default':state.tool==='hand'||spaceHeld?'grab':'default'}}>
+                    {label.text}
+                  </text>
+                </g>
+              </g>
+            )
+          })}
+        </g>
+        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+          visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}>
           {utility.overlay}
           {state.tool === 'eraser' && cursor && !utility.overlay && (
             <circle data-testid="eraser-brush" cx={cursor.x} cy={cursor.y} r={ERASER_SCREEN_PX / zoom} fill="#0d99ff18" stroke={PEN_BLUE} strokeWidth={1 / zoom} pointerEvents="none" />
@@ -5261,49 +5322,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 </g>
               )
             })}
-          {(size.width > 0 && size.height > 0 && frameTitles.length > 64
-            ? frameTitles.filter(entry => {
-                if (selection.has(entry.id) || hover === entry.id || frameTitleEdit?.id === entry.id) return true
-                const minX = (-256 - displayView.x) / zoom, maxX = (size.width + 256 - displayView.x) / zoom
-                const minY = (-256 - displayView.y) / zoom, maxY = (size.height + 256 - displayView.y) / zoom
-                return entry.bounds.x + entry.bounds.width >= minX && entry.bounds.x <= maxX &&
-                  entry.bounds.y + entry.bounds.height >= minY && entry.bounds.y <= maxY
-              })
-            : frameTitles
-          ).map(entry => {
-            const label = frameTitleLabels.get(entry.id)
-            if (!label) {
-              const node = state.doc.nodes[entry.id], owner = variantOwner(state.doc, node.id, editor.parentMap())
-              if (uiMode !== 'sketch' || !node.component || !owner) return null
-              const pose = chromeScene.entry(entry.id) ?? entry
-              return <g key={entry.id} transform={matrixString(pose.matrix) + ' scale(' + (1 / zoom) + ')'}>
-                <foreignObject x={0} y={-21} width={Math.max(80, node.width * zoom)} height={17} overflow="visible">
-                  <SketchVariantPills editor={editor} node={node} owner={owner} english={locale === 'en'}
-                    selected={selection.has(node.id) && state.selection.length === 1}
-                    editable={state.tool === 'select' && !entry.locked && !state.busy && !editor.interactionActive} />
-                </foreignObject>
-              </g>
-            }
-            const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
-            const shown = gpuOverlay ? 0 : 1
-            const chromeEntry = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
-            return (
-              <g key={entry.id} data-frame-title-owner={entry.id} transform={matrixString(chromeEntry.matrix)}>
-                {section && !section.fills.length && !section.strokes.length && !section.effects.length &&
-                  <rect data-section-outline={section.id} width={section.width} height={section.height}
-                    fill="none" stroke="#8e8e93" strokeWidth="1" strokeDasharray="4 4"
-                    vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-                {label.chip && <rect data-section-chip={entry.id} opacity={shown} pointerEvents="none"
-                  x={(label.offset.x - 6) / zoom} y={(label.offset.y - 14) / zoom}
-                  width={(Math.max(label.text.length, 1) * 11 + 12) / zoom} height={18 / zoom} rx={4 / zoom} fill={label.chip} />}
-                <text data-frame-title={entry.id} opacity={shown} x={label.offset.x / zoom} y={label.offset.y / zoom}
-                  fontWeight={label.bold ? 'bold' : undefined} fontSize={label.size / zoom} fill={!hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? selectionColor : label.color} pointerEvents="all"
-                  style={{cursor:entry.locked?'default':state.tool==='hand'||spaceHeld?'grab':'default'}}>
-                  {label.text}
-                </text>
-              </g>
-            )
-          })}
           {(() => {
             // Layout-grid section highlight: solved tracks through the
             // kernel's section predicate, drawn as alternating cells.
@@ -5430,10 +5448,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     start(event, 'resize', handle.index)
                   }} />)}
               {showTransformHandles&&origin.current.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
-                data-testid="rotation-origin" transform={`translate(${p.x} ${p.y}) scale(${1/zoom})`} style={{cursor:'move'}}
+                data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
-                <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
-                <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+                <g transform={`translate(${p.x} ${p.y}) scale(${1/zoom})`}>
+                  <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
+                  <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+                </g>
               </g>})()}
               {showTransformHandles && state.tool !== 'scale' && chromeSelected.length === 1 && ['ellipse', 'polygon', 'star'].includes(chromeDocument.nodes[chromeSelected[0].id].kind) && !chromeDocument.nodes[chromeSelected[0].id].network && (() => {
                 const n = chromeDocument.nodes[chromeSelected[0].id]
