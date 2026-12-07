@@ -1,28 +1,40 @@
-name: Published Windows desktop session
+name: Current-source Windows desktop session
+
+# The acceptance session runs the ZIP that this workflow built from the current
+# checkout. No previously published release, tag, or digest is fetched; the
+# digest in the report is computed here and checked against the artifact again
+# before the GUI driver starts.
 
 on:
   pull_request:
     paths:
       - '.github/workflows/release-windows-desktop.yml'
       - 'frontend/design-desktop/scripts/release-desktop-session.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-current.mjs'
       - 'frontend/design-desktop/scripts/release-windows-zip.mjs'
       - 'frontend/design-desktop/scripts/release-windows-startup-probe.mjs'
       - 'frontend/design-desktop/scripts/release-windows-workspace-paths.mjs'
       - 'frontend/design-desktop/scripts/release-session-report.mjs'
       - 'frontend/design-desktop/scripts/release-package-resources.mjs'
+      - 'frontend/design-desktop/scripts/windows-sign.mjs'
+      - 'frontend/design-desktop/scripts/windows-installer.mjs'
       - 'frontend/design-desktop/test/release-session.test.mjs'
       - 'frontend/design-desktop/test/release-windows-zip.test.mjs'
+      - 'frontend/design-desktop/test/release-windows-current.test.mjs'
+      - 'frontend/design-desktop/test/windows-sign.test.mjs'
+      - 'frontend/design-desktop/test/windows-installer.test.mjs'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  published-zip:
+  current-source-zip:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 120
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      FREETYPE2_NO_PKG_CONFIG: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -30,50 +42,70 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: Install the locked Playwright dependency
+      - name: Install the repository Rust toolchain and WASM support
         shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
-      - name: Fetch and verify the published artifacts
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.99.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install the locked client and desktop dependencies
+        shell: pwsh
+        run: |
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the current source into a release package
+        shell: pwsh
+        run: |
+          node frontend/design-desktop/scripts/build.mjs --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node frontend/design-desktop/scripts/package.mjs --build-tag=ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Sign the packaged binaries when this workflow is given a certificate
+        # Without a certificate the package stays explicitly unsigned; the script
+        # never reports a signature it did not verify.
+        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
         run: |
-          $release = Join-Path $env:RUNNER_TEMP published-futureox
-          New-Item -Type Directory $release | Out-Null
-          $zip = 'futureox-design-0.0.0.1-windows-x64.zip'
-          gh release download v0.0.0.1 --repo luckyzifan/futureox-design-editor --dir $release --pattern $zip --pattern release-verification.json
+          $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
+          if (-not $package) { throw 'No packaged Windows directory to sign' }
+          node frontend/design-desktop/scripts/windows-sign.mjs --root=$($package.FullName)
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $release $zip)).Hash.ToLowerInvariant()
-          if ($hash -ne '921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1') { throw 'Unexpected published ZIP digest' }
-          $verification = (Get-FileHash -Algorithm SHA256 (Join-Path $release release-verification.json)).Hash.ToLowerInvariant()
-          if ($verification -ne 'fd7194488d35c53e7cc9911904b3ea2395dedc486e2041ba7bc0c7e572127c3e') { throw 'Unexpected published verification digest' }
-      - name: Compare workspace paths using the released native backend
-        shell: pwsh
-        timeout-minutes: 2
-        run: |
-          $release = Join-Path $env:RUNNER_TEMP published-futureox
-          $probe = Join-Path $env:RUNNER_TEMP futureox-native-paths
-          New-Item -Type Directory $probe | Out-Null
-          $entry = 'futureox-desgin-win32-x64/resources/sidecar/futureox-design-desktop-backend.exe'
-          tar -xf (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip') -C $probe $entry
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $exe = Join-Path $probe $entry
-          $manifest = Get-Content -Raw (Join-Path $release release-verification.json) | ConvertFrom-Json
-          $expected = $manifest.packages.'win32-x64'.nativeSha256.'sidecar/futureox-design-desktop-backend.exe'
-          if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne $expected) { throw 'Published native backend digest mismatch' }
-          node frontend/design-desktop/scripts/release-windows-workspace-paths.mjs $exe $probe (Join-Path $probe native-paths.json)
-      - name: Retain the native path observations before the GUI run
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: windows-native-workspace-paths
-          path: ${{ runner.temp }}/futureox-native-paths/native-paths.json
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Exercise the sandboxed Electron application
+      - name: Produce the portable ZIP and its verification record from this build
         shell: pwsh
         run: |
-          $release = Join-Path $env:RUNNER_TEMP published-futureox
+          $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
+          if (-not $package) { throw 'The packaging step produced no Windows directory' }
+          $version = (Get-Content -Raw frontend/design-desktop/package.json | ConvertFrom-Json).version
+          $out = Join-Path $env:RUNNER_TEMP futureox-current
+          node frontend/design-desktop/scripts/release-windows-current.mjs --package-dir=$($package.FullName) --out-dir=$out --version=$version --profile=release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $record = Get-Content -Raw (Join-Path $out release-verification.json) | ConvertFrom-Json
+          $zip = Join-Path $out $record.packages.'win32-x64'.file
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($actual -ne $record.packages.'win32-x64'.sha256) { throw 'The written ZIP does not match its own verification record' }
+          @('| Current-source Windows artifact | Value |', '| --- | --- |',
+            "| ZIP | ``$($record.packages.'win32-x64'.file)`` |",
+            "| SHA256 | ``$actual`` |",
+            "| app.asar SHA256 | ``$($record.packages.'win32-x64'.appAsarSha256)`` |",
+            "| Signing | recorded by the session; unsigned when no certificate is configured |") |
+            Out-File -Append $env:GITHUB_STEP_SUMMARY
+      - name: Exercise the sandboxed Electron application built here
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP futureox-current
+          $record = Get-Content -Raw (Join-Path $out release-verification.json) | ConvertFrom-Json
+          $zip = Join-Path $out $record.packages.'win32-x64'.file
           $output = Join-Path $env:RUNNER_TEMP futureox-desktop-session
           $start = [Diagnostics.ProcessStartInfo]::new((Get-Command node).Source)
           $start.WorkingDirectory = $env:GITHUB_WORKSPACE
@@ -86,8 +118,7 @@ jobs:
             if ($value) { $start.Environment[$name] = $value }
           }
           foreach ($argument in @('scripts/run-test.mjs','--',(Get-Command node).Source,'frontend/design-desktop/scripts/release-desktop-session.mjs',
-            ('--package=' + (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip')),
-            ('--verification=' + (Join-Path $release 'release-verification.json')),('--output=' + $output))) {
+            ('--package=' + $zip), ('--verification=' + (Join-Path $out release-verification.json)),('--output=' + $output))) {
             $start.ArgumentList.Add($argument)
           }
           $process = [Diagnostics.Process]::Start($start)
@@ -98,9 +129,9 @@ jobs:
           # Detached Chromium children can inherit a pipe after their parent exits.
           $null = $stdout.Wait(1000)
           $null = $stderr.Wait(1000)
-          $record = Join-Path $output session.json
-          if (!(Test-Path $record)) { throw 'Desktop driver did not produce a session report' }
-          $session = Get-Content -Raw $record | ConvertFrom-Json
+          $sessionPath = Join-Path $output session.json
+          if (!(Test-Path $sessionPath)) { throw 'Desktop driver did not produce a session report' }
+          $session = Get-Content -Raw $sessionPath | ConvertFrom-Json
           $steps = @($session.steps | Select-Object id,status)
           function PublicDiagnostic([string] $text) {
             $line = (($text -split '\r?\n')[0] -replace '(?i)(bearer|token|cookie|password|api.?key)\s*[:=]?.*','[redacted]')
@@ -110,7 +141,7 @@ jobs:
           $message = PublicDiagnostic ([string]($session.error ?? $session.failure))
 
           $summary = [ordered]@{
-            release = 'v0.0.0.1'; runnerImage = $env:ImageOS; platform = $session.platform; arch = $session.arch
+            source = 'current_checkout'; runnerImage = $env:ImageOS; platform = $session.platform; arch = $session.arch
             packageSha256 = $session.package.sha256; installedSha256 = $session.observation.install.installedSha256
             packageFlow = $session.packageFlow; releaseAcceptance = $session.releaseAcceptance; confirmedRuntimeFault = $session.confirmedRuntimeFault
             failureStage = $session.failureStage; failureCode = $session.failureCode; diagnostic = $message
@@ -126,13 +157,16 @@ jobs:
           Write-Host "Desktop status: $($session.packageFlow), stage=$($session.failureStage), code=$($session.failureCode), reason=$message"
           @('| Desktop step | Status |','| --- | --- |') | Out-File -Append $env:GITHUB_STEP_SUMMARY
           $steps | ForEach-Object { "| $($_.id) | $($_.status) |" } | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          if ($process.ExitCode -ne 0 -or $steps.Count -ne 12 -or @($steps | Where-Object status -ne 'passed').Count -gt 0) { throw 'Published Windows desktop flow did not finish all twelve steps' }
+          if ($process.ExitCode -ne 0 -or $steps.Count -ne 12 -or @($steps | Where-Object status -ne 'passed').Count -gt 0) { throw 'Current-source Windows desktop flow did not finish all twelve steps' }
       - name: Retain the credential-free measurements
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-desktop-session
-          path: ${{ runner.temp }}/futureox-windows-summary.json
+          path: |
+            ${{ runner.temp }}/futureox-windows-summary.json
+            ${{ runner.temp }}/futureox-current/release-verification.json
+            ${{ runner.temp }}/futureox-current/SHA256SUMS.txt
           if-no-files-found: ignore
           retention-days: 7
       - name: Retain the last private-profile startup checkpoint
