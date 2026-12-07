@@ -51,6 +51,7 @@ export type GpuMoveControl = {
   feedbackPending?(): boolean
   inputSequence?(): number
   previewFailure?(): number
+  applyHistoryDocument?(document: DesignDocument): void
   end(document: DesignDocument): void
 }
 export type InteractionProps = {
