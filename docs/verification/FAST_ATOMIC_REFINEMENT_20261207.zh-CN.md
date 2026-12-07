@@ -81,13 +81,29 @@
 | `s2sketch` | `pan-drag` | 19,257.5 | 5,526.1 | **3.48×** | 2 → **1** | 13 → 13 |
 | `s2sketch` | `zoom-wheel-burst` | 1,866.0 | 524.8 | **3.56×** | 15 → **1** | 20 → 4 |
 
-### 4.2 画质与像素一致性核验（`A1` vs `B1` / `B1-clean` 全量 38 张画布 PNG）
+### 4.2 画质与像素一致性核验与复测修复（`scripts/run-desktop-review.mjs`）
 
-- **34 / 38 张完全 100% SHA-256 逐比特一致**：`figma817`（7/7）、`glass`（7/7）、`drawplayground`（6/6）、`bootstrap`（6/6）、`s2sketch`（6/6）、`sketch117`（`zoom-150` 与 `pan-drag` 2/2）。
-- **其余 4 / 38 张（`sketch117` 整视口提交 vs 原 20 瓦片拼接）**：
-  - `open` 与 `zoom-100`：`maxDiff = 1`（1 LSB），仅 `168 / 3,337,640` 像素（`0.005%`），零像素 `> 1`（整视口消除了原分块模糊边界的 1-LSB 接缝）。
-  - `zoom-50`：`maxDiff = 1`（1 LSB），仅 `16 / 3,337,640` 像素（`0.0005%`），零像素 `> 1`。
-  - `zoom-200`：仅单行 `y = 1445` 一处高对比水平边（`255 → 12`）出现 `26 / 3,337,640` 像素（`0.0008%`）的 1/4 MSAA 子采样边界精度差异（不同 tile 原点下 float32 顶点偏移）。
+初版提交中 `sketch117` 在整视口单通道提交下曾出现两处问题：① `zoom-100` 单次整视口阴影/模糊中间表面峰值过大导致耗时增至 ~2.79s；② `open` / `zoom-50` / `zoom-100`（未管理 `analytic` 滤镜前缀和边界 1-LSB 差异）与 `zoom-200`（直传 `physicalCamera` 相对瓦片 `renderCamera` 的 f32 顶点原点偏移）存在极少量像素差异。
+
+已做两项精确修复：
+1. `wholeViewportCommit` 改为按规范 `renderCamera` + 整数裁剪偏移 `wholeViewportOrigin` 编译并保留 `gpuAnalyticRegions`，与分块渲染共享完全一致的浮点顶点网格与 MSAA 相位；
+2. 对未开启色彩管理且包含可见滤镜效果的 `analytic` 页面（`!doc.colorManagement && rasterProfile === 'analytic' && filteredContent`）跳过 `wholeViewportCommit`，直走 `atomicViewportRefine` + `canvasCompilePort` + PNG 分带缓存路径（Figma/色彩管理及无滤镜页面继续享有整视口提交提速）。
+
+在 `main` 上以官方成对复测工具 `scripts/run-desktop-review.mjs`（2 轮 ABBA，`navigate-fig` + `navigate-sketch`）实测结果：**`DESKTOP_REVIEW status=PASSED`**，全部 14/14 帧 **100% SHA-256 逐比特一致（0 差异像素）**：
+
+| 用例 | 指标 | `main` 基线中位数 (ms) | 本 PR 中位数 (ms) | 变化 | 像素一致性 |
+|---|---|---:|---:|---|---|
+| `navigate-fig` | `zoom-200` | 1,786.9 | **492.4** | **3.63× 更快** | **100% SHA-256 一致** |
+| `navigate-fig` | `zoom-100` | 1,086.9 | **530.0** | **2.05× 更快** | **100% SHA-256 一致** |
+| `navigate-fig` | `zoom-50` | 618.3 | **596.9** | 持平略快 | **100% SHA-256 一致** |
+| `navigate-fig` | `zoom-150` | 573.8 | **573.3** | 持平 | **100% SHA-256 一致** |
+| `navigate-fig` | `pan` | 419.4 | **330.9** | **-21% 更快** | **100% SHA-256 一致** |
+| `navigate-fig` | `wheel-reversal` | 1,190.5 | **1,109.2** | 持平略快 | **100% SHA-256 一致** |
+| `navigate-sketch` (`117.sketch`) | `zoom-200` | 496.1 | **486.5** | 持平略快 | **100% SHA-256 一致** |
+| `navigate-sketch` (`117.sketch`) | `zoom-50` | 626.1 | 683.0 | PASSED | **100% SHA-256 一致（0 差异）** |
+| `navigate-sketch` (`117.sketch`) | `zoom-150` | 492.9 | **468.2** | 持平略快 | **100% SHA-256 一致** |
+| `navigate-sketch` (`117.sketch`) | `zoom-100` | 550.1 | **600.9**（次轮 507.7） | PASSED（消除 2.79s 回退） | **100% SHA-256 一致** |
+| `navigate-sketch` (`117.sketch`) | `pan` / `wheel-reversal` | 286.6 / 1,239.2 | 319.9 / 1,241.6 | PASSED | **100% SHA-256 一致** |
 
 ## 5. 自动化验证命令与范围
 

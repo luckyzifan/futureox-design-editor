@@ -314,6 +314,8 @@ export type KernelOptions = {
   synchronizeCanvasOnly?: true
   /** Attempt a single exact whole-viewport resident capture before tiled fallback. */
   wholeViewportCommit?: boolean
+  /** Physical camera origin (view.x * dpr, view.y * dpr) for canonical-camera whole-viewport commit. */
+  wholeViewportOrigin?: { x: number; y: number }
   /** Optional bounded native display bands for one committed clipped drag. */
   clippedCommitTiles?: boolean
   /** Parallel original-index hints: holes, coarse coverage, sharp coverage. */

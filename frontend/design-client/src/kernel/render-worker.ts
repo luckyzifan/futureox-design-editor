@@ -2299,7 +2299,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
 const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles,
-tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit,
+tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, ...renderOptions } = request.options
       if (synchronizeCanvasOnly !== undefined &&
           (synchronizeCanvasOnly !== true || channel !== 'canvas' || renderIntent !== 'canvas' ||
@@ -3189,8 +3189,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               ? JSON.stringify([laneState.documentGeneration, laneState.resourceGeneration, renderOptions.pageId,
                   renderOptions.view.zoom, renderOptions.width, renderOptions.height, renderOptions.rasterProfile])
               : ''
+            const wholeViewportOriginValid = wholeViewportOrigin === undefined ||
+              (Number.isFinite(wholeViewportOrigin.x) && Number.isFinite(wholeViewportOrigin.y))
             const wholeViewportCapture = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
-              wholeViewportCommit === true && !request.sourceSnapshot && !focusCapture &&
+              wholeViewportCommit === true && wholeViewportOriginValid && !request.sourceSnapshot && !focusCapture &&
               !wholeViewportBudgetRejected.has(wholeViewportBudgetKey) &&
               Number.isSafeInteger(renderOptions.width) && Number.isSafeInteger(renderOptions.height) &&
               renderOptions.width >= 1 && renderOptions.height >= 1 &&
@@ -3205,13 +3207,14 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !canvasTentRadius && !canvasImageSource && !canvasMaterialSource && renderOptions.width * renderOptions.height <= 4_194_304) {
               const frame = displayFrame
               const physical = wholeViewportCapture
-                ? { x: renderOptions.view.x, y: renderOptions.view.y, zoom: renderOptions.view.zoom }
+                ? { x: wholeViewportOrigin?.x ?? renderOptions.view.x, y: wholeViewportOrigin?.y ?? renderOptions.view.y, zoom: renderOptions.view.zoom }
                 : { x: frame!.view.x * frame!.dpr, y: frame!.view.y * frame!.dpr, zoom: frame!.view.zoom * frame!.dpr }
               const { width, height, view } = renderOptions
               const x = view.x - physical.x, y = view.y - physical.y
               const crop = { x: Math.round(x), y: Math.round(y), width, height }
-              if (wholeViewportCapture ||
-                  (view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
+              if ((wholeViewportCapture && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
+                    Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y)) ||
+                  (!wholeViewportCapture && view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
                   Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) &&
                   width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
                 const regions = [crop]
@@ -3234,7 +3237,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     ...renderOptions,
                     captureViewport: { x: region.x, y: region.y, w: region.width, h: region.height },
                     ...(focusCapture && { prepareViewport: { x: crop.x, y: crop.y, w: width, h: height } }),
-                    gpuAnalyticRegions: focusCapture && renderOptions.gpuAnalyticRegions,
+                    gpuAnalyticRegions: (focusCapture || wholeViewportCapture) && renderOptions.gpuAnalyticRegions,
                   }), packetWait?.controller.signal)
                   return { packet, compileMs: performance.now() - at }
                 }
@@ -3266,7 +3269,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   for (const { region, result, driver } of rendered) {
                     driver?.tagExactTile?.(result.gpuTile!, owner, pixelSourceContract(renderOptions), 0)
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
-                      x: region.x - physical.x, y: region.y - physical.y, width: region.width, height: region.height,
+                      x: wholeViewportCapture ? region.x - view.x : region.x - physical.x,
+                      y: wholeViewportCapture ? region.y - view.y : region.y - physical.y,
+                      width: region.width, height: region.height,
                       zoom: physical.zoom, gutter: 0, committedViewport: true, viewportPreview: true, gpuTile: result.gpuTile, backend,
                       description: focusCapture ? 'exact zoom focus viewport' : wholeViewportCapture ? 'exact whole viewport' : 'native commit viewport', cached: false } })
                   }
