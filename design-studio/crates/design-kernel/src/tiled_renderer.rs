@@ -8,14 +8,25 @@ use crate::render_telemetry::RenderingTelemetry;
 use crate::renderer::{RenderOptions, View};
 use crate::tile_level::{TileMipLevel, LEVEL_TILE_LIMIT};
 use crate::tile_stack::TILE_SIZE;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::collections::{HashMap, HashSet};
+
+/// `PAN_STAGE_TIMING` opens the local stage probe. Read once: the probe sits
+/// inside the tile loop, and an environment lookup per tile would both charge
+/// the frame it measures and repeat a process-wide constant. Off by default;
+/// the printed line carries no document content.
+pub(crate) static PAN_STAGE_TIMING: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("PAN_STAGE_TIMING").is_some());
 /// One finished tile. `clip` is the device rectangle inside the tile when
 /// `bytes` replace only that rectangle of a resident surface.
 struct RasterisedTile {
     address: [i32; 2],
     bytes: Vec<u8>,
     clip: Option<(u32, u32, u32, u32)>,
+    /// `true` when `clip` is a viewport band rather than edit damage. A band
+    /// paint leaves the rest of the tile unfinished; a damage clip replaces
+    /// the tile's whole residency (the damage contract covers its changes).
+    band: bool,
 }
 type RasterisedTiles = Vec<RasterisedTile>;
 
@@ -62,6 +73,10 @@ pub struct TileRequest {
     /// Set only when a resident surface already holds every pixel outside
     /// the rectangle.
     pub clip: Option<(u32, u32, u32, u32)>,
+    /// `true` when `clip` is the part of the tile the settled camera consumes.
+    /// Pixels outside it stay unfinished and the tile is not complete content
+    /// until a later paint fills them.
+    pub band: bool,
 }
 
 /// Device clip of `damage` inside one tile, or `None` when the tile should
@@ -515,7 +530,12 @@ impl CacheManager {
         }
         // Coverage was checked for the viewport. Offscreen tiles in the
         // same level may still have pixels from before the last edit.
+        // A tile with unfinished pixels (a band-painted pan tile) is not
+        // complete content and must not be shared as one.
         for entry in level.tiles().filter(|entry| entry.content_revision == revision) {
+            if !level.tile_is_complete(&entry.address) {
+                continue;
+            }
             let key = (entry.address, revision);
             let bytes = entry.surface.stored_bytes();
             if !self.zoom_independent.contains_key(&key) {
@@ -624,6 +644,12 @@ pub struct TiledRenderer {
     /// rasterised) — the compositor's redraw set. An equal-instruction
     /// update leaves it empty.
     last_committed: Vec<[i32; 2]>,
+    /// Paint only the part of each tile the settled camera consumes on an
+    /// integer pan, leaving the tile's remainder unfinished for the frames
+    /// that reveal it. Frame entry points that assemble device pixels in
+    /// this process enable it; payload consumers (`update_tiled_frame`) keep
+    /// whole-tile painting so they never upload a partial texture.
+    viewport_band_paint: bool,
     /// Optional parent-thread probe. A parallel batch calls it when a tile
     /// becomes resident, while other workers may still be rasterising.
     /// `Send` keeps an engine snapshot movable onto a worker thread; the
@@ -657,6 +683,7 @@ impl TiledRenderer {
             caches: CacheManager::default(),
             last_level: None,
             last_committed: Vec::new(),
+            viewport_band_paint: false,
             commit_probe: None,
         }
     }
@@ -671,6 +698,17 @@ impl TiledRenderer {
     /// set. Empty when the instruction compared equal and nothing rasterised.
     pub fn last_committed(&self) -> &[[i32; 2]] {
         &self.last_committed
+    }
+
+    /// Opt into band painting for settled integer pans. Frame entry points
+    /// that assemble device pixels enable it; payload consumers leave it off
+    /// and complete any unfinished tile before they publish bytes.
+    pub fn set_viewport_band_paint(&mut self, enabled: bool) {
+        self.viewport_band_paint = enabled;
+    }
+
+    pub fn viewport_band_paint(&self) -> bool {
+        self.viewport_band_paint
     }
 
     pub fn flags(&self) -> &RenderFeatureFlags {
@@ -756,6 +794,30 @@ impl TiledRenderer {
         self.levels.get(index).and_then(|slot| slot.as_ref())
     }
 
+    /// Resident tiles of one level that still hold unpainted pixels. A band
+    /// paint leaves such a tile: its painted rectangle is valid and the rest
+    /// never was. Any consumer that publishes or caches whole pixels must
+    /// complete these first. Bounded by `LEVEL_TILE_LIMIT`.
+    pub fn incomplete_resident_tiles(&self, index: usize) -> Vec<[i32; 2]> {
+        let Some(level) = self.level(index) else {
+            return Vec::new();
+        };
+        let mut addresses: Vec<[i32; 2]> = level
+            .tiles()
+            .filter(|entry| !level.tile_is_complete(&entry.address))
+            .map(|entry| entry.address)
+            .collect();
+        // `tiles()` iterates a HashMap; the order is not part of the result,
+        // but rasterisation order is, so make it deterministic.
+        addresses.sort_unstable();
+        addresses
+    }
+
+    pub fn has_incomplete_tiles(&self, index: usize) -> bool {
+        self.level(index)
+            .is_some_and(|level| level.tiles().any(|entry| !level.tile_is_complete(&entry.address)))
+    }
+
     /// `tileLevelWithScale:` for callers that already hold a scale.
     pub fn tile_level_with_scale(&mut self, scale: f64) -> Result<usize, String> {
         self.ensure_level(scale, &crate::render_instruction::ColorSpaceId::of(&None))
@@ -799,10 +861,22 @@ impl TiledRenderer {
             .as_ref()
             .map(|previous| instruction.traits_differing(previous))
             .unwrap_or(u64::MAX);
-        if traits == 0 {
+        let index = self.ensure_level(instruction.level_scale, &instruction.color_space)?;
+        // A payload consumer must publish complete tiles. A display frame may
+        // have left the remainder of a band-painted tile unfinished — often
+        // outside the visible rectangle, so the dirty test above does not
+        // queue it — and an equal instruction would otherwise report no work.
+        // Those tiles are repainted whole here, before the payload lists them:
+        // a partial texture is never uploaded. Residency is bounded by
+        // `LEVEL_TILE_LIMIT`, so the scan is bounded too.
+        let incomplete_visible: Vec<[i32; 2]> = if self.viewport_band_paint {
+            Vec::new()
+        } else {
+            self.incomplete_resident_tiles(index)
+        };
+        if traits == 0 && incomplete_visible.is_empty() {
             return Ok(UpdateStatus::NoChange);
         }
-        let index = self.ensure_level(instruction.level_scale, &instruction.color_space)?;
         let first_frame = self.rendered_instruction.is_none();
         let content_moved = traits
             & (render_trait::CONTENT
@@ -825,7 +899,7 @@ impl TiledRenderer {
         let scale = effective_scale(instruction);
         // Split the queue: cache-serviced tiles commit without rasterising,
         // the rest become tile requests for the (parallel) rasteriser.
-        let queued = {
+        let mut queued = {
             let level = self
                 .levels
                 .get_mut(index)
@@ -836,6 +910,11 @@ impl TiledRenderer {
                 instruction.content_revision,
             )?
         };
+        for address in incomplete_visible {
+            if !queued.contains(&address) {
+                queued.push(address);
+            }
+        }
         let visible_addresses = {
             let level = self
                 .levels
@@ -853,6 +932,9 @@ impl TiledRenderer {
         // Once the visible set is mostly resident, raster the next column in
         // the pan direction. The frame that reveals it then finds those tiles
         // already committed. A cold frame and an edit do not guess ahead.
+        // Prefetch tiles are painted whole: a later reveal must find complete
+        // content, not a band it would then have to finish mid-pan.
+        let mut prefetch = Vec::new();
         if damage.is_none()
             && !first_frame
             && addresses.len().saturating_mul(2) <= visible_count
@@ -869,12 +951,40 @@ impl TiledRenderer {
                 if resident {
                     continue;
                 }
-                self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut addresses)?;
+                self.take_cached_or_queue(index, address, instruction.content_revision, scale, &mut prefetch)?;
             }
         }
-        if !addresses.is_empty() {
+        if !addresses.is_empty() || !prefetch.is_empty() {
             source.prepare(options)?;
-            let requests = self.tile_requests(index, scale, addresses, options, damage, &previously_dirty);
+            // A settled integer pan consumes a rectangle of the level's device
+            // lattice. Painting only that rectangle per tile — and only the
+            // part a resident tile does not already hold — makes a pan cost
+            // the newly exposed band instead of whole 512px tiles. The tiles
+            // that reveal it later keep their unpainted remainder dirty, so
+            // nothing partial is ever treated as complete. A cold frame, an
+            // edit, an unsnapped camera and the payload consumers keep
+            // whole-tile painting.
+            let band = self.pan_band(options, instruction, damage, first_frame);
+            let mut requests = self.tile_requests(
+                index,
+                scale,
+                instruction.content_revision,
+                addresses,
+                options,
+                damage,
+                &previously_dirty,
+                band,
+            );
+            requests.extend(self.tile_requests(
+                index,
+                scale,
+                instruction.content_revision,
+                prefetch,
+                options,
+                damage,
+                &previously_dirty,
+                None,
+            ));
             self.rasterisation_in_progress = true;
             let outcome = self.rasterise_requests(source, index, instruction.content_revision, requests);
             self.rasterisation_in_progress = false;
@@ -999,20 +1109,69 @@ impl TiledRenderer {
         (!extra.is_empty()).then_some(extra)
     }
 
+    /// The level device rectangle the settled camera consumes, when this
+    /// update is an integer pan that may paint bands. `None` keeps whole-tile
+    /// paint: a cold frame, an edit (damage), a payload consumer, a zoom
+    /// bucket change or a camera that is not snapped to the level lattice
+    /// (the level device lattice then differs from the frame's pixel lattice).
+    fn pan_band(
+        &self,
+        options: &RenderOptions,
+        instruction: &RenderInstruction,
+        damage: Option<&[WorldRect]>,
+        first_frame: bool,
+    ) -> Option<(i32, i32, i32, i32)> {
+        if !self.viewport_band_paint || damage.is_some() || first_frame {
+            return None;
+        }
+        let previous = self.rendered_instruction.as_ref()?;
+        if !previous.shares_tile_domain(instruction) {
+            return None;
+        }
+        // Engine camera contract: `device = world * zoom + view.xy`. At an
+        // exact bucket zoom with an integer translation, level device
+        // coordinates equal frame pixels shifted by `view`.
+        if options.view.zoom != instruction.level_scale
+            || options.view.zoom != previous.level_scale
+            || options.view.x.fract() != 0.
+            || options.view.y.fract() != 0.
+        {
+            return None;
+        }
+        let x = -options.view.x;
+        let y = -options.view.y;
+        if !x.is_finite()
+            || !y.is_finite()
+            || x.abs() > f64::from(i32::MAX)
+            || y.abs() > f64::from(i32::MAX)
+            || options.width > i32::MAX as u32
+            || options.height > i32::MAX as u32
+        {
+            return None;
+        }
+        Some((x as i32, y as i32, options.width as i32, options.height as i32))
+    }
+
+    /// One request per queued address, with the device rectangle the tile
+    /// must (re)paint. `band` is the level rectangle this camera consumes.
+    #[allow(clippy::too_many_arguments)]
     fn tile_requests(
         &self,
         level_index: usize,
         scale: f64,
+        revision: u64,
         addresses: Vec<[i32; 2]>,
         frame: &RenderOptions,
         damage: Option<&[WorldRect]>,
         previously_dirty: &HashSet<[i32; 2]>,
+        band: Option<(i32, i32, i32, i32)>,
     ) -> Vec<TileRequest> {
         let tile_world = f64::from(TILE_SIZE) / scale;
+        let side = TILE_SIZE as i32;
         let level = self.levels.get(level_index).and_then(|slot| slot.as_ref());
         addresses
             .into_iter()
-            .map(|address| {
+            .filter_map(|address| {
                 let world = [
                     address[0] as f64 * tile_world,
                     address[1] as f64 * tile_world,
@@ -1031,22 +1190,71 @@ impl TiledRenderer {
                     zoom: scale,
                 };
                 let resident = level.is_some_and(|level| level.tile(&address).is_some());
-                let clip = if resident && !previously_dirty.contains(&address) {
-                    damage.and_then(|rects| damage_clip(world, scale, rects))
-                } else {
-                    None
+                // Outer `None` drops the address: this camera consumes no
+                // pixel of that tile that is not already valid.
+                let mut band_paint = false;
+                let paint: Option<Option<(u32, u32, u32, u32)>> = match (damage, band) {
+                    (Some(rects), _) if resident && !previously_dirty.contains(&address) => {
+                        Some(damage_clip(world, scale, rects))
+                    }
+                    (Some(_), _) => Some(None),
+                    (None, Some(view)) => {
+                        let tile = (
+                            address[0].saturating_mul(side),
+                            address[1].saturating_mul(side),
+                            side,
+                            side,
+                        );
+                        let shown = intersect_rect(view, tile)?;
+                        let wanted = if resident {
+                            let level = level?;
+                            if level.tile(&address)?.content_revision < revision {
+                                // Stale pixels cannot take a band: the rest of
+                                // the tile predates this revision.
+                                return Some(TileRequest {
+                                    level: level_index,
+                                    address,
+                                    world,
+                                    options,
+                                    pixel_count: TILE_SIZE as u64 * TILE_SIZE as u64,
+                                    clip: None,
+                                    band: false,
+                                });
+                            }
+                            let unfinished = level.unfinished_region(&address)?;
+                            let unfinished = (
+                                tile.0 + unfinished.0 as i32,
+                                tile.1 + unfinished.1 as i32,
+                                unfinished.2 as i32,
+                                unfinished.3 as i32,
+                            );
+                            let hit = intersect_rect(shown, unfinished)?;
+                            (hit.0 - tile.0, hit.1 - tile.1, hit.2, hit.3)
+                        } else {
+                            (shown.0 - tile.0, shown.1 - tile.1, shown.2, shown.3)
+                        };
+                        band_paint = true;
+                        Some(if covers_tile(wanted, side) {
+                            None
+                        } else {
+                            Some((wanted.0 as u32, wanted.1 as u32, wanted.2 as u32, wanted.3 as u32))
+                        })
+                    }
+                    (None, None) => Some(None),
                 };
+                let clip = paint?;
                 let pixel_count = clip
                     .map(|(_, _, w, h)| u64::from(w) * u64::from(h))
                     .unwrap_or(TILE_SIZE as u64 * TILE_SIZE as u64);
-                TileRequest {
+                Some(TileRequest {
                     level: level_index,
                     address,
                     world,
                     options,
                     pixel_count,
                     clip,
-                }
+                    band: band_paint && clip.is_some(),
+                })
             })
             .collect()
     }
@@ -1118,6 +1326,12 @@ impl TiledRenderer {
             // A pan that arrives during a zoom-out tile stops before the next
             // tile. Tiles already committed stay resident for the new camera.
             crate::render_cancellation::checkpoint()?;
+            if *PAN_STAGE_TIMING {
+                eprintln!(
+                    "    tile {:?} clip={:?} px={}",
+                    request.address, request.clip, request.pixel_count
+                );
+            }
             self.telemetry
                 .begin_rasterisation_with_pixel_count(request.pixel_count);
             let bytes = source.rasterize_tile(request);
@@ -1129,6 +1343,7 @@ impl TiledRenderer {
                     address: request.address,
                     bytes: bytes?,
                     clip: request.clip,
+                    band: request.band,
                 }],
             )?;
         }
@@ -1163,6 +1378,7 @@ impl TiledRenderer {
                             address: requests[index].address,
                             bytes,
                             clip: requests[index].clip,
+                            band: requests[index].band,
                         }],
                     )?;
                 }
@@ -1377,7 +1593,30 @@ impl TiledRenderer {
                 ));
             }
             let surface = match tile.clip {
+                Some((x, y, w, h)) if tile.band => {
+                    // A band paint updates a resident surface in place (its
+                    // revision and unfinished remainder survive) and gives a
+                    // fresh tile a surface whose remainder is marked
+                    // unfinished before the painted rectangle retires.
+                    let fresh = if level.tile(&tile.address).is_some() {
+                        None
+                    } else {
+                        Some(self.surfaces.vend(TILE_SIZE as u32, TILE_SIZE as u32))
+                    };
+                    level.commit_painted_region(
+                        tile.address,
+                        fresh,
+                        revision,
+                        (x, y, w, h),
+                        &tile.bytes,
+                        w as usize * 4,
+                    )?;
+                    continue;
+                }
                 Some((x, y, w, h)) => {
+                    // Edit damage: the damage rectangles carry every changed
+                    // pixel, so the tile's whole residency is at the new
+                    // revision after this region replaces the old bytes.
                     let Some(mut surface) = level.find_writable_tile_at(tile.address) else {
                         return Err(format!(
                             "Tile {:?} clip has no resident surface",
@@ -1520,6 +1759,25 @@ impl TiledRenderer {
     pub fn tile_limit() -> usize {
         LEVEL_TILE_LIMIT
     }
+}
+
+/// Intersection with a positive area, or `None` when the rectangles only
+/// touch (or miss).
+fn intersect_rect(
+    a: (i32, i32, i32, i32),
+    b: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let x0 = a.0.max(b.0);
+    let y0 = a.1.max(b.1);
+    let x1 = (a.0 + a.2).min(b.0 + b.2);
+    let y1 = (a.1 + a.3).min(b.1 + b.3);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// True when a tile-local rectangle covers the whole tile, which makes the
+/// clip equivalent to a whole-tile paint.
+fn covers_tile(rect: (i32, i32, i32, i32), side: i32) -> bool {
+    rect.0 <= 0 && rect.1 <= 0 && rect.0 + rect.2 >= side && rect.1 + rect.3 >= side
 }
 
 /// Queue the tile nearest the middle of this batch first. The other tiles

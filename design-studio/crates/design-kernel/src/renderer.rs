@@ -5208,6 +5208,10 @@ impl Engine {
             self.tiled.get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        // The payload path uploads whole tile textures, so it never leaves a
+        // partially painted tile behind: any band tile a display frame left
+        // unfinished is completed here.
+        renderer.set_viewport_band_paint(false);
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
@@ -5231,8 +5235,27 @@ impl Engine {
     ) -> Result<crate::tiled_renderer::TiledFrame, String> {
         let instruction = self.render_instruction_for(options)?;
         // Ensure the level exists even before any update ran.
-        self.tiled_renderer_mut()
+        let level_index = self
+            .tiled_renderer_mut()
             .tile_level_with_scale(instruction.level_scale)?;
+        // A display frame may have left band-painted tiles unfinished. This
+        // call publishes whole textures for a canvas rebuild, so complete them
+        // first instead of dropping the tiles. When no band paint ran (the
+        // default) the surface is untouched and no frame is rasterised.
+        if self
+            .tiled_renderer()
+            .is_some_and(|renderer| renderer.has_incomplete_tiles(level_index))
+        {
+            let mut renderer = std::mem::take(
+                self.tiled
+                    .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
+            );
+            renderer.enable_native_parallelism();
+            renderer.set_viewport_band_paint(false);
+            let outcome = renderer.update_with_instruction(self, options, &instruction, None);
+            self.tiled = Some(renderer);
+            outcome?;
+        }
         Ok(self.tiled_frame_payload(options, &instruction, crate::tiled_renderer::UpdateStatus::Completed))
     }
 
@@ -5258,6 +5281,13 @@ impl Engine {
                 let Some(entry) = level.tile(&address) else {
                     continue;
                 };
+                // A band-painted pan tile holds pixels only where a display
+                // frame consumed them. Uploading it would publish unpainted
+                // bytes as content, so a payload lists complete tiles only;
+                // the update above completes them first.
+                if !level.tile_is_complete(&address) {
+                    continue;
+                }
                 tiles.push(crate::tiled_renderer::TiledTile {
                     level: level_index,
                     address,
@@ -5387,7 +5417,15 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        // This path composites device pixels in this process, so a settled
+        // integer pan may paint only the band it consumes; the remainder
+        // stays unfinished and is filled by the frames that reveal it.
+        renderer.set_viewport_band_paint(true);
+        // The probe is off by default; when it is off no clock is read.
+        let timing = crate::tiled_renderer::PAN_STAGE_TIMING
+            .then(std::time::Instant::now);
         let status = renderer.update_with_instruction(self, options, &instruction, damage);
+        let update_ms = timing.map(|start| start.elapsed().as_secs_f64() * 1e3);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();
         self.tiled = Some(renderer);
@@ -5401,11 +5439,19 @@ impl Engine {
             }
         }
         let visible_tiles = pairs.len();
+        let composite = timing.map(|_| std::time::Instant::now());
         let rgba = crate::tiled_renderer::assemble_tiles(
             pairs.into_iter(),
             instruction.level_scale,
             options,
         );
+        if let (Some(update_ms), Some(composite)) = (update_ms, composite) {
+            // Local probe: timings only, no document content.
+            eprintln!(
+                "frame update={update_ms:.3} composite={:.3}",
+                composite.elapsed().as_secs_f64() * 1e3
+            );
+        }
         Ok(AssembledFrame {
             status,
             level: level_index,
@@ -5440,6 +5486,11 @@ impl Engine {
                 .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
         );
         renderer.enable_native_parallelism();
+        // The settled bucket is resampled by later device frames, so it needs
+        // whole tiles: a band would leave pixels the compositor samples but no
+        // frame painted. `pan_band` also refuses an off-bucket camera, so this
+        // documents the intent rather than relying on that coincidence.
+        renderer.set_viewport_band_paint(false);
         let status = renderer.update_with_instruction(self, options, instruction, damage);
         let previous_level = renderer.previous_level();
         let telemetry = renderer.telemetry().report_statistics();

@@ -1161,6 +1161,7 @@ fn continuous_zoom_stage_costs_keep_parallel_pixels() {
         ),
         pixel_count: TILE_SIZE as u64 * TILE_SIZE as u64,
         clip: None,
+        band: false,
     };
     let tile_started = Instant::now();
     let tile_bytes = worker.rasterize_tile(&tile_request).expect("one tile");
@@ -1463,4 +1464,248 @@ fn integer_pan_assembles_from_tile_residency_and_matches_the_exact_oracle() {
     let tiled = sub.render_tiled_frame(&subpixel, None).unwrap();
     assert_eq!(subpixel_shown, tiled.rgba);
     assert!(sub.tiled_renderer().is_some(), "Figma subpixel keeps the tiled batch");
+}
+/// A page wide enough that pans cross tile boundaries with content on every
+/// tile, so a band paint and a whole paint differ in which pixels exist.
+fn wide_doc() -> String {
+    let mut nodes = serde_json::Map::new();
+    let mut roots = Vec::new();
+    for row in 0..4 {
+        for column in 0..6 {
+            let id = format!("c{row}{column}");
+            roots.push(id.clone());
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id, "kind": "rectangle",
+                    "transform": [1, 0, 0, 1, column as f64 * 300. + 12., row as f64 * 280. + 10.],
+                    "width": 240., "height": 220.,
+                    "fills": [{"kind": "solid", "color": if (row + column) % 2 == 0 { "#3366aa" } else { "#cc6633" }}]
+                }),
+            );
+        }
+    }
+    json!({
+        "schemaVersion": 1, "id": "wide", "name": "wide",
+        "pages": [{"id": "p", "name": "p", "children": roots, "background": "#ffffff"}],
+        "nodes": nodes,
+    })
+    .to_string()
+}
+
+fn visible_level(engine: &Engine) -> &futureox_design_kernel::tile_level::TileMipLevel {
+    engine
+        .tiled_renderer()
+        .and_then(|renderer| renderer.level(futureox_design_kernel::tiled_renderer::level_index_for_scale(1.)))
+        .expect("level created by a display frame")
+}
+
+/// A settled integer pan paints only the band the camera consumes, leaves the
+/// tile remainder unfinished, and still emits exactly the unretained frame.
+/// Offscreen residency (the prefetch column) stays complete.
+#[test]
+fn band_painted_pans_match_the_unretained_oracle_and_keep_offscreen_tiles_whole() {
+    let mut engine = Engine::new();
+    engine.load_document(&wide_doc()).unwrap();
+    let mut oracle = Engine::new();
+    oracle.load_document(&wide_doc()).unwrap();
+    let mut saw_partial = false;
+    let mut saw_prefetch = false;
+    for step in 0..8 {
+        let view = View { x: -(step as f64) * 137., y: -(step as f64) * 97., zoom: 1. };
+        let options = frame(view, 896, 640);
+        let shown = engine
+            .render_tiled_frame(&options, None)
+            .expect("display frame")
+            .rgba;
+        assert_eq!(
+            shown,
+            oracle.render_unretained(&options).unwrap(),
+            "pan {step} must equal the unretained frame"
+        );
+        let visible = [
+            -view.x,
+            -view.y,
+            options.width as f64,
+            options.height as f64,
+        ];
+        let level = visible_level(&engine);
+        for entry in level.tiles() {
+            let rect = level.tile_world_rect(entry.address);
+            let offscreen = rect[0] + rect[2] <= visible[0]
+                || rect[1] + rect[3] <= visible[1]
+                || rect[0] >= visible[0] + visible[2]
+                || rect[1] >= visible[1] + visible[3];
+            if level.tile_is_complete(&entry.address) {
+                saw_prefetch |= offscreen;
+            } else {
+                saw_partial = true;
+                assert!(!offscreen, "an offscreen tile must never stay half painted");
+            }
+        }
+    }
+    assert!(saw_partial, "the pans actually painted bands, not whole tiles");
+    assert!(saw_prefetch, "the leading prefetch column stayed resident and whole");
+}
+
+/// The payload path uploads whole textures only. A display frame that left a
+/// band tile unfinished is completed before the payload lists it, and the
+/// bytes equal a payload built without ever band painting.
+#[test]
+fn payload_completes_band_painted_tiles_before_uploading() {
+    let mut engine = Engine::new();
+    engine.load_document(&wide_doc()).unwrap();
+    for step in 1..5 {
+        let view = View { x: -(step as f64) * 137., y: -(step as f64) * 97., zoom: 1. };
+        engine.render_tiled_frame(&frame(view, 896, 640), None).unwrap();
+    }
+    let options = frame(View { x: -332., y: -141., zoom: 1. }, 896, 640);
+    // Same camera, so the display instruction compares equal and only the
+    // unfinished remainder would repaint.
+    engine.render_tiled_frame(&options, None).unwrap();
+    let payload = engine.update_tiled_frame(&options, None).expect("payload");
+    let level = visible_level(&engine);
+    for tile in &payload.tiles {
+        assert!(
+            level.tile_is_complete(&tile.address),
+            "payload tile {:?} is complete",
+            tile.address
+        );
+    }
+    let mut reference = Engine::new();
+    reference.load_document(&wide_doc()).unwrap();
+    let whole = reference.update_tiled_frame(&options, None).expect("reference payload");
+    assert_eq!(payload.tiles.len(), whole.tiles.len());
+    for (actual, reference) in payload.tiles.iter().zip(&whole.tiles) {
+        assert_eq!(actual.address, reference.address);
+        assert_eq!(
+            &payload.bytes[actual.byte_offset..actual.byte_offset + actual.byte_len],
+            &whole.bytes[reference.byte_offset..reference.byte_offset + reference.byte_len],
+            "payload tile {:?} is whole content",
+            actual.address
+        );
+    }
+}
+
+/// A cancelled display update keeps every painted region valid and every
+/// unpainted pixel unfinished, so the same camera recovers to the oracle.
+#[test]
+fn a_cancelled_band_frame_marks_unpainted_pixels_and_recovers() {
+    use futureox_design_kernel::render_cancellation::with_probe;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut engine = Engine::new();
+    engine.load_document(&wide_doc()).unwrap();
+    engine.tiled_renderer_mut().set_flags(RenderFeatureFlags {
+        rasterize_concurrently: false,
+        single_threaded_content_rendering: true,
+        worker_limit: Some(1),
+    });
+    let origin = frame(View { x: 0., y: 0., zoom: 1. }, 896, 640);
+    engine.render_tiled_frame(&origin, None).expect("cold frame");
+    let panned = frame(View { x: -137., y: -97., zoom: 1. }, 896, 640);
+    let painted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&painted);
+    let outcome = with_probe(
+        move || counter.load(Ordering::Acquire) >= 1,
+        || {
+            engine.tiled_renderer_mut().set_commit_probe(Some(Box::new({
+                let painted = Arc::clone(&painted);
+                move |_| {
+                    painted.fetch_add(1, Ordering::Release);
+                }
+            })));
+            engine.render_tiled_frame(&panned, None)
+        },
+    )
+    ;
+    let error = match outcome {
+        Ok(_) => panic!("the probe stops the batch after one tile"),
+        Err(error) => error,
+    };
+    assert_eq!(error, "PREVIEW_CANCELLED");
+    let level = visible_level(&engine);
+    let mut partial = 0;
+    for entry in level.tiles() {
+        if level.tile_is_complete(&entry.address) {
+            continue;
+        }
+        partial += 1;
+        // Every unfinished tile names the pixels a later frame must paint.
+        assert!(
+            level.unfinished_region(&entry.address).is_some(),
+            "tile {:?} has unfinished pixels",
+            entry.address
+        );
+    }
+    assert!(partial > 0, "the cancelled frame left unfinished pixels");
+    engine.tiled_renderer_mut().set_commit_probe(None);
+    let shown = engine.render_tiled_frame(&panned, None).expect("resume").rgba;
+    let mut oracle = Engine::new();
+    oracle.load_document(&wide_doc()).unwrap();
+    assert_eq!(shown, oracle.render_unretained(&panned).unwrap());
+}
+
+/// Intersection with a positive area, or `None` when the rectangles only
+/// touch (or miss).
+fn intersect_rects(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let x0 = a.0.max(b.0);
+    let y0 = a.1.max(b.1);
+    let x1 = (a.0 + a.2).min(b.0 + b.2);
+    let y1 = (a.1 + a.3).min(b.1 + b.3);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
+/// A pan that reverses across band-painted tiles reveals their unfinished
+/// remainder. Every frame still equals the unretained oracle, and no visible
+/// tile is left incomplete after the frame that shows it.
+#[test]
+fn a_revealed_band_is_completed_before_the_frame_shows_it() {
+    let mut engine = Engine::new();
+    engine.load_document(&wide_doc()).unwrap();
+    let mut oracle = Engine::new();
+    oracle.load_document(&wide_doc()).unwrap();
+    let origin = frame(View { x: 0., y: 0., zoom: 1. }, 896, 640);
+    engine.render_tiled_frame(&origin, None).expect("cold frame");
+    oracle.render_unretained(&origin).expect("oracle frame");
+    for step in [-1i32, -2, -3, 1, 0, 2, -4] {
+        let view = View { x: -(step as f64) * 137., y: -(step as f64) * 97., zoom: 1. };
+        let options = frame(view, 896, 640);
+        let shown = engine.render_tiled_frame(&options, None).expect("display frame").rgba;
+        assert_eq!(
+            shown,
+            oracle.render_unretained(&options).unwrap(),
+            "camera at step {step} must equal the unretained frame"
+        );
+        let visible = [-view.x, -view.y, options.width as f64, options.height as f64];
+        let shown = (
+            visible[0] as i32,
+            visible[1] as i32,
+            options.width as i32,
+            options.height as i32,
+        );
+        let level = visible_level(&engine);
+        for address in level.addresses_for_world(visible).unwrap() {
+            assert!(level.tile(&address).is_some(), "visible tile {address:?} painted");
+            // Pixels outside the camera may stay unfinished (they are pruned
+            // or filled by the frame that reveals them), but every pixel this
+            // frame showed must be valid — so no unfinished rectangle may
+            // overlap the shown part of the tile.
+            let tile = (
+                address[0] * TILE_SIZE as i32,
+                address[1] * TILE_SIZE as i32,
+                TILE_SIZE as i32,
+                TILE_SIZE as i32,
+            );
+            let Some(overlap) = intersect_rects(tile, shown) else {
+                continue;
+            };
+            for rect in level.dirty_region().rects() {
+                assert!(
+                    intersect_rects(*rect, overlap).is_none(),
+                    "tile {address:?} leaves unfinished pixels {rect:?} inside the shown rect {overlap:?} at step {step}"
+                );
+            }
+        }
+    }
 }

@@ -44,6 +44,14 @@ pub struct DirtyRects {
     rects: Vec<(i32, i32, i32, i32)>,
 }
 
+/// Upper bound on the unfinished-rectangle list. Band paints leave up to four
+/// remainder rectangles per tile, so a wide pan could otherwise grow the list
+/// without limit and make every tile test O(rects). Merging the closest pair
+/// when the list overflows only ever over-marks damage: an merged rectangle
+/// may cover pixels that are already valid, and a valid pixel repainted from
+/// the same content is byte-identical.
+const MAX_DIRTY_RECTS: usize = 64;
+
 impl DirtyRects {
     pub fn is_empty(&self) -> bool {
         self.rects.is_empty()
@@ -67,6 +75,32 @@ impl DirtyRects {
         }
         self.rects.retain(|r| !covers(rect, *r));
         self.rects.push(rect);
+        self.coalesce();
+    }
+
+    /// Keep the list bounded: merge the pair whose union grows the covered
+    /// area the least, breaking ties by index so the result is deterministic.
+    fn coalesce(&mut self) {
+        while self.rects.len() > MAX_DIRTY_RECTS {
+            let mut best: Option<(usize, usize, u64, (i32, i32, i32, i32))> = None;
+            for left in 0..self.rects.len() {
+                for right in left + 1..self.rects.len() {
+                    let union = union(self.rects[left], self.rects[right]);
+                    let area = i128::from(union.2) * i128::from(union.3);
+                    let used = i128::from(self.rects[left].2) * i128::from(self.rects[left].3)
+                        + i128::from(self.rects[right].2) * i128::from(self.rects[right].3);
+                    let growth = (area - used).max(0) as u64;
+                    if best.is_none_or(|(_, _, previous, _)| growth < previous) {
+                        best = Some((left, right, growth, union));
+                    }
+                }
+            }
+            let Some((left, right, _, union)) = best else {
+                break;
+            };
+            self.rects[left] = union;
+            self.rects.remove(right);
+        }
     }
 
     /// `subtractDirtyRect:` — retire the intersection with one uploaded
@@ -96,6 +130,24 @@ impl DirtyRects {
         }
         Some(bounds)
     }
+}
+
+fn union(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let x0 = a.0.min(b.0);
+    let y0 = a.1.min(b.1);
+    let x1 = (a.0 + a.2).max(b.0 + b.2);
+    let y1 = (a.1 + a.3).max(b.1 + b.3);
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Intersection with a positive area, or `None` when the rectangles only
+/// touch (or miss).
+fn intersect(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let x0 = a.0.max(b.0);
+    let y0 = a.1.max(b.1);
+    let x1 = (a.0 + a.2).min(b.0 + b.2);
+    let y1 = (a.1 + a.3).min(b.1 + b.3);
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
 }
 
 fn covers(outer: (i32, i32, i32, i32), inner: (i32, i32, i32, i32)) -> bool {
@@ -229,6 +281,55 @@ impl TileMipLevel {
         raster_addresses(world, self.scale, LEVEL_TILE_LIMIT, [0., 0.])
     }
 
+    /// The level device rectangle `world` covers, rounded outwards to whole
+    /// device pixels. `None` when it cannot be bounded (the caller must then
+    /// treat every tile as touched).
+    fn world_device_rect(&self, world: [f64; 4]) -> Option<(i32, i32, i32, i32)> {
+        let values = [
+            (world[0] * self.scale).floor(),
+            (world[1] * self.scale).floor(),
+            ((world[0] + world[2]) * self.scale).ceil(),
+            ((world[1] + world[3]) * self.scale).ceil(),
+        ];
+        if values.iter().any(|value| !value.is_finite() || value.abs() > f64::from(i32::MAX)) {
+            return None;
+        }
+        let (x0, y0, x1, y1) = (values[0] as i32, values[1] as i32, values[2] as i32, values[3] as i32);
+        (x1 >= x0 && y1 >= y0).then_some((x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// Drop unfinished bookkeeping the current camera cannot use. A band
+    /// paint leaves part of a tile valid and part unfinished; keeping such a
+    /// tile offscreen would either show unpainted pixels when it scrolls back
+    /// or grow the dirty list without bound. Offscreen incomplete tiles are
+    /// therefore evicted (a missing tile repaints whole), and damage outside
+    /// the visible rectangle is dropped: it can only become visible through a
+    /// viewport that queues the tile anyway.
+    fn prune_unfinished_outside(&mut self, visible: Option<(i32, i32, i32, i32)>) {
+        let Some(visible) = visible else {
+            return;
+        };
+        let offscreen: Vec<[i32; 2]> = self
+            .tiles
+            .iter()
+            .filter(|(address, _)| {
+                let device = self.tile_device_rect(**address);
+                intersect(device, visible).is_none()
+                    && self.dirty.rects().iter().any(|rect| intersect(*rect, device).is_some())
+            })
+            .map(|(address, _)| *address)
+            .collect();
+        for address in offscreen {
+            self.tiles.remove(&address);
+            self.dirty.subtract(self.tile_device_rect(address));
+        }
+        let tiles: Vec<(i32, i32, i32, i32)> =
+            self.tiles.keys().map(|address| self.tile_device_rect(*address)).collect();
+        self.dirty
+            .rects
+            .retain(|rect| intersect(*rect, visible).is_some() || tiles.iter().any(|tile| covers(*tile, *rect)));
+    }
+
     /// Mark a world rectangle dirty at this level.
     pub fn mark_dirty_world(&mut self, world: [f64; 4]) -> Result<(), String> {
         for address in self.addresses_for_world(world)? {
@@ -239,21 +340,28 @@ impl TileMipLevel {
     }
 
     /// `enqueueRenderableTilesForVisibleRect:` — visible tiles that are
-    /// missing, stale by revision, or dirty. Row-major order keeps
-    /// rasterisation deterministic; observed tiles advance the LRU epoch.
+    /// missing, stale by revision, or hold unfinished pixels inside the
+    /// visible rectangle. Row-major order keeps rasterisation deterministic;
+    /// observed tiles advance the LRU epoch. Damage outside the visible
+    /// rectangle is not queued: the frame cannot show it, and pruning keeps
+    /// the list from growing across pans.
     pub fn enqueue_renderable_tiles_for_visible_rect(
         &mut self,
         world: [f64; 4],
         content_revision: u64,
     ) -> Result<Vec<[i32; 2]>, String> {
         self.epoch = self.epoch.wrapping_add(1);
+        // An unbounded viewport cannot narrow the dirty test; treat every
+        // dirty pixel as visible.
+        let visible = self.world_device_rect(world);
+        self.prune_unfinished_outside(visible);
         let mut renderable = Vec::new();
         for address in self.addresses_for_world(world)? {
             let missing_or_stale = self
                 .tiles
                 .get(&address)
                 .is_none_or(|entry| entry.content_revision < content_revision);
-            let needs = missing_or_stale || self.dirty_covers(address);
+            let needs = missing_or_stale || self.dirty_touches(address, visible);
             if let Some(entry) = self.tiles.get_mut(&address) {
                 entry.observed = self.epoch;
             }
@@ -262,6 +370,50 @@ impl TileMipLevel {
             }
         }
         Ok(renderable)
+    }
+
+    /// True when unfinished damage covers a pixel the visible rectangle shows.
+    fn dirty_touches(&self, address: [i32; 2], visible: Option<(i32, i32, i32, i32)>) -> bool {
+        let device = self.tile_device_rect(address);
+        match visible {
+            // Unbounded or unrepresentable: keep the whole-tile test.
+            None => self.dirty_covers(address),
+            Some(rect) => match intersect(rect, device) {
+                Some(shown) => self.dirty.rects().iter().any(|rect| intersect(*rect, shown).is_some()),
+                // The tile is not on screen, so no pixel of it is needed.
+                None => false,
+            },
+        }
+    }
+
+    /// Bounding rectangle of the tile's unfinished pixels, in tile-local
+    /// device coordinates. `None` means every pixel of the tile is valid.
+    pub fn unfinished_region(&self, address: &[i32; 2]) -> Option<(u32, u32, u32, u32)> {
+        let tile = self.tile_device_rect(*address);
+        let mut bounds: Option<(i32, i32, i32, i32)> = None;
+        for rect in self.dirty.rects() {
+            let Some(hit) = intersect(*rect, tile) else {
+                continue;
+            };
+            bounds = Some(match bounds {
+                Some(previous) => union(previous, hit),
+                None => hit,
+            });
+        }
+        let bounds = bounds?;
+        Some((
+            (bounds.0 - tile.0) as u32,
+            (bounds.1 - tile.1) as u32,
+            bounds.2 as u32,
+            bounds.3 as u32,
+        ))
+    }
+
+    /// True when no unfinished pixel remains in the tile: its surface can be
+    /// shared, cached or uploaded as complete content at its revision.
+    pub fn tile_is_complete(&self, address: &[i32; 2]) -> bool {
+        let device = self.tile_device_rect(*address);
+        !self.dirty.rects().iter().any(|rect| intersect(*rect, device).is_some())
     }
 
     fn dirty_covers(&self, address: [i32; 2]) -> bool {
@@ -323,6 +475,77 @@ impl TileMipLevel {
         surface: RasterSurface,
         content_revision: u64,
     ) {
+        let device = self.tile_device_rect(address);
+        self.insert_tile(address, surface, content_revision);
+        self.dirty.subtract(device);
+        self.clear_before_upload = false;
+    }
+
+    /// Store one rasterised *region* of a tile. Pixels inside `region`
+    /// (tile-local device coordinates) are now valid at `content_revision`;
+    /// every other pixel keeps its previous meaning — valid when the tile was
+    /// resident, unfinished otherwise. `fresh` supplies the surface for a
+    /// tile that is not resident yet; its whole extent is marked unfinished
+    /// before `region` is retired, so a caller can never read unpainted bytes
+    /// as complete content. A partial paint of a stale tile is refused: the
+    /// pixels outside `region` predate the revision and would be mislabelled.
+    pub fn commit_painted_region(
+        &mut self,
+        address: [i32; 2],
+        fresh: Option<RasterSurface>,
+        content_revision: u64,
+        region: (u32, u32, u32, u32),
+        bytes: &[u8],
+        bytes_per_row: usize,
+    ) -> Result<(), String> {
+        let tile = self.tile_device_rect(address);
+        let local = (region.0 as i32, region.1 as i32, region.2 as i32, region.3 as i32);
+        if local.2 <= 0
+            || local.3 <= 0
+            || local.0 < 0
+            || local.1 < 0
+            || local.0 + local.2 > tile.2
+            || local.1 + local.3 > tile.3
+        {
+            return Err(format!("Tile {address:?} paint region {local:?} leaves the tile"));
+        }
+        let painted = (tile.0 + local.0, tile.1 + local.1, local.2, local.3);
+        let whole_tile = local.0 == 0 && local.1 == 0 && local.2 >= tile.2 && local.3 >= tile.3;
+        if self.tiles.contains_key(&address) {
+            if !whole_tile {
+                let revision = self.tiles[&address].content_revision;
+                if revision < content_revision {
+                    return Err(format!(
+                        "Tile {address:?} had stale content {revision} and cannot take a partial paint for {content_revision}"
+                    ));
+                }
+            }
+            let entry = self.tiles.get_mut(&address).expect("checked resident");
+            entry.surface.replace_region((local.0, local.1, region.2, region.3), bytes, bytes_per_row)?;
+            entry.content_revision = content_revision;
+            entry.observed = self.epoch;
+            self.sequence = self.sequence.wrapping_add(1);
+            entry.committed = self.sequence;
+        } else {
+            let mut surface = fresh
+                .ok_or_else(|| format!("Tile {address:?} has no surface for its painted region"))?;
+            surface.replace_region((local.0, local.1, region.2, region.3), bytes, bytes_per_row)?;
+            // The surface starts transparent; only `region` is painted, so
+            // every other pixel stays unfinished until a later paint covers it.
+            if !whole_tile {
+                self.dirty.add(tile);
+            }
+            self.insert_tile(address, surface, content_revision);
+        }
+        self.dirty.subtract(painted);
+        self.clear_before_upload = false;
+        Ok(())
+    }
+
+    /// Insert or replace one resident tile, evicting the least recently
+    /// observed tile when the level is at its budget. Eviction drops the
+    /// evicted tile's unfinished bookkeeping with its pixels.
+    fn insert_tile(&mut self, address: [i32; 2], surface: RasterSurface, content_revision: u64) {
         if self.tiles.len() >= LEVEL_TILE_LIMIT && !self.tiles.contains_key(&address) {
             // Evict the least recently observed tile to stay in budget;
             // (observed, committed) ordering keeps eviction deterministic.
@@ -333,9 +556,9 @@ impl TileMipLevel {
                 .map(|(address, _)| *address)
             {
                 self.tiles.remove(&oldest);
+                self.dirty.subtract(self.tile_device_rect(oldest));
             }
         }
-        let device = self.tile_device_rect(address);
         self.sequence += 1;
         let sequence = self.sequence;
         self.tiles.insert(
@@ -348,8 +571,6 @@ impl TileMipLevel {
                 committed: sequence,
             },
         );
-        self.dirty.subtract(device);
-        self.clear_before_upload = false;
     }
 
     /// `removeAllTilesAndClearDirtyRegion`.
@@ -359,9 +580,19 @@ impl TileMipLevel {
     }
 
     /// Retire tiles below `revision` from residency (an edit invalidates
-    /// their content without enqueueing anything yet).
+    /// their content without enqueueing anything yet). Their unfinished
+    /// bookkeeping retires with them: a missing tile is repainted whole.
     pub fn retire_tiles_below(&mut self, revision: u64) {
-        self.tiles.retain(|_, entry| entry.content_revision >= revision);
+        let stale: Vec<[i32; 2]> = self
+            .tiles
+            .iter()
+            .filter(|(_, entry)| entry.content_revision < revision)
+            .map(|(address, _)| *address)
+            .collect();
+        for address in stale {
+            self.tiles.remove(&address);
+            self.dirty.subtract(self.tile_device_rect(address));
+        }
     }
 
     /// Restamp tiles that provably kept their pixels: when a damage list
@@ -529,6 +760,94 @@ mod tests {
         assert_eq!(level.tile_count(), LEVEL_TILE_LIMIT);
         assert!(level.tile(&[0, 0]).is_some());
         assert!(level.tile(&[1, 0]).is_none());
+    }
+
+    #[test]
+    fn dirty_rect_list_stays_bounded_and_only_over_marks() {
+        let mut dirty = DirtyRects::default();
+        for index in 0..(MAX_DIRTY_RECTS as i32 * 4) {
+            dirty.add((index * 3, index * 5, 20, 20));
+        }
+        assert!(dirty.rects().len() <= MAX_DIRTY_RECTS, "list is bounded");
+        // Every original rectangle is still covered by the merged set.
+        for index in 0..(MAX_DIRTY_RECTS as i32 * 4) {
+            let original = (index * 3, index * 5, 20, 20);
+            assert!(
+                dirty.rects().iter().any(|rect| covers(*rect, original)),
+                "original {original:?} stayed unfinished"
+            );
+        }
+    }
+
+    #[test]
+    fn a_painted_region_leaves_the_rest_unfinished_until_it_is_painted() {
+        let mut level = level();
+        // A fresh tile painted only over its left half is not complete.
+        level
+            .commit_painted_region([0, 0], Some(RasterSurface::new(512, 512)), 4, (0, 0, 256, 512), &[7; 256 * 512 * 4], 256 * 4)
+            .unwrap();
+        assert!(!level.tile_is_complete(&[0, 0]));
+        assert_eq!(level.unfinished_region(&[0, 0]), Some((256, 0, 256, 512)));
+        let bytes = entry_bytes(&level, [0, 0]);
+        assert!(bytes[..4].iter().all(|channel| *channel == 7), "painted half holds the paint");
+        assert!(
+            bytes[256 * 4..256 * 4 + 4].iter().all(|channel| *channel == 0),
+            "the remainder was never painted"
+        );
+        // Only the visible half of the unfinished remainder is queued.
+        let queue = level
+            .enqueue_renderable_tiles_for_visible_rect([0., 0., 128., 512.], 4)
+            .unwrap();
+        assert!(queue.is_empty(), "the visible half is already valid");
+        let queue = level
+            .enqueue_renderable_tiles_for_visible_rect([320., 0., 64., 512.], 4)
+            .unwrap();
+        assert_eq!(queue, vec![[0, 0]]);
+        // Completing the remainder makes the tile complete content.
+        level
+            .commit_painted_region([0, 0], None, 4, (256, 0, 256, 512), &[9; 256 * 512 * 4], 256 * 4)
+            .unwrap();
+        assert!(level.tile_is_complete(&[0, 0]));
+        assert!(level.unfinished_region(&[0, 0]).is_none());
+    }
+
+    #[test]
+    fn a_stale_tile_refuses_a_partial_paint() {
+        let mut level = level();
+        level.commit_tile([0, 0], surface(3), 2);
+        let error = level
+            .commit_painted_region([0, 0], None, 5, (0, 0, 128, 128), &[1; 128 * 128 * 4], 128 * 4)
+            .unwrap_err();
+        assert!(error.contains("stale content"), "{error}");
+        // The refusal leaves the resident content untouched.
+        assert_eq!(level.tile(&[0, 0]).unwrap().content_revision, 2);
+        assert!(level.tile_is_complete(&[0, 0]));
+        // A whole-tile paint at the new revision is accepted.
+        level
+            .commit_painted_region([0, 0], None, 5, (0, 0, 512, 512), &[2; 512 * 512 * 4], 512 * 4)
+            .unwrap();
+        assert_eq!(level.tile(&[0, 0]).unwrap().content_revision, 5);
+    }
+
+    #[test]
+    fn an_incomplete_tile_leaving_the_camera_is_evicted_whole() {
+        let mut level = level();
+        level
+            .commit_painted_region([0, 0], Some(RasterSurface::new(512, 512)), 1, (0, 0, 512, 128), &[5; 512 * 128 * 4], 512 * 4)
+            .unwrap();
+        assert!(!level.tile_is_complete(&[0, 0]));
+        // A camera far away drops the half-painted tile instead of keeping
+        // unpainted pixels resident; a later view repaints it whole.
+        let queue = level
+            .enqueue_renderable_tiles_for_visible_rect([600., 600., 1., 1.], 1)
+            .unwrap();
+        assert_eq!(queue, vec![[1, 1]], "the far tile is missing, not partial");
+        assert!(level.tile(&[0, 0]).is_none());
+        assert!(level.dirty_region().is_empty(), "no offscreen bookkeeping survives");
+    }
+
+    fn entry_bytes(level: &TileMipLevel, address: [i32; 2]) -> Vec<u8> {
+        level.tile(&address).expect("resident").surface.bytes().to_vec()
     }
 
     #[test]
