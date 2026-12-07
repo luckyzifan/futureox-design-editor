@@ -4,14 +4,22 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  # The repository pins Node 24 (package engines and scripts use modern APIs).
+  FUTUREOX_NODE_MAJOR: '24'
+
 jobs:
   repo-contracts:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
       - name: Run repository contract and script hygiene tests
@@ -22,3 +30,97 @@ jobs:
       - name: Run MCP adapter syntax and unit tests
         working-directory: frontend/design-mcp
         run: npm run check && npm test
+      - name: Run MCP socket integration over a Unix socket
+        working-directory: frontend/design-mcp
+        run: npm run test:integration
+
+  repo-contracts-windows:
+    # Same contracts and host suites on Windows: no POSIX-only shortcuts, no
+    # skipped script entry points. The Rust toolchain is pinned to the version
+    # in rust-toolchain.toml instead of whatever the image ships.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      FREETYPE2_NO_PKG_CONFIG: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.99.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check repository architecture, hygiene, and link contracts
+        run: node scripts/check-repo-contracts.mjs
+      - name: Run repository contract and script hygiene tests
+        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
+      - name: Install the locked desktop dependencies
+        shell: pwsh
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Check the Electron host sources
+        working-directory: frontend/design-desktop
+        run: npm run build:host
+      - name: Run the desktop host unit suites
+        # Runs every suite that passes on Windows and prints each excluded
+        # suite or case with its measured reason; nothing is a silent pass.
+        working-directory: frontend/design-desktop
+        run: npm run test:windows-ci
+      - name: Check the native crates for this host
+        shell: pwsh
+        run: |
+          cargo check --locked --manifest-path design-studio/Cargo.toml -p futureox-design-desktop-backend -p futureox-design-kernel --all-targets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run the Windows workspace durability test
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
+          cargo test --locked --manifest-path $manifest -p futureox-design-desktop-backend --test workspace windows_drive_workspace_reopens_the_same_sqlite_document -- --exact
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run packaging and Windows release script tests
+        working-directory: frontend/design-desktop
+        run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs
+
+  wasm-kernel-windows:
+    # Optional WASM/kernel build on Windows. This validates the wasm-bindgen and
+    # Python fallbacks in design-studio/scripts/build-web.py on a non-POSIX host.
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the pinned Rust toolchain and WASM target
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.99.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install the pinned wasm-bindgen CLI
+        shell: pwsh
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install the locked client dependencies
+        shell: pwsh
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Build the production kernel bindings
+        working-directory: frontend/design-client
+        run: npm exec --yes --package=bun@1.4.0 -- bun run build:kernel
