@@ -1908,11 +1908,16 @@ mod wasm {
         pub fn next_rows(&mut self) -> Result<Vec<f32>, JsValue> { self.inner.next_rows().map_err(|e| JsValue::from_str(&e)) }
         pub fn window(&mut self,x:u32,y:u32,w:u32,h:u32)->Result<Vec<f32>,JsValue>{self.inner.window(x,y,w,h).map_err(|e|JsValue::from_str(&e))}
         pub fn straight_srgb8(&mut self)->Result<Vec<u8>,JsValue>{self.inner.straight_srgb8().map_err(|e|JsValue::from_str(&e))}
+        pub fn straight_srgb8_band(&mut self,y:u32,h:u32)->Result<Vec<u8>,JsValue>{self.inner.straight_srgb8_band(y,h).map_err(|e|JsValue::from_str(&e))}
     }
     #[wasm_bindgen]
     pub fn source_jpeg_srgb8(uri:&str)->Result<Vec<u8>,JsValue>{crate::image_rows::source_jpeg_srgb8(uri).map_err(|e|JsValue::from_str(&e))}
     #[wasm_bindgen]
     pub fn straight_srgb8_table()->Result<Vec<u8>,JsValue>{crate::image_rows::straight_srgb8_table().map_err(|e|JsValue::from_str(&e))}
+    #[wasm_bindgen]
+    pub fn srgb8_band_window(band:&[u8],band_width:u32,band_height:u32,x:u32,y_rel:u32,w:u32,h:u32,settings:&str)->Result<Vec<f32>,JsValue>{
+        crate::image_rows::srgb8_band_window(band,band_width,band_height,x,y_rel,w,h,settings).map_err(|e|JsValue::from_str(&e))
+    }
     #[wasm_bindgen]
     pub struct DocumentHistory {
         inner: crate::editing::DocumentEditor,

@@ -226,6 +226,9 @@ export function tilesCoverBounds(
     .filter((x) => x >= bounds.x && x <= right)
     .sort((a, b) => a - b)
   for (let i = 0; i + 1 < xs.length; i++) {
+    // Match the Y-axis edge tolerance against IEEE-754 rounding when a tile
+    // spans the full viewport at non-power-of-two zoom densities (e.g. zoom=1.5, dpr=2 -> /3).
+    if (xs[i + 1] - xs[i] <= 1e-9 && right - bounds.x > 1e-9) continue
     const x = (xs[i] + xs[i + 1]) / 2
     const spans = ordered || boxes.filter((b) => b.x <= x && b.right >= x).sort((a, b) => a.y - b.y)
     let y = bounds.y
