@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, gpuPreferenceSwitches, parseGpuColdStartFallbackMs,
-  parseGpuPreference, selectGpuColdStartFallbackMs, selectGpuPreference,
+  DEFAULT_NATIVE_RENDER_TIMEOUT_MS, GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, MAX_NATIVE_RENDER_TIMEOUT_MS,
+  MIN_NATIVE_RENDER_TIMEOUT_MS, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference,
+  parseNativeRenderTimeoutMs, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -60,4 +61,30 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.ok(main.indexOf('gpuPreferenceSwitches(gpuPreference)') < main.indexOf('.whenReady()'), 'GPU steering must precede the first window')
   // A strict CPU launch has no GPU programs to compile and forwards no budget.
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
+})
+
+test('the native render request bound is host-owned and defaults to four minutes', () => {
+  assert.equal(DEFAULT_NATIVE_RENDER_TIMEOUT_MS, 240_000)
+  assert.equal(MIN_NATIVE_RENDER_TIMEOUT_MS, 10_000)
+  assert.equal(MAX_NATIVE_RENDER_TIMEOUT_MS, 600_000)
+  // Every platform shares the default: a document or caller cannot select it.
+  assert.equal(selectNativeRenderTimeoutMs(undefined), 240_000)
+  assert.equal(selectNativeRenderTimeoutMs('auto'), 240_000)
+  assert.equal(selectNativeRenderTimeoutMs('300000'), 300_000)
+  assert.equal(parseNativeRenderTimeoutMs('10000'), 10_000)
+  assert.equal(parseNativeRenderTimeoutMs('600000'), 600_000)
+})
+
+test('explicit invalid native render bounds fail closed instead of falling back', () => {
+  for (const value of ['', ' 300000', '300000\n', '0300000', '+300000', '-300000', '300000.0', '0x493e0',
+    '9999', '600001', '9007199254740992', 'NaN', 'Infinity', '1e6', null, 300_000, {}, []])
+    assert.throws(() => parseNativeRenderTimeoutMs(value), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
+  assert.throws(() => selectNativeRenderTimeoutMs('700000'), /CORE_NATIVE_RENDER_TIMEOUT_MS/)
+})
+
+test('main forwards the configured native render bound to every bridge request', async () => {
+  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  assert.match(main, /const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs\(process\.env\.CORE_NATIVE_RENDER_TIMEOUT_MS\)/)
+  assert.ok(main.indexOf('const nativeRenderTimeoutMs = ') < main.indexOf('.whenReady()'), 'The bound is fixed before the first window')
+  assert.match(main, /registerNativeRender\(ipcMain, \{\s*resourcesRoot: [^\n]*\n\s*cpuOnly,\s*\n\s*timeoutMs: nativeRenderTimeoutMs,/)
 })
