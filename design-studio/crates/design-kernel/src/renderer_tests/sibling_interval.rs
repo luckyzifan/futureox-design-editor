@@ -136,3 +136,82 @@ fn dragged_sibling_stays_between_overlapping_layers_and_inside_the_frame() {
     rotated_engine.install_document(rotated).unwrap();
     assert!(rotated_engine.snapshot_sibling_interval("p", "frame", 1, 2, false, false).is_err());
 }
+
+#[test]
+fn nested_split_matches_full_reference_across_deep_groups_clips_and_multiple_roots() {
+    let make = |moving_x: f64| -> Document {
+        serde_json::from_value(json!({
+            "schemaVersion": 16, "id": "deep", "name": "deep",
+            "pages": [{"id": "p", "name": "p", "children": ["under-root", "artboard", "over-root"], "background": "#eeeeee"}],
+            "nodes": {
+                "under-root": {"id": "under-root", "kind": "rectangle", "width": 200, "height": 140,
+                    "transform": [1, 0, 0, 1, 0, 0], "fills": [{"kind": "solid", "color": "#cccccc"}]},
+                "artboard": {"id": "artboard", "kind": "frame", "width": 160, "height": 120, "clip": true,
+                    "transform": [1, 0, 0, 1, 20, 15],
+                    "fills": [{"kind": "solid", "color": "#ffffff"}], "children": ["ab-back", "grp", "ab-front"]},
+                "ab-back": {"id": "ab-back", "kind": "rectangle", "width": 80, "height": 80,
+                    "transform": [1, 0, 0, 1, 5, 5], "fills": [{"kind": "solid", "color": "#ff0000"}]},
+                "grp": {"id": "grp", "kind": "group", "blend": "pass-through", "width": 120, "height": 100,
+                    "transform": [1, 0, 0, 1, 10, 10], "children": ["g-back", "target", "g-front"]},
+                "g-back": {"id": "g-back", "kind": "rectangle", "width": 60, "height": 60,
+                    "transform": [1, 0, 0, 1, 0, 0], "fills": [{"kind": "solid", "color": "#aa00aa"}]},
+                "target": {"id": "target", "kind": "rectangle", "width": 50, "height": 50,
+                    "transform": [1, 0, 0, 1, moving_x, 10], "fills": [{"kind": "solid", "color": "#00ff00"}]},
+                "g-front": {"id": "g-front", "kind": "rectangle", "width": 40, "height": 60,
+                    "transform": [1, 0, 0, 1, 45, 5], "fills": [{"kind": "solid", "color": "#0000ff"}]},
+                "ab-front": {"id": "ab-front", "kind": "rectangle", "width": 30, "height": 90,
+                    "transform": [1, 0, 0, 1, 110, 10], "fills": [{"kind": "solid", "color": "#ff8800"}]},
+                "over-root": {"id": "over-root", "kind": "rectangle", "width": 30, "height": 30,
+                    "transform": [1, 0, 0, 1, 160, 20], "fills": [{"kind": "solid", "color": "#00aaaa"}]}
+            }
+        })).unwrap()
+    };
+    let base_doc = make(10.);
+    let mut base = Engine::new();
+    base.install_document(base_doc.clone()).unwrap();
+    let below = base.snapshot_nested_split("p", "target", NestedSplitPart::Below, &[]).unwrap().render(&options()).unwrap();
+    let above = base.snapshot_nested_split("p", "target", NestedSplitPart::Above, &[]).unwrap().render(&options()).unwrap();
+    for moving_x in [10., 50., 130.] {
+        let mut moved = Engine::new();
+        moved.install_document(make(moving_x)).unwrap();
+        let reference = moved.render(&options()).unwrap();
+        let moving = moved.snapshot_nested_split("p", "target", NestedSplitPart::Moving, &[]).unwrap().render(&options()).unwrap();
+        let mut composed = vec![0u8; below.len()];
+        over(&mut composed, &below, None);
+        // Artboard world clip is (20, 15, 180, 135)
+        over(&mut composed, &moving, Some((20, 15, 180, 135)));
+        over(&mut composed, &above, None);
+        assert_eq!(composed, reference, "nested split mismatch at moving_x={moving_x}");
+    }
+    // Disjoint Above backdrop-blur sibling via exclude_above matches full reference bit-exact
+    let mut blur_doc = make(10.);
+    let blur_sib: crate::scene::Node = serde_json::from_value(json!({
+        "id": "ab-blur", "kind": "rectangle", "width": 50, "height": 20,
+        "transform": [1, 0, 0, 1, 5, 95],
+        "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.4}],
+        "effects": [{"kind": "background-blur", "color": "#000000", "radius": 3, "visible": true}]
+    })).unwrap();
+    blur_doc.nodes.insert("ab-blur".into(), blur_sib);
+    blur_doc.nodes.get_mut("artboard").unwrap().children.push("ab-blur".into());
+    let mut blur_base = Engine::new();
+    blur_base.install_document(blur_doc.clone()).unwrap();
+    let excl = vec!["ab-blur".to_owned()];
+    let blur_below = blur_base.snapshot_nested_split("p", "target", NestedSplitPart::Below, &excl).unwrap().render(&options()).unwrap();
+    let blur_above = blur_base.snapshot_nested_split("p", "target", NestedSplitPart::Above, &excl).unwrap().render(&options()).unwrap();
+    let blur_moving = blur_base.snapshot_nested_split("p", "target", NestedSplitPart::Moving, &excl).unwrap().render(&options()).unwrap();
+    let blur_ref = blur_base.render(&options()).unwrap();
+    let mut blur_comp = vec![0u8; blur_below.len()];
+    over(&mut blur_comp, &blur_below, None);
+    over(&mut blur_comp, &blur_moving, Some((20, 15, 180, 135)));
+    over(&mut blur_comp, &blur_above, None);
+    assert_eq!(blur_comp, blur_ref, "nested split with disjoint excludeAbove backdrop blur must match full reference");
+    // Invalid excludeAbove (targeting Moving or a Below sibling) must fail closed
+    assert!(blur_base.snapshot_nested_split("p", "target", NestedSplitPart::Below, &["target".into()]).is_err());
+    assert!(blur_base.snapshot_nested_split("p", "target", NestedSplitPart::Below, &["ab-back".into()]).is_err());
+    // Rounded clipping ancestor must fail closed
+    let mut rounded = base_doc;
+    rounded.nodes.get_mut("artboard").unwrap().radii = [12.; 4];
+    let mut rounded_engine = Engine::new();
+    rounded_engine.install_document(rounded).unwrap();
+    assert!(rounded_engine.snapshot_nested_split("p", "target", NestedSplitPart::Moving, &[]).is_err());
+}

@@ -7,7 +7,7 @@ mod byte_ledger;
 pub(crate) mod nested_drag;
 mod pose;
 
-pub(crate) struct Plan { pub instances:BTreeSet<String>, pub roots:BTreeSet<String> }
+pub(crate) struct Plan { pub instances:BTreeSet<String>, pub roots:BTreeSet<String>, pub pages:Option<Vec<crate::scene::Page>> }
 fn parents(doc:&Document)->BTreeMap<String,String>{doc.nodes.iter().flat_map(|(id,n)|n.children.iter().map(move|c|(c.clone(),id.clone()))).collect()}
 fn ancestors(id:&str,parents:&BTreeMap<String,String>)->Vec<String>{let mut out=vec![id.to_owned()];while let Some(p)=parents.get(out.last().unwrap()){out.push(p.clone());}out}
 /// True when a connector endpoint is a patched id or a descendant of one.
@@ -28,6 +28,28 @@ fn endpoint_in_transformed_subtree(start:&str,patched:&BTreeSet<&str>,parents:&B
         match parents.get(&id){Some(parent)=>id.clone_from(parent),None=>return false}
     }
 }
+fn transform_or_children_only(old:&Node,next:&Node)->bool{
+    let mut copy=old.clone();
+    copy.transform=next.transform;
+    copy.children=next.children.clone();
+    copy==*next
+}
+fn pages_children_only(before:&[crate::scene::Page],raw:&serde_json::Value)->Option<(Vec<crate::scene::Page>,BTreeSet<String>)>{
+ let next:Vec<crate::scene::Page>=serde_json::from_value(raw.clone()).ok()?;
+ if next.len()!=before.len(){return None}
+ let mut changed=BTreeSet::new();
+ for(old,new)in before.iter().zip(next.iter()){
+  let mut a=old.clone();a.children.clear();
+  let mut b=new.clone();b.children.clear();
+  if a!=b{return None}
+  if old.children!=new.children{
+   let old_set:BTreeSet<_>=old.children.iter().cloned().collect();
+   let new_set:BTreeSet<_>=new.children.iter().cloned().collect();
+   changed.extend(old_set.symmetric_difference(&new_set).cloned());
+  }
+ }
+ Some((next,changed))
+}
 fn blocks_scoped_always(n:&Node)->bool{
  n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())
 }
@@ -42,7 +64,12 @@ pub(crate) fn plan(before:&Document,after:&Document)->Result<Option<Plan>,String
  plan_patch(before,&patch)
 }
 fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String>{
- if !patch.fields.is_empty()||!before.animations.is_empty()||patch.nodes.len()>4096{return Ok(None)}
+ if !before.animations.is_empty()||patch.nodes.len()>4096{return Ok(None)}
+ let (next_pages,page_topology)=if patch.fields.is_empty(){(None,BTreeSet::new())}
+ else if patch.fields.len()==1&&patch.fields.contains_key("pages"){
+  let Some((pages,changed))=pages_children_only(&before.pages,&patch.fields["pages"])else{return Ok(None)};
+  (Some(pages),changed)
+ } else {return Ok(None)};
  for(id,next)in &patch.nodes{let(Some(old),Some(next))=(before.nodes.get(id),next)else{return Ok(None)};
   // Clearing a mode map removes the selection the scoped gate looks for, but
   // descendants were already resolved under it. Rebuild them on the full path.
@@ -55,16 +82,15 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  // transformed subtree does: a parent pose moves every descendant, and a wire
  // aimed at one of them is not described by the patched id list. Patched nodes
  // and their ancestors keep the structural dependency gate; static style_refs,
- // bindings, and variable_modes on unmodified ancestors (or transform-only
- // patched nodes) are already resolved in the resident model and never touch
- // transform.
+ // bindings, and variable_modes on unmodified ancestors (or pure transform /
+ // children-list moves) are already resolved in the resident model.
  for id in patch.nodes.keys(){
   let chain = ancestors(id,&parent);
   for anc in &chain {
    let node = next(anc);
    if blocks_scoped_always(node) { return Ok(None); }
    if let Some(Some(patched_node)) = patch.nodes.get(anc) {
-    if has_design_system_refs(patched_node) && !pose::transform_only(&before.nodes[anc], patched_node)? {
+    if has_design_system_refs(patched_node) && !transform_or_children_only(&before.nodes[anc], patched_node) {
      return Ok(None);
     }
    }
@@ -73,10 +99,12 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  let patched:BTreeSet<&str>=patch.nodes.keys().map(String::as_str).collect();
  if connector_targets_transformed_subtree(before,&patched,&parent){return Ok(None)}
  // An ordinary reparent/reorder affects both complete original root islands.
- // Parent lists are explicit patch entries; global validation below still
- // rejects missing counterparts, duplicate parents and cycles atomically.
- // Component ownership/topology retains the full resolver contract.
- let mut topology=BTreeSet::new();
+ // Parent lists (including page-root children) are explicit patch entries;
+ // global validation below still rejects missing counterparts, duplicate
+ // parents and cycles atomically. Component ownership/topology retains the
+ // full resolver contract except when moving an intact standalone instance
+ // between ordinary non-component containers.
+ let mut topology=page_topology.clone();
  for(id,next)in &patch.nodes{let next=next.as_ref().unwrap();let old=&before.nodes[id];
   if old.children!=next.children{
    topology.insert(id.clone());
@@ -86,13 +114,26 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  }
  for id in &topology{
   if !before.nodes.contains_key(id){return Ok(None)}
-  if ancestors(id,&parent).iter().any(|id|{let n=next(id);n.component.is_some()||n.instance.is_some()||n.instance_origin.is_some()||n.component_set||!n.variable_modes.is_empty()}){return Ok(None)}
+  let chain=ancestors(id,&parent);
+  let self_node=next(id);
+  let standalone_moved_instance=self_node.instance.is_some()&&self_node.instance_origin.is_none()&&self_node.component.is_none()&&!self_node.component_set&&self_node.component_key.is_none()
+   &&patch.nodes.get(id).and_then(Option::as_ref).is_none_or(|n|n.children==before.nodes[id].children);
+  for(idx,anc)in chain.iter().enumerate(){
+   let n=next(anc);
+   if blocks_scoped_always(n)||!n.variable_modes.is_empty(){return Ok(None)}
+   if idx==0&&standalone_moved_instance{continue}
+   if n.component.is_some()||n.instance.is_some()||n.instance_origin.is_some()||n.component_set||n.component_key.is_some(){return Ok(None)}
+  }
  }
- let mut definitions=BTreeSet::new();let mut instances=BTreeSet::new();let mut roots=BTreeSet::new();
+ let mut definitions=BTreeSet::new();let mut instances=BTreeSet::new();let mut roots=page_topology;
  // A malformed partial reparent can temporarily make another island's child
  // reachable from a changed parent. Rollback must own that original island
  // too, before any mutable validation starts.
- for id in &topology{if let Some(root)=ancestors(id,&parent).last(){roots.insert(root.clone());}}
+ for id in &topology{
+  if let Some(root)=ancestors(id,&parent).last(){roots.insert(root.clone());}
+  let n=next(id);
+  if n.instance.is_some(){instances.insert(n.instance_origin.as_ref().map_or(id.clone(),|o|o.owner.clone()));}
+ }
  for id in patch.nodes.keys(){let chain=ancestors(id,&parent);if let Some(root)=chain.last(){roots.insert(root.clone());}
   for id in chain{let n=next(&id);if n.component.is_some(){definitions.insert(id.clone());}
    if n.instance.is_some(){instances.insert(n.instance_origin.as_ref().map_or(id.clone(),|o|o.owner.clone()));}
@@ -116,7 +157,7 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
   }
  }
  for id in &instances{if !before.nodes.contains_key(id){return Ok(None)}if let Some(root)=ancestors(id,&parent).last(){roots.insert(root.clone());}}
- Ok(Some(Plan{instances,roots}))
+ Ok(Some(Plan{instances,roots,pages:next_pages}))
 }
 pub(crate) fn resolve_plan(doc:&mut Document,fonts:&Fonts,plan:&Plan)->Result<(),String>{
  resolve_scoped(doc,fonts,plan,None)
@@ -204,10 +245,13 @@ impl State{
   // Only complete affected islands are copied for rollback. Font/image payloads
   // and cold nodes keep their original resident allocation. Global validation
   // and byte admission still run before committing the next receipt.
-  let nested_translation=nested_drag::translation(previous,&patch).is_some();
+  let pages_changed=scope.pages.is_some();
+  let backup_pages=scope.pages.as_ref().map(|_|previous.pages.clone());
+  let nested_translation=!pages_changed&&nested_drag::translation(previous,&patch).is_some();
   let ids=collect(previous,&scope.roots);
   let backup:BTreeMap<_,_>=ids.iter().map(|id|(id.clone(),previous.nodes[id].clone())).collect();
   let mut doc=self.document.take().unwrap();
+  if let Some(next_pages)=scope.pages.clone(){doc.pages=next_pages;}
   for(id,node)in &patch.nodes {doc.nodes.insert(id.clone(),node.as_ref().unwrap().clone());}
   let mut ledger_update=None;
   let result=(||{
@@ -220,14 +264,14 @@ impl State{
     // expanding the owner again would rebuild the same nested tree.
     if self.ledger.is_none(){components::check_budget(&doc)?;}
    } else {
-    let source_bytes=if let Some(ledger)=&self.ledger{Some(ledger.prepare(&doc,&changed)?.bytes())}
+    let source_bytes=if let Some(ledger)=&self.ledger{Some(ledger.prepare_with_pages(&doc,&changed,pages_changed)?.bytes())}
     else{crate::capacity::check_document_bytes(crate::editing::serialized_document_size(&doc).map_err(|e|e.to_string())?)?;None};
     resolve_scoped_model(&mut doc,&fonts,&scope,source_bytes)?;
    }
    let current=collect(&doc,&scope.roots);
    let affected=ids.union(&current).cloned().collect();
    doc.validate_scoped_edit(&affected)?;
-   if let Some(ledger)=&self.ledger{ledger_update=Some(ledger.prepare(&doc,&affected)?);}
+   if let Some(ledger)=&self.ledger{ledger_update=Some(ledger.prepare_with_pages(&doc,&affected,pages_changed)?);}
    let candidate=|id:&str|patch.nodes.get(id).and_then(Option::as_ref).or_else(||backup.get(id));
    let reply=Reply{nodes:current.iter().filter_map(|id|doc.nodes.get(id).filter(|n|candidate(id)!=Some(*n)).map(|n|(id.clone(),n.clone()))).collect(),
     removed:ids.iter().filter(|id|!doc.nodes.contains_key(*id)).cloned().collect(),receipt,
@@ -237,6 +281,7 @@ impl State{
   if result.is_err(){
    for id in collect(&doc,&scope.roots){doc.nodes.remove(&id);}
    doc.nodes.extend(backup);
+   if let Some(pages)=backup_pages{doc.pages=pages;}
   }else{if let (Some(ledger),Some(update))=(&mut self.ledger,ledger_update){if !ledger.commit(update){self.ledger=None;}}self.receipt=receipt;}
   self.document=Some(doc);result
  }
@@ -570,6 +615,65 @@ mod tests{
   let transform=serde_json::to_value(drag.nodes[&moved].transform).unwrap();
   drag.nodes.get_mut("card-instance").unwrap().instance.as_mut().unwrap().overrides.entry("action".into()).or_default().insert("transform".into(),transform);
   assert!(nested_drag::translation(&imaged,&DocumentPatch::between(&imaged,&drag).unwrap()).is_none());
+ }
+ #[test]
+ fn page_reparent_and_styled_transform_stay_scoped_and_roll_back_atomically(){
+  let fonts=Fonts::new();
+  let doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"page reparent",
+   "pages":[{"id":"p","name":"p","background":"#ffffff","children":["comp","inst","frame"]}],
+   "designSystem":{"styles":{"fill-brand":{"name":"Brand","kind":"paint","value":[{"kind":"solid","color":"#225588"}]}}},
+   "nodes":{
+    "comp":{"id":"comp","kind":"frame","width":40,"height":40,"component":{},"children":["c-leaf"]},
+    "c-leaf":{"id":"c-leaf","kind":"rectangle","width":20,"height":20,"fills":[{"kind":"solid","color":"#112233"}]},
+    "inst":{"id":"inst","kind":"frame","width":40,"height":40,"instance":{"componentId":"comp"}},
+    "frame":{"id":"frame","kind":"frame","width":200,"height":200,"children":["card"]},
+    "card":{"id":"card","kind":"rectangle","width":60,"height":40,"styleRefs":{"fills":"fill-brand"},"fills":[{"kind":"solid","color":"#225588"}]}
+   }})).unwrap();
+  let mut state=State::default();
+  state.full(&serde_json::to_string(&doc).unwrap(),&fonts).unwrap();
+  let bytes_before=components::byte_measurements();
+  // 1. Reparent styled card from frame out onto page root: must stay scoped!
+  let before=state.document.clone().unwrap();
+  let mut to_page=before.clone();
+  to_page.nodes.get_mut("frame").unwrap().children.clear();
+  to_page.pages[0].children.push("card".into());
+  to_page.nodes.get_mut("card").unwrap().transform.0[4]=310.;
+  let patch=DocumentPatch::between(&before,&to_page).unwrap();
+  let reply:serde_json::Value=serde_json::from_str(&state.patch(&serde_json::to_string(&patch).unwrap(),state.receipt,&fonts).unwrap()).unwrap();
+  assert_eq!(reply["stats"]["scoped"],true);
+  assert_eq!(reply["stats"]["instanceRoots"],0);
+  assert_eq!(components::byte_measurements(),bytes_before,"page reparent must not re-encode cold component document");
+  let mut oracle=to_page.clone();resolve_full(&mut oracle,&fonts).unwrap();
+  assert_eq!(state.document.as_ref(),Some(&oracle));
+  assert_eq!(state.ledger.as_ref().unwrap().bytes(),serde_json::to_vec(&oracle).unwrap().len());
+  // 2. Reparent styled card back from page into frame: must stay scoped!
+  let mut to_frame=oracle.clone();
+  to_frame.pages[0].children.retain(|id|id!="card");
+  to_frame.nodes.get_mut("frame").unwrap().children.push("card".into());
+  to_frame.nodes.get_mut("card").unwrap().transform.0[4]=12.5;
+  let patch=DocumentPatch::between(&oracle,&to_frame).unwrap();
+  let reply:serde_json::Value=serde_json::from_str(&state.patch(&serde_json::to_string(&patch).unwrap(),state.receipt,&fonts).unwrap()).unwrap();
+  assert_eq!(reply["stats"]["scoped"],true);
+  let mut oracle2=to_frame.clone();resolve_full(&mut oracle2,&fonts).unwrap();
+  assert_eq!(state.document.as_ref(),Some(&oracle2));
+  assert_eq!(state.ledger.as_ref().unwrap().bytes(),serde_json::to_vec(&oracle2).unwrap().len());
+  // 3. Invalid partial page reparent (duplicate child on both page and frame) rolls back pages and nodes atomically!
+  let saved=state.document.clone();let receipt=state.receipt;let size=state.ledger.as_ref().unwrap().bytes();
+  let mut invalid=oracle2.clone();
+  invalid.pages[0].children.push("card".into());
+  let bad=DocumentPatch::between(&oracle2,&invalid).unwrap();
+  assert!(state.patch(&serde_json::to_string(&bad).unwrap(),receipt,&fonts).is_err());
+  assert_eq!(state.document,saved);assert_eq!(state.receipt,receipt);assert_eq!(state.ledger.as_ref().unwrap().bytes(),size);
+  // 4. Editing a styled property on `card` (not transform/children-only) still uses full resolution!
+  let mut restyled=oracle2.clone();
+  restyled.nodes.get_mut("card").unwrap().fills[0].color="#ff0000".into();
+  let patch=DocumentPatch::between(&oracle2,&restyled).unwrap();
+  assert!(plan_patch(&oracle2,&patch).unwrap().is_none());
+  let reply:serde_json::Value=serde_json::from_str(&state.patch(&serde_json::to_string(&patch).unwrap(),state.receipt,&fonts).unwrap()).unwrap();
+  assert_eq!(reply["stats"]["scoped"],false);
+  let mut oracle3=restyled.clone();resolve_full(&mut oracle3,&fonts).unwrap();
+  assert_eq!(state.document.as_ref(),Some(&oracle3));
+  assert_eq!(state.document.as_ref().unwrap().nodes["card"].fills[0].color,"#225588");
  }
  #[test]
  fn static_ancestor_style_ref_and_binding_stay_scoped_and_match_full() {

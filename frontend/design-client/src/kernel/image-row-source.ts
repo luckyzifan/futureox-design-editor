@@ -63,6 +63,10 @@ export function nativeImageRows(uri:string,settings:string,current:()=>void){
       if(started||!decoder)throw Error('PNG row source already consumed or disposed')
       started=true
       try{current();return decoder.window(x,y,w,h)}finally{dispose()}
+    },linearGrid:(xs:Uint32Array,ys:Uint32Array)=>{
+      if(started||!decoder)throw Error('PNG row source already consumed or disposed')
+      started=true
+      try{current();return decoder.linear_grid(xs,ys)}finally{dispose()}
     },straightSrgb8:()=>{
       if(started||!decoder)throw Error('PNG row source already consumed or disposed')
       started=true

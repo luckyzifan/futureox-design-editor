@@ -64,6 +64,7 @@ type ResidentInteraction = {
   foregroundCapture?: boolean
   foregroundCaptureBounds?: boolean
   captureBounds?: Bounds
+  expandedTravel?: boolean
   dependencyPadding?: number
   visibleBounds?: Bounds
   repairBounds?: Bounds
@@ -72,6 +73,9 @@ type ResidentInteraction = {
   requestedScale?:number
   tiledExact?:boolean
   retainedFallback?:boolean
+  /** Idle root-layer plan was deferred while the exact canvas settled; promote
+   * back to retained layers instead of live repaint when a gesture starts. */
+  deferredRetained?:boolean
 }
 type IdleWarmContext = {
   resident: ResidentInteraction; document: DesignDocument; pageId: string; ids: string[]
@@ -186,8 +190,14 @@ export class InteractionRenderer {
   }
   private layersFit(plan: InteractionPlan, viewZoom: number, dpr: number) {
     if (allowsReducedSampling(viewZoom)) return true
-    const limit = 8_388_608 / Math.max(1, plan.layers.length)
-    return !plan.layers.some(layer => layer.bounds.width * layer.bounds.height * (viewZoom * dpr) ** 2 > limit)
+    const scale2 = (viewZoom * dpr) ** 2
+    let total = 0
+    for (const layer of plan.layers) {
+      const area = layer.bounds.width * layer.bounds.height * scale2
+      if (area > 8_388_608) return false
+      total += area
+    }
+    return total <= 12_582_912
   }
   private settledViewport?: { document:DesignDocument; pageId:string; epoch:number;
     view:CanvasCamera; width:number; height:number; dpr:number; profile:KernelOptions['rasterProfile']; backend:BackendPreference }
@@ -475,7 +485,8 @@ export class InteractionRenderer {
         while(this.poseOrders.size>180)this.poseOrders.delete(this.poseOrders.keys().next().value!)
         if(this.poseLog.enabled){this.poseActions.bind(this.moves,trace);this.poseEndSequence=this.moves}
         if(this.latestCandidate)this.inputs.set(this.latestCandidate,this.lastInput)
-        if (!r.live && !retainedRebase) this.lastPresentedInput = this.lastInput
+        const heldSpriteFollow = !!r.held?.blend && !!r.held.worldShift
+        if ((!r.live || heldSpriteFollow) && !retainedRebase) this.lastPresentedInput = this.lastInput
         if (!affine && !this.ready) this.onUnreadyTranslation?.(document, patches, guides)
         if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.releasingForCommit &&
             r.live && r.workerPoses && !this.inlineDisabled && r.tiles[0]?.gpuTile)) this.changed()
@@ -502,7 +513,7 @@ export class InteractionRenderer {
             this.renderLive(this.candidateDocument()!)
           }
         }
-        else if (r.live) {
+        else if (r.live && !heldSpriteFollow) {
           if(this.sharedClient&&r.workerPoses&&!this.inlineDisabled&&r.tiles[0]?.gpuTile){
             const slot = r.tiles[0].gpuTile, promotion = this.boardPromotion
             if (promotion?.slot === slot && !promotion.sent) {
@@ -618,8 +629,14 @@ export class InteractionRenderer {
         }
         const contentRelease = this.props?.active && this.props.gestureKind === 'resize'
         const sketchTranslationRelease = this.props?.figmaBoardPreview === false && this.endedMove && !!offsets && !r.affine
+        // A released reparented move already committed its final document to
+        // ProgressiveSurface (channel 0). Abort any stale in-flight interaction
+        // preview instead of launching another redundant live capture ahead of
+        // the atomic exact viewport commit.
+        const reparentedMoveRelease = this.endedMove && !r.affine &&
+          (!!r.held || r.tiles.length === 0 || (!offsets && !affine && !this.samePoseTopology(r.plan, document)))
         if (this.sharedClient && r.live && (r.active || contentRelease) &&
-            (opticalRelease || contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || offsets && !r.workerPoses || affine) &&
+            (opticalRelease || contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || reparentedMoveRelease || offsets && !r.workerPoses || affine) &&
             this.viewport && this.props && this.sessionEpoch !== undefined && this.props.epoch === this.sessionEpoch &&
             document.id === r.plan.document.id && this.props.document.id === document.id &&
             this.sameIds(this.props.selection) && document.pages.some(page => page.id === r.plan.pageId) &&
@@ -642,7 +659,7 @@ export class InteractionRenderer {
           // r.active describes visible preview ownership, not permission to
           // enqueue more work. Hiding it here would jump back to old page pixels.
           r.active = !contentRelease || r.tiles.length > 0
-          if (opticalRelease || contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || (affine && this.liveRunning)) {
+          if (opticalRelease || contentRelease || r.containedForeground || interruptedBitmapMove || sketchTranslationRelease || reparentedMoveRelease || (affine && this.liveRunning)) {
             // Keep the completed preview visible while ordinary page tiles
             // repair the released document, without queuing another preview.
             if (r.tiles[0]?.gpuTile) this.sharedClient.stopResidentInteraction(r.tiles[0].gpuTile)
@@ -692,11 +709,22 @@ export class InteractionRenderer {
   }
 
   private retainedOffsetsReusable(r: ResidentInteraction, offsets: Map<string, { x: number; y: number }>) {
+    if (r.plan.aboveBackdropExclusions?.length && r.plan.movingBounds) {
+      const id = r.plan.ids[0]
+      const local = offsets.get(id), parent = r.parentLinear?.get(id)
+      const dx = local && parent ? parent[0] * local.x + parent[2] * local.y : local?.x ?? 0
+      const dy = local && parent ? parent[1] * local.x + parent[3] * local.y : local?.y ?? 0
+      const mb = r.plan.movingBounds
+      const moved = { x: mb.x + dx, y: mb.y + dy, width: mb.width, height: mb.height }
+      if (r.plan.aboveBackdropExclusions.some(ex =>
+          moved.x < ex.x + ex.width && ex.x < moved.x + moved.width &&
+          moved.y < ex.y + ex.height && ex.y < moved.y + moved.height)) return false
+    }
     if (allowsReducedSampling(this.qualityZoom)) return true
-    // Sibling-interval bitmaps already isolate the moving layer. Translating
-    // that one texture keeps the authored stack on fractional pointer samples
-    // instead of waiting for another full-scene capture.
-    if (r.plan.layers.some(layer => layer.interval && layer.moving)) return true
+    // Sibling-interval and nested-split bitmaps already isolate the moving
+    // layer. Translating that one texture keeps the authored stack on
+    // fractional pointer samples instead of waiting for another full capture.
+    if (r.plan.layers.some(layer => (layer.interval || layer.nestedSplit) && layer.moving)) return true
     if(this.desktopRetainedTranslation(r))return true
     return r.plan.layers.every((layer, index) => {
       const local = layer.moving && offsets.get(layer.moving), parent=layer.moving && r.parentLinear?.get(layer.moving)
@@ -714,7 +742,7 @@ export class InteractionRenderer {
     // page tiles. Re-rasterizing every fractional pointer position starved
     // this presentation even though the isolated content did not change.
     return import.meta.env.VITE_DESIGN_RETAINED_TRANSLATION!=='0'&&this.allowIdleWarm&&!!this.sharedClient&&
-      this.profile==='figmaSubpixel'&&!r.live&&!r.affine&&r.plan.layers.length>0&&
+      (this.profile==='figmaSubpixel'||(this.profile==='analytic'&&this.qualityZoom<8))&&!r.live&&!r.affine&&r.plan.layers.length>0&&
       (r.tiles.length===0||r.tiles.length===r.plan.layers.length)
   }
 
@@ -1179,7 +1207,7 @@ export class InteractionRenderer {
       }
       return
     }
-    if (r?.live && (this.liveCancelled || this.liveDeferred) && props.active && samePolicy && r.plan.pageId === pageId &&
+    if (r?.live && !r.deferredRetained && (this.liveCancelled || this.liveDeferred) && props.active && samePolicy && r.plan.pageId === pageId &&
         props.document.id === r.plan.document.id && this.sameIds(props.selection)) {
       // A deferred or cancelled capture has no reusable pixels even when its authored
       // object and density are unchanged. Retry for an active gesture before
@@ -1205,6 +1233,10 @@ export class InteractionRenderer {
     const capture = r?.plan.viewport
     const needsViewport = !!capture && !!viewport && (viewport.x < capture.x || viewport.y < capture.y ||
       viewport.x + viewport.width > capture.x + capture.width || viewport.y + viewport.height > capture.y + capture.height)
+    if (r?.live && r.deferredRetained && props.active && !r.tiles.length && samePolicy &&
+        r.plan.pageId === pageId && this.sameIds(props.selection) && r.plan.document === props.document) {
+      r = undefined
+    }
     if (r && samePolicy && r.plan.pageId === pageId && this.sameIds(props.selection)) {
       if(props.active&&props.document.id===r.plan.document.id&&!this.samePoseTopology(r.plan,props.document)){
         // A structural pointer preview needs a fresh pose owner immediately.
@@ -1215,20 +1247,26 @@ export class InteractionRenderer {
         // is still pending.
         const held=r.held||{plan:r.plan,offsets:r.live?r.displayedOffsets:r.offsets,parentLinear:r.parentLinear,visibleBounds:r.visibleBounds,blend:!r.live||!!r.retainedFallback,
           capture:r.overlayCapture,workerPoses:!!r.workerPoses,viewportRevision:this.viewportRevision}
+        const entries=props.scene?.entriesFor(props.document,pageId,props.epoch)??scene(props.document,pageId)
         if (held.blend) {
-          const shift = siblingIntervalShift(held.plan, props.document)
-          const moving = held.plan.layers.find(layer => layer.interval && layer.moving)?.moving
-          const clip = moving && shift ? siblingIntervalClip(props.document, pageId, moving) : undefined
+          const shift = siblingIntervalShift(held.plan, props.document, undefined, entries)
+          const moving = held.plan.layers.find(layer => (layer.interval || layer.nestedSplit) && layer.moving)?.moving
+          const clip = moving && shift ? siblingIntervalClip(props.document, pageId, moving, entries) : undefined
           if (shift && moving && clip !== undefined) {
             held.worldShift = shift
             held.clip = clip
-            held.layerOrder = siblingIntervalOrder(held.plan, props.document)
+            held.layerOrder = siblingIntervalOrder(held.plan, props.document, entries)
           } else {
             held.worldShift = undefined
             held.clip = undefined
             held.layerOrder = undefined
           }
         }
+        // When a captured sibling-interval / nested-split sprite cleanly tracks
+        // the reparented world position, clip, and z-order, keep translating it
+        // directly on the GPU compositor without stalling on a full-viewport
+        // live re-capture during rapid irregular dragging across frames.
+        const spriteTracksReparent = !!r.tiles.length && held.blend && !!held.worldShift
         // The first capture may still be pending when the pointer crosses a
         // parent. Its source pixels nevertheless exist in the settled page.
         // Freeze their erase footprint before replacing the source/scope.
@@ -1239,20 +1277,43 @@ export class InteractionRenderer {
           const erase={x:original.x-halo,y:original.y-halo,width:original.width+2*halo,height:original.height+2*halo}
           r.repairBounds=unionBounds([erase,...(r.repairBounds?[r.repairBounds]:[]),...(r.visibleBounds?[r.visibleBounds]:[])])
         }
-        this.nextGeneration();if(r.tiles[0]?.gpuTile)this.sharedClient?.stopResidentInteraction(r.tiles[0].gpuTile)
+        if (!spriteTracksReparent) {
+          this.nextGeneration();if(r.tiles[0]?.gpuTile)this.sharedClient?.stopResidentInteraction(r.tiles[0].gpuTile)
+        }
         this.latestPatch=undefined;this.latestCandidate=undefined;this.patchBase=undefined;this.affineBase=undefined
         this.livePending=undefined;this.liveRequested=undefined;this.pending=undefined;this.pendingDensity=undefined
         r.held=r.tiles.length?held:undefined;r.plan={document:props.document,pageId,ids:[...props.selection],layers:[]}
         r.live=true;r.active=true
         r.offsets=new Map(props.selection.map(id=>[id,{x:0,y:0}]))
         r.workerPoses=false;r.retainedFallback=false;r.displayedOffsets=undefined;r.displayedTransforms=undefined;r.overlayCapture=undefined;r.affinePlan=undefined;r.captureBounds=undefined
+        if (spriteTracksReparent) {
+          const parentLinear = new Map<string, number[]>()
+          for (const id of props.selection) {
+            const e = entries.find(item => item.id === id)
+            const pEntry = e && e.parent !== pageId ? entries.find(item => item.id === e.parent) : undefined
+            parentLinear.set(id, pEntry ? pEntry.matrix.slice(0, 4) : [1, 0, 0, 1])
+          }
+          r.parentLinear = parentLinear
+          this.liveAuthored = props.document
+          props.onReady(); this.changed(); return
+        }
         this.inlineDisabled=true
-        const entries=props.scene?.entriesFor(props.document,pageId,props.epoch)??scene(props.document,pageId)
         Object.assign(r,buildInteractionDependencyScope(props.document,pageId,entries,props.selection,{zoom:view.zoom,dpr,allowFixedBackdrop:!r.affine}))
         this.liveAuthored=props.document;this.renderLive(props.document);props.onReady();this.changed();return
       }
       if (r.live && props.document.id === r.plan.document.id && (props.active || r.active && settledDocument !== props.document)) {
         r.active = true
+        // When a reparented sprite cleanly tracks the current pose, keep
+        // translating it on the compositor without queuing a full live capture.
+        if (r.held?.blend && r.held.worldShift) {
+          if (props.active) {
+            const offsets = this.baseOffsets(r.plan, props.document)
+            if (offsets) r.offsets = offsets
+            this.liveAuthored = props.document
+            this.changed()
+          }
+          return
+        }
         // Imperative pointer updates precede the authored commit. A React
         // repaint must not enqueue the old authored position over newer input.
         if (props.active && (this.liveAuthored !== props.document || cameraChanged)) { this.liveAuthored = props.document; this.renderLive(cameraChanged?(this.candidateDocument()||props.document):props.document) }
@@ -1340,7 +1401,11 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     // Idle root-layer warming competed with exact viewport repair after every
     // zoom. Install a callable live lease now, but leave capture to the gesture
     // while the current page is incomplete. Nested plans already do this.
-    if (plan && this.sharedClient && size && !props.active && !r?.active && settledDocument !== props.document) plan = null
+    let deferredRetained = false
+    if (plan && this.sharedClient && size && !props.active && !r?.active && settledDocument !== props.document) {
+      plan = null
+      deferredRetained = true
+    }
     if (!plan && wholePageHalo) {
       // No scoped layer can paint this focus. Do not submit the whole-page
       // preview: it fails admission, drops the interaction snapshot, and
@@ -1378,6 +1443,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
         const livePlan = { document: props.document, pageId, ids: [...props.selection], layers: [] }
         this.resident = { plan: livePlan, tiles: [], scale: view.zoom * dpr,
           offsets: interactionOffsets(livePlan, props.document)!, active: props.active, live: true,
+          deferredRetained: deferredRetained || undefined,
           affine: ['rotate', 'scale'].includes(props.gestureKind || ''),
           clippedViewportRevision: props.clippedBoardHandoff ? this.viewportRevision : undefined }
         // Borrow only current Canvas geometry under its original slot/scope
@@ -1420,9 +1486,9 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     let accepted=false, rebase:DesignDocument|undefined
     void (async () => {
       try {
-        // 8M pixels across all intervals; replacement may temporarily retain
-        // another set. This is separate from the viewport tile budget.
-        const pixelsPerLayer = 8_388_608 / Math.max(1, plan.layers.length)
+        // Up to 12M pixels total across intervals (max 8M per layer); this lets
+        // Retina 3-layer splits keep full viewport Below + compact Moving/Above.
+        const pixelsPerLayer = Math.min(8_388_608, 12_582_912 / Math.max(1, plan.layers.length))
         for (const [index, layer] of plan.layers.entries()) {
           if (!current()) return
           const b = layer.bounds
@@ -1443,11 +1509,13 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             width = Math.max(1, Math.ceil((b.x + b.width) * scale+phaseX) - originX)
             height = Math.max(1, Math.ceil((b.y + b.height) * scale+phaseY) - originY)
             try {
+              const opaqueBelow = layer.nestedSplit?.part === 'below' &&
+                !!opaquePageClear(layer.document.pages.find(p => p.id === pageId)?.background)
               result = await client.render(layer.document, { pageId, width, height,
-                ...(layer.interval ? { gpuSiblingInterval: layer.interval } : { gpuRoots: layer.roots }),
+                ...(layer.nestedSplit ? { gpuNestedSplit: layer.nestedSplit } : layer.interval ? { gpuSiblingInterval: layer.interval } : { gpuRoots: layer.roots }),
                 view: { x: -originX + phaseX, y: -originY + phaseY, zoom: scale },
                 interactionOwner: this.interactionOwner, interactionGeneration: token, interactionBranch: 1,
-                transparent: true, grid: false, rasterProfile: profile, livePreview: true, renderIntent: 'preview', interactionChannel: !!this.sharedClient,
+                transparent: !opaqueBelow, grid: false, rasterProfile: profile, livePreview: true, renderIntent: 'preview', interactionChannel: !!this.sharedClient,
               }, false, backend, !this.sharedClient, false, undefined, undefined, signal)
               break
             } catch (error) {
@@ -1476,7 +1544,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
         const active = !!this.resident?.active
         const keepFeedback=active&&!!latestPatch&&latestPatch.document===this.liveAuthored&&
           !!this.resident&&(this.desktopRetainedTranslation(this.resident)||
-            this.resident.plan.layers.some(layer => layer.interval && layer.moving))
+            this.resident.plan.layers.some(layer => (layer.interval || layer.nestedSplit) && layer.moving))
         this.closeResidents(keepFeedback)
         this.resident = { plan, tiles, offsets, scale: Math.min(...tiles.map(tile=>tile.zoom)),requestedScale:view.zoom*dpr,active,backgroundLinear,parentLinear:plan.parentLinear }
         if (!this.retainedOffsetsReusable(this.resident, offsets)) {
@@ -1524,11 +1592,19 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
         ? (r.held.blend ? layer?.moving : undefined)
         : ((!r.live || r.retainedFallback) ? layer?.moving : undefined)
       const shift = moving ? r.held?.worldShift?.get(moving) : undefined
-      const local = shift && moving
-        ? { x: shift.x + (r.offsets.get(moving)?.x || 0), y: shift.y + (r.offsets.get(moving)?.y || 0) }
-        : moving ? offsets?.get(moving) : undefined
-      const parent = shift ? undefined : moving ? (r.held?r.held.parentLinear:r.parentLinear)?.get(moving) : undefined
-      const offset=local&&parent ? {x:parent[0]*local.x+parent[2]*local.y,y:parent[1]*local.x+parent[3]*local.y} : local
+      let offset: { x: number; y: number } | undefined
+      if (shift && moving) {
+        const localDelta = r.offsets.get(moving)
+        const newParent = r.parentLinear?.get(moving)
+        const worldDelta = localDelta && newParent
+          ? { x: newParent[0] * localDelta.x + newParent[2] * localDelta.y, y: newParent[1] * localDelta.x + newParent[3] * localDelta.y }
+          : localDelta
+        offset = { x: shift.x + (worldDelta?.x || 0), y: shift.y + (worldDelta?.y || 0) }
+      } else {
+        const local = moving ? offsets?.get(moving) : undefined
+        const parent = moving ? (r.held ? r.held.parentLinear : r.parentLinear)?.get(moving) : undefined
+        offset = local && parent ? { x: parent[0] * local.x + parent[2] * local.y, y: parent[1] * local.x + parent[3] * local.y } : local
+      }
       const scale = view.zoom / tile.zoom
       const windowClip=r.held?r.held.blend?undefined:r.held.visibleBounds:r.live&&!r.retainedFallback?r.visibleBounds:undefined
       const fixed = r.held?.worldShift ? (moving ? r.held.clip ?? undefined : undefined) : layer?.clip
@@ -1696,7 +1772,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     // A retired gesture stays retired even when its capture is also frozen.
     // Keep the terminal reason distinct from a temporarily held live capture.
     if(this.disposed||!this.resident?.active||sequence<=this.poseEndedThrough){this.poseEvent(4,6,sequence);return}
-    if(this.resident?.held || this.resident?.live && this.inlineDisabled){this.poseEvent(4,9,sequence);return}
+    if((this.resident?.held && !(this.resident.held.blend && this.resident.held.worldShift)) ||
+        (this.resident?.live && this.inlineDisabled)){this.poseEvent(4,9,sequence);return}
     if(!framePresented){this.poseEvent(4,4,sequence);return}
     this.poseEvent(3,0,sequence)
     if(!ownerMatches){this.poseEvent(4,1,sequence);return}
@@ -1736,7 +1813,9 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     if(sample.needsRebase){
       this.poseEvent(4,10,sample.sequence)
       if(this.inlineDisabled)return
-      this.inlineDisabled=true;if(sample.expandCapture!==true)resident.captureBounds=undefined;this.liveRequested=undefined
+      if(sample.expandCapture!==true){this.inlineDisabled=true;resident.captureBounds=undefined}
+      else {resident.workerPoses=false;resident.expandedTravel=true}
+      this.liveRequested=undefined
       this.renderLive(this.candidateDocument()||this.props!.document);return
     }
     if(sample.sequence>this.lastInput.sequence||sample.sequence<=this.lastPresentedInput.sequence){this.poseEvent(4,7,sample.sequence);return}
@@ -1969,7 +2048,9 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               b = resident.captureBounds = undefined
           }
           const epsilon = Math.max(1, bounds.width, bounds.height) * 1e-9
-          if (!b || bounds.x - pad < b.x - epsilon || bounds.y - pad < b.y - epsilon ||
+          const expandPending = resident.expandedTravel === true
+          resident.expandedTravel = false
+          if (!b || expandPending || bounds.x - pad < b.x - epsilon || bounds.y - pad < b.y - epsilon ||
               bounds.x + bounds.width + pad > b.x + b.width + epsilon || bounds.y + bounds.height + pad > b.y + b.height + epsilon) {
             // The proven final foreground needs only a short movement reserve.
             // The complete old/new footprint and semantic pad remain in bounds;
@@ -1986,9 +2067,11 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
               pad + Math.max(64, this.viewport ? 96 / this.viewport.view.zoom : 0, bounds.width * .05, bounds.height * .05)
-            if (!maskedRotation && !bitmapViewport && !localizedContentEdit && !finalForeground && !localizedDesktop && !shortTravel &&
-                this.viewport && resident.plan.ids.every(id => resident.localizedBounds?.has(id))) {
-              const travelGuard = Math.max(guard, pad + 256 / this.viewport.view.zoom)
+            if (!maskedRotation && !bitmapViewport && !localizedContentEdit &&
+                this.viewport && resident.plan.ids.every(id => resident.localizedBounds?.has(id)) &&
+                (expandPending || (!finalForeground && !localizedDesktop && !shortTravel))) {
+              const travelPx = expandPending ? 320 : 256
+              const travelGuard = Math.max(guard, pad + travelPx / this.viewport.view.zoom)
               if ((bounds.width + 2 * travelGuard) * (bounds.height + 2 * travelGuard) * resident.scale ** 2 <= 4_194_304)
                 guard = travelGuard
             }

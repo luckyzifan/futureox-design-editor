@@ -255,6 +255,8 @@ export type KernelOptions = {
   gpuRoots?: string[];
   /** Native render-only slice of one parent's children. Not document state. */
   gpuSiblingInterval?: import('./interaction-layers').SiblingInterval;
+  /** Native render-only 3-layer painter-order split at any clean ancestor depth. */
+  gpuNestedSplit?: import('./interaction-layers').NestedSplit;
   gpuNeutralPageGroup?: boolean;
   /** Overwritten by the worker's strict host experiment policy. */
   gpuGaussianRegions?: boolean

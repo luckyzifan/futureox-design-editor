@@ -5605,6 +5605,219 @@ impl Engine {
         if !patch.nodes.is_empty() { scoped.apply_document_patch_with_damage(&patch)?; }
         Ok(scoped)
     }
+    /// Render-only 3-layer painter-order split (`below` / `moving` / `above`) for
+    /// a target at any clean ancestor depth (including page roots on large pages).
+    /// Ancestor clips stay intact for `below`/`above` and are cleared for `moving`
+    /// so the compositor translates the unclipped sprite under the static world clip.
+    pub(crate) fn parse_nested_split_json(
+        value: &serde_json::Value,
+    ) -> Result<(String, NestedSplitPart, Vec<String>), String> {
+        let split = value.as_object().ok_or("Invalid nested split")?;
+        let allowed_keys = split.keys().all(|k| matches!(k.as_str(), "target" | "part" | "excludeAbove"));
+        if !allowed_keys || split.len() < 2 || split.len() > 3 {
+            return Err("Invalid nested split".into());
+        }
+        let target = split.get("target").and_then(|v| v.as_str()).ok_or("Invalid nested split")?.to_owned();
+        let part = NestedSplitPart::parse(
+            split.get("part").and_then(|v| v.as_str()).ok_or("Invalid nested split")?,
+        )?;
+        let mut exclude_above = Vec::new();
+        if let Some(raw) = split.get("excludeAbove") {
+            let arr = raw.as_array().ok_or("Invalid nested split")?;
+            if arr.len() > 32 {
+                return Err("Invalid nested split".into());
+            }
+            let mut seen = HashSet::new();
+            for item in arr {
+                let id = item.as_str().ok_or("Invalid nested split")?;
+                if id.is_empty() || !seen.insert(id) {
+                    return Err("Invalid nested split".into());
+                }
+                exclude_above.push(id.to_owned());
+            }
+        }
+        Ok((target, part, exclude_above))
+    }
+
+    pub(crate) fn snapshot_nested_split(
+        &self,
+        page_id: &str,
+        target_id: &str,
+        part: NestedSplitPart,
+        exclude_above: &[String],
+    ) -> Result<Engine, String> {
+        let source = self.source_doc.as_ref().ok_or("Load document before selecting a nested split")?;
+        let page = source.pages.iter().find(|page| page.id == page_id).ok_or("Unknown render page")?;
+        let target = source.nodes.get(target_id).ok_or("Unknown nested split target")?;
+        if !target.visible {
+            return Err("Nested split target must be visible".into());
+        }
+        let mut parent_of: HashMap<&str, (&str, usize)> = HashMap::new();
+        for (pid, node) in &source.nodes {
+            for (idx, cid) in node.children.iter().enumerate() {
+                if parent_of.insert(cid.as_str(), (pid.as_str(), idx)).is_some() {
+                    return Err("Duplicate parent in nested split".into());
+                }
+            }
+        }
+        let mut chain_rev: Vec<(&str, usize)> = Vec::new();
+        let mut cursor = target_id;
+        let mut seen = HashSet::new();
+        while !page.children.iter().any(|id| id == cursor) {
+            if chain_rev.len() >= 32 || !seen.insert(cursor) {
+                return Err("Nested split exceeds safe ancestor depth".into());
+            }
+            let Some(&(pid, child_idx)) = parent_of.get(cursor) else {
+                return Err("Nested split target is not on this page".into());
+            };
+            chain_rev.push((pid, child_idx));
+            cursor = pid;
+        }
+        let root_id = cursor;
+        let root_positions: Vec<usize> = page.children.iter().enumerate()
+            .filter_map(|(i, id)| (id == root_id).then_some(i))
+            .collect();
+        if root_positions.len() != 1 {
+            return Err("Nested split root must appear once on page".into());
+        }
+        let root_idx = root_positions[0];
+        chain_rev.reverse();
+        let chain = chain_rev;
+        let has_mask = |id: &str| {
+            source.nodes.get(id).is_some_and(|node| node.mask)
+        };
+        if page.children.iter().any(|id| has_mask(id)) {
+            return Err("Nested split crosses a page mask".into());
+        }
+        for &(anc_id, child_idx) in &chain {
+            let anc = source.nodes.get(anc_id).ok_or("Missing nested split ancestor")?;
+            let linear = anc.transform.0;
+            let rounded_clip = anc.clip
+                && (anc.corner_radius > 0.
+                    || anc.radii.iter().any(|&r| r > 0.)
+                    || anc.corner_style.is_some()
+                    || anc.corner_styles.as_ref().is_some_and(|s| s.iter().any(Option::is_some)));
+            if (anc.kind != "frame" && anc.kind != "group")
+                || !anc.visible
+                || anc.opacity != 1.
+                || (anc.blend != "normal" && anc.blend != "pass-through")
+                || anc.mask
+                || anc.boolean_operation.is_some()
+                || anc.repeat.is_some()
+                || anc.spatial.is_some()
+                || anc.sketch_fade.is_some()
+                || anc.effects.iter().any(|effect| effect.visible)
+                || crate::individual_stroke::node_has_visible_stroke(anc)
+                || rounded_clip
+                || linear[1] != 0. || linear[2] != 0. || linear[0] <= 0. || linear[3] <= 0.
+                || child_idx >= anc.children.len()
+            {
+                return Err("Nested split ancestor is not an isolated axis-aligned container".into());
+            }
+            if anc.children.iter().any(|id| has_mask(id)) {
+                return Err("Nested split crosses an ancestor mask".into());
+            }
+        }
+        let mut scoped = self.snapshot_static_worker().ok_or("Animated nested split is unsupported")?;
+        let mut patch = crate::editing::DocumentPatch { fields: Default::default(), nodes: Default::default() };
+        let hide = |patch: &mut crate::editing::DocumentPatch, id: &str| {
+            if let Some(node) = source.nodes.get(id) {
+                if node.visible {
+                    let mut hidden = node.clone();
+                    hidden.visible = false;
+                    patch.nodes.insert(id.to_owned(), Some(hidden));
+                }
+            }
+        };
+        let strip_ancestor = |patch: &mut crate::editing::DocumentPatch, anc_id: &str, clear_clip: bool| {
+            if let Some(anc) = source.nodes.get(anc_id) {
+                let mut edited = anc.clone();
+                edited.fills.clear();
+                edited.strokes.clear();
+                edited.stroke_weights = None;
+                if clear_clip {
+                    edited.clip = false;
+                }
+                patch.nodes.insert(anc.id.clone(), Some(edited));
+            }
+        };
+        let mut above_candidates: HashSet<&str> = HashSet::new();
+        for id in &page.children[root_idx + 1..] {
+            above_candidates.insert(id.as_str());
+        }
+        for &(anc_id, child_idx) in &chain {
+            let anc = &source.nodes[anc_id];
+            for id in &anc.children[child_idx + 1..] {
+                above_candidates.insert(id.as_str());
+            }
+        }
+        let mut exclude_set: HashSet<&str> = HashSet::new();
+        for id in exclude_above {
+            if !above_candidates.contains(id.as_str()) || !exclude_set.insert(id.as_str()) {
+                return Err("Invalid nested split excludeAbove".into());
+            }
+        }
+        match part {
+            NestedSplitPart::Below => {
+                for id in &page.children[root_idx + 1..] {
+                    if !exclude_set.contains(id.as_str()) {
+                        hide(&mut patch, id);
+                    }
+                }
+                if chain.is_empty() {
+                    hide(&mut patch, &page.children[root_idx]);
+                } else {
+                    for (depth, &(anc_id, child_idx)) in chain.iter().enumerate() {
+                        let anc = &source.nodes[anc_id];
+                        let from = if depth + 1 == chain.len() { child_idx } else { child_idx + 1 };
+                        for id in &anc.children[from..] {
+                            if id == target_id || !exclude_set.contains(id.as_str()) {
+                                hide(&mut patch, id);
+                            }
+                        }
+                    }
+                }
+            }
+            NestedSplitPart::Moving => {
+                for (i, id) in page.children.iter().enumerate() {
+                    if i != root_idx {
+                        hide(&mut patch, id);
+                    }
+                }
+                for &(anc_id, child_idx) in &chain {
+                    let anc = &source.nodes[anc_id];
+                    for (i, id) in anc.children.iter().enumerate() {
+                        if i != child_idx {
+                            hide(&mut patch, id);
+                        }
+                    }
+                    strip_ancestor(&mut patch, anc_id, true);
+                }
+            }
+            NestedSplitPart::Above => {
+                for id in &page.children[..root_idx] {
+                    hide(&mut patch, id);
+                }
+                if chain.is_empty() {
+                    hide(&mut patch, &page.children[root_idx]);
+                } else {
+                    for (depth, &(anc_id, child_idx)) in chain.iter().enumerate() {
+                        let anc = &source.nodes[anc_id];
+                        let to = if depth + 1 == chain.len() { child_idx + 1 } else { child_idx };
+                        for id in &anc.children[..to] {
+                            hide(&mut patch, id);
+                        }
+                        strip_ancestor(&mut patch, anc_id, false);
+                    }
+                }
+                for id in exclude_above {
+                    hide(&mut patch, id);
+                }
+            }
+        }
+        if !patch.nodes.is_empty() { scoped.apply_document_patch_with_damage(&patch)?; }
+        Ok(scoped)
+    }
     /// Renew a native lane certificate after ordered patches. Compare the full
     /// canonical authored representation, including float spelling/sign and
     /// array order. IDs, revisions and approximate hashes are not evidence.
@@ -5644,6 +5857,24 @@ impl Engine {
         self.snapshot_static_worker()
     }
 
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NestedSplitPart {
+    Below,
+    Moving,
+    Above,
+}
+
+impl NestedSplitPart {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "below" => Ok(Self::Below),
+            "moving" => Ok(Self::Moving),
+            "above" => Ok(Self::Above),
+            _ => Err("Invalid nested split part".into()),
+        }
+    }
 }
 
 impl crate::tiled_renderer::TileRasterizer for Engine {

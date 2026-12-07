@@ -526,6 +526,23 @@ test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-prof
       }
       expect(new Uint32Array(iccWin.buffer, iccWin.byteOffset, iccWin.length))
         .toEqual(new Uint32Array(expectedIcc.buffer, expectedIcc.byteOffset, expectedIcc.length))
+      // Sparse bilinear-tap grid with duplicates and non-monotonic order matches
+      // full linear decode bit-for-bit and hits the decoded cache on repeat calls.
+      const xs = [0, 1, 1, 2, 18, 17, 63]
+      const ys = [47, 46, 8, 8, 9, 0]
+      const grid = load.sampleGrid!(plainSource, [width, height], xs, ys)!
+      expect(grid).toBeInstanceOf(Float32Array)
+      const expectedGrid = new Float32Array(xs.length * ys.length * 4)
+      for (let yi = 0; yi < ys.length; yi++) {
+        for (let xi = 0; xi < xs.length; xi++) {
+          const srcAt = (ys[yi] * width + xs[xi]) * 4
+          const dstAt = (yi * xs.length + xi) * 4
+          expectedGrid.set(full.subarray(srcAt, srcAt + 4), dstAt)
+        }
+      }
+      expect(new Uint32Array(grid.buffer, grid.byteOffset, grid.length))
+        .toEqual(new Uint32Array(expectedGrid.buffer, expectedGrid.byteOffset, expectedGrid.length))
+      expect(load.sampleGrid!(plainSource, [width, height], xs, ys)).toBe(grid)
     }
   } finally {
     engine.free()

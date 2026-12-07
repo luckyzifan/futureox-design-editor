@@ -31,3 +31,26 @@ export function pageHasFilteredContent(
   }
   return false
 }
+
+/** Sketch backdrop blurs use crop-anchored blur captures whose 1-LSB rounding
+ * and peak intermediate surface footprint depend on the 512px tile lattice.
+ * Ordinary shadows, layer blurs, Figma gradient blurs, and component instances
+ * stay bit-exact under canonical-camera wholeViewportCommit. */
+export function pageHasSketchBackdrop(
+  document: Pick<DesignDocument, 'nodes' | 'pages'>,
+  pageId: string,
+): boolean {
+  const pending = [...(document.pages.find(page => page.id === pageId)?.children || [])]
+  const visited = new Set<string>()
+  while (pending.length) {
+    const id = pending.pop()!
+    if (visited.has(id)) continue
+    visited.add(id)
+    const node = document.nodes[id]
+    if (!node?.visible) continue
+    if (node.effects.some(effect => effect.visible && effect.kind === 'background-blur' && effect.sketchBackdrop === true))
+      return true
+    for (const child of node.children) pending.push(child)
+  }
+  return false
+}

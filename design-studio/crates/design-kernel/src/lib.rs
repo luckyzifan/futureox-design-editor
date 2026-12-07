@@ -1915,6 +1915,7 @@ mod wasm {
         pub fn height(&self) -> u32 { self.inner.height() }
         pub fn next_rows(&mut self) -> Result<Vec<f32>, JsValue> { self.inner.next_rows().map_err(|e| JsValue::from_str(&e)) }
         pub fn window(&mut self,x:u32,y:u32,w:u32,h:u32)->Result<Vec<f32>,JsValue>{self.inner.window(x,y,w,h).map_err(|e|JsValue::from_str(&e))}
+        pub fn linear_grid(&mut self,xs:&[u32],ys:&[u32])->Result<Vec<f32>,JsValue>{self.inner.linear_grid(xs,ys).map_err(|e|JsValue::from_str(&e))}
         pub fn straight_srgb8(&mut self)->Result<Vec<u8>,JsValue>{self.inner.straight_srgb8().map_err(|e|JsValue::from_str(&e))}
         pub fn straight_srgb8_band(&mut self,y:u32,h:u32)->Result<Vec<u8>,JsValue>{self.inner.straight_srgb8_band(y,h).map_err(|e|JsValue::from_str(&e))}
     }

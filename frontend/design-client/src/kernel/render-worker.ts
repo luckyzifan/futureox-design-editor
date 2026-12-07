@@ -2340,11 +2340,12 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         !exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
       renderOptions.gpuPageBackground = channel === 'canvas' && !request.png && !request.readback
       const canvasTiles = channel === 'canvas' && !!tileViewport
+      const canvasPreview = channel === 'canvas' && livePreview === true
       const regionalGesture = channel === 'interaction' && renderIntent === 'preview' && livePreview === true &&
         allowsResidentSdr(executionPolicy) && (!!tileViewport || retainInteraction && interactionNative === true && !!renderOptions.captureViewport)
       const regionalAnalytic = canvasTiles && renderOptions.view.zoom >= 32 ||
         import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS !== '0' && renderOptions.view.zoom >= 2 &&
-        (canvasTiles || regionalGesture)
+        (canvasTiles || canvasPreview || regionalGesture)
       renderOptions.gpuAnalyticRegions = (import.meta.env.VITE_DESIGN_ANALYTIC_REGIONS !== '0' && backend === 'webgpu' &&
         regionalAnalytic && renderOptions.rasterProfile === 'analytic' &&
         !executionPolicy.hdrCompositing && !request.referenceGpu && !request.png && !request.readback &&
@@ -4087,7 +4088,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           scene!.displayImageSource = canvasImageSource
           scene!.displayMaterialSource = canvasMaterialSource
           scene!.linearRetainedCapture=import.meta.env.VITE_DESIGN_LINEAR_RETAINED_CAPTURE==='1'&&channel==='interaction'&&
-            _interactionBranch===1&&(!!renderOptions.gpuRoots||!!renderOptions.gpuSiblingInterval)&&!request.png&&!request.readback&&!exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
+            _interactionBranch===1&&(!!renderOptions.gpuRoots||!!renderOptions.gpuSiblingInterval||!!renderOptions.gpuNestedSplit)&&!request.png&&!request.readback&&!exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
           stampDisplayTentRadius(scene!, canvasTentRadius, backend)
           scene!.sequentialDisplay = canvasSequentialDisplay && backend === 'webgpu'
           if (canvasViewportCapture && backend !== 'webgpu') throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED')

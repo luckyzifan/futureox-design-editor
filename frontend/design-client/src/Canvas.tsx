@@ -4042,10 +4042,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       allowOversize:uiMode==='figma'&&!d.duplicating}:undefined
     const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     const retainsParents = !placement || movePreview!.retainsParents
+    const deferReparent = import.meta.env.VITE_DESIGN_DEFER_DRAG_REPARENT !== '0' &&
+      d.kind === 'move' && !d.cropFrame && !d.duplicating && !duplicateMove &&
+      !placement?.force && editor.state.doc === d.sourceDocument &&
+      !!gpuMove.current && !gpuMove.current.previewFailure?.()
     // Independent complete boards can follow the pointer on the compositor.
     // Keep one final authored mutation, using the same snapping/placement math.
-    // Overlap, reparenting and Option-copy immediately use the regular path.
-    if (!d.cropFrame && (d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove ||
+    // During rapid cross-frame drags, keep feeding gpuMove in the starting parent
+    // and commit the exact drop-target reparenting on release via pendingBoardMove.
+    if (!d.cropFrame && (d.kind === 'move' && (retainsParents || deferReparent) && !d.duplicating && !duplicateMove ||
         d.kind === 'rotate' || d.kind === 'scale') && patches) {
       // Own paint is already on the pointer. A native capture here would
       // convert, upload and redraw the same image on every sample.
@@ -4054,7 +4059,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         pendingBoardMove.current = [patches, placement]
         return
       }
-      const offset = gpuMove.current?.apply(paperDocument(editor.state.doc, editor.state.page, paper), movePreview?.patches||patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
+      const offset = gpuMove.current?.apply(paperDocument(editor.state.doc, editor.state.page, paper), retainsParents ? (movePreview?.patches||patches) : patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
         [moveGuides.x,moveGuides.y].filter((guide):guide is SmartGuideSegment=>!!guide), d.kind === 'rotate' ? transform : undefined)
       if (offset) {
         clearFallbackMove(); retainedMove.current?.restore()

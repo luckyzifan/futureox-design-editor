@@ -192,6 +192,64 @@ impl Decoder {
         self.reader.finish().map_err(|e|e.to_string())?;
         let pixels=self.convert(bytes,w,h)?;self.failed=false;Ok(pixels)
     }
+    /// Extract an exact sparse `(xs, ys)` bilinear-tap grid from the validated
+    /// PNG stream while converting only the sampled texels, skipping float
+    /// conversion for unsampled pixels while still checking every row filter
+    /// and trailing CRC.
+    pub fn linear_grid(&mut self, xs: &[u32], ys: &[u32]) -> Result<Vec<f32>, String> {
+        let (gw, gh) = (xs.len(), ys.len());
+        if self.failed
+            || self.row != 0
+            || gw == 0
+            || gh == 0
+            || (gw as u64).checked_mul(gh as u64).is_none_or(|n| n > 2_097_152)
+            || gw > u32::MAX as usize
+            || gh > u32::MAX as usize
+            || xs.iter().any(|&x| x >= self.width)
+            || ys.iter().any(|&y| y >= self.height)
+        {
+            return Err("Invalid PNG sparse grid".into());
+        }
+        self.failed = true;
+        let step = self.color.samples() * if self.depth == png::BitDepth::Sixteen { 2 } else { 1 };
+        let stride = self.width as usize * step;
+        let row_bytes = gw.checked_mul(step).ok_or("PNG sparse grid overflow")?;
+        let total_bytes = row_bytes.checked_mul(gh).ok_or("PNG sparse grid overflow")?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(total_bytes).map_err(|e| e.to_string())?;
+        bytes.resize(total_bytes, 0);
+        let mut y_targets: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+        for (yi, &y) in ys.iter().enumerate() {
+            y_targets.entry(y).or_default().push(yi);
+        }
+        let mut filled = 0usize;
+        while self.row < self.height {
+            let row = self.reader.next_row().map_err(|e| e.to_string())?.ok_or("Truncated PNG rows")?;
+            let data = row.data();
+            if data.len() != stride {
+                return Err("Unexpected PNG row width".into());
+            }
+            if let Some(targets) = y_targets.get(&self.row) {
+                for &yi in targets {
+                    let dst_base = yi * row_bytes;
+                    for (xi, &x) in xs.iter().enumerate() {
+                        let src = x as usize * step;
+                        let dst = dst_base + xi * step;
+                        bytes[dst..dst + step].copy_from_slice(&data[src..src + step]);
+                    }
+                    filled += 1;
+                }
+            }
+            self.row += 1;
+        }
+        self.reader.finish().map_err(|e| e.to_string())?;
+        if filled != gh {
+            return Err("Incomplete PNG sparse grid".into());
+        }
+        let pixels = self.convert(bytes, gw as u32, gh as u32)?;
+        self.failed = false;
+        Ok(pixels)
+    }
     fn convert(&mut self,bytes:Vec<u8>,width:u32,height:u32)->Result<Vec<f32>,String>{
         // Same integer-to-float conversion, color transform and premultiplication
         // as the complete decoder. None of these operations crosses a row boundary.
@@ -667,6 +725,43 @@ mod tests {
                 assert_eq!(
                     actual.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
                     reference.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    #[test]
+    fn linear_grid_matches_next_rows_bits_with_duplicate_and_unsorted_taps() {
+        let xs = [0u32, 1, 1, 2, 19, 18, 30];
+        let ys = [22u32, 21, 5, 5, 6, 0];
+        for color in [
+            png::ColorType::Grayscale,
+            png::ColorType::GrayscaleAlpha,
+            png::ColorType::Rgb,
+            png::ColorType::Rgba,
+        ] {
+            let input = uri(31, 23, color);
+            for settings_json in ["null", &serde_json::to_string(&ColorSettings::default()).unwrap()] {
+                let mut full_dec = Decoder::from_settings_json(&input, settings_json).unwrap();
+                let mut full = Vec::new();
+                loop {
+                    let part = full_dec.next_rows().unwrap();
+                    if part.is_empty() { break; }
+                    full.extend(part);
+                }
+                let mut expected = Vec::with_capacity(xs.len() * ys.len() * 4);
+                for &y in &ys {
+                    for &x in &xs {
+                        let at = (y as usize * 31 + x as usize) * 4;
+                        expected.extend_from_slice(&full[at..at + 4]);
+                    }
+                }
+                let actual = Decoder::from_settings_json(&input, settings_json)
+                    .unwrap()
+                    .linear_grid(&xs, &ys)
+                    .unwrap();
+                assert_eq!(
+                    actual.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                    expected.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
                 );
             }
         }

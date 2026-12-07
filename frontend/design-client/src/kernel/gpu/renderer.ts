@@ -360,6 +360,7 @@ export type ManagedImageLoader = ((uri: string, byte?: boolean, level?: number) 
   dispose?: () => void
 }) & {
   sampleWindow?: (uri:string,dims:readonly number[],window:Rect)=>Float32Array
+  sampleGrid?: (uri:string,dims:readonly number[],xs:readonly number[],ys:readonly number[])=>Float32Array|undefined
   straightSrgb8?: (uri:string)=>{width:number;height:number;bytes:Uint8Array}|undefined
   projectGaussian?: (uri: string, source: Float32Array, output: Rect, parameters: string, project: () => Float32Array) => Float32Array
 }
@@ -2950,7 +2951,8 @@ export class GpuRenderer {
       new Uint32Array([ref.width,ref.height]),paint,phase,0,new Int32Array([0,0]))
     const grid=compactSourceAxes(axes,b,ref.width,ref.height)
     const w=grid?grid.xs.length:2*b.w,h=grid?grid.ys.length:2*b.h
-    if(windowAxes&&(!grid||w*h>524_288||w+h>16_384||Math.max(w,h)>(this.driver.sourceImageLimit||16_384)||
+    const sparseBudget=Math.min(2_097_152,Math.floor(this.frameBudget/32))
+    if(windowAxes&&(!grid||w*h>sparseBudget||w+h>16_384||Math.max(w,h)>(this.driver.sourceImageLimit||16_384)||
         this.overBudget(w*h*16,w,h)))return
     // Hosted interaction samples the straight grid as rgba8uint. pass() sets
     // u[207]=1 and leaves u[187] at 0, so byte loads use the shared sRGB table
@@ -2977,6 +2979,27 @@ export class GpuRenderer {
     if(byteSource)this.denseBytePainted=true
     const field=this.materialField(['file-source-axes',...tag],grid?rect(n.rect.x,n.rect.y,Math.max(b.w,b.h),2):n.rect,()=>coords,this.driver.uploadParameters)
     this.imageAxes.set(field.texture,!!grid)
+    return {image,field}
+  }
+  private pngSparseGrid(n:GpuNode,p:GpuPaint,dims:[number,number],axes:Float32Array,windowKey:unknown[]){
+    if(!p.image||!this.driver.managed||!this.driver.uploadLinear||!this.driver.uploadParameters||
+        !this.managedImageLoader?.sampleGrid||this.imageMips)return
+    const source=n.previewSource||n,b=source.rect,phase=this.sampleIndex??4,uri=p.image
+    if(b.w!==n.rect.w||b.h!==n.rect.h||!b.w||!b.h)return
+    const grid=compactSourceAxes(axes,b,dims[0],dims[1])
+    if(!grid)return
+    const w=grid.xs.length,h=grid.ys.length,limit=this.driver.sourceImageLimit||16_384
+    const sparseBudget=Math.min(2_097_152,Math.floor(this.frameBudget/32))
+    if(!w||!h||w*h>sparseBudget||w+h>16_384||Math.max(w,h)>limit||this.overBudget(w*h*16,w,h))return
+    const pixels=this.managedImageLoader.sampleGrid(uri,dims,grid.xs,grid.ys)
+    if(!pixels)return
+    const tag=['png-sparse-texels',uri,b,source.matrix,n.size,phase,p.adjust,windowKey]
+    const image=this.materialField(tag,rect(0,0,w,h),
+      ()=>imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust):pixels,
+      this.driver.uploadLinear,undefined,w*h*16,false)
+    const field=this.materialField(['png-sparse-axes',...tag],rect(n.rect.x,n.rect.y,Math.max(b.w,b.h),2),
+      ()=>axes,this.driver.uploadParameters)
+    this.imageAxes.set(field.texture,true)
     return {image,field}
   }
   private sourceImagePaint(n:GpuNode,p:GpuPaint){
@@ -3013,7 +3036,7 @@ export class GpuRenderer {
     const window=useBoundedPng
       ? (sourceImageWindow(axes,b,dims[0],dims[1],256,pngWindowBudget,limit)
         ??sourceImageWindow(axes,b,dims[0],dims[1],1,pngWindowBudget,limit))
-      : sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
+      : sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(2_097_152,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
     if(!window){
       // At overview scales the required taps can be scattered across too
       // many rows for a contiguous window. The owner-checked native grid
@@ -3021,6 +3044,11 @@ export class GpuRenderer {
       if(useBoundedPng&&sourceRef?.samples&&axes.length){
         this.requireImageResidencyCurrent()
         const sparse=this.sourceBitmapGrid(n,p,{values:axes,key:[paint,sketchBitmap,motionAxis]})
+        if(sparse)return sparse
+      }
+      if(useBoundedPng&&!sourceRef?.samples&&this.managedImageLoader?.sampleGrid&&axes.length){
+        this.requireImageResidencyCurrent()
+        const sparse=this.pngSparseGrid(n,p,dims,axes,[paint,sketchBitmap,motionAxis])
         if(sparse)return sparse
       }
       // An exact separable footprint can fit after spatial subdivision.
