@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { requirePlatform } from './lib/runner-platform.mjs'
 import { buildInputs } from './build-inputs.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 
@@ -33,7 +34,8 @@ if (hdrFixturePath) assert.ok(path.isAbsolute(hdrFixturePath), '--hdr-fixture mu
 if (softwareFixturePath) assert.ok(path.isAbsolute(softwareFixturePath), '--software-fixture must be absolute')
 const requestedApp = option('app')
 assert.ok(requestedApp && path.isAbsolute(requestedApp), '--app must name the new packaged executable by absolute path')
-assert.equal(process.platform, 'darwin', 'This runner covers the macOS packaged application')
+requirePlatform(import.meta.url, ['darwin'],
+  'It inspects Contents/MacOS of a packaged macOS app; the Windows package is checked by windows-ci-test.mjs, release-windows-current.mjs, and the release workflow')
 const executable = await realpath(requestedApp)
 assert.equal(path.basename(executable), 'futureox-desgin')
 assert.equal(path.basename(path.dirname(executable)), 'MacOS')

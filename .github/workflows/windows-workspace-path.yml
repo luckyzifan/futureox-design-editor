@@ -1,5 +1,9 @@
 name: Windows SQLite workspace paths
 
+# The GUI comparison builds both the base package and the candidate sidecar from
+# this checkout. Nothing is downloaded from a previous release, and every digest
+# in the report is computed from these artifacts.
+
 on:
   pull_request:
     paths:
@@ -11,6 +15,8 @@ on:
       - 'design-studio/crates/design-kernel/src/preparation_protocol_source.rs'
       - 'frontend/design-desktop/src/preparation-protocol.mjs'
       - 'frontend/design-desktop/src/preparation-methods-v1.ts'
+      - 'frontend/design-desktop/scripts/release-windows-current.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-zip.mjs'
   workflow_dispatch:
 
 permissions:
@@ -19,75 +25,98 @@ permissions:
 jobs:
   native-paths:
     runs-on: windows-2025
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Test the existing directory, NTFS junction and UNC representations
-        shell: pwsh
-        run: |
-          $suite = Join-Path $env:RUNNER_TEMP workspace-path-tests.exe
-          rustc +stable --edition 2024 --test design-studio/crates/design-desktop-backend/src/workspace_path.rs -o $suite
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $suite --nocapture
-  sqlite:
-    runs-on: windows-2025
-    timeout-minutes: 45
-    env:
-      FREETYPE2_NO_PKG_CONFIG: '1'
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Install the repository Rust toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.99.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test the existing directory, NTFS junction and UNC representations
+        shell: pwsh
+        run: |
+          $suite = Join-Path $env:RUNNER_TEMP workspace-path-tests.exe
+          rustc --version
+          rustc --edition 2024 --test design-studio/crates/design-desktop-backend/src/workspace_path.rs -o $suite
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $suite --nocapture
+
+  sqlite:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      FREETYPE2_NO_PKG_CONFIG: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install the repository Rust toolchain and WASM support
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.99.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add wasm32-unknown-unknown
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Create and reopen the same database through both path spellings
         shell: pwsh
         working-directory: ${{ runner.temp }}
         run: |
           $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
-          cargo +1.99.1 test --locked --manifest-path $manifest -p futureox-design-desktop-backend --test workspace windows_drive_workspace_reopens_the_same_sqlite_document -- --exact
-      - name: Build the candidate sidecar
+          cargo test --locked --manifest-path $manifest -p futureox-design-desktop-backend --test workspace windows_drive_workspace_reopens_the_same_sqlite_document -- --exact
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the candidate sidecar from this checkout
         shell: pwsh
         working-directory: ${{ runner.temp }}
         run: |
           $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
-          cargo +1.99.1 build --locked --manifest-path $manifest -p futureox-design-desktop-backend --bin futureox-design-desktop-backend
-      - name: Check out the published Windows acceptance driver
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: 0fd02bdfa28de9187545d22320093e37a330b5c4
-          path: acceptance-driver
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '24'
-      - name: Prepare the sandboxed desktop test
-        working-directory: acceptance-driver
-        shell: pwsh
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $release = Join-Path $env:RUNNER_TEMP futureox-candidate
-          New-Item -Type Directory $release | Out-Null
-          $zip = 'futureox-design-0.0.0.1-windows-x64.zip'
-          gh release download v0.0.0.1 --repo luckyzifan/futureox-design-editor --dir $release --pattern $zip --pattern release-verification.json
+          cargo build --locked --manifest-path $manifest -p futureox-design-desktop-backend --bin futureox-design-desktop-backend
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ((Get-FileHash -Algorithm SHA256 (Join-Path $release $zip)).Hash -ne '921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1') { throw 'Unexpected published ZIP' }
-          if ((Get-FileHash -Algorithm SHA256 (Join-Path $release release-verification.json)).Hash -ne 'fd7194488d35c53e7cc9911904b3ea2395dedc486e2041ba7bc0c7e572127c3e') { throw 'Unexpected release verification' }
-          Remove-Item Env:GH_TOKEN
+      - name: Install the locked client and desktop dependencies
+        shell: pwsh
+        run: |
           npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the base package from this checkout
+        shell: pwsh
+        run: |
+          node frontend/design-desktop/scripts/build.mjs --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node frontend/design-desktop/scripts/package.mjs --build-tag=ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
+          if (-not $package) { throw 'The packaging step produced no Windows directory' }
+          $version = (Get-Content -Raw frontend/design-desktop/package.json | ConvertFrom-Json).version
+          $out = Join-Path $env:RUNNER_TEMP futureox-candidate
+          node frontend/design-desktop/scripts/release-windows-current.mjs --package-dir=$($package.FullName) --out-dir=$out --version=$version --profile=release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $record = Get-Content -Raw (Join-Path $out release-verification.json) | ConvertFrom-Json
+          $zip = Join-Path $out $record.packages.'win32-x64'.file
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne $record.packages.'win32-x64'.sha256) { throw 'The written ZIP does not match its own verification record' }
       - name: Exercise the distinct sidecar-candidate GUI
-        working-directory: acceptance-driver
         shell: pwsh
         run: |
           $release = Join-Path $env:RUNNER_TEMP futureox-candidate
+          $record = Get-Content -Raw (Join-Path $release release-verification.json) | ConvertFrom-Json
+          $zip = Join-Path $release $record.packages.'win32-x64'.file
           $output = Join-Path $release desktop
           $sidecar = Join-Path $env:GITHUB_WORKSPACE design-studio/target/debug/futureox-design-desktop-backend.exe
           $start = [Diagnostics.ProcessStartInfo]::new((Get-Command node).Source)
-          $start.WorkingDirectory = (Get-Location).Path
+          $start.WorkingDirectory = $env:GITHUB_WORKSPACE
           $start.UseShellExecute = $false
           $start.RedirectStandardOutput = $true
           $start.RedirectStandardError = $true
@@ -97,7 +126,7 @@ jobs:
             if ($value) { $start.Environment[$name] = $value }
           }
           foreach ($argument in @('frontend/design-desktop/scripts/release-desktop-session.mjs',
-              ('--candidate-sidecar=' + $sidecar), ('--package=' + (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip')),
+              ('--candidate-sidecar=' + $sidecar), ('--package=' + $zip),
               ('--verification=' + (Join-Path $release release-verification.json)), ('--output=' + $output))) { $start.ArgumentList.Add($argument) }
           $process = [Diagnostics.Process]::Start($start)
           $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -105,7 +134,7 @@ jobs:
           if (!$process.WaitForExit(420000)) { $process.Kill($true); $null = $process.WaitForExit(10000) }
           $null = $stdout.Wait(1000)
           $null = $stderr.Wait(1000)
-          $result = [ordered]@{ candidateOnly=$true; sourceCommit=$env:GITHUB_SHA; inputSidecarSha256=(Get-FileHash -Algorithm SHA256 $sidecar).Hash }
+          $result = [ordered]@{ candidateOnly=$true; sourceCommit=$env:GITHUB_SHA; inputSidecarSha256=(Get-FileHash -Algorithm SHA256 $sidecar).Hash; packageSha256=$record.packages.'win32-x64'.sha256 }
           if (Test-Path (Join-Path $output windows-progress.json)) { $result.progress = Get-Content -Raw (Join-Path $output windows-progress.json) | ConvertFrom-Json }
           if (Test-Path (Join-Path $output session.json)) {
             $session = Get-Content -Raw (Join-Path $output session.json) | ConvertFrom-Json

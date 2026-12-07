@@ -20,6 +20,46 @@ const token = 'ephemeral-test-token-1234567890'
 const sessionId = 'session-test'
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 
+// Unix socket permissions, symlink aliases, and short pathnames are POSIX
+// concepts. On Windows the equivalent transport is a named pipe, covered by the
+// dedicated test below; the POSIX cases are skipped with this reason instead of
+// silently passing.
+const posixOnly = process.platform === 'win32'
+  ? 'Unix socket permissions, symlink aliases, and pathname length do not exist on Windows; the named-pipe test below covers the Windows transport'
+  : false
+const windowsOnly = process.platform === 'win32'
+  ? false
+  : 'Windows named pipes only; the POSIX socket cases cover Unix hosts'
+
+test('a real Windows named pipe carries the authenticated operation boundary', { skip: windowsOnly }, async t => {
+  const { randomUUID } = await import('node:crypto')
+  const endpoint = `\\\\.\\pipe\\futureox-design-${randomUUID().replaceAll('-', '_')}`
+  const sockets = new Set()
+  const server = net.createServer(socket => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    const reader = new JsonLineReader({ onError: () => socket.destroy(), onLine: async line => {
+      const request = JSON.parse(line)
+      if (request.method === 'capabilities') {
+        assert.deepEqual(request.params, { protocolVersion: 1, sessionId, token })
+        socket.write(JSON.stringify({ id: request.id, result: { protocolVersion: 1, sessionId, scope: 'write', grants: {}, capabilities, documentId: 'document-1', session: 3, revision: 7 } }) + '\n')
+      } else {
+        socket.write(JSON.stringify({ id: request.id, result: { ok: true, method: request.params.method, documentId: 'document-1', session: 3, revision: 7, result: { source: 'named-pipe' } } }) + '\n')
+      }
+    } })
+    socket.on('data', bytes => reader.push(bytes))
+  })
+  t.after(async () => { for (const socket of sockets) socket.destroy(); await new Promise(resolve => server.close(resolve)) })
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve) })
+  await validateEndpoint(endpoint, 'win32')
+  const backend = new SocketDesignBackend({ endpoint, sessionId, token })
+  t.after(() => backend.close())
+  const tools = await backend.listTools()
+  assert.equal(tools.length, 2)
+  const result = await backend.callTool('design_document_inspect', {}, { requestId: 9 })
+  assert.equal(result.result.source, 'named-pipe')
+})
+
 async function bridge(t, { scope = 'write', grants = {}, advertisedCapabilities = capabilities, execute, handshakeError } = {}) {
   // Keep the Unix socket pathname short when TMPDIR already belongs to an
   // isolated test run. Darwin limits the address itself to 103 bytes.
@@ -48,7 +88,7 @@ async function bridge(t, { scope = 'write', grants = {}, advertisedCapabilities 
   return { endpoint, directory, requests, cancellations, server, sockets }
 }
 
-test('socket client authenticates once, uses actual operation boundary and fences reads', async t => {
+test('socket client authenticates once, uses actual operation boundary and fences reads', { skip: posixOnly }, async t => {
   const host = await bridge(t)
   const backend = new SocketDesignBackend({ endpoint: host.endpoint, sessionId, token })
   t.after(() => backend.close())
@@ -60,7 +100,7 @@ test('socket client authenticates once, uses actual operation boundary and fence
   await backend.listTools()
   assert.equal(host.requests.filter(r => r.method === 'capabilities').length, 1)
 })
-test('socket client filters read scope and propagates cancellation without fake mutation', async t => {
+test('socket client filters read scope and propagates cancellation without fake mutation', { skip: posixOnly }, async t => {
   const host = await bridge(t, { scope: 'read', execute: async () => undefined })
   const backend = new SocketDesignBackend({ endpoint: host.endpoint, sessionId, token })
   t.after(() => backend.close())
@@ -73,13 +113,13 @@ test('socket client filters read scope and propagates cancellation without fake 
   while (!host.cancellations.length) await new Promise(resolve => setTimeout(resolve, 1))
   assert.equal(host.cancellations[0], 'mcp-2')
 })
-test('socket connection errors redact the ephemeral token', async t => {
+test('socket connection errors redact the ephemeral token', { skip: posixOnly }, async t => {
   const host = await bridge(t, { handshakeError: true })
   const backend = new SocketDesignBackend({ endpoint: host.endpoint, sessionId, token })
   t.after(() => backend.close())
   await assert.rejects(backend.listTools(), error => !error.message.includes(token) && error.message.includes('[redacted]'))
 })
-test('endpoint validation rejects public modes, symlinks, TCP and arbitrary Windows pipes', async t => {
+test('endpoint validation rejects public modes, symlinks, TCP and arbitrary Windows pipes', { skip: posixOnly }, async t => {
   const host = await bridge(t)
   await validateEndpoint(host.endpoint)
   await chmod(host.endpoint, 0o666)
@@ -91,7 +131,7 @@ test('endpoint validation rejects public modes, symlinks, TCP and arbitrary Wind
   await assert.rejects(validateEndpoint('\\\\.\\pipe\\untrusted', 'win32'), /Futureox/)
   await validateEndpoint('\\\\.\\pipe\\futureox-design-abc_123', 'win32')
 })
-test('stdio executable handshake, real socket forwarding and EOF shutdown keep stdout protocol-clean', async t => {
+test('stdio executable handshake, real socket forwarding and EOF shutdown keep stdout protocol-clean', { skip: posixOnly }, async t => {
   const host = await bridge(t)
   const child = spawn(process.execPath, [cli, '--socket', host.endpoint, '--session', sessionId], { env: { ...process.env, FUTUREOX_DESIGN_BRIDGE_TOKEN: token }, stdio: ['pipe', 'pipe', 'pipe'] })
   t.after(() => { if (child.exitCode === null) child.kill() })
@@ -114,7 +154,7 @@ test('stdio executable handshake, real socket forwarding and EOF shutdown keep s
   assert.equal(messages.every(message => message.jsonrpc === '2.0'), true)
 })
 
-test('HTTP facade uses the operation grants after the real socket handshake', async t => {
+test('HTTP facade uses the operation grants after the real socket handshake', { skip: posixOnly }, async t => {
   const advertisedCapabilities = { version: 1, methods: [
     { name: 'document.get', description: 'Read document', inputSchema: { type: 'object' }, mutates: false },
     { name: 'batch.apply', description: 'Edit document', inputSchema: { type: 'object' }, mutates: true },
