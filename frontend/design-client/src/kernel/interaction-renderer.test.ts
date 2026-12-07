@@ -2291,3 +2291,61 @@ test('only an owner-valid capture-boundary rebase retains the old crop for bound
   expect(render).toHaveBeenCalledOnce();render.mockRestore()
  }
 })
+
+test('live move rebase holds acknowledged chrome and rejects stale overlay until replacement capture completes', async () => {
+  const f = pendingRetainedFixture(true)
+  const commands = {
+    pixelGrid: false,
+    selection: { corners: [{ x: 10, y: 10 }, { x: 40, y: 10 }, { x: 40, y: 40 }, { x: 10, y: 40 }], handles: true, owners: [f.child.id] },
+    labels: [{ anchor: { x: 0, y: 0 }, offset: { x: 0, y: -6 }, text: 'Board', size: 11, color: '#73778b', kind: 'frame-title' as const, owners: [f.root.id] }],
+    transforms: { [f.child.id]: [...f.child.transform] as [number, number, number, number, number, number] },
+  }
+  f.owner.prepare({ ...f.props, gestureKind: 'move' }, f.doc.pages[0].id, f.view, 2, 'figmaSubpixel', 'webgpu', undefined, { width: 240, height: 180 },
+    { document: f.doc, pageId: f.doc.pages[0].id, epoch: 1, uiIdentity: 'move-ui', commands })
+  worker.jobs.at(-1).resolve({ gpuTile: 996, residentInteraction: true, bytes: new Uint8Array() })
+  await f.flush()
+  expect(f.owner.holdingMoveCapture).toBe(false)
+  expect(f.owner.capturedOverlay(f.doc, f.doc.pages[0].id, 1, commands, 'move-ui')?.commands).toBeDefined()
+
+  f.owner.control.apply(f.doc, { [f.child.id]: { transform: f.transform(24) } })
+  f.owner.acceptResidentSample({ slot: 996, sequence: 1, at: 0, needsRebase: true })
+
+  // During in-flight live move rebase, capturedOverlay must return {} (fail closed,
+  // not undefined) and holdingMoveCapture must be true so accepted backbuffer chrome stays up.
+  expect(f.owner.holdingMoveCapture).toBe(true)
+  const midRebase = f.owner.capturedOverlay(f.doc, f.doc.pages[0].id, 1, commands, 'move-ui')
+  expect(midRebase).toEqual({})
+
+  worker.jobs.at(-1).resolve({ gpuTile: 997, residentInteraction: true, bytes: new Uint8Array() })
+  await f.flush()
+  expect(f.owner.holdingMoveCapture).toBe(false)
+  const afterRebase = f.owner.capturedOverlay(f.doc, f.doc.pages[0].id, 1, commands, 'move-ui')
+  expect(afterRebase?.commands).toBeDefined()
+  expect(afterRebase?.overlayPoseSlot).toBe(997)
+})
+
+test('unreusable retained warm skips publishing a (0,0) frame before promoteRetained', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 10, 10)
+  root.blend = 'normal'; doc.nodes[root.id] = root; doc.pages[0].children = [root.id]
+  const changed = vi.fn(), onReady = vi.fn()
+  const owner = new InteractionRenderer(changed); owners.push(owner)
+  const view = { x: 0, y: 0, zoom: 32 }
+  // Start retained warm while active; move to an integer-friendly offset first then fractional
+  // via prepare(moved) so the retained warm finishes with a non-reusable fractional offset.
+  const movedDoc = { ...doc, nodes: { ...doc.nodes, [root.id]: { ...root, transform: [1, 0, 0, 1, 0.1, 0] as [number, number, number, number, number, number] } } }
+  const props: InteractionProps = { document: doc, selection: [root.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady }
+  owner.prepare(props, doc.pages[0].id, view, 1, 'analytic', 'webgpu')
+  expect(worker.jobs).toHaveLength(1)
+  // Simulate candidate movement arriving while retained warm is running without aborting it.
+  ;(owner as any).props = { ...props, document: movedDoc }
+  changed.mockClear(); onReady.mockClear()
+  worker.jobs[0].resolve()
+  await vi.waitFor(() => expect(worker.jobs).toHaveLength(2))
+  // Must NOT have published a (0,0) frame via changed() before promoteRetained started job 2.
+  expect(changed).not.toHaveBeenCalled()
+  expect(onReady).not.toHaveBeenCalled()
+  worker.jobs[1].resolve()
+  await vi.waitFor(() => expect(owner.mode).toBe('live-kernel'))
+  expect(changed).toHaveBeenCalled()
+  expect(onReady).toHaveBeenCalled()
+})

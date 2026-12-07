@@ -254,3 +254,27 @@ test('a dragged child of a page frame is composited between its siblings and cli
   frame.effects = [effect('blur')]
   expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])).toBeNull()
 })
+
+test('clipped parents with rounded corners decline rectangular sibling-interval clipping', () => {
+  const doc = blank(), frame = node('frame', 10, 20, 200, 150)
+  const back = node('rectangle', 10, 10, 80, 80)
+  const mid = node('rectangle', 40, 30, 80, 80)
+  frame.clip = true
+  frame.radii = [16, 16, 16, 16]
+  frame.children = [back.id, mid.id]
+  for (const item of [frame, back, mid]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id]
+
+  expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])).toBeNull()
+  expect(siblingIntervalClip(doc, doc.pages[0].id, mid.id)).toBeUndefined()
+
+  // Unclipped rounded frames or clipped sharp frames remain eligible.
+  frame.clip = false
+  expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])?.layers.some(layer => layer.interval && layer.moving === mid.id)).toBe(true)
+  expect(siblingIntervalClip(doc, doc.pages[0].id, mid.id)).toBeNull()
+
+  frame.clip = true
+  frame.radii = [0, 0, 0, 0]
+  expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])?.layers.some(layer => layer.interval && layer.moving === mid.id)).toBe(true)
+  expect(siblingIntervalClip(doc, doc.pages[0].id, mid.id)).toEqual({ x: 10, y: 20, width: 200, height: 150 })
+})

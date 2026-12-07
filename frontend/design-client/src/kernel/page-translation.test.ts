@@ -790,6 +790,7 @@ test('updateHandoffPose keeps clipped board blit and overlay tracking imperative
     selection: { corners: [{ x: -400, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 90 }, { x: -400, y: 90 }], handles: false, owners: [board.id] },
   })
   expect(overlay?.selection?.corners[0]).toEqual({ x: -342, y: 6 })
+  expect(overlay?.transforms).toBeUndefined()
   movement.acceptPresentedInput(movement.presentedInput.sequence, performance.now(), true, [7])
   expect(feedback).toHaveBeenCalledOnce()
   expect(feedback.mock.calls[0][0]).toMatchObject({ offset: { x: 58, y: 6 }, document: doc, epoch: 1 })
