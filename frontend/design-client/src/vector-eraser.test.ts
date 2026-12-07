@@ -99,14 +99,17 @@ test('cached eraser plans match a full recompute as samples accumulate', () => {
   const doc = blank('eraser cache')
   const rect = node('rectangle', 0, 0, 160, 120)
   rect.fills = [paint('#ff0000')]
+  const ellipse = node('ellipse', 120, 70, 120, 80)
+  ellipse.fills = [paint('#00ff00')]
+  const star = node('star', 240, 10, 90, 90)
   const line = node('line', 0, 96, 260, 0)
   line.fills = []
   const far = node('line', 900, 900, 120, 0)
   far.fills = []
   const locked = node('rectangle', 40, 30, 40, 40)
   locked.locked = true
-  for (const shape of [rect, line, far, locked]) doc.nodes[shape.id] = shape
-  doc.pages[0].children = [rect.id, line.id, far.id, locked.id]
+  for (const shape of [rect, ellipse, star, line, far, locked]) doc.nodes[shape.id] = shape
+  doc.pages[0].children = [rect.id, ellipse.id, star.id, line.id, far.id, locked.id]
 
   const path = Array.from({ length: 40 }, (_, index) => ({ x: 10 + index * 6, y: 20 + (index % 7) * 14 }))
   const radius = 9
@@ -125,6 +128,7 @@ test('cached eraser plans match a full recompute as samples accumulate', () => {
   // The gesture must really cross both shapes and the locked layer, and reach
   // enough samples that the 24-point resample rewrites earlier brush circles.
   expect([...touched]).toContain(rect.id)
+  expect([...touched]).toContain(ellipse.id)
   expect([...touched]).toContain(line.id)
   expect(sawRejection).toBe(true)
   expect(cache.prev.length).toBe(24)
