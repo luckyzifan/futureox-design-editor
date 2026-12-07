@@ -132,15 +132,14 @@ export function networkWalks(g: Network): Walk[] {
   return result
 }
 /** One id-to-vertex map per network traversal; callers that only have the
- * network can omit it and pay one lookup instead. */
+ * network can omit it for a single edge. */
 export type VertexIndex = ReadonlyMap<string, { id: string; x: number; y: number }>
 export function vertexIndex(g: Network): VertexIndex {
   return new Map(g.vertices.map((v) => [v.id, v]))
 }
 export function edgePoints(g: Network, e: Edge, reverse = false, tolerance = 0.2, vertices?: VertexIndex): Point[] {
-  const index = vertices ?? vertexIndex(g),
-    a = index.get(e.from)!,
-    d = index.get(e.to)!
+  const a = vertices ? vertices.get(e.from) : g.vertices.find(v => v.id === e.from)
+  const d = vertices ? vertices.get(e.to) : g.vertices.find(v => v.id === e.to)
   if (!a || !d) return []
   const ps = e.c1 || e.c2 ? flattenCubic(a, e.c1 || a, e.c2 || d, d, tolerance) : [a, d]
   return reverse ? ps.reverse() : ps
@@ -150,9 +149,9 @@ export function walkPoints(g: Network, w: Walk, vertices?: VertexIndex): Point[]
   return w.edges.flatMap((h) => edgePoints(g, h.edge, h.reverse, 0.2, index).slice(0, -1))
 }
 export function edgeD(g: Network, e: Edge, reverse = false, move = true, vertices?: VertexIndex): string {
-  const index = vertices ?? vertexIndex(g),
-    a = index.get(reverse ? e.to : e.from)!,
-    d = index.get(reverse ? e.from : e.to)!
+  const from = reverse ? e.to : e.from, to = reverse ? e.from : e.to
+  const a = vertices ? vertices.get(from) : g.vertices.find(v => v.id === from)
+  const d = vertices ? vertices.get(to) : g.vertices.find(v => v.id === to)
   if (!a || !d) return ''
   const c1 = (reverse ? e.c2 : e.c1) || a,
     c2 = (reverse ? e.c1 : e.c2) || d

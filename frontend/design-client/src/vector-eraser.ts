@@ -9,6 +9,7 @@ import {
   inverse,
   pointInContours,
   strokeWalks,
+  vertexIndex,
   worldMatrix,
 } from './geometry'
 import { uid, type DesignDocument, type DesignNode, type Network, type Point } from './model'
@@ -155,9 +156,10 @@ function circlePoly(center: Point, radius: number): Point[] {
 }
 
 function networkContours(network: Network): Point[][] {
+  const vertices = vertexIndex(network)
   return strokeWalks(network).flatMap(walk => {
     if (!walk.closed) return []
-    const points = walk.edges.flatMap((step, index) => edgePoints(network, step.edge, step.reverse, 0.5).slice(index ? 1 : 0))
+    const points = walk.edges.flatMap((step, index) => edgePoints(network, step.edge, step.reverse, 0.5, vertices).slice(index ? 1 : 0))
     return points.length >= 3 ? [points] : []
   })
 }
