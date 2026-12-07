@@ -537,7 +537,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                     height={n.height + Math.max(64, background.radius * 6)}
                     colorInterpolationFilters="sRGB"
                   >
-                    <feGaussianBlur stdDeviation={Math.max(0, background.radius) / 2} />
+                    <feGaussianBlur stdDeviation={Math.max(0, background.glass ? Math.max(1, background.radius) : background.radius) / 2} />
                     {background.colorControls && <feColorMatrix type="matrix" colorInterpolationFilters="sRGB" values={colorControlValues(background.colorControls)} />}
                     {background.kind === 'glass' && (
                       <>
@@ -551,19 +551,26 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                         <feDisplacementMap
                           in="SourceGraphic"
                           in2="refraction"
-                          scale={background.amount}
+                          scale={background.glass ? background.glass.depth * background.glass.refraction : background.amount}
                           xChannelSelector="R"
                           yChannelSelector="G"
                         />
-                        <feGaussianBlur stdDeviation={Math.max(0, background.radius) / 3} />
+                        <feGaussianBlur stdDeviation={Math.max(0, background.glass ? Math.max(1, background.radius) : background.radius) / 3} />
                       </>
                     )}
                   </filter>
-                  <linearGradient id={`glass-light-${id}`} x1="0" y1="0" x2="1" y2="1" colorInterpolation="sRGB">
-                    <stop stopColor="white" stopOpacity=".65" />
-                    <stop offset=".45" stopColor="white" stopOpacity=".02" />
-                    <stop offset="1" stopColor="white" stopOpacity=".3" />
-                  </linearGradient>
+                  {(() => {
+                    const rad = ((background.glass?.lightAngle ?? 45) * Math.PI) / 180
+                    const lx = 0.5 + 0.5 * Math.sin(rad), ly = 0.5 - 0.5 * Math.cos(rad)
+                    const intensity = background.glass ? background.glass.lightIntensity : 1
+                    return (
+                      <linearGradient id={`glass-light-${id}`} x1={lx} y1={ly} x2={1 - lx} y2={1 - ly} colorInterpolation="sRGB">
+                        <stop stopColor="white" stopOpacity={Math.min(1, 0.65 * intensity)} />
+                        <stop offset=".45" stopColor="white" stopOpacity={Math.min(1, 0.02 * intensity)} />
+                        <stop offset="1" stopColor="white" stopOpacity={Math.min(1, 0.3 * intensity)} />
+                      </linearGradient>
+                    )
+                  })()}
                 </>
               )}
               <g id={`surface-${id}`}>

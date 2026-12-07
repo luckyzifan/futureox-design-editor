@@ -1,5 +1,27 @@
-import { exportSuffixHasForbiddenCharacters, MAX_LAYOUT_GRIDS, type ExportSetting, type LayoutGrid } from './model'
+import { blendModes, exportSuffixHasForbiddenCharacters, MAX_LAYOUT_GRIDS, type Blend, type DesignNode, type ExportSetting, type LayoutGrid } from './model'
 import type { PrototypeOverflow } from './prototype'
+
+export function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
+  if (raw === undefined || raw === 'NORMAL') return 'normal'
+  if (raw === 'PASS_THROUGH') return 'pass-through'
+  if (raw === 'PLUS_DARKER') return 'linear-burn'
+  if (raw === 'PLUS_LIGHTER') return 'plus-lighter'
+  if (typeof raw !== 'string') return undefined
+  const mapped = raw.toLowerCase().replaceAll('_', '-') as Blend
+  return blendModes.includes(mapped) ? mapped : undefined
+}
+
+export function figArcData(arcData: any): DesignNode['arc'] | undefined {
+  if (!arcData || typeof arcData !== 'object') return undefined
+  const start = arcData.startingAngle ?? 0
+  const end = arcData.endingAngle ?? 0
+  const inner = arcData.innerRadius ?? 0
+  if (![start, end, inner].every(v => typeof v === 'number' && Number.isFinite(v))) return undefined
+  if (inner < 0 || inner > 1) return undefined
+  let sweep = end - start
+  if (Math.abs(sweep) === Math.fround(Math.PI * 2)) sweep = Math.sign(sweep) * Math.PI * 2
+  return { startAngle: start, sweepAngle: sweep, innerRadius: inner }
+}
 
 const exportFormats = new Map<string, ExportSetting['format']>([
   ['PNG', 'png'], ['JPG', 'jpeg'], ['JPEG', 'jpeg'], ['SVG', 'svg'], ['SVG_STRING', 'svg'],

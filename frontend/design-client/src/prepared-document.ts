@@ -2,7 +2,7 @@ import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonFo
 import type { DesignDocument } from './model'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
-import {freezeOwnedDocument,freezeOwnedDocumentInTasks,immutableDocument} from './immutable-document'
+import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument} from './immutable-document'
 import { importPreparedDesignInWorker, type PreparedImportFormat } from './import-file-worker'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { writeFigConversion } from './fig-conversion-cache'
@@ -46,7 +46,7 @@ export async function prepareDocumentJsonInWorker(source: string, identity: Docu
   // Mutable main document-font/geometry epochs are deliberately not reused as
   // preparation identity. The worker installs this source's own font map, and
   // takePreparedDocument restores it atomically before main-thread adoption.
-  await freezeOwnedDocumentInTasks(result.document,()=>!signal.aborted&&isCurrent()&&sameDocumentPreparationRuntime(runtime,documentPreparationRuntime()))
+  await freezeTrustedJsonDocumentInTasks(result.document,()=>!signal.aborted&&isCurrent()&&sameDocumentPreparationRuntime(runtime,documentPreparationRuntime()))
   return ownDocument(result.document, result.validatedJson)
 }
 
@@ -63,7 +63,7 @@ export async function prepareDesignInWorker(file: File, format: PreparedImportFo
   if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
   const result = await importPreparedDesignInWorker(file, format, runtime, signal, diagnostic)
   if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
-  await freezeOwnedDocumentInTasks(result.document, current)
+  await freezeTrustedJsonDocumentInTasks(result.document, current)
   if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
   if (result.figCacheHit !== undefined) {
     diagnostic?.stage(ImportStage.conversionCache)
@@ -108,7 +108,7 @@ export function retainPreparedDocument(value: PreparedDocument | DesignDocument)
   const record = owned.get(value)
   const document = record?.document, json = record?.validatedJson
   if (!document || json === undefined || !validatedPreparedPublication(document)) return
-  return { document, bytes: json.length * 8, restore: () => ownDocument(document, json) }
+  return { document, bytes: json.length * 2, restore: () => ownDocument(document, json) }
 }
 
 function ownDocument(document: DesignDocument, validatedJson?: string): PreparedDocument {

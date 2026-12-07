@@ -2228,11 +2228,16 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       if(request.command==='prepare-source-display'){
         if(!gpu&&preparation&&backend==='webgpu'&&!executionPolicy.cpuOnly&&!executionPolicy.hdrCompositing){
           const {createGpu}=await import('./gpu/factory')
-          const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,false,{documentSpace:'srgb',referenceWhiteNits:203,peakLuminanceNits:1000},
+          const defaultSrgbColor = {documentSpace:'srgb' as const,referenceWhiteNits:203,peakLuminanceNits:1000}
+          const [renderer,kernelReady]=await Promise.allSettled([createGpu('webgpu',true,false,defaultSrgbColor,
             managedImageLoader,false,true,!!executionPolicy.imageMips,!!executionPolicy.imageAtlas,false,executionPolicy.gpuWorkingBudgetMiB),engine()])
           if(renderer.status==='rejected')throw renderer.reason
           if(kernelReady.status==='rejected'){renderer.value.dispose();throw kernelReady.reason}
           gpu=renderer.value
+          colorKey = '{"documentSpace":"srgb","referenceWhiteNits":203.0,"peakLuminanceNits":1000.0}'
+          preference = backend
+          referenceGpu = false
+          solidBatchGpu = true
           await gpu.driver.prepareSourceDisplay?.()
         }
         self.postMessage({id:request.id});return
@@ -3156,7 +3161,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       }
                     }
                     if(output){
-                      self.postMessage({id:request.id,tile:{key:`repair:${laneState.loadedRevision}:${output}`,x:origin.x-view.x,y:origin.y-view.y,width,height,
+                      self.postMessage({id:request.id,tile:{key:`repair:${laneState.loadedRevision}:${output}`,x:-frame.view.x*frame.dpr,y:-frame.view.y*frame.dpr,width,height,
                         zoom:view.zoom,gutter:0,committedViewport:true,viewportPreview:true,gpuTile:output,backend,
                         variableFilterPasses:captured?.variableFilterPasses,description:'exact local repair',cached:false}})
                       output=undefined // ownership transferred to the surface
@@ -3204,7 +3209,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 (wholeViewportCapture || !!displayFrame) && !request.readback && !request.png && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview &&
                 allowsResidentSdr(executionPolicy) && !canvasDisplayFilters && !previewDisplayFilters && !canvasMath &&
-                !canvasTentRadius && !canvasImageSource && !canvasMaterialSource && renderOptions.width * renderOptions.height <= 4_194_304) {
+                !canvasTentRadius && !canvasImageSource && !canvasMaterialSource && renderOptions.width * renderOptions.height <= 16_777_216) {
               const frame = displayFrame
               const physical = wholeViewportCapture
                 ? { x: wholeViewportOrigin?.x ?? renderOptions.view.x, y: wholeViewportOrigin?.y ?? renderOptions.view.y, zoom: renderOptions.view.zoom }

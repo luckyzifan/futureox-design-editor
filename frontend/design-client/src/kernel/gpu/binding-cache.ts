@@ -18,12 +18,30 @@ export class GpuBindingCache {
     if (!view) { view = texture.createView(); this.views.set(texture, view); this.viewCreates++ }
     return view
   }
+  private idOf(resource: object): number {
+    let id = this.ids.get(resource)
+    if (id === undefined) { id = ++this.next; this.ids.set(resource, id) }
+    return id
+  }
   group(resources: readonly object[], offset: number, create: () => GPUBindGroup) {
-    const key = resources.map(resource => {
-      let id = this.ids.get(resource)
-      if (id === undefined) { id = ++this.next; this.ids.set(resource, id) }
-      return id
-    }).join('/') + ':' + offset
+    const n = resources.length
+    let key: string
+    if (n === 5) {
+      key = `${this.idOf(resources[0])}/${this.idOf(resources[1])}/${this.idOf(resources[2])}/${this.idOf(resources[3])}/${this.idOf(resources[4])}:${offset}`
+    } else if (n === 6) {
+      key = `${this.idOf(resources[0])}/${this.idOf(resources[1])}/${this.idOf(resources[2])}/${this.idOf(resources[3])}/${this.idOf(resources[4])}/${this.idOf(resources[5])}:${offset}`
+    } else if (n === 1) {
+      key = `${this.idOf(resources[0])}:${offset}`
+    } else if (n === 2) {
+      key = `${this.idOf(resources[0])}/${this.idOf(resources[1])}:${offset}`
+    } else {
+      key = ''
+      for (let i = 0; i < n; i++) {
+        if (i) key += '/'
+        key += this.idOf(resources[i])
+      }
+      key += ':' + offset
+    }
     const hit = this.groups.get(key)
     if (hit) {
       this.groups.delete(key); this.groups.set(key, hit); this.groupHits++; return hit

@@ -180,6 +180,7 @@ struct Face<'a> {
     depth: PlaneDepth,
     even_odd: bool,
     paints: Vec<Material>,
+    paint_projection: Option<crate::spatial::PaintProjection>,
     pivot_plane: Option<PivotPlane>,
     selection_corners: Option<[Point; 4]>,
 }
@@ -251,7 +252,7 @@ fn accepts_flat_style(node: &Node) -> bool {
         && node.bindings.is_empty()
         && node.style_refs.is_empty()
         && node.instance.is_none()
-        && !node.effects.iter().any(|effect| effect.visible)
+        && !node.effects.iter().any(|effect| effect.visible && effect.kind != "shadow")
 }
 
 fn accepts_container(node: &Node) -> bool {
@@ -260,6 +261,8 @@ fn accepts_container(node: &Node) -> bool {
 
 struct Collector<'a> {
     doc: &'a Document,
+    fonts: Option<&'a crate::font::Fonts>,
+    defer_text: bool,
     page_from_frame: Transform,
     tolerance: f64,
     faces: Vec<Face<'a>>,
@@ -355,7 +358,9 @@ impl<'a> Collector<'a> {
         if self.faces.len() >= 32 {
             return Err("Shared 3D space exceeds 32 visible faces".into());
         }
-        if !supports_projected_outline(node) || !accepts_flat_style(node)
+        let deferred_text = node.kind == "text" && self.fonts.is_none() && self.defer_text;
+        let is_text = node.kind == "text" && (deferred_text || self.fonts.is_some()) && !spatial_material::has_strokes(node);
+        if !(supports_projected_outline(node) || is_text) || !accepts_flat_style(node)
             || node.blend != "normal"
         {
             return Err(
@@ -365,6 +370,7 @@ impl<'a> Collector<'a> {
         let project = |point| world.point(point).map(|(p, w, _)| (p, w));
         let (a, _, za) = world.point(Point::default())?;
         let (b, _, zb) = world.point(Point::new(node.width, 0.))?;
+        let (br, _, _) = world.point(Point::new(node.width, node.height))?;
         let (c, _, zc) = world.point(Point::new(0., node.height))?;
         let [ma, mb, mc, md, _, _] = placement.0;
         let orientation = (b - a).cross(c - a) / ((ma * md - mb * mc) * node.width * node.height);
@@ -376,10 +382,43 @@ impl<'a> Collector<'a> {
             self.patches.insert(id.into(), patch);
             return Ok(());
         }
+        if deferred_text {
+            let mut patch = Projection::new(node.transform, true);
+            patch.pivot_plane = pivot;
+            patch.selection_corners = selection_corners;
+            self.patches.insert(id.into(), patch);
+            return Ok(());
+        }
         let depth = depth_plane(a, b, c, za, zb, zc);
-        let (shape, paints) =
-            spatial_material::materials(node, self.tolerance, project, &mut self.remaining)?;
-        let outline = shape.contours;
+        let sampled_fill = node.fills.iter().any(|paint| {
+            paint.visible && matches!(paint.kind.as_str(), "linear" | "radial" | "angular" | "diamond" | "image")
+        });
+        let scene_to_local = placement.inverse()?;
+        let (outline, even_odd, paints, paint_projection) = if is_text {
+            let text_path = self.fonts.expect("text projection has resident fonts").node_path_shared(node)?;
+            let contours = crate::spatial_curve::project_contours(&text_path, self.tolerance, project)?;
+            let pp = if sampled_fill {
+                Some(crate::spatial::PaintProjection::new(
+                    [node.width, node.height],
+                    [a, b, br, c].map(|pt| scene_to_local.point(pt)),
+                )?)
+            } else {
+                None
+            };
+            (contours, node.fill_even_odd(), Vec::new(), pp)
+        } else if sampled_fill && !spatial_material::needs_cells(node) {
+            let (fill_path, _) = node.paths()?;
+            let contours = crate::spatial_curve::project_contours(&fill_path, self.tolerance, project)?;
+            let pp = Some(crate::spatial::PaintProjection::new(
+                [node.width, node.height],
+                [a, b, br, c].map(|pt| scene_to_local.point(pt)),
+            )?);
+            (contours, node.fill_even_odd(), Vec::new(), pp)
+        } else {
+            let (shape, paints) =
+                spatial_material::materials(node, self.tolerance, project, &mut self.remaining)?;
+            (shape.contours, shape.even_odd, paints, None)
+        };
         self.points += outline.iter().map(|c| c.points.len()).sum::<usize>();
         if self.points > 24_000 {
             return Err("Shared 3D outline budget exceeded".into());
@@ -387,12 +426,13 @@ impl<'a> Collector<'a> {
         if let Some(bounds) = Box2::of(&outline) {
             self.faces.push(Face {
                 node,
-                scene_to_local: placement.inverse()?,
+                scene_to_local,
                 outline,
                 bounds,
                 depth,
-                even_odd: shape.even_odd,
+                even_odd,
                 paints,
+                paint_projection,
                 pivot_plane: pivot,
                 selection_corners,
             });
@@ -425,6 +465,8 @@ pub(crate) fn project_scene(
     camera: Option<Camera>,
     page_from_frame: Transform,
     pose: Option<Pose>,
+    fonts: Option<&crate::font::Fonts>,
+    defer_text: bool,
 ) -> Result<BTreeMap<String, Projection>, String> {
     if !accepts_container(frame) {
         return Err(
@@ -444,6 +486,8 @@ pub(crate) fn project_scene(
     };
     let mut collector = Collector {
         doc,
+        fonts,
+        defer_text,
         page_from_frame,
         tolerance: PAGE_TOLERANCE / page_from_frame.max_scale().max(1.),
         faces: Vec::new(),
@@ -463,6 +507,7 @@ pub(crate) fn project_scene(
         .faces
         .iter()
         .any(|face| spatial_material::needs_cells(face.node))
+        && collector.faces.iter().all(|face| !face.paints.is_empty())
     {
         if doc.color_management.is_some() {
             return Err("Shared 3D translucent or stroked faces require SDR color".into());
@@ -477,6 +522,7 @@ pub(crate) fn project_scene(
             })
             .collect::<Vec<_>>();
         frame_patch.composed = true;
+        frame_patch.hide_fills = true;
         frame_patch.appearances =
             spatial_material::appearances(&planes, Transform::default(), &mut remaining)?;
         if let [face] = collector.faces.as_slice() {
@@ -517,6 +563,7 @@ pub(crate) fn project_scene(
             .transpose()?;
         let mut patch = Projection::new(face.node.transform, geometry.is_some());
         patch.vector_geometry = geometry;
+        patch.paint_projection = face.paint_projection;
         patch.hide_strokes = spatial_material::has_strokes(face.node);
         patch.pivot_plane = face.pivot_plane;
         patch.selection_corners = face.selection_corners;

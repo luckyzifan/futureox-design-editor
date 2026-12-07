@@ -535,7 +535,9 @@ fn run(
                                 s = job.state.lock().unwrap();
                                 continue;
                             }
-                            engine=None;
+                            if lane != 0 {
+                                engine = None;
+                            }
                             s = job.admission.wait(s).unwrap();
                         }
                     };

@@ -321,10 +321,11 @@ function aspectEdgePassiveSnap(
     const before = edgeValue(proposed, side)
     const hit = queryResizeLine(query, passive, before, proposed, threshold)
     if (!hit) return
-    const nudged = primary === 'x' ? { x: end.x + 1, y: end.y } : { x: end.x, y: end.y + 1 }
+    const step = Math.min(1, Math.max(1e-4, threshold * 0.25))
+    const nudged = primary === 'x' ? { x: end.x + step, y: end.y } : { x: end.x, y: end.y + step }
     let slope = 0
     try {
-      slope = edgeValue(poseOf(resizeInBasis(basis, box, start, nudged, corner, true, center, false)), side) - before
+      slope = (edgeValue(poseOf(resizeInBasis(basis, box, start, nudged, corner, true, center, false)), side) - before) / step
     } catch { return }
     if (!Number.isFinite(slope) || Math.abs(slope) < 1e-6) return
     const pointerDelta = hit.delta / slope
@@ -422,10 +423,11 @@ export function resizeSnapEnd(
     : null
   if (!picked.x && !picked.y && !passive) return none()
   const slope = (axis: 'x' | 'y') => {
-    const nudged = axis === 'x' ? { x: end.x + 1, y: end.y } : { x: end.x, y: end.y + 1 }
+    const step = Math.min(1, Math.max(1e-4, threshold * 0.25))
+    const nudged = axis === 'x' ? { x: end.x + step, y: end.y } : { x: end.x, y: end.y + step }
     try {
       const moved = at(resizeInBasis(basis, box, start, nudged, corner, aspect, center, false))
-      return axis === 'x' ? moved.x - worldHandle.x : moved.y - worldHandle.y
+      return (axis === 'x' ? moved.x - worldHandle.x : moved.y - worldHandle.y) / step
     } catch { return 0 }
   }
   const shift = (axis: 'x' | 'y', pick: Pick) => {

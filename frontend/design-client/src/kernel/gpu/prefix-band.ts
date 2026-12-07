@@ -3,8 +3,7 @@
 // This is a cost policy; per-line exactness and resource proofs still apply.
 export const PREFIX_MIN_RADIUS = 32
 /** Policy-1 uniform boxes use the integer prefix only from this radius up.
- * On this machine's SwiftShader WebGPU, a narrow RGBA radius-64 axis was not
- * faster than the direct rational shader; radius 80 and above was. */
+ * Below 80, the direct rational shader avoids prefix setup/sync overhead. */
 export const POLICY1_BOX_PREFIX_MIN_RADIUS = 80
 export const PREFIX_BYTES = 3275776
 export const RESULT_BYTES = 901120

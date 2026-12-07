@@ -358,7 +358,7 @@ pub fn hit_test_device(
     if !individual_stroke::node_has_visible_stroke(node) {
         return Ok(false);
     }
-    let local_error = (ERROR / scale).min(1.);
+    let local_error = (ERROR / scale).clamp(1e-3, 1.);
     let lines = stroke_path.flatten(math::Transform::default(), local_error)?;
     for stroke in node
         .strokes
@@ -754,10 +754,18 @@ mod wasm {
         if allow_flat_pose == Some(true)
             && projections.is_empty()
             && doc.animations.is_empty()
-            && !crate::repeat::has_repeats(&doc)
-            && !crate::components::has_components(&doc)
         {
-            return Ok((capacity::document_byte_limit() - json.len()).to_string());
+            let remaining = capacity::document_byte_limit().saturating_sub(json.len());
+            if !crate::repeat::has_repeats(&doc) {
+                return Ok(remaining.to_string());
+            }
+            // A negative byte allowance certifies a flat (zero-spatial)
+            // document that contains repeats elsewhere: a pose edit disjoint
+            // from every repeat subtree keeps repeat validation and empty
+            // projections unchanged without re-serializing the full document.
+            if remaining > 0 {
+                return Ok(format!("-{remaining}"));
+            }
         }
         serde_json::to_string(&projections).map_err(|e| JsValue::from_str(&e.to_string()))
     }

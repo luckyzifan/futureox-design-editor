@@ -13,29 +13,27 @@ float sbSelect(float a,float b,bool s){return s?b:a;}
 // sum(abs(products)) < 2^(24+span+ku+kv) <= 2^126. Every signed
 // partial sum stays strictly inside signed 128-bit range. Only the final RNE rounds.
 // Unsupported weight denominators/exponent spans retain the 19-limb path.
-uint bsCompact[4];
 // Both bounded callers prove shift<=50 and signed partial sums<2^126.
-// Assemble each admitted product (at most 86 bits) once and use a fixed 128-bit carry
-// chain, preserving the former partial-word additions modulo 2^128.
-uint bsCompactAdd(uvec3 product,uint shift,bool negative){
+// Assemble each admitted product (at most 86 bits) once and use a register-only
+// 128-bit carry chain, preserving the former partial-word additions modulo 2^128.
+uvec4 bsCompactAdd(uvec4 acc,uvec3 product,uint shift,bool negative){
  uint offset=shift%32u;
  uvec4 words=uvec4(product.x<<offset,product.y<<offset,product.z<<offset,0u);
  if(offset!=0u){words=words|uvec4(0u,product.x>>(32u-offset),product.y>>(32u-offset),product.z>>(32u-offset));}
  if(shift>=32u){words=uvec4(0u,words.xyz);}
  uint carry=sbSelect(0u,1u,negative);
- uint old0=bsCompact[0u];uint part0=words.x;if(negative){part0=~part0;}
- uint sum0=old0+part0;uint next0=sum0+carry;
- carry=sbSelect(0u,1u,sum0<old0||next0<sum0);bsCompact[0u]=next0;
- uint old1=bsCompact[1u];uint part1=words.y;if(negative){part1=~part1;}
- uint sum1=old1+part1;uint next1=sum1+carry;
- carry=sbSelect(0u,1u,sum1<old1||next1<sum1);bsCompact[1u]=next1;
- uint old2=bsCompact[2u];uint part2=words.z;if(negative){part2=~part2;}
- uint sum2=old2+part2;uint next2=sum2+carry;
- carry=sbSelect(0u,1u,sum2<old2||next2<sum2);bsCompact[2u]=next2;
- uint old3=bsCompact[3u];uint part3=words.w;if(negative){part3=~part3;}
- uint sum3=old3+part3;uint next3=sum3+carry;
- carry=sbSelect(0u,1u,sum3<old3||next3<sum3);bsCompact[3u]=next3;
- return 0u;
+ uint part0=words.x;if(negative){part0=~part0;}
+ uint sum0=acc.x+part0;uint next0=sum0+carry;
+ carry=sbSelect(0u,1u,sum0<acc.x||next0<sum0);
+ uint part1=words.y;if(negative){part1=~part1;}
+ uint sum1=acc.y+part1;uint next1=sum1+carry;
+ carry=sbSelect(0u,1u,sum1<acc.y||next1<sum1);
+ uint part2=words.z;if(negative){part2=~part2;}
+ uint sum2=acc.z+part2;uint next2=sum2+carry;
+ carry=sbSelect(0u,1u,sum2<acc.z||next2<sum2);
+ uint part3=words.w;if(negative){part3=~part3;}
+ uint sum3=acc.w+part3;uint next3=sum3+carry;
+ return uvec4(next0,next1,next2,next3);
 }
 uvec2 bsFraction(uint bits){
  uint raw=bits&0x7fffffffu;
@@ -49,27 +47,33 @@ uvec2 bsFraction(uint bits){
  uint shift=min(bsHigh(numerator&(0u-numerator)),denominator);
  return uvec2(numerator>>shift,denominator-shift);
 }
-uint bsCompactRound(int quantum){
- bool negative=(bsCompact[3]&0x80000000u)!=0u;
+uint bsCompactRound(uvec4 val,int quantum){
+ uvec4 acc=val;
+ bool negative=(acc.w&0x80000000u)!=0u;
  if(negative){
-  for(uint j=0u;j<4u;j=j+1u){bsCompact[j]=~bsCompact[j];}
-  uint carry=1u;uint j=0u;
-  while(j<4u&&carry!=0u){uint old=bsCompact[j];bsCompact[j]=old+carry;carry=sbSelect(0u,1u,bsCompact[j]<old);j=j+1u;}
+  uint n0=~acc.x+1u;uint c0=sbSelect(0u,1u,n0==0u);
+  uint n1=~acc.y+c0;uint c1=sbSelect(0u,1u,c0!=0u&&n1==0u);
+  uint n2=~acc.z+c1;uint c2=sbSelect(0u,1u,c1!=0u&&n2==0u);
+  acc=uvec4(n0,n1,n2,~acc.w+c2);
  }
- uint last=4u;for(uint j=0u;j<4u;j=j+1u){if(bsCompact[j]!=0u){last=j;}}
+ uint last=4u;uint topWord=0u;
+ if(acc.w!=0u){last=3u;topWord=acc.w;}else if(acc.z!=0u){last=2u;topWord=acc.z;}else if(acc.y!=0u){last=1u;topWord=acc.y;}else if(acc.x!=0u){last=0u;topWord=acc.x;}
  if(last==4u){return 0u;}
- int top=int(last*32u+bsHigh(bsCompact[last]));int exponent=top+quantum;
+ int top=int(last*32u+bsHigh(topWord));int exponent=top+quantum;
  int shift=max(exponent-23,-149)-quantum;
  uint mantissa=0u;
- if(shift<=0){mantissa=bsCompact[0]<<uint(-shift);}
+ if(shift<=0){mantissa=acc.x<<uint(-shift);}
  else if(shift<128){
   uint index=uint(shift)/32u;uint offset=uint(shift)%32u;
-  mantissa=bsCompact[index]>>offset;
-  if(offset!=0u&&index+1u<4u){mantissa=mantissa|(bsCompact[index+1u]<<(32u-offset));}
-  uint guard=uint(shift)-1u;uint bit=guard%32u;
-  bool guardBit=(bsCompact[guard/32u]&(1u<<bit))!=0u;
-  bool sticky=(bsCompact[guard/32u]&((1u<<bit)-1u))!=0u;
-  for(uint j=0u;j<guard/32u;j=j+1u){sticky=sticky||bsCompact[j]!=0u;}
+  uint loWord=acc.w;uint hiWord=0u;
+  if(index==0u){loWord=acc.x;hiWord=acc.y;}else if(index==1u){loWord=acc.y;hiWord=acc.z;}else if(index==2u){loWord=acc.z;hiWord=acc.w;}
+  mantissa=loWord>>offset;
+  if(offset!=0u){mantissa=mantissa|(hiWord<<(32u-offset));}
+  uint guard=uint(shift)-1u;uint gIndex=guard/32u;uint bit=guard%32u;
+  uint gWord=acc.w;bool lowSticky=(acc.x|acc.y|acc.z)!=0u;
+  if(gIndex==0u){gWord=acc.x;lowSticky=false;}else if(gIndex==1u){gWord=acc.y;lowSticky=acc.x!=0u;}else if(gIndex==2u){gWord=acc.z;lowSticky=(acc.x|acc.y)!=0u;}
+  bool guardBit=(gWord&(1u<<bit))!=0u;
+  bool sticky=((gWord&((1u<<bit)-1u))!=0u)||lowSticky;
   if(guardBit&&(sticky||(mantissa&1u)!=0u)){mantissa=mantissa+1u;}
  }
  uint rawExponent=0u;if(exponent>=-126){rawExponent=uint(exponent+127);}
@@ -79,9 +83,7 @@ uint bsCompactRound(int quantum){
  if(rawExponent>=255u){return sign|0x7f800000u;}
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
-uvec2 bsPositiveBounded(vec4 p,float u,float v){
- uvec2 x=bsFraction(floatBitsToUint(u));uvec2 y=bsFraction(floatBitsToUint(v));
- if(x.y>31u||y.y>31u){return uvec2(0u,0u);}
+uvec2 bsPositiveWeighted(vec4 p,uvec2 x,uvec2 y,uvec2 w0,uvec2 w1,uvec2 w2,uvec2 w3){
  uvec4 raw=floatBitsToUint(p);
  uint minimum=255u;uint maximum=0u;
  for(uint i=0u;i<4u;i=i+1u){
@@ -90,22 +92,29 @@ uvec2 bsPositiveBounded(vec4 p,float u,float v){
  }
  if(maximum==0u){return uvec2(0u,1u);}
  if(maximum-minimum>48u||maximum-minimum+x.y+y.y>102u){return uvec2(0u,0u);}
- uint dx=1u<<x.y;uint dy=1u<<y.y;
- for(uint j=0u;j<4u;j=j+1u){bsCompact[j]=0u;}
+ uvec4 acc=uvec4(0u);
  for(uint term=0u;term<4u;term=term+1u){
   uint exponent=(raw[term]>>23u)&255u;
   uint mantissa=(raw[term]&0x7fffffu)|sbSelect(0u,0x800000u,exponent!=0u);
   if(mantissa==0u){continue;}
-  uint horizontal=sbSelect(dx-x.x,x.x,(term&1u)!=0u);uint vertical=sbSelect(dy-y.x,y.x,term>=2u);
-  if(horizontal==0u||vertical==0u){continue;}
-  uvec2 weight=bsMultiply(horizontal,vertical);
+  uvec2 weight=w0;
+  if(term==1u){weight=w1;}else if(term==2u){weight=w2;}else if(term==3u){weight=w3;}
+  if((weight.x|weight.y)==0u){continue;}
   uvec2 low=bsMultiply(weight.x,mantissa);uvec2 high=bsMultiply(weight.y,mantissa);
   uint middle=low.y+high.x;uvec3 product=uvec3(low.x,middle,high.y+sbSelect(0u,1u,middle<low.y));
-  uint shift=max(exponent,1u)-minimum;uint offset=shift%32u;bool negative=(raw[term]>>31u)!=0u;
-  bsCompactAdd(product,shift,negative);
+  uint shift=max(exponent,1u)-minimum;bool negative=(raw[term]>>31u)!=0u;
+  acc=bsCompactAdd(acc,product,shift,negative);
  }
- uint bits=bsCompactRound(int(minimum)-150-int(x.y)-int(y.y));
+ uint bits=bsCompactRound(acc,int(minimum)-150-int(x.y)-int(y.y));
  return uvec2(bits,sbSelect(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
+}
+uvec2 bsPositiveBounded(vec4 p,float u,float v){
+ uvec2 x=bsFraction(floatBitsToUint(u));uvec2 y=bsFraction(floatBitsToUint(v));
+ if(x.y>31u||y.y>31u){return uvec2(0u,0u);}
+ uint dx=(1u<<x.y)-x.x;uint dy=(1u<<y.y)-y.x;
+ uvec2 w0=bsMultiply(dx,dy);uvec2 w1=bsMultiply(x.x,dy);
+ uvec2 w2=bsMultiply(dx,y.x);uvec2 w3=bsMultiply(x.x,y.x);
+ return bsPositiveWeighted(p,x,y,w0,w1,w2,w3);
 }
 // Secondary exact path for fine dyadic fractions. Retain the original nine
 // monomials and their signs/order, but shift their common quantum to the
@@ -118,31 +127,33 @@ uvec2 bsWindowed(vec4 p,float u,float v){
  if((ub&0x7fffffffu)>0x3f800000u||(vb&0x7fffffffu)>0x3f800000u||ub>0x80000000u||vb>0x80000000u){return uvec2(0u,0u);}
  uvec4 raw=floatBitsToUint(p);
  for(uint i=0u;i<4u;i=i+1u){if(((raw[i]>>23u)&255u)==255u){return uvec2(0u,0u);}}
+ uvec3 one=uvec3(0x800000u,127u,0u);
+ uvec3 pu=bsParts(u);uvec3 pv=bsParts(v);
+ uvec3 p0=bsParts(p.x);uvec3 p1=bsParts(p.y);
+ uvec3 p2=bsParts(p.z);uvec3 p3=bsParts(p.w);
  uint minimum=1024u;uint maximum=0u;
  for(uint term=0u;term<9u;term=term+1u){
-  float color=p.x;if(term>=8u){color=p.w;}else if(term>=6u){color=p.z;}else if(term>=4u){color=p.y;}
-  float b=u;if(term==0u){b=1.;}else if(term==2u||term==6u){b=v;}
-  float c=sbSelect(1.,v,term==3u||term==5u||term==7u||term==8u);
-  uvec3 aa=bsParts(color);uvec3 bb=bsParts(b);uvec3 cc=bsParts(c);
+  uvec3 aa=p0;if(term>=8u){aa=p3;}else if(term>=6u){aa=p2;}else if(term>=4u){aa=p1;}
+  uvec3 bb=pu;if(term==0u){bb=one;}else if(term==2u||term==6u){bb=pv;}
+  uvec3 cc=one;if(term==3u||term==5u||term==7u||term==8u){cc=pv;}
   if(aa.x==0u||bb.x==0u||cc.x==0u){continue;}
   uint exponent=aa.y+bb.y+cc.y;minimum=min(minimum,exponent);maximum=max(maximum,exponent);
  }
  if(maximum==0u){return uvec2(0u,1u);}
  if(maximum-minimum>50u){return uvec2(0u,0u);}
- for(uint j=0u;j<4u;j=j+1u){bsCompact[j]=0u;}
+ uvec4 acc=uvec4(0u);
  for(uint term=0u;term<9u;term=term+1u){
-  float color=p.x;if(term>=8u){color=p.w;}else if(term>=6u){color=p.z;}else if(term>=4u){color=p.y;}
-  float b=u;if(term==0u){b=1.;}else if(term==2u||term==6u){b=v;}
-  float c=sbSelect(1.,v,term==3u||term==5u||term==7u||term==8u);
-  uvec3 aa=bsParts(color);uvec3 bb=bsParts(b);uvec3 cc=bsParts(c);
+  uvec3 aa=p0;if(term>=8u){aa=p3;}else if(term>=6u){aa=p2;}else if(term>=4u){aa=p1;}
+  uvec3 bb=pu;if(term==0u){bb=one;}else if(term==2u||term==6u){bb=pv;}
+  uvec3 cc=one;if(term==3u||term==5u||term==7u||term==8u){cc=pv;}
   if(aa.x==0u||bb.x==0u||cc.x==0u){continue;}
   uvec2 ab=bsMultiply(aa.x,bb.x);uvec2 low=bsMultiply(ab.x,cc.x);uvec2 high=bsMultiply(ab.y,cc.x);
   uint middle=low.y+high.x;uvec3 product=uvec3(low.x,middle,high.y+sbSelect(0u,1u,middle<low.y));
-  uint shift=aa.y+bb.y+cc.y-minimum;uint offset=shift%32u;
+  uint shift=aa.y+bb.y+cc.y-minimum;
   bool negative=(aa.z!=0u)!=(term==1u||term==2u||term==5u||term==7u);
-  bsCompactAdd(product,shift,negative);
+  acc=bsCompactAdd(acc,product,shift,negative);
  }
- uint bits=bsCompactRound(int(minimum)-450);
+ uint bits=bsCompactRound(acc,int(minimum)-450);
  return uvec2(bits,sbSelect(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
 }
 uvec2 bsBounded(vec4 p,float u,float v){

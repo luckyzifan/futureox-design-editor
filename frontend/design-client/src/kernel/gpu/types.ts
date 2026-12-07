@@ -497,6 +497,12 @@ export interface Driver {
   readonly exactGradientPaintOver?: boolean
   readonly zoomFocusMask?: boolean
   readonly windowedGradientFields?: boolean
+  /** Display-only procedural seed-0 texture displacement (never used for PNG/readback/export/HDR). */
+  readonly canvasTextureReady?: boolean
+  canvasTexturePass?(target: Texture, source: Texture, uniforms: Float32Array): void
+  /** Display-only 2-pass separable Gaussian blur for SDR canvas presentation (never used for PNG/readback/export/HDR). */
+  readonly canvasGaussianReady?: boolean
+  canvasGaussianPass?(target: Texture, source: Texture, uniforms: Float32Array, scalarTarget: boolean): void
   /** Prepared for this display call only, cleared before every exact request. */
   readonly gestureSoftEffects?: boolean
   readonly sourceSoftEffects?: boolean

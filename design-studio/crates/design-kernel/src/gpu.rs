@@ -201,6 +201,28 @@ impl CameraPrepare {
         self.fragments.invalidate_tree(doc,ids,parents); self.programs.reserve(self.fragments.bytes);
         self.incremental=true;
     }
+    /// Pure sibling reorder inside a non-layout container (or page root list):
+    /// descendant matrices, bounds, coverage programs, and fragments are all
+    /// invariant. Only the reordered container(s) and their ancestors need fresh
+    /// fragment assembly.
+    pub(crate) fn children_reordered(
+        &mut self,
+        revision: u64,
+        ids: impl Iterator<Item = String>,
+        parents: &impl crate::render_index::ParentLookup,
+    ) {
+        self.key.0 = revision;
+        if self.device_shift.is_some() {
+            self.programs.discard_shift_sources();
+            self.device_shift = None;
+        }
+        if !self.incomplete {
+            self.cull_revision = self.cull_revision.map(|(_, q, m)| (revision, q, m));
+        }
+        self.fragments.invalidate_ancestors(ids, parents);
+        self.programs.reserve(self.fragments.bytes);
+        self.incremental = true;
+    }
     /// Affine interaction edits (rotation/scale) reuse the translation dirty
     /// set — moved subtree plus ancestors — but a changed linear part can move
     /// device-space effect margins (radius × scale) and the guard padding, so
@@ -3386,13 +3408,25 @@ impl Engine {
             if !self.world_support.as_ref().is_some_and(|c|c.revision==revision&&c.page==options.page_id&&c.quantized==quantized) {
                 // Reserve before allocating: inactive cameras, the prior world
                 // index and FrameScene share the original 64 MiB allowance.
-                // The active camera retains its existing separate budget.
+                // Prefer keeping warm sibling-page cameras when the remaining
+                // headroom fits this page's world support; only evict when needed.
                 self.world_support=None;
-                self.camera_residency.reserve_frame_resources(64*1024*1024);
-                let allowance=(64*1024*1024_usize).saturating_sub(self.frame_scene.bytes()).saturating_sub(self.source_compile_context.as_ref().map_or(0,|c|c.reserved_bytes));
-                let margin=if self.source_compile_context.is_some(){None}else{crate::margin_index::MarginIndex::build(doc,&page.children,allowance)?.map(std::sync::Arc::new)};
-                let index=crate::world_support::WorldSupport::build(doc,&page.children,&self.fonts,allowance.saturating_sub(margin.as_ref().map_or(0,|m|m.bytes())))?
-                    .unwrap_or_else(crate::world_support::WorldSupport::disabled);
+                let base_used=self.frame_scene.bytes().saturating_add(self.source_compile_context.as_ref().map_or(0,|c|c.reserved_bytes));
+                let total_allowance=(64*1024*1024_usize).saturating_sub(base_used);
+                let mut allowance=total_allowance.saturating_sub(self.camera_residency.bytes);
+                if allowance < 8*1024*1024 && self.camera_residency.bytes > 0 {
+                    let keep=total_allowance.saturating_sub(16*1024*1024);
+                    self.camera_residency.reserve_frame_resources((64*1024*1024_usize).saturating_sub(keep));
+                    allowance=total_allowance.saturating_sub(self.camera_residency.bytes);
+                }
+                let mut margin=if self.source_compile_context.is_some(){None}else{crate::margin_index::MarginIndex::build(doc,&page.children,allowance)?.map(std::sync::Arc::new)};
+                let mut built=crate::world_support::WorldSupport::build(doc,&page.children,&self.fonts,allowance.saturating_sub(margin.as_ref().map_or(0,|m|m.bytes())))?;
+                if built.is_none() && self.camera_residency.bytes > 0 {
+                    self.camera_residency.reserve_frame_resources(64*1024*1024);
+                    margin=if self.source_compile_context.is_some(){None}else{crate::margin_index::MarginIndex::build(doc,&page.children,total_allowance)?.map(std::sync::Arc::new)};
+                    built=crate::world_support::WorldSupport::build(doc,&page.children,&self.fonts,total_allowance.saturating_sub(margin.as_ref().map_or(0,|m|m.bytes())))?;
+                }
+                let index=built.unwrap_or_else(crate::world_support::WorldSupport::disabled);
                 let properties=self.source_compile_context.as_ref().map(|c|c.properties).unwrap_or_else(||PageProperties::build(doc,&page.children));
                 self.world_support=Some(crate::world_support::Cache{revision,page:options.page_id.clone(),quantized,index:std::sync::Arc::new(index),margin,properties});
             }

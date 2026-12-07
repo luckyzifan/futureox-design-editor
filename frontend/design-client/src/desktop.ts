@@ -45,7 +45,16 @@ export type WorkspaceSaveDelta = {
   name?: string
   schemaVersion?: number
   pages?: import('./model').DesignDocument['pages']
-  nodes: Record<string, { name?: string; transform?: [number, number, number, number, number, number]; opacity?: number; visible?: boolean }>
+  nodes: Record<string, {
+    name?: string
+    transform?: [number, number, number, number, number, number]
+    opacity?: number
+    visible?: boolean
+    children?: string[]
+    width?: number
+    height?: number
+    locked?: boolean
+  }>
   upsertedNodes?: Record<string, import('./model').DesignNode>
   deletedNodes?: string[]
 }

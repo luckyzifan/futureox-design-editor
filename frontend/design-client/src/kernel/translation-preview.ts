@@ -1,3 +1,4 @@
+import { sameTopologyTransition } from '../document-patch'
 import { hasInertSettledReferences } from '../local-edit-proof'
 import type { ConstraintAnchor, DesignDocument, DesignNode } from '../model'
 import { connectorIntoSubtree, hasSketchSmartLayout, snapshotParents, snapshotTargets } from '../page-edit-scope'
@@ -8,9 +9,12 @@ const hasReferences = (
   node: DesignNode,
   booleanGeometry = true,
   inheritedModes?: Readonly<Record<string, string>>,
+  allowTopLevelInstance = false,
 ) =>
-  !!(node.component || node.componentSet || node.componentKey != null || node.instance ||
+  !!(node.component || node.componentSet ||
+    (node.instance && (!allowTopLevelInstance || Object.keys(node.instance.slotContents || {}).length > 0)) ||
     node.instanceOrigin || (booleanGeometry && node.booleanOperation) ||
+    node.repeat || node.textPath ||
     !hasInertSettledReferences(doc, node, undefined, false, inheritedModes))
 
 const anchors: readonly ConstraintAnchor[] = ['start', 'center', 'end', 'stretch', 'scale']
@@ -54,7 +58,8 @@ export class PoseTopology implements ReadonlyMap<string, string> {
   readonly permitsPose: boolean
   constructor(document: DesignDocument, predecessor?: { document: DesignDocument; topology: PoseTopology }) {
     this.#source = new WeakRef(document)
-    if (predecessor?.topology.matches(predecessor.document) && poseDocumentSource(predecessor.document, document)) {
+    if (predecessor?.topology.matches(predecessor.document) &&
+        (poseDocumentSource(predecessor.document, document) || sameTopologyTransition(predecessor.document, document))) {
       const topology = predecessor.topology
       this.#parents = topology.#parents
       this.#pages = topology.#pages
@@ -146,7 +151,7 @@ export class TranslationPreviewPlan {
       let inheritedModes:Record<string,string>|undefined
       for(let i=chain.length-1;i>=0;i--){
         const curId=chain[i],n=base.nodes[curId]!
-        if(hasReferences(base,n,!documentLeaf||curId===id,inheritedModes)){this.valid=false;break}
+        if(hasReferences(base,n,!documentLeaf||curId===id,inheritedModes,purpose==='document-pose'&&curId===id)){this.valid=false;break}
         if(n.variableModes&&Object.keys(n.variableModes).length)inheritedModes={...inheritedModes,...n.variableModes}
       }
       if(booleanRoot)this.booleanRoots.add(booleanRoot)

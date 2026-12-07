@@ -178,13 +178,44 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         {number('zoomBlur.amount', `${title}缩放模糊强度`, 0, 1000)}
         {number('zoomBlur.center.0', `${title}焦点 X %`, -1e8, 1e8, false, true)}
         {number('zoomBlur.center.1', `${title}焦点 Y %`, -1e8, 1e8, false, true)}
-        {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize'] as const).map(key => {
-          const percent = ['refraction', 'dispersion', 'lightIntensity'].includes(key)
-          const label = {depth:'深度',bevelSize:'倒角宽度',refraction:'折射',dispersion:'色散',lightAngle:'光线角度',lightIntensity:'照明'}[key]
+        {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize', 'splay'] as const).map(key => {
+          const percent = ['refraction', 'dispersion', 'lightIntensity', 'splay'].includes(key)
+          const label = {depth:'深度',bevelSize:'倒角宽度',refraction:'折射',dispersion:'色散',lightAngle:'光线角度',lightIntensity:'照明',splay:'光线扩散'}[key]
           return number(`glass.${key}`, `${title}${label}${percent ? ' %' : ''}`, key === 'lightAngle' ? -360 : key === 'depth' ? 1 : key === 'bevelSize' ? .001 : 0, percent ? 100 : key === 'lightAngle' ? 360 : 1000, ['depth', 'bevelSize'].includes(key), percent)
         })}
         {number('texture.noiseSize.0', `${title}纹理宽`, .001, 10000, true)}{number('texture.noiseSize.1', `${title}纹理高`, .001, 10000, true)}
       </>}
     </div>
-  })}</section>
+  })}
+  {field === 'effects' && nodes.some(n => n.spatial?.pose) && (() => {
+    const withPose = nodes.filter(n => n.spatial?.pose)
+    const keys = [
+      ['rotateX', '3D 旋转 X °', -36000, 36000],
+      ['rotateY', '3D 旋转 Y °', -36000, 36000],
+      ['rotateZ', '3D 旋转 Z °', -36000, 36000],
+      ['depth', '3D 深度 Z', -1e5, 1e5],
+    ] as const
+    return <div className="style-row multi-style-slot">
+      <span className="style-name">3D 变换</span>
+      {keys.map(([k, label, min, max]) => {
+        const vals = withPose.map(n => n.spatial!.pose![k])
+        const same = vals.every(v => Math.abs(v - vals[0]) < 1e-6)
+        return <label key={k} className="multi-style-field"><span>{label}</span>
+          <input aria-label={label} type="number" defaultValue={same ? String(vals[0]) : ''} placeholder={same ? undefined : '混合'}
+            onBlur={e => {
+              const v = Number(e.currentTarget.value)
+              if (!Number.isFinite(v)) return
+              const clamped = Math.max(min, Math.min(max, v))
+              editor.change(`批量修改 ${label}`, d => {
+                for (const target of withPose) {
+                  const pose = d.nodes[target.id]?.spatial?.pose
+                  if (pose) pose[k] = clamped
+                }
+              })
+            }} />
+        </label>
+      })}
+    </div>
+  })()}
+  </section>
 }

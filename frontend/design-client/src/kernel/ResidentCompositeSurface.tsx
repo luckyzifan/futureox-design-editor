@@ -185,8 +185,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // never publish new camera/content authority across this boundary.
     const projection = cameraProjection.current
     projection?.history.bind(currentHistoryScope.current)
-    if (canvas.current && p.livePanCamera) {
-      const willChange = p.panGestureActive && allowed ? 'transform' : ''
+    if (canvas.current && (p.livePanCamera || p.zoomInputActive)) {
+      const safeCssScale = !backing || p.view.zoom <= backing.actual.view.zoom * 16
+      const willChange = (p.panGestureActive || p.zoomInputActive) && allowed && safeCssScale ? 'transform' : ''
       if (canvas.current.style.willChange !== willChange) canvas.current.style.willChange = willChange
     }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
@@ -263,11 +264,15 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const overviewHistory = p.allowPanPreview && !p.interaction?.active &&
       p.overviewTiles?.length && typeof p.client.copyNavigationTile === 'function' ? cameraProjection.current?.history : undefined
     overviewHistory?.bind(currentHistoryScope.current)
+    const commitReadyToPresent = !p.interaction?.active && p.settledDocument === p.sourceDocument &&
+      !!p.presentation && p.presentation.document === p.sourceDocument && !p.presentation.preview &&
+      p.items.some(item => item.active && item.tile.gpuTile !== undefined &&
+        (item.tile as unknown as { document?: DesignDocument }).document === p.sourceDocument)
     const translation = pageTranslation.current
     const liveDocument = translation?.handingOff ? p.interaction?.document : undefined
-    const moved = translation && moving === translation
+    const moved = commitReadyToPresent ? undefined : (translation && moving === translation
       ? translation.items(p.view, liveDocument)
-      : moving?.items(p.view)
+      : moving?.items(p.view))
     const projected=projectCamera(),camera=acceptedCamera.current
     const nativePan = p.panGestureActive && !!camera && !!projected?.allowed && !moved &&
       !p.overlay?.commands.measurements?.length &&
@@ -321,7 +326,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend)
     const hasOutwardHistory = !!camera && !!p.overview &&
       !!cameraProjection.current?.history.canProject(camera.actual, { view: p.view, width: p.width, height: p.height }, p.overview)
-    const deferZoomComposite = !moved && p.zoomInputActive && projected?.active && projected.allowed &&
+    const exceedsSafeCssScale = !moved && !!camera && !camera.actual.interaction &&
+      p.view.zoom > camera.actual.view.zoom * 16
+    const deferZoomComposite = !moved && !exceedsSafeCssScale && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.client === p.client &&
       camera.source.document === p.sourceDocument && camera.source.pageId === p.pageId &&
@@ -350,7 +357,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // Past the 2× preview ratio during active zoom-in, CameraReprojection already
     // holds camera.actual while keepCompleteCameraBacking discards any preview
     // composite that lacks a sharper focal tile (zoomUnderlay) or native density.
-    const deferDiscardedPreviewComposite = !moved && p.zoomInputActive && projected?.active && projected.allowed &&
+    const deferDiscardedPreviewComposite = !moved && !exceedsSafeCssScale && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.client === p.client && !camera.actual.interaction &&
       (!camera.actual.preview || (camera.actual.zoomUnderlay === true && !(camera.actual.previewGaps?.length))) &&
@@ -380,14 +387,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
     const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       atomicCanvas.current && !p.interaction?.active && !p.zoomInputActive && !p.panGestureActive &&
+      p.settledDocument !== p.sourceDocument &&
       !!camera && camera.client === p.client && cameraMatchesTarget &&
       !(camera.actual.interaction && !moved) &&
       camera.source.document.id === p.sourceDocument.id &&
       camera.source.pageId === p.pageId &&
       camera.source.epoch === p.presentation?.epoch &&
-      ((p.presentation?.document !== p.sourceDocument && p.settledDocument !== p.sourceDocument) ||
-        (!!moved && moving === interaction.current && !!interaction.current?.holdingReleasedMove &&
-          p.settledDocument !== p.sourceDocument))
+      (p.presentation?.document !== p.sourceDocument ||
+        (!!moved && moving === interaction.current && !!interaction.current?.holdingReleasedMove))
     if (deferNarrowFrame || deferZoomComposite || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
@@ -417,7 +424,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // smaller wheel step are the same clear; atomic presentation does not
       // make that submit safe.
       const heldZoom=acceptedCamera.current?.actual.view.zoom??actualPresentation.current?.view.zoom??p.retainedZoom??0
-      const panPreview=!suppressCameraPreviewForZoom(heldZoom,p.view.zoom)&&!zoomOutBeyondPreview(heldZoom,p.view.zoom)&&!moved&&allowIncompletePanPreview({allowed:p.allowPanPreview &&
+      const panPreview=heldZoom>0&&!suppressCameraPreviewForZoom(heldZoom,p.view.zoom)&&!zoomOutBeyondPreview(heldZoom,p.view.zoom)&&!moved&&allowIncompletePanPreview({allowed:p.allowPanPreview &&
         (atomicCanvas.current || actualPresentation.current?.view.zoom===p.view.zoom),frame:p.presentation,
         document:p.sourceDocument,revision:p.contentRevision,pageId:p.pageId,width:p.width,height:p.height,dpr:p.dpr,items:p.items,backing:p.panBacking})
       const backingDensity = camera && !camera.actual.interaction ? camera.actual.view.zoom * camera.actual.dpr : 0
@@ -429,8 +436,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         : []
       const hasSharperFocalTile = sharperFocalTiles.length > 0
       const activeWorld = { x: -p.view.x / p.view.zoom, y: -p.view.y / p.view.zoom, width: p.width / p.view.zoom, height: p.height / p.view.zoom }
-      const zoomUnderlay = (!moved && !panPreview && hasSharperFocalTile &&
-        !tilesCoverBounds(sharperFocalTiles, activeWorld)) || undefined
+      const zoomUnderlay = (!moved && !panPreview && ((hasSharperFocalTile &&
+        !tilesCoverBounds(sharperFocalTiles, activeWorld)) || exceedsSafeCssScale)) || undefined
       const frame: ResidentFrame = {
         presentationId,
         overlayPoseSlot:overlay?capturedOverlay?.overlayPoseSlot:undefined,

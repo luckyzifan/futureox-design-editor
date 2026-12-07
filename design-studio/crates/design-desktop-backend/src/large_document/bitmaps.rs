@@ -39,6 +39,18 @@ pub(super) fn project(
     entry: &mut impl Read,
     thumbnail: bool,
 ) -> Result<Option<(String, [u32; 2])>> {
+    let mut header = [0u8; 33];
+    entry.read_exact(&mut header).map_err(issue)?;
+    project_with_header(archive, name, length, &header, entry, thumbnail)
+}
+pub(super) fn project_with_header(
+    archive: &Path,
+    name: &str,
+    length: u64,
+    header: &[u8; 33],
+    entry: &mut impl Read,
+    thumbnail: bool,
+) -> Result<Option<(String, [u32; 2])>> {
     let dir = archive
         .parent()
         .ok_or_else(|| issue("Missing source folder"))?;
@@ -49,8 +61,6 @@ pub(super) fn project(
         .ok_or_else(|| issue("Invalid source image owner"))?;
     let assets = dir.join("bitmaps");
     fs::create_dir_all(&assets).map_err(issue)?;
-    let mut header = [0u8; 33];
-    entry.read_exact(&mut header).map_err(issue)?;
     if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
         return Err(issue("Invalid Sketch PNG header"));
     }
@@ -68,7 +78,7 @@ pub(super) fn project(
     let original = assets.join(format!("{key}.png"));
     publish(&original, |f| {
         capacity::require_space(&assets, length)?;
-        f.write_all(&header).map_err(issue)?;
+        f.write_all(header).map_err(issue)?;
         if io::copy(entry, f)
             .map_err(issue)?
             .checked_add(header.len() as u64)

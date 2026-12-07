@@ -21,7 +21,7 @@ type Hit<'a> = (&'a Node, Transform);
 
 pub(super) fn pick(doc: &Document, authored: &Document, q: &Query) -> Result<Value, String> {
     if !q.point.finite()
-        || !(0.001..=128.).contains(&q.zoom)
+        || !(0.001..=512.).contains(&q.zoom)
         || [&q.document_id, &q.stage_id, &q.root_id]
             .iter()
             .any(|id| id.is_empty() || id.len() > 1024)

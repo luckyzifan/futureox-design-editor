@@ -9,7 +9,7 @@ try {
   const input = await response.json(), document = (input.document || input) as DesignDocument
   const node = document.nodes[document.pages[0].children[0]]
   const zoom = Number(new URLSearchParams(location.search).get('zoom') || 15.278)
-  if (!(zoom >= .001 && zoom <= 128)) throw Error('Invalid sampling density')
+  if (!(zoom >= .001 && zoom <= 512)) throw Error('Invalid sampling density')
   const tile = { key: 'profile', x: Math.floor((node.transform[4] + node.width / 2) * zoom / 512) * 512,
     y: Math.floor((node.transform[5] + node.height / 2) * zoom / 512) * 512, width: 514, height: 514, zoom }
   const result = await client.render(document, { pageId: document.pages[0].id, width: 514, height: 514,

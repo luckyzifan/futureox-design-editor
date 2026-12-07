@@ -245,21 +245,13 @@ pub(crate) struct Material {
 }
 
 fn rgb(paint: &Paint) -> Result<[f32; 4], String> {
-    let code = paint
-        .color
-        .strip_prefix('#')
-        .ok_or("Projected materials require normal sRGB solid paint")?;
-    if paint.kind != "solid" || paint.blend != "normal" || code.len() != 6 {
+    if paint.kind != "solid" || paint.blend != "normal" {
         return Err("Projected materials require normal sRGB solid paint".into());
     }
-    let raw = u32::from_str_radix(code, 16).map_err(|_| "Invalid projected material color")?;
-    let a = paint.opacity as f32;
-    Ok([
-        ((raw >> 16) & 255) as f32 * a / 255.,
-        ((raw >> 8) & 255) as f32 * a / 255.,
-        (raw & 255) as f32 * a / 255.,
-        a,
-    ])
+    let [r, g, b, ca] = crate::color::unmanaged_straight(&paint.color)
+        .map_err(|_| "Projected materials require normal sRGB solid paint".to_owned())?;
+    let a = (paint.opacity as f32) * ca;
+    Ok([r * a, g * a, b * a, a])
 }
 
 pub(crate) fn has_strokes(node: &Node) -> bool {

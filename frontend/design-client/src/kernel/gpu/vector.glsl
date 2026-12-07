@@ -837,7 +837,8 @@ vec4 analyticGlass(vec2 p){
  bool capturedSpectrum=BYTE_SURFACE&&u[12].x>0.5;
  // Flat interior: finite nonnegative ray factors all multiply the exact
  // zero displacement to the same offset. Keep every weighted accumulation.
- bool sameRay=!BYTE_SURFACE&&all(equal((floatBitsToUint(field.xy)&uvec2(0x7fffffffu)),uvec2(0u)))&&dispersion>=0.&&dispersion<=1.&&u[11].z==3.&&u[11].w==8.&&all(lessThanEqual((floatBitsToUint(u[11].xy)&uvec2(0x7fffffffu)),uvec2(0x7f7fffffu)))&&all(notEqual(floatBitsToUint(u[11].xy),uvec2(0x80000000u)));
+ bool finiteOrigin=!capturedSpectrum||(all(lessThanEqual((floatBitsToUint(p)&uvec2(0x7fffffffu)),uvec2(0x7f7fffffu)))&&all(notEqual(floatBitsToUint(p),uvec2(0x80000000u))));
+ bool sameRay=finiteOrigin&&all(equal((floatBitsToUint(field.xy)&uvec2(0x7fffffffu)),uvec2(0u)))&&dispersion>=0.&&dispersion<=1.&&u[11].z==3.&&u[11].w==8.&&all(lessThanEqual((floatBitsToUint(u[11].xy)&uvec2(0x7fffffffu)),uvec2(0x7f7fffffu)))&&all(notEqual(floatBitsToUint(u[11].xy),uvec2(0x80000000u)));
  vec4 sharedRay=vec4(0);if(dispersion<0.001||sameRay){sharedRay=opticalRay(p,field.xy,1.);}
  vec4 result=vec4(0);
  if(dispersion<0.001){result=sharedRay;}else{
@@ -891,22 +892,48 @@ vec4 solidPaintOver(vec2 p){
  vec4 blended=clamp(vec4(positiveFmaRN(dst.x,factor,src.x),positiveFmaRN(dst.y,factor,src.y),positiveFmaRN(dst.z,factor,src.z),positiveFmaRN(dst.w,factor,src.w)),vec4(0),vec4(1));
  return vec4(float(figmaEncodeUnorm8(blended.x)),float(figmaEncodeUnorm8(blended.y)),float(figmaEncodeUnorm8(blended.z)),float(figmaEncodeUnorm8(blended.w)))/255.;
 }
+float glassSmoothstep(float lo,float hi,float x){
+ float t=clamp(divideRN(addRN(x,-lo),max(addRN(hi,-lo),1e-6)),0.,1.);
+ return mulRN(mulRN(t,t),addRN(3.,-mulRN(2.,t)));
+}
 vec4 materialGlass(vec2 p){
  float d=linearDistance(p);float gx=addRN(linearDistance(p+vec2(1,0)),-linearDistance(p-vec2(1,0)));float gy=addRN(linearDistance(p+vec2(0,1)),-linearDistance(p-vec2(0,1)));
  float len=max(sqrtRN(addRN(mulRN(gx,gx),mulRN(gy,gy))),1e-5);float nx=divideRN(gx,len);float ny=divideRN(gy,len);
- float edge=clamp(addRN(1.,-divideRN(d,max(u[9].x,1e-5))),0.,1.);float nz=sqrtRN(max(addRN(1.,-mulRN(edge,edge)),0.));float eta=divideRN(1.,addRN(1.,u[9].y));
- float transmitted=sqrtRN(max(addRN(1.,-mulRN(mulRN(eta,eta),mulRN(edge,edge))),1e-10));float bend=0.;if(u[9].y!=0.){bend=addRN(edge,-divideRN(mulRN(mulRN(eta,edge),nz),transmitted));}
- float shift=mulRN(mulRN(u[9].x,u[9].y),bend);float spread=mulRN(mulRN(mulRN(mulRN(u[9].x,u[10].x),edge),edge),0.125);
- float red=addRN(shift,-spread);float blue=addRN(shift,spread);
- vec4 r=materialSample(p,vec2(mulRN(nx,red),mulRN(ny,red)));vec4 g=materialSample(p,vec2(mulRN(nx,shift),mulRN(ny,shift)));vec4 b=materialSample(p,vec2(mulRN(nx,blue),mulRN(ny,blue)));
- vec4 result=vec4(r.x,g.y,b.z,uintBitsToFloat(max(max(floatBitsToUint(r.a),floatBitsToUint(g.a)),floatBitsToUint(b.a))));
- float dot=addRN(mulRN(nx,u[10].y),mulRN(ny,u[10].z));
- float tint=mulRN(mulRN(mulRN(mulRN(dot,u[9].z),edge),edge),0.125);
- if(tint<0.){result=materialOver(result,vec4(0,0,0,-tint));}else{result=materialOver(result,vec4(tint));}
- float rim=clamp(addRN(1.,-divideRN(max(addRN(d,-0.5),0.),mulRN(u[11].x,0.9375))),0.,1.);
- float angular=mulRN(abs(dot),sqrtRN(abs(dot)));
- float highlight=clamp(mulRN(mulRN(mulRN(u[9].z,angular),addRN(2.,-mulRN(0.5,dot))),rim),0.,1.);
- result=materialOver(result,vec4(highlight));
+ float depth=max(u[9].x,1e-5);float bevel=max(u[11].x,1e-4);float dIn=max(d,0.);
+ float t=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
+ float curve=mulRN(mulRN(depth,mulRN(mulRN(mulRN(t,t),t),sqrtRN(t))),u[9].y);
+ float limit=mulRN(depth,0.999);float body=clamp(curve,-limit,limit);
+ float rimMag=mulRN(mulRN(u[9].y,0.2),limit);
+ float trans=clamp(divideRN(addRN(addRN(bevel,0.0001),-dIn),addRN(mulRN(bevel,0.7),0.0001)),0.,1.);
+ float shift=addRN(body,mulRN(addRN(rimMag,-body),trans));
+ float disp=u[10].x;
+ vec4 result=vec4(0);
+ if(disp<0.001||shift==0.){
+  result=materialSample(p,vec2(mulRN(nx,shift),mulRN(ny,shift)));
+ }else{
+  float weights=0.;
+  for(uint tap=0u;tap<8u;tap=tap+1u){
+   float tt=addRN(mulRN(float(tap),0.14285715),-0.5);
+   float weight=addRN(1.,-abs(mulRN(tt,2.)));
+   vec4 val=vec4(0);
+   for(uint ch=0u;ch<3u;ch=ch+1u){
+    float phase=addRN(tt,addRN(0.5,-mulRN(float(ch),0.5)));
+    float s=mulRN(shift,addRN(1.,mulRN(phase,disp)));
+    vec4 ray=materialSample(p,vec2(mulRN(nx,s),mulRN(ny,s)));
+    val[ch]=ray[ch];val.w=max(val.w,ray.w);
+   }
+   result=addRN4(result,mulRN4(val,vec4(weight)));
+   weights=addRN(weights,weight);
+  }
+  result=vec4(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
+ }
+ float alignment=addRN(mulRN(nx,u[10].y),mulRN(ny,u[10].z));
+ float edge=glassSmoothstep(0.,1.,clamp(divideRN(addRN(addRN(bevel,0.001),-dIn),addRN(mulRN(bevel,0.8),0.001)),0.,1.));
+ float broad=clamp(divideRN(addRN(depth,-dIn),max(addRN(addRN(depth,-bevel),0.0001),1e-4)),0.,1.);
+ float lightStart=mulRN(0.35,addRN(1.,-clamp(u[11].y,0.,1.)));
+ float spec=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
+ float lightAmt=mulRN(u[9].z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
+ result=addRN4(result,vec4(lightAmt,lightAmt,lightAmt,0.));
  if(u[9].w>0.5){return result;}return mulRN4(result,vec4(at(sourceC,p,u[3]).a));
 }
 // SDR pixel preview has an explicit straight-RGBA8 source boundary. Recreate

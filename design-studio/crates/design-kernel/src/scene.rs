@@ -789,7 +789,7 @@ impl Effect {
             return Err("Invalid effect blend mode".into());
         }
         if (self.shadow_knockout && self.kind != "shadow")
-            || (self.sketch_backdrop && (self.kind != "background-blur"
+            || (self.sketch_backdrop && (!matches!(self.kind.as_str(), "background-blur" | "glass")
                 || self.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_none())))
         {
             return Err("Invalid Sketch effect model".into());

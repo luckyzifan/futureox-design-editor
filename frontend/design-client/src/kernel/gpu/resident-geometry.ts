@@ -6,9 +6,9 @@ export class ResidentGeometry {
   private length = 0
   get bytes() { return this.words.byteLength }
   reset() { this.words = new Uint32Array(0); this.length = 0 }
-  update(values: Float32Array): { offset: number; data: Uint32Array<ArrayBuffer> } | undefined {
+  update(values: Float32Array, startWord = 0): { offset: number; data: Uint32Array<ArrayBuffer> } | undefined {
     const next = new Uint32Array(values.buffer, values.byteOffset, values.length)
-    let first = 0
+    let first = Math.max(0, Math.min(startWord, this.length, next.length))
     while (first < Math.min(this.length, next.length) && this.words[first] === next[first]) first++
     if (first === next.length) { this.length = next.length; return }
     let end = next.length

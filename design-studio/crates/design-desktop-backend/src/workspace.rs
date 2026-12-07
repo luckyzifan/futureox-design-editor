@@ -1,6 +1,6 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
-use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_hash, hash};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_digest_and_bytes, document_hash, hash};
 use crate::workspace_snapshot::Kind as AssetKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +28,9 @@ const FIRST_REVISIONS: &str = "SELECT document_id,revision,name,hash,updated_at,
 const EARLIER_REVISIONS: &str = "SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? AND revision<? ORDER BY revision DESC LIMIT ?";
 // Optional, store-local metadata only. Never retain document snapshot BLOBs.
 const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
+// Single-slot active delta base cache; validated against live SQLite head metadata
+// before reuse and cleared on full commit, trash, restore, or close.
+const MAX_DELTA_HEAD_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,10 +50,22 @@ pub struct WorkspaceDelta {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     transform: Option<[f64; 6]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    children: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locked: Option<bool>,
 }
 impl WorkspaceDelta {
     fn apply(&self, document: &mut Value) -> Result<()> {
@@ -91,6 +106,10 @@ impl WorkspaceDelta {
             if let Some(transform) = delta.transform { node.insert("transform".into(), json!(transform)); }
             if let Some(opacity) = delta.opacity { node.insert("opacity".into(), json!(opacity)); }
             if let Some(visible) = delta.visible { node.insert("visible".into(), json!(visible)); }
+            if let Some(children) = &delta.children { node.insert("children".into(), json!(children)); }
+            if let Some(width) = delta.width { node.insert("width".into(), json!(width)); }
+            if let Some(height) = delta.height { node.insert("height".into(), json!(height)); }
+            if let Some(locked) = delta.locked { node.insert("locked".into(), json!(locked)); }
         }
         Ok(())
     }
@@ -114,22 +133,31 @@ impl StagedRevision {
         })
     }
     fn from_owned(document: Value, digest: String) -> Result<Self> {
-        Self::from_owned_with_known(document, digest, &BTreeMap::new(), |_| false)
-    }
-    fn from_owned_with_known(
-        document: Value,
-        digest: String,
-        known_pointers: &BTreeMap<String, (String, AssetKind)>,
-        can_reuse_pointer: impl Fn(&str) -> bool,
-    ) -> Result<Self> {
         let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
         let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
         Ok(Self {
             id,
             name,
             digest,
-            snapshot: crate::workspace_snapshot::encode_owned_with_known(document, known_pointers, can_reuse_pointer)?,
+            snapshot: crate::workspace_snapshot::encode_owned_with_known(document, &BTreeMap::new(), |_| false)?,
         })
+    }
+    fn from_in_place_with_known(
+        document: &mut Value,
+        digest: String,
+        known_pointers: &BTreeMap<String, (String, AssetKind)>,
+        verified_assets: &BTreeSet<(String, AssetKind)>,
+        can_reuse_pointer: impl Fn(&str) -> bool,
+    ) -> Result<(Self, BTreeMap<String, (String, AssetKind)>)> {
+        let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
+        let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
+        let (snapshot, next_pointers) = crate::workspace_snapshot::encode_in_place_with_known(
+            document,
+            known_pointers,
+            verified_assets,
+            can_reuse_pointer,
+        )?;
+        Ok((Self { id, name, digest, snapshot }, next_pointers))
     }
 }
 
@@ -534,12 +562,19 @@ enum StartupMode {
     Immutable,
 }
 
+struct CachedDeltaHead {
+    opened: Opened,
+    verified_assets: BTreeSet<(String, AssetKind)>,
+    pointer_assets: BTreeMap<String, (String, AssetKind)>,
+}
+
 pub struct WorkspaceStore {
     /// Replaced when a failed full-disk transaction leaves sqlx's depth stuck.
     /// Callers clone the current pool; they do not keep this lock across I/O.
     pool: AsyncMutex<SqlitePool>,
     database: PathBuf,
     heads_cache: Mutex<HeadsCache>,
+    delta_head: AsyncMutex<Option<CachedDeltaHead>>,
     /// A checkpointed database opened without a reopen reserve. Reads return
     /// the last committed revision. Writes fail instead of extending a WAL
     /// that the next crash could not replay.
@@ -795,6 +830,7 @@ impl WorkspaceStore {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
+            delta_head: AsyncMutex::new(None),
             read_only: false,
             reserve: Mutex::new(None),
         })
@@ -845,6 +881,7 @@ impl WorkspaceStore {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
+            delta_head: AsyncMutex::new(None),
             read_only: true,
             reserve: Mutex::new(None),
         })
@@ -1072,6 +1109,7 @@ impl WorkspaceStore {
         Ok(())
     }
     pub async fn close(&self) {
+        *self.delta_head.lock().await = None;
         if !self.read_only {
             let _ = self.fold_wal().await;
         }
@@ -1087,7 +1125,7 @@ impl WorkspaceStore {
     async fn fold_wal_commit(&self) -> Result<()> {
         let wal_path = PathBuf::from(format!("{}-wal", self.database.display()));
         let wal_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
-        let sql = if wal_bytes >= 16 * 1024 * 1024 {
+        let sql = if wal_bytes >= 64 * 1024 * 1024 {
             "PRAGMA wal_checkpoint(TRUNCATE)"
         } else {
             "PRAGMA wal_checkpoint(PASSIVE)"
@@ -1388,9 +1426,12 @@ impl WorkspaceStore {
             }
         }
         for asset in encoded.assets.values() {
+            if verified_assets.contains(&(asset.hash.clone(), asset.kind)) {
+                continue;
+            }
             let inserted = sqlx::query("INSERT INTO assets(hash,kind,value,byte_length) VALUES(?,?,?,?) ON CONFLICT(hash) DO NOTHING")
                 .bind(&asset.hash).bind(asset.kind.label()).bind(asset.value.as_bytes()).bind(asset.value.len() as i64).execute(&mut **tx).await.map_err(db)?.rows_affected();
-            if inserted == 0 && !verified_assets.contains(&(asset.hash.clone(), asset.kind)) {
+            if inserted == 0 {
                 crate::workspace_snapshot::checked_asset(tx, &asset.hash, asset.kind).await?;
             }
         }
@@ -1452,6 +1493,7 @@ impl WorkspaceStore {
                 .as_bytes(),
         );
         self.require_reopen_reserve().await?;
+        *self.delta_head.lock().await = None;
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
@@ -1482,12 +1524,29 @@ impl WorkspaceStore {
         let request_hash = hash(&serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
             .map_err(|error| invalid(&error.to_string()))?);
         self.require_reopen_reserve().await?;
+        let cached_head = self.delta_head.lock().await.take();
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
-        let (mut base, verified_assets, pointer_assets) = Self::head_for_delta(&mut tx, id, expected).await?;
+        let head_meta = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
+            FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(entry)
+            .transpose()?;
+        let (mut base, mut verified_assets, pointer_assets) = match (cached_head, head_meta) {
+            (Some(cached), Some(current))
+                if cached.opened.entry == current && current.revision == expected && !current.deleted =>
+            {
+                (cached.opened, cached.verified_assets, cached.pointer_assets)
+            }
+            _ => Self::head_for_delta(&mut tx, id, expected).await?,
+        };
         if base.entry.deleted {
             return Err(BackendError::new("WORKSPACE_DELETED", "Restore this deleted document before editing it"));
         }
@@ -1507,14 +1566,36 @@ impl WorkspaceStore {
             }
         }
         delta.apply(&mut base.document)?;
-        let digest = document_digest(&base.document)?;
-        let staged = StagedRevision::from_owned_with_known(base.document, digest, &pointer_assets, |pointer| {
-            !pointer
-                .strip_prefix("/nodes/")
-                .and_then(|rest| rest.split('/').next())
-                .is_some_and(|seg| touched_node_segments.contains(seg))
-        })?;
-        self.publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash, &verified_assets).await
+        let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
+        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
+            &mut base.document,
+            digest,
+            &pointer_assets,
+            &verified_assets,
+            |pointer| {
+                !pointer
+                    .strip_prefix("/nodes/")
+                    .and_then(|rest| rest.split('/').next())
+                    .is_some_and(|seg| touched_node_segments.contains(seg))
+            },
+        )?;
+        let committed = self
+            .publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash, &verified_assets)
+            .await?;
+        for (asset_hash, kind) in next_pointers.values() {
+            verified_assets.insert((asset_hash.clone(), *kind));
+        }
+        if doc_bytes <= MAX_DELTA_HEAD_CACHE_BYTES {
+            *self.delta_head.lock().await = Some(CachedDeltaHead {
+                opened: Opened {
+                    entry: committed.clone(),
+                    document: base.document,
+                },
+                verified_assets,
+                pointer_assets: next_pointers,
+            });
+        }
+        Ok(committed)
     }
 
     async fn publish_staged(
@@ -1551,6 +1632,7 @@ impl WorkspaceStore {
         validate_revision(expected)?;
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
+        *self.delta_head.lock().await = None;
         let request_hash = hash(
             serde_json::to_string(&json!(["trash", id, expected, deleted]))
                 .unwrap()
@@ -1590,6 +1672,7 @@ impl WorkspaceStore {
         validate_revision(expected)?;
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
+        *self.delta_head.lock().await = None;
         let request_hash = hash(
             serde_json::to_string(&json!(["restore", id, revision, expected]))
                 .unwrap()

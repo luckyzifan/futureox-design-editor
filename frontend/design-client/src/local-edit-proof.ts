@@ -92,15 +92,15 @@ export function hasInertSettledReferences(
   allowBoundGeometry = false,
   inheritedModes?: Readonly<Record<string, string>>,
 ): boolean {
+  if (changedFields && (changedFields.has('bindings') || changedFields.has('styleRefs') || changedFields.has('variableModes'))) {
+    return false
+  }
   const activeBindings = hasActiveBindings(n.bindings)
   const styleKeys = Object.keys(n.styleRefs || {})
   const modeKeys = Object.keys(n.variableModes || {})
   if (!activeBindings && !styleKeys.length && !modeKeys.length) return true
   const ds = doc.designSystem
   if (!ds) return false
-  if (changedFields && (changedFields.has('bindings') || changedFields.has('styleRefs') || changedFields.has('variableModes'))) {
-    return false
-  }
   for (const colId of modeKeys) {
     const mode = n.variableModes![colId]
     if (!ds.collections?.[colId]?.modes?.includes(mode)) return false
@@ -176,7 +176,7 @@ function hasSketchSmartLayoutBinding(doc: DesignDocument, n: DesignNode): boolea
 }
 
 function hasStructuralReferences(n: DesignNode): boolean {
-  return !!(n.component || n.componentSet || n.componentKey != null || n.instance || n.instanceOrigin ||
+  return !!(n.component || n.componentSet || n.instance || n.instanceOrigin ||
     n.booleanOperation || n.repeat)
 }
 function solidRecolor(before: Paint[], after: Paint[]): boolean {
@@ -231,7 +231,7 @@ export function proveLocalEdit(before: DesignDocument, after: DesignDocument): L
   for (const id of ids) {
     const old = before.nodes[id], next = patch.nodes[id]
     if (!old || !next || old.id !== next.id || old.kind !== next.kind ||
-      old.board || old.connector || old.textPath || old.pathOffset || old.vectorBrush) return
+      old.board || old.connector || old.textPath || old.pathOffset) return
     if (old.children !== next.children) {
       if (ids.length !== 1 || !sameChildSet(old.children, next.children)) return
       if ((old.layout && old.layout.mode !== 'none') || hasSketchSmartLayoutBinding(before, old) || hasMaskDisplaced(before, old.children, next.children)) return

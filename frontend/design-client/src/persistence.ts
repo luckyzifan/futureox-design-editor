@@ -4,7 +4,7 @@ import { assertDocumentBytes } from './document-capacity'
 import { forma_encode_json } from './generated/design-kernel/design_kernel'
 import { initializeKernelModule } from './kernel/module'
 import type { DesktopCloudBridge } from './desktop'
-import { importFileInWorker } from './import-file-worker'
+import { exportFdInWorker, importFileInWorker } from './import-file-worker'
 import { importDesignBytes, type StructuredImportFormat } from './import-design-bytes'
 import { type DesignDocument, validateDocument } from './model'
 import { immutableDocument } from './immutable-document'
@@ -24,6 +24,12 @@ export const download = (name: string, blob: Blob) => {
 }
 export function exportDocument(doc: DesignDocument) {
   download(`${doc.name}.fd`, new Blob([new Uint8Array(forma_encode_json(JSON.stringify(doc))).buffer], { type: 'application/vnd.futureox-desgin' }))
+}
+export async function exportDocumentAsync(doc: DesignDocument, signal?: AbortSignal) {
+  const bytes = typeof Worker === 'function'
+    ? await exportFdInWorker(doc, signal)
+    : new Uint8Array(forma_encode_json(JSON.stringify(doc)))
+  download(`${doc.name}.fd`, new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.futureox-desgin' }))
 }
 export async function readDocument(file: File) {
   return (await readDesignFile(file)).document

@@ -1,5 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
-import { documentPatch, documentTransitionNodeIds, equalValue, peekChangedNodes } from '../document-patch'
+import { documentPatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentTransition } from '../document-patch'
 import {
   noise_fill_preset_json,
   hit_test_json,
@@ -28,6 +28,7 @@ import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditSco
 import { translationOnlyChanges } from './translation-preview'
 import { immutableDocument } from '../immutable-document'
 import { poseOrigin } from './interaction-document-source'
+import { repeatExpandedOrigin } from '../repeat-transforms'
 
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
@@ -41,8 +42,34 @@ export function pickingPreparationResources() { return ready ? preparationResour
 // Canvas snapshots must not survive a changed main-thread font environment.
 let geometryEpoch: object = {}
 export const pickingGeometryEpoch = () => geometryEpoch
-type SpatialView = { view: DesignDocument; flatPoseBytes?: number }
+type SpatialView = { view: DesignDocument; flatPoseBytes?: number; hasRepeats?: boolean }
 const spatialViews = new WeakMap<DesignDocument, SpatialView>()
+function repeatDisjoint(doc: DesignDocument, ids: Iterable<string>): boolean {
+  const pageIds = new Set(doc.pages.map(p => p.id))
+  let visited = 0
+  for (const id of ids) {
+    if (!doc.nodes[id]) return false
+    let at: string | undefined = id
+    let depth = 0
+    while (at && depth < 128) {
+      if (pageIds.has(at)) break
+      const n = doc.nodes[at]
+      if (!n || n.repeat !== undefined) return false
+      at = snapshotParent(doc, at)
+      depth++
+    }
+    if (depth >= 128) return false
+    const stack = [...(doc.nodes[id]?.children ?? [])]
+    while (stack.length) {
+      if (++visited > 512) return false
+      const childId = stack.pop()!
+      const child = doc.nodes[childId]
+      if (!child || child.repeat !== undefined) return false
+      for (const grand of child.children) stack.push(grand)
+    }
+  }
+  return true
+}
 export type SpatialPivotPlane = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]
 type SpatialPatch = Pick<DesignNode, 'visible' | 'transform' | 'vectorGeometry'> &
   { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[] }
@@ -81,17 +108,49 @@ export function kernelSpatialRasterDocument(doc: DesignDocument, selected: reado
     { document: DesignDocument; outlines: Record<string, SpatialPatch> }
   return { document: result.document, geometry: applySpatialPatches(doc, result.outlines) }
 }
+function isChildOrderPermutation(before: readonly string[], after: readonly string[]): boolean {
+  if (before === after) return true
+  if (before.length !== after.length) return false
+  const remaining = new Set(before)
+  if (remaining.size !== before.length) return false
+  for (let i = 0; i < after.length; i++) {
+    if (!remaining.delete(after[i])) return false
+  }
+  return remaining.size === 0
+}
+function sameOwnFieldsExcept(a: object, b: object, except: string): boolean {
+  const keysA = Object.keys(a), keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i]
+    if (!Object.hasOwn(b, key)) return false
+    if (key !== except && !Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false
+  }
+  return true
+}
 export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   if (doc.schemaVersion < 24 || !ready) return doc
   const cached = spatialViews.get(doc)
   if (cached) return cached.view
+  const expandedOrigin = repeatExpandedOrigin(doc)
+  if (expandedOrigin) {
+    const originView = kernelSpatialDocument(expandedOrigin)
+    if (originView === expandedOrigin && spatialViews.get(expandedOrigin)?.flatPoseBytes !== undefined) {
+      spatialViews.set(doc, { view: doc })
+      return doc
+    }
+  }
   const plainJson = !('toJSON' in Object.prototype || 'toJSON' in Array.prototype) &&
     Object.getPrototypeOf(Array.prototype) === Object.prototype
   // Both Editor and displayed poses can descend from the same immutable
   // source. Never infer a transform-only change from IDs or a structural diff.
   const source = plainJson ? poseOrigin(doc) : undefined
-  const available = source && spatialViews.get(source.document)?.flatPoseBytes
-  if (source && available !== undefined) {
+  if (source && !spatialViews.has(source.document) && immutableDocument(source.document)) {
+    kernelSpatialDocument(source.document)
+  }
+  const sourceView = source ? spatialViews.get(source.document) : undefined
+  const available = sourceView?.flatPoseBytes
+  if (source && available !== undefined && (!sourceView?.hasRepeats || repeatDisjoint(source.document, Object.keys(source.transforms)))) {
     const matrices = Object.values(source.transforms)
     // Charge the whole new field, even when replacing a larger one. Six
     // finite JSON numbers (at most 25 ASCII bytes each) plus the field name,
@@ -99,14 +158,117 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
     // exact byte check. The editor's determinant bound is stricter than Rust's.
     const remaining = available - 256 * matrices.length
     if (remaining >= 0 && matrices.length > 0 && matrices.every(validNodeTransform)) {
-      spatialViews.set(doc, { view: doc, flatPoseBytes: remaining })
+      spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: sourceView?.hasRepeats })
       return doc
+    }
+  }
+  if (plainJson && immutableDocument(doc)) {
+    const transition = documentTransition(doc)
+    if (transition && immutableDocument(transition.before) && !spatialViews.has(transition.before)) {
+      let cur: DesignDocument | undefined = transition.before
+      for (let hop = 0; hop < 4 && cur; hop++) {
+        if (spatialViews.has(cur)) { kernelSpatialDocument(transition.before); break }
+        const po = poseOrigin(cur)
+        if (po && spatialViews.has(po.document)) { kernelSpatialDocument(transition.before); break }
+        const tr = documentTransition(cur)
+        cur = tr && immutableDocument(tr.before) ? tr.before : undefined
+      }
+    }
+    const baseView = transition && immutableDocument(transition.before)
+      ? spatialViews.get(transition.before)
+      : undefined
+    const baseBytes = baseView?.flatPoseBytes
+    if (transition && baseBytes !== undefined && !transition.references) {
+      const ids = documentTransitionNodeIds(transition.before, doc)
+      if (ids && ids.size <= 256 && (!baseView?.hasRepeats || (repeatDisjoint(transition.before, ids) && repeatDisjoint(doc, ids)))) {
+        if (!transition.structural && transition.before.pages === doc.pages &&
+            sameOwnFieldsExcept(transition.before, doc, 'nodes') && ids.size > 0) {
+          let transformOnly = true
+          let derivedGeometryOnly = true
+          for (const id of ids) {
+            const old = transition.before.nodes[id], next = doc.nodes[id]
+            if (!old || !next || !validNodeTransform(next.transform) || next.spatial !== undefined || next.repeat !== undefined) {
+              transformOnly = false
+              derivedGeometryOnly = false
+              break
+            }
+            if (!sameOwnFieldsExcept(old, next, 'transform')) {
+              transformOnly = false
+              if (!Number.isFinite(next.width) || next.width <= 0 || next.width > 1e7 ||
+                  !Number.isFinite(next.height) || next.height <= 0 || next.height > 1e7) {
+                derivedGeometryOnly = false
+                break
+              }
+              const oldKeys = Object.keys(old) as (keyof DesignNode)[]
+              const nextKeys = Object.keys(next) as (keyof DesignNode)[]
+              const allowedKeys = new Set<string>(['transform', 'derivedPath', 'vectorGeometry', 'width', 'height'])
+              for (const k of oldKeys) {
+                if (!allowedKeys.has(k) && (!Object.hasOwn(next, k) || !Object.is(old[k], next[k]))) {
+                  derivedGeometryOnly = false
+                  break
+                }
+              }
+              if (derivedGeometryOnly) {
+                for (const k of nextKeys) {
+                  if (!allowedKeys.has(k) && (!Object.hasOwn(old, k) || !Object.is(old[k], next[k]))) {
+                    derivedGeometryOnly = false
+                    break
+                  }
+                }
+              }
+              if (!derivedGeometryOnly) break
+            }
+          }
+          if (transformOnly) {
+            const remaining = baseBytes - 256 * ids.size
+            if (remaining >= 0) {
+              spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: baseView?.hasRepeats })
+              return doc
+            }
+          } else if (derivedGeometryOnly) {
+            let addedBytes = 0
+            for (const id of ids) addedBytes += JSON.stringify(doc.nodes[id]).length * 3 + 256
+            const remaining = baseBytes - addedBytes
+            if (remaining >= 0) {
+              spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: baseView?.hasRepeats })
+              return doc
+            }
+          }
+        } else if (ids.size <= 16) {
+          const rootKeys = Object.keys(transition.before) as (keyof DesignDocument)[]
+          const sameNonGraphRoots = rootKeys.length === Object.keys(doc).length &&
+            rootKeys.every(k => k === 'nodes' || k === 'pages' ||
+              (Object.hasOwn(doc, k) && Object.is(transition.before[k], doc[k])))
+          const pagesPermuted = sameNonGraphRoots && (transition.before.pages === doc.pages ||
+            (transition.before.pages.length === doc.pages.length &&
+              transition.before.pages.every((page, i) => {
+                const nextPage = doc.pages[i]
+                return page === nextPage || (sameOwnFieldsExcept(page, nextPage, 'children') &&
+                  isChildOrderPermutation(page.children, nextPage.children))
+              })))
+          if (pagesPermuted) {
+            let childrenPermutedOnly = true
+            for (const id of ids) {
+              const old = transition.before.nodes[id], next = doc.nodes[id]
+              if (!old || !next || !sameOwnFieldsExcept(old, next, 'children') ||
+                  !isChildOrderPermutation(old.children, next.children)) {
+                childrenPermutedOnly = false
+                break
+              }
+            }
+            if (childrenPermutedOnly) {
+              spatialViews.set(doc, { view: doc, flatPoseBytes: baseBytes, hasRepeats: baseView?.hasRepeats })
+              return doc
+            }
+          }
+        }
+      }
     }
   }
   const patches = JSON.parse(spatial_projections_json(JSON.stringify(doc), plainJson && immutableDocument(doc))) as
     number | Record<string, SpatialPatch>
   if (typeof patches === 'number') {
-    spatialViews.set(doc, { view: doc, flatPoseBytes: patches })
+    spatialViews.set(doc, { view: doc, flatPoseBytes: Math.abs(patches), hasRepeats: patches < 0 })
     return doc
   }
   const view = applySpatialPatches(doc, patches)
@@ -190,11 +352,31 @@ export function renewComponentResolution(document:DesignDocument){
   if(!componentBase||componentBase.engine!==layoutEngine||componentBase.document.id!==document.id)return
   const checkEqual=(target:DesignDocument)=>{
     if(target===document)return true
-    const ids=documentTransitionNodeIds(target,document)
-    if(ids){
-      for(const id of ids)if(document.nodes[id]!==target.nodes[id])return false
+    const targetKeys=Object.keys(target) as (keyof DesignDocument)[]
+    if(targetKeys.length!==Object.keys(document).length)return false
+    for(const key of targetKeys){
+      if(key==='nodes')continue
+      if(!Object.hasOwn(document,key)||!equalValue(target[key],document[key]))return false
     }
-    return equalValue(target,document)
+    if(target.nodes===document.nodes)return true
+    const ids=documentTransitionNodeIds(target,document) ?? documentTransitionNodeIds(document,target)
+    if(ids){
+      for(const id of ids)if(!equalValue(document.nodes[id],target.nodes[id]))return false
+      return true
+    }
+    // Check shared immediate transition predecessor (e.g. mutable layout result
+    // vs frozen immutable capture produced from the same source snapshot).
+    const tTrans=documentTransition(target), dTrans=documentTransition(document)
+    if(tTrans&&dTrans&&tTrans.before===dTrans.before){
+      const tIds=documentTransitionNodeIds(tTrans.before,target)
+      const dIds=documentTransitionNodeIds(dTrans.before,document)
+      if(tIds&&dIds){
+        for(const id of tIds)if(!equalValue(document.nodes[id],target.nodes[id]))return false
+        for(const id of dIds)if(!equalValue(document.nodes[id],target.nodes[id]))return false
+        return true
+      }
+    }
+    return equalValue(target.nodes,document.nodes)
   }
   if(checkEqual(componentBase.document)){
     componentBase={...componentBase,document,head:componentBase.head===componentBase.document?document:componentBase.head}
@@ -803,6 +985,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   const inputNodes = Object.values(input.nodes)
   const connectors=inputNodes.some(n=>!!n.connector || (n.board?.kind==='code-block'&&!!n.board.language))
   let document = input
+  const normalizedIds: string[] = []
   for (const n of inputNodes) {
     const patch: Partial<DesignNode> = {}
     if (n.component && (!n.component.variants || !n.component.properties))
@@ -824,8 +1007,10 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (Object.keys(patch).length) {
       if (document === input) document = { ...input, nodes: { ...input.nodes } }
       document.nodes[n.id] = { ...n, ...patch }
+      normalizedIds.push(n.id)
     }
   }
+  if (normalizedIds.length) rememberDocumentTransition(input, document, normalizedIds)
   // Resolution may have replaced incomplete legacy nodes; never classify the
   // stale input records after normalization.
   const documentNodes = document === input ? inputNodes : Object.values(document.nodes)
@@ -993,7 +1178,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         animations: undefined,
       }
       const resolved = kernelLayout(subset)
-      return { ...document, nodes: { ...document.nodes, ...resolved.nodes } }
+      const next = { ...document, nodes: { ...document.nodes, ...resolved.nodes } }
+      rememberDocumentTransition(document, next, Object.keys(resolved.nodes))
+      return next
     }
   }
   if (!ready || !layoutEngine) throw new Error('布局内核尚未就绪')
@@ -1047,7 +1234,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         if (n[key] === null) delete n[key]
       nodes[id] = omitNullImages(n)
     }
-    return bind({ ...document, nodes })
+    const next = { ...document, nodes }
+    rememberDocumentTransition(document, next, [...Object.keys(changes.nodes), ...changes.removed])
+    return bind(next)
   }
   const json = measureCpuStage(CpuStage.serialize, () => JSON.stringify(document))
   const encoded = measureCpuStage(CpuStage.resolveLayout, () => layoutEngine!.resolve_layout(json))
@@ -1064,7 +1253,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     next = omitNullImages(next)
     nodes[id] = next
   }
-  return { ...document, nodes }
+  const next = { ...document, nodes }
+  rememberDocumentTransition(document, next, Object.keys(patches))
+  return next
 }
 function hitNodeJson(n: DesignNode): string {
   let json = cache.get(n)
@@ -1105,8 +1296,18 @@ export function kernelHitWorld(
   tolerance = 5,
 ): boolean {
   if (!ready) return false
-  if(n.textPath&&layoutEngine)return JSON.parse(layoutEngine.text_geometry(JSON.stringify(n),deviceHitMatrix(point,matrix,zoom),0,0,tolerance)).hit
-  return hit_test_device_json(hitNodeJson(n), deviceHitMatrix(point, matrix, zoom), 0, 0, tolerance)
+  try {
+    if(n.textPath&&layoutEngine)return JSON.parse(layoutEngine.text_geometry(JSON.stringify(n),deviceHitMatrix(point,matrix,zoom),0,0,tolerance)).hit
+    return hit_test_device_json(hitNodeJson(n), deviceHitMatrix(point, matrix, zoom), 0, 0, tolerance)
+  } catch {
+    if (zoom > 16) {
+      const clamped = 16
+      try {
+        return hit_test_device_json(hitNodeJson(n), deviceHitMatrix(point, matrix, clamped), 0, 0, tolerance * (clamped / zoom))
+      } catch { return false }
+    }
+    return false
+  }
 }
 function deviceHitMatrix(point: Point, matrix: Matrix, zoom: number): string {
   return JSON.stringify([

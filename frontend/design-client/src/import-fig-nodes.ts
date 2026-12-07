@@ -48,8 +48,7 @@ const FIG_KINDS: Record<string, Kind> = {
 }
 const LOSSY_STAND_IN = new Set([
   'EMBED', 'MEDIA', 'GIF', 'VIDEO', 'HOTSPOT', 'HIGHLIGHT', 'WASHI_TAPE', 'LIKE', 'MARK',
-  'STAMP', 'SHAPE_WITH_NODES', 'CODE_SANDBOX', 'MINI_MAP', 'COMPONENT_SET', 'ANNOTATION',
-  'TRANSFORM', 'TEXT_PATH',
+  'STAMP', 'SHAPE_WITH_NODES', 'CODE_SANDBOX', 'MINI_MAP', 'ANNOTATION',
 ])
 const WHITEBOARD_SHAPES: Record<string, string> = {
   SQUARE: 'shape-whiteboard-square',
@@ -58,7 +57,36 @@ const WHITEBOARD_SHAPES: Record<string, string> = {
   TRIANGLE_UP: 'shape-whiteboard-triangle-up',
   TRIANGLE_DOWN: 'shape-whiteboard-triangle-down',
   ROUNDED_RECTANGLE: 'shape-whiteboard-rounded-rectangle',
+  PARALLELOGRAM_RIGHT: 'shape-whiteboard-square',
+  PARALLELOGRAM_LEFT: 'shape-whiteboard-square',
+  ENG_DATABASE: 'shape-whiteboard-rounded-rectangle',
+  ENG_QUEUE: 'shape-whiteboard-rounded-rectangle',
+  ENG_FILE: 'shape-whiteboard-rounded-rectangle',
+  ENG_FOLDER: 'shape-whiteboard-rounded-rectangle',
+  TRAPEZOID: 'shape-whiteboard-square',
+  PREDEFINED_PROCESS: 'shape-whiteboard-square',
+  SHIELD: 'shape-whiteboard-rounded-rectangle',
+  DOCUMENT_SINGLE: 'shape-whiteboard-rounded-rectangle',
+  DOCUMENT_MULTIPLE: 'shape-whiteboard-rounded-rectangle',
+  MANUAL_INPUT: 'shape-whiteboard-square',
+  HEXAGON: 'shape-whiteboard-diamond',
+  PENTAGON: 'shape-whiteboard-diamond',
+  OCTAGON: 'shape-whiteboard-diamond',
+  CHEVRON: 'shape-whiteboard-square',
+  STAR: 'shape-whiteboard-diamond',
+  PLUS: 'shape-whiteboard-square',
+  MINDMAP_NODE: 'shape-whiteboard-rounded-rectangle',
+  INTERNAL_STORAGE: 'shape-whiteboard-square',
+  SUMMING_JUNCTION: 'shape-whiteboard-ellipse',
+  OR: 'shape-whiteboard-ellipse',
+  DELAY: 'shape-whiteboard-rounded-rectangle',
+  DISPLAY: 'shape-whiteboard-rounded-rectangle',
+  CONNECTOR_CIRCLE: 'shape-whiteboard-ellipse',
+  DATABASE: 'shape-whiteboard-rounded-rectangle',
 }
+const EXACT_WHITEBOARD_SHAPES = new Set([
+  'SQUARE', 'ELLIPSE', 'DIAMOND', 'TRIANGLE_UP', 'TRIANGLE_DOWN', 'ROUNDED_RECTANGLE',
+])
 const CODE_LANGUAGES: Record<string, string> = {
   JAVASCRIPT: 'javascript',
   TYPESCRIPT: 'typescript',
@@ -73,6 +101,20 @@ export type FigReceipts = Map<string, Record<string, string>>
 const entryCount = (record: any, field: string) => {
   const entries = record?.[field]?.entries
   return Array.isArray(entries) ? entries.length : 0
+}
+
+const MAX_PRESERVED_PAYLOAD_CHARS = 32 * 1024
+
+/** Store an untranslated source payload verbatim in inert node metadata, bounded per entry. */
+export function figPreserveRaw(receipts: FigReceipts, id: string, key: string, value: unknown) {
+  if (value === undefined || value === null) return
+  try {
+    const encoded = typeof value === 'string' ? value : JSON.stringify(value)
+    if (!encoded || encoded.length > MAX_PRESERVED_PAYLOAD_CHARS) return
+    const bindings = receipts.get(id) ?? {}
+    bindings[key] = encoded
+    receipts.set(id, bindings)
+  } catch { /* non-serializable values are skipped */ }
 }
 
 /** Append one rust-compatible receipt. These move to inert node metadata, not variable bindings. */
@@ -142,12 +184,24 @@ export function applyFigFacet(
   warnings: ImportWarningSink,
 ) {
   if (record.type === 'STICKY') node.board = { kind: 'sticky' }
+  if (LOSSY_STAND_IN.has(record.type)) {
+    figPreserveRaw(receipts, node.id, 'figSourceType', String(record.type))
+    const rawExtras: Record<string, unknown> = {}
+    for (const field of ['embedData', 'mediaData', 'linkPreviewData', 'annotation', 'stampData', 'washiTapeData', 'highlightData', 'codeSandboxData']) {
+      if (record[field] !== undefined) rawExtras[field] = record[field]
+    }
+    if (Object.keys(rawExtras).length) figPreserveRaw(receipts, node.id, 'figRawPayload', rawExtras)
+  }
   if (record.type === 'TRANSFORM' && Array.isArray(record.transformModifiers) && record.transformModifiers.length) {
-    figNote(receipts, node.id, `transformModifiers=${record.transformModifiers.length}`)
+    figPreserveRaw(receipts, node.id, 'figTransformModifiers', record.transformModifiers)
   }
   if (record.type === 'TEXT_PATH') {
-    figNote(receipts, node.id, 'TEXT_PATH imported as editable text')
+    if (record.textPathStart !== undefined) figPreserveRaw(receipts, node.id, 'figTextPathStart', record.textPathStart)
+    if (!node.textPath) figNote(receipts, node.id, 'TEXT_PATH imported as editable text')
   }
+  if (record.pluginData !== undefined) figPreserveRaw(receipts, node.id, 'figPluginData', record.pluginData)
+  if (record.sharedPluginData !== undefined) figPreserveRaw(receipts, node.id, 'figSharedPluginData', record.sharedPluginData)
+  if (typeof record.description === 'string' && record.description) figPreserveRaw(receipts, node.id, 'figDescription', record.description)
   if (record.type === 'CODE_BLOCK') {
     const language = record.codeBlockLanguage
     const mapped = typeof language === 'string' ? CODE_LANGUAGES[language] : undefined
@@ -158,7 +212,11 @@ export function applyFigFacet(
     node.board = { kind: 'code-block', ...(mapped ? { language: mapped } : {}) }
   }
   if (record.type === 'SHAPE_WITH_TEXT') {
-    node.board = { kind: WHITEBOARD_SHAPES[record.shapeWithTextType] }
+    const shapeType = String(record.shapeWithTextType)
+    node.board = { kind: WHITEBOARD_SHAPES[shapeType] }
+    if (!EXACT_WHITEBOARD_SHAPES.has(shapeType)) {
+      figPreserveRaw(receipts, node.id, 'figShapeWithTextType', shapeType)
+    }
   }
   if (record.type === 'TABLE') {
     node.board = {

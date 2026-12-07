@@ -24,8 +24,18 @@ export function backdropEffect(effects: Effect[]) {
     ? first
     : undefined
 }
+/** Mirror Rust `Effect::evaluated_glass()` so legacy zero-refraction glass matches CPU/GPU. */
+export function evaluatedGlass(effect: Effect): Effect['glass'] {
+  if (effect.kind !== 'glass') return undefined
+  if (effect.glass) return effect.glass
+  if (effect.amount === 0 && effect.opacity === 0 && effect.radius > 0) {
+    return { depth: 8, refraction: 0, dispersion: 0, lightAngle: 45, lightIntensity: 0 }
+  }
+  return undefined
+}
+
 export function backdropRadius(effect: Effect) {
-  if (effect.kind === 'glass' && effect.glass) return Math.max(1, effect.radius)
+  if (evaluatedGlass(effect)) return Math.max(1, effect.radius)
   return effect.radius * Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
 }
 

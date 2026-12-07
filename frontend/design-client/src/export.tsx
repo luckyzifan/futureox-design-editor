@@ -230,7 +230,7 @@ function paintBounds(doc: DesignDocument, pageId: string, padding: number, vecto
             Math.abs(f.x) +
             Math.abs(f.y) +
             (f.glass
-              ? f.glass.depth * (1 + 2 * (f.glass.refraction + f.glass.dispersion * 0.125))
+              ? Math.max(f.glass.depth, f.glass.bevelSize ?? 1) * (1 + 2 * (f.glass.refraction + f.glass.dispersion * 0.125))
               : f.texture
                 ? f.radius * 2
                 : f.kind === 'glass' || f.kind === 'texture'

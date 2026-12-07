@@ -42,8 +42,17 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     const changedValue = next !== original.current
     if (changedValue) {
       const before = editor?.state.doc
+      if (editor) editor.lastChangeOutcome = 'idle'
       onCommit(next)
-      if (editor && before === editor.state.doc) { diagnostic.finish(false, false); return false }
+      if (editor && before === editor.state.doc) {
+        if (editor.lastChangeOutcome === 'unchanged') {
+          diagnostic.finish(false, true)
+          original.current = value; latest.current = value; setDraft(value)
+          input.current?.setCustomValidity(''); changed()
+          return true
+        }
+        diagnostic.finish(false, false); return false
+      }
     }
     diagnostic.finish(changedValue, !!editor || !changedValue)
     original.current = next; latest.current = next; setDraft(next)

@@ -61,7 +61,7 @@ export function paintDamageIntersects(damage: PaintDamage, bounds: PaintRect): b
  * edges out and include the neighbours used by integer-centre sampling. */
 export function viewportDamage(damage: PaintDamage, view: { x:number; y:number; zoom:number }, width:number, height:number) {
   if (damage.full || !(view.zoom > 0) || ![view.x, view.y, view.zoom].every(Number.isFinite) ||
-      ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || width * height > 4_194_304) return
+      ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || width * height > 16_777_216) return
   const rects = paintDamageRects(damage)
   if (!rects.length || rects.length > 32) return
   let left = width, top = height, right = 0, bottom = 0
