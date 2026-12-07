@@ -6,7 +6,10 @@ const contentContract=Symbol('compiled-pixel-contract')
  * option, including the page and math profile, remains part of this key. */
 export function pixelSourceContract(options:Record<string,unknown>){
   const placement=new Set(['width','height','view','gpuViewport','prepareViewport','captureViewport','frameResources','gpuRetainTileFragments','gpuCanonicalTileDemand','gpuCanonicalTileParts','gpuCullEmptyGaussian'])
-  return JSON.stringify(Object.fromEntries(Object.keys(options).filter(key=>!placement.has(key)).sort().map(key=>[key,options[key]])))
+  return JSON.stringify(Object.fromEntries(Object.keys(options)
+    .filter(key=>!placement.has(key) && !(key==='checkerboard' && !options[key]))
+    .sort()
+    .map(key=>[key,options[key]])))
 }
 export function bindContentOwner(scene:GpuScene,owner:object,contract?:string){
   Object.defineProperty(scene,contentOwner,{value:owner,enumerable:true})

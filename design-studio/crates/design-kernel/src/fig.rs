@@ -5331,6 +5331,8 @@ pub fn document_from_canvas(
     if doc.nodes.values().any(|n| {
         n.vector_brush.is_some()
             || n.dynamic_stroke.is_some()
+            || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
+            || n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())
             || n.text_style
                 .as_ref()
                 .is_some_and(|s| s.text_case != crate::font::TextCase::Original)

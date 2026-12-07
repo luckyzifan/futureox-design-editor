@@ -300,12 +300,15 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
   const page = document.pages.find(item => item.id === pageId)
   const id = ids.length === 1 ? ids[0] : undefined
   const node = id ? document.nodes[id] : undefined
-  if (!page || !id || !node?.visible || page.children.includes(id) || page.children.length > 16) return null
+  if (!page || !id || !node?.visible || page.children.includes(id)) return null
   const parentId = publishedEntries?.find(item => item.id === id)?.parent
     ?? Object.values(document.nodes).find(candidate => candidate.children.includes(id))?.id
   const parent = parentId ? document.nodes[parentId] : undefined
+  const parentPassThrough = parent?.blend === 'pass-through' && !parent.clip &&
+    !parent.fills.some(paint => paint.visible && paint.opacity > 0)
   if (!parentId || !parent || parentId === pageId || !page.children.includes(parentId) ||
-      (parent.kind !== 'frame' && parent.kind !== 'group') || parent.opacity !== 1 || parent.blend !== 'normal' ||
+      (parent.kind !== 'frame' && parent.kind !== 'group') || parent.opacity !== 1 ||
+      (parent.blend !== 'normal' && !parentPassThrough) ||
       parent.mask || parent.maskType || parent.maskChain || parent.booleanOperation || parent.instance ||
       parent.instanceOrigin || parent.component || parent.componentSet || parent.repeat ||
       parent.spatial || parent.sketchFade ||
@@ -350,12 +353,27 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
   if (!moving) return null
   const below = interval(0, index, parent.fills.some(paint => paint.visible && paint.opacity > 0), true)
   const above = interval(index + 1, parent.children.length, false, true)
+  const groupStationaryRoots = page.children.length > 16
+  let stationaryRoots: string[] = []
+  const flushStationaryRoots = () => {
+    if (!stationaryRoots.length) return
+    const bounds = boundsFor(stationaryRoots, false)
+    if (bounds && bounds.width > 0 && bounds.height > 0) {
+      layers.push({ document, roots: stationaryRoots, bounds })
+    }
+    stationaryRoots = []
+  }
   for (const root of page.children) {
     if (!document.nodes[root]?.visible) continue
     if (root === parentId) {
+      flushStationaryRoots()
       if (below) layers.push(below)
       layers.push(moving)
       if (above) layers.push(above)
+      continue
+    }
+    if (groupStationaryRoots) {
+      stationaryRoots.push(root)
       continue
     }
     const rootEntry = byId.get(root)
@@ -364,6 +382,7 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
     if (bounds.width <= 0 || bounds.height <= 0) return null
     layers.push({ document, roots: [root], bounds })
   }
+  flushStationaryRoots()
   if (!layers.some(layer => layer.moving === id)) return null
   return {
     document, pageId, ids: [id], layers,

@@ -2107,7 +2107,15 @@ pub(super) fn import(
             continue;
         }
         let descendants = descendants(doc, id)?;
+        let mut parent_of = BTreeMap::<&str, &str>::new();
+        for node in doc.nodes.values() {
+            for child in &node.children {
+                parent_of.insert(child.as_str(), node.id.as_str());
+            }
+        }
         let mut properties = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        let mut slot_target_nodes = BTreeSet::<String>::new();
         for def in record
             .get("componentPropDefs")
             .and_then(Value::as_array)
@@ -2115,6 +2123,100 @@ pub(super) fn import(
             .flatten()
         {
             if bool_of(def, "isDeleted").unwrap_or(false) {
+                continue;
+            }
+            if str_of(def, "type") == Some("SLOT") {
+                let key = def
+                    .get("id")
+                    .map(guid_string)
+                    .ok_or_else(|| Error::Malformed("component slot id missing".into()))?;
+                let slot_target = descendants.iter().find(|target| {
+                    let Some(node) = doc.nodes.get(*target) else {
+                        return false;
+                    };
+                    if !matches!(node.kind.as_str(), "frame" | "group" | "section")
+                        || node.instance.is_some()
+                        || target.as_str() == id.as_str()
+                    {
+                        return false;
+                    }
+                    records.get(*target).is_some_and(|r| {
+                        r.get("componentPropRefs")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .any(|reference| {
+                                !bool_of(reference, "isDeleted").unwrap_or(false)
+                                    && reference.get("defID").map(guid_string).as_ref()
+                                        == Some(&key)
+                                    && matches!(
+                                        str_of(reference, "componentPropNodeField"),
+                                        Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None
+                                    )
+                            })
+                    })
+                });
+                let nested_with_existing_slot = |candidate: &str, existing: &BTreeSet<String>| {
+                    let mut cur = parent_of.get(candidate).copied();
+                    let mut hops = 0usize;
+                    while let Some(p) = cur {
+                        if existing.contains(p) {
+                            return true;
+                        }
+                        hops += 1;
+                        if hops > 64 {
+                            break;
+                        }
+                        cur = parent_of.get(p).copied();
+                    }
+                    for other in existing {
+                        let mut cur = parent_of.get(other.as_str()).copied();
+                        let mut hops = 0usize;
+                        while let Some(p) = cur {
+                            if p == candidate {
+                                return true;
+                            }
+                            hops += 1;
+                            if hops > 64 {
+                                break;
+                            }
+                            cur = parent_of.get(p).copied();
+                        }
+                    }
+                    false
+                };
+                if let Some(target_id) = slot_target
+                    && !nested_with_existing_slot(target_id.as_str(), &slot_target_nodes)
+                {
+                    let target = &doc.nodes[target_id];
+                    let target_key = target
+                        .component_key
+                        .as_ref()
+                        .unwrap_or(&target.id)
+                        .clone();
+                    let raw_name = str_of(def, "name").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&key);
+                    let slot_name: String = raw_name.chars().take(128).collect();
+                    if !target_key.is_empty()
+                        && target_key != "$root"
+                        && !slots.values().any(|existing: &crate::components::Slot| {
+                            existing.target_key == target_key || existing.name == slot_name
+                        })
+                    {
+                        slots.insert(
+                            key.clone(),
+                            crate::components::Slot {
+                                name: slot_name,
+                                target_key,
+                            },
+                        );
+                        slot_target_nodes.insert(target_id.clone());
+                        continue;
+                    }
+                }
+                notes.push(format!(
+                    "FIG 组件插槽 {} 暂不能执行，组件已保留",
+                    str_of(def, "name").unwrap_or(&key)
+                ));
                 continue;
             }
             let kind = match str_of(def, "type") {
@@ -2224,6 +2326,7 @@ pub(super) fn import(
         }
         doc.nodes.get_mut(id).unwrap().component = Some(
             (Component {
+                slots,
                 properties,
                 ..Default::default()
             })

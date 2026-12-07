@@ -21,7 +21,7 @@ import type { ColorPresenter } from './color-presenter'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRingsFromHost } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
-import { pageHasFilteredContent } from './canvas-effect-sampling'
+import { pageHasFilteredContent, pageHasTileLatticeEffects } from './canvas-effect-sampling'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
 import { LodSnapshotCache } from './lod-snapshot-cache'
 import { viewportPreviewRole } from './frame-handoff'
@@ -700,6 +700,10 @@ export function ProgressiveSurfaceImpl(
     grid: !!props.grid, checkerboard: !!props.checkerboard, pixelPreview: props.pixelPreview || 0,
     rasterProfile, displayCapability, hdrCompositing })
   const filteredContent = useMemo(() => pageHasFilteredContent(doc, pageId), [doc.nodes, doc.pages, pageId])
+  const tileLatticeEffects = useMemo(
+    () => (typeof pageHasTileLatticeEffects === 'function' ? pageHasTileLatticeEffects(doc, pageId) : filteredContent),
+    [doc.nodes, doc.pages, doc.designSystem, pageId, filteredContent],
+  )
   const dpr = useDevicePixelRatio()
   const clippedBoardSetting = import.meta.env.VITE_DESIGN_CLIPPED_BOARD_DRAG
   const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES
@@ -1907,7 +1911,7 @@ export function ProgressiveSurfaceImpl(
     // Unmanaged analytic pages with visible filtering effects rely on crop-anchored
     // prefix-sum blur/shadow passes whose 1-LSB rounding and peak intermediate surfaces
     // depend on the 512px tile lattice; keep them on atomic tiled refinement.
-    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !filteredContent
+    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !tileLatticeEffects
     const wholeViewportCropX = renderCamera.x - physicalCamera.x
     const wholeViewportCropY = renderCamera.y - physicalCamera.y
     const wholeViewportCropAligned =

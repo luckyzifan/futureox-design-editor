@@ -152,10 +152,11 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     }
     return true
   }
-  if (action === 'toggle-layout-guides' || action === 'toggle-pixel-grid' || action === 'toggle-pixel-snapping' || action === 'toggle-grid') {
+  if (action === 'toggle-layout-guides' || action === 'toggle-pixel-grid' || action === 'toggle-pixel-snapping' || action === 'toggle-grid' || action === 'toggle-rulers') {
     if (!event.repeat && !editor.interactionActive) {
       if (action === 'toggle-pixel-grid') editor.set({ pixelGrid: !editor.state.pixelGrid })
       else if (action === 'toggle-grid') editor.set({ grid: !editor.state.grid })
+      else if (action === 'toggle-rulers') editor.set({ rulers: !editor.state.rulers })
       else if (action === 'toggle-pixel-snapping') editor.set({ snapPixels: !editor.state.snapPixels })
       else editor.set({ showAuthoredLayout: editor.state.showAuthoredLayout === false })
     }

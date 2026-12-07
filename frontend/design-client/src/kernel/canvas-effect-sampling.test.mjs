@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { pageHasFilteredContent } from './canvas-effect-sampling.ts'
+import { pageHasFilteredContent, pageHasTileLatticeEffects } from './canvas-effect-sampling.ts'
 
 const node = (id, patch = {}) => ({ id, visible: true, children: [], effects: [], ...patch })
 const effect = (kind = 'shadow', visible = true) => ({ kind, visible })
@@ -76,4 +76,35 @@ test('hidden instances and style references do not affect visible page content',
     node('instance', { visible: false, instance: { componentId: 'master' } }),
     node('styled', { visible: false, styleRefs: { effects: 'shared' } })])
   assert.equal(pageHasFilteredContent(doc, 'current'), false)
+})
+
+test('pageHasTileLatticeEffects admits effect-free instances and color styles while flagging real/missing effects', () => {
+  const cleanDoc = {
+    ...document([
+      node('root', { children: ['inst', 'styled'] }),
+      node('inst', { instance: { componentId: 'master', overrides: {} } }),
+      node('master', { children: ['master-leaf'] }),
+      node('master-leaf', {}),
+      node('styled', { styleRefs: { fills: 'color-style' } }),
+    ]),
+    designSystem: { styles: { 'color-style': { kind: 'fill', effects: [] } } },
+  }
+  assert.equal(pageHasTileLatticeEffects(cleanDoc, 'current'), false)
+
+  // Missing style or effect style stays conservative
+  const missingStyleDoc = {
+    ...cleanDoc,
+    designSystem: { styles: {} },
+  }
+  assert.equal(pageHasTileLatticeEffects(missingStyleDoc, 'current'), true)
+
+  const effectStyleDoc = {
+    ...cleanDoc,
+    designSystem: { styles: { 'color-style': { kind: 'effect', effects: [effect('shadow')] } } },
+  }
+  assert.equal(pageHasTileLatticeEffects(effectStyleDoc, 'current'), true)
+
+  // Instance master effect or override effect stays conservative
+  cleanDoc.nodes['master-leaf'].effects = [effect('blur')]
+  assert.equal(pageHasTileLatticeEffects(cleanDoc, 'current'), true)
 })
