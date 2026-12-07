@@ -88,6 +88,8 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 用 [SHA256SUMS.txt](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/SHA256SUMS.txt) 核对下载。[release-verification.json](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/release-verification.json) 记录各平台说明。
 
+**Windows 现状。** 上表说的是 v0.0.0.1 的发布说明：那个 Windows ZIP 未签名，说明里也记着实机启动未验。当前源码由 `windows-2025` 运行器验证：仓库合约、宿主单测、crate 检查、WASM 构建，以及一个从当前检出构建、自行计算摘要、安装并驱动 Electron 会话的[工作流](.github/workflows/release-windows-desktop.yml)。本机验收仍取决于本机 GPU 与显示环境；本次改动没有在真实硬件上做该验收。
+
 ## 快速开始
 
 准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.4+、Node.js 24+ 和 Python 3。
@@ -102,6 +104,25 @@ cd frontend/design-desktop
 bun install --frozen-lockfile
 bun run dev
 ```
+
+Windows（PowerShell；`.sh` 入口需要 Git for Windows）：
+
+```powershell
+git clone https://github.com/luckyzifan/futureox-design-editor.git
+Set-Location futureox-design-editor
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+Push-Location frontend/design-client; bun install --frozen-lockfile; Pop-Location
+Set-Location frontend/design-desktop
+bun install --frozen-lockfile
+bun run dev
+```
+
+Windows 上 WebView 就是 Electron 的 Chromium，不需要额外显示库。`bun run dev`
+用 `desktop-dev` 配置构建，不做 LTO 链接。打包、签名和安装器步骤见
+[桌面构建说明](frontend/design-desktop/README.md#windows-package-installer-signature-and-update-feed)；
+动效导出用的 Windows FFmpeg 从固定 URL、校验 SHA256 的归档获取，不提交二进制。
+已知限制：未提供证书时 Windows 包未签名、不做公证、安装器是按用户安装，GPU 验收不在 CI 内。
 
 [桌面使用方式](docs/USAGE.zh-CN.md) · [桌面开发与构建](frontend/design-desktop/README.md#develop-and-test) · [本地 MCP](frontend/design-mcp/README.md)
 

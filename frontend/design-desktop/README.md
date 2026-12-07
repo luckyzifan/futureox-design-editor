@@ -19,6 +19,21 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
+Windows (PowerShell), from the repository root:
+
+```powershell
+Push-Location frontend/design-client; bun install --frozen-lockfile; Pop-Location
+Set-Location frontend/design-desktop
+bun install --frozen-lockfile
+bun run dev
+```
+
+`bun run dev` builds the renderer with `node scripts/build.mjs --fast`. The build
+spawns tools as an argv array, so a checkout under a path containing spaces,
+`&`, `^`, or `%` works without shell quoting. If `BUN_EXECUTABLE` names a
+`.cmd` shim with no `.exe` beside it, arguments containing `%` are rejected
+explicitly instead of being expanded by `cmd.exe`.
+
 `install:runtime` runs Electron's official checked binary installer (the pinned package
 provides `install.js`; a dependency-only install is not evidence the binary exists).
 `dev` installs the pinned Electron runtime, rebuilds the WASM kernel, typechecks React, builds the renderer and native programs, and starts Electron. It serves the bundled files through `design-app://app/`. For existing build caches, set `CARGO_TARGET_DIR` before building;
@@ -43,6 +58,23 @@ bun run test:smoke
 # Start a normal editing session after the build
 bun run start
 ```
+
+Windows equivalents (`npm run` works the same; the scripts are Node, not shell):
+
+```powershell
+npm run build:host
+npm run test
+npm run install:runtime
+node scripts/build.mjs --fast
+npm run test:smoke
+npm run start
+# Everything that passes on this runner, with each excluded suite named:
+npm run test:windows-ci
+```
+
+`test:windows-ci` runs every `test/*.test.mjs` suite that works on Windows and
+prints each excluded suite (or single excluded case) with its measured reason in
+`test/windows-ci-exclusions.mjs`; excluded work is never counted as passing.
 
 The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · Package acceptance
 
@@ -227,10 +259,44 @@ node scripts/verify-package.mjs --local --build-tag=local-review
 The regular variant is under `release/` and the tagged local variant under `release/local/<build-tag>/`. Verification checks the package's JS, WASM and native identity and runs real-child file and SQLite cases. Keep the package and its verification files together while testing. The macOS packaged interaction check accepts the absolute executable path and an optional output directory:
 
 ```sh
-bun run test:canvas-interaction --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-desgin
+bun run test:canvas-interaction --app=/absolute/tagged/Bundle.app/Contents/MacOS/futureox-design
 ```
 
 Pass `--output=/absolute/new-directory` to retain the screenshots and results for review. The check keeps its Electron profile in disposable storage. The release documentation lists the separate target-platform and signing requirements. Historical macOS results are available in early desktop validation. Release package acceptance
+
+### Windows package, installer, signature, and update feed
+
+The Windows package uses the same build and packager and adds three
+host-owned steps. None of them downloads a previous release, and none of them
+claims a signature that was not verified:
+
+```powershell
+# 1. Optional FFmpeg: the binary is never committed. The pinned archive is
+#    verified by SHA256 before extraction.
+node scripts/ffmpeg-fetch.mjs --download
+
+node scripts/build.mjs --release
+node scripts/package.mjs --build-tag=local
+# 2. Portable ZIP plus release-verification.json with digests computed here.
+node scripts/release-windows-current.mjs --package-dir=release/local/futureox-design-win32-x64 --out-dir=release/current --version=0.1.0 --profile=release
+# 3. Per-user NSIS installer (uninstall entry, .fd/.fig/.sketch associations,
+#    AppUserModelID). Without makensis the artifact is script-only and says so.
+node scripts/windows-installer.mjs --package-dir=release/local/futureox-design-win32-x64 --out-dir=release/current/installer
+# 4. Authenticode. Without WINDOWS_CERT_PFX_BASE64/WINDOWS_CERT_SHA1 the report
+#    is `unsigned`; with a certificate every executable is signed, timestamped,
+#    and re-verified before the report is `signed`.
+node scripts/windows-sign.mjs --root=release/local/futureox-design-win32-x64 --require-signed
+# 5. Update feed metadata; the emitted configuration is disabled by default.
+node scripts/windows-update-feed.mjs --zip=release/current/futureox-design-0.1.0-windows-x64.zip --out-dir=release/current --version=0.1.0
+```
+
+The installer writes per-user data only (`$LOCALAPPDATA\Programs\Futureox Design`)
+and registers `com.futureox.design` plus an uninstall entry under HKCU. It
+advertises `.fd`, `.fig`, and `.sketch` through `OpenWithProgids`, so an existing
+Figma or Sketch default is not taken over. `windows-update-feed.mjs` refuses a
+plain-HTTP feed and requires an explicit `--enable --base-url=https://…` before
+enabling; the shipped `update-config.json` is disabled. The runtime AUMID call
+and update client are host concerns tracked separately.
 
 If the official Electron ZIP is available locally, use `ELECTRON_ZIP_DIR` to name its directory. The package script matches `electron-v<version>-<platform>-<arch>.zip` to the pinned Electron checksum.
 
