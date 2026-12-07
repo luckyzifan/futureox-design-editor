@@ -169,3 +169,15 @@ test('sort toggle reorders by name while staying on Home; entries without ops hi
  source={kind:'web-local',list:vi.fn(async()=>records),open:vi.fn(async()=>true)};await act(async()=>root.render(<Harness/>))
  expect(document.querySelector('.local-home-entry-menu')).toBeNull();expect(document.querySelector('[role="menu"]')).toBeNull()
 })
+test('desktop workspace Home transitions from loading status to ready without alert banners',async()=>{
+ source={kind:'desktop-workspace',list:vi.fn(async()=>records),open:vi.fn(async()=>true),ops:ops()}
+ await act(async()=>{root.render(<Harness ready={false} chooseLayout/>);await Promise.resolve()})
+ expect(document.querySelector('[role="alert"]')).toBeNull()
+ expect(document.querySelector('.local-home-error')).toBeNull()
+ expect((document.querySelector('[data-testid="home-new-design"]') as HTMLButtonElement).disabled).toBe(true)
+ await act(async()=>{root.render(<Harness ready={true} chooseLayout/>);await Promise.resolve()})
+ expect(document.querySelector('[role="alert"]')).toBeNull()
+ expect(document.querySelector('.local-home-error')).toBeNull()
+ expect((document.querySelector('[data-testid="home-new-design"]') as HTMLButtonElement).disabled).toBe(false)
+ expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha'])
+})

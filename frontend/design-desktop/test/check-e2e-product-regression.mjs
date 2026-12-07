@@ -55,6 +55,7 @@ const sidecarBinary = path.join(
 const requiredBuildFiles = [
   manifestPath,
   path.join(distDir, 'renderer/index.html'),
+  path.join(distDir, 'renderer/fonts/NotoSansSC.ttf'),
   path.join(distDir, 'renderer/kernel/design_kernel_bg.wasm'),
   sidecarBinary,
   path.join(distDir, 'bin', `design-render${process.platform === 'win32' ? '.exe' : ''}`),
@@ -238,6 +239,7 @@ const wasmSha256 = sha256File(path.join(distDir, 'renderer/kernel/design_kernel_
 const sidecarSha256 = sha256File(sidecarBinary)
 
 const pageErrors = []
+const failedLocalResponses = []
 const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
 const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_|FUTUREOX_ACCEPTANCE_PROFILE)/.test(k)),
@@ -257,6 +259,11 @@ async function launchDesktop() {
   })
   const page = await app.firstWindow({ timeout: 45_000 })
   page.on('pageerror', err => pageErrors.push(String(err)))
+  page.on('response', res => {
+    if (res.url().startsWith('design-app://') && res.status() >= 400) {
+      failedLocalResponses.push({ url: res.url(), status: res.status() })
+    }
+  })
   await page.waitForURL(/^design-app:/, { timeout: 45_000, waitUntil: 'domcontentloaded' })
   await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
@@ -289,6 +296,8 @@ try {
   ;({ app, page } = await launchDesktop())
   await page.locator('.local-home').waitFor({ state: 'visible', timeout: 30_000 })
   await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 30_000 })
+  await expect(page.locator('.local-home [role="alert"], .local-home-error')).toHaveCount(0)
+  assert.deepEqual(failedLocalResponses, [], `Unexpected local HTTP errors on Home load: ${JSON.stringify(failedLocalResponses)}`)
   const runtimeFacts = await app.evaluate(({ app: electronApp, BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
     const prefs = win.webContents.getLastWebPreferences()
@@ -603,6 +612,7 @@ try {
   console.log(`[PASS] Step 6: Native .fd (${fdBytes.length}B), 1x/2x PNG, .fig & .sketch export + re-import`)
 
   assert.equal(pageErrors.length, 0, `Unexpected pageerrors: ${pageErrors.join('; ')}`)
+  assert.deepEqual(failedLocalResponses, [], `Unexpected local HTTP errors: ${JSON.stringify(failedLocalResponses)}`)
   assert.equal(sha256File(figFixture), fixturesBefore.fig, '.fig fixture drifted!')
   assert.equal(sha256File(sketchFixture), fixturesBefore.sketch, '.sketch fixture drifted!')
   assert.equal(sha256File(clippedSketchFixture), fixturesBefore.clippedSketch, 'clipped .sketch fixture drifted!')

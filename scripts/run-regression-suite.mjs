@@ -110,6 +110,7 @@ export const REGRESSION_STAGES = [
           'src/sketch-smart-layout-pause.test.ts',
           'src/sketch-hierarchy-menu.test.ts',
           'src/ImportNotice.test.tsx',
+          'src/LocalHome.test.tsx',
           'src/design-ai/nomi-phase2.test.tsx',
           'src/kernel/zoom-underlay.test.ts',
           'src/kernel/navigation-backing.test.ts',
@@ -140,6 +141,7 @@ export const REGRESSION_STAGES = [
         args: [
           '--test',
           'frontend/design-desktop/test/preload.test.mjs',
+          'frontend/design-desktop/test/home-local-assets.test.mjs',
           'frontend/design-desktop/test/gpu-preference.test.mjs',
           'frontend/design-desktop/test/native-render-queue.test.mjs',
           'frontend/design-desktop/test/sketch-menubar-1264.test.mjs',

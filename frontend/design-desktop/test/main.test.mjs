@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -314,6 +314,12 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     'const here = path.dirname(fileURLToPath(import.meta.url))',
     `const here = ${JSON.stringify(path.dirname(fileURLToPath(src)))}`,
   )
+  if (customRendererRoot) {
+    source = source.replace(
+      "const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')",
+      `const rendererRoot = ${JSON.stringify(path.join(root, 'renderer'))}`,
+    )
+  }
   // The data-URL harness needs absolute imports for every actual host module,
   // including newly added adapters that do not need a test double.
   source = source.replace(/from (['"])(\.\/[^'"]+)\1/g, (_match, _quote, relative) =>
@@ -2074,4 +2080,53 @@ test('Mac selection menu labels keep explicit click actions without registering 
       assert.deepEqual(state.sent, [['design-desktop:command', command]])
     }
   } finally { await state.dispose() }
+})
+
+test('design-app protocol serves all Home startup, manifest, branding, kernel, font, and license assets without 404', async () => {
+  const versionHash = 'a'.repeat(64)
+  const state = await host({
+    customRendererRoot: true,
+    async prepare(root) {
+      const files = {
+        'renderer/index.html': '<!doctype html><title>Futureox Design</title>',
+        'renderer/manifest.webmanifest': '{"name":"Futureox Design"}',
+        'renderer/branding/futureox-desgin.svg': '<svg/>',
+        'renderer/branding/favicon.ico': 'ico',
+        'renderer/branding/apple-touch-icon.png': 'png',
+        'renderer/kernel/design_kernel_bg.wasm': '\0asm\x01\0\0\0',
+        'renderer/fonts/NotoSansSC.ttf': 'ttf-cjk',
+        'renderer/fonts/roboto/Roboto-Variable.ttf': 'ttf-roboto',
+        'renderer/licenses/react-LICENSE.txt': 'MIT License',
+      }
+      for (const [rel, contents] of Object.entries(files)) {
+        const target = path.join(root, rel)
+        await mkdir(path.dirname(target), { recursive: true })
+        await writeFile(target, contents)
+      }
+    },
+  })
+  try {
+    const expectations = [
+      ['design-app://app/index.html', 'text/html; charset=utf-8', 'no-store'],
+      ['design-app://app/manifest.webmanifest', 'application/manifest+json; charset=utf-8', 'no-store'],
+      ['design-app://app/branding/futureox-desgin.svg', 'image/svg+xml', 'no-store'],
+      ['design-app://app/branding/favicon.ico', 'image/x-icon', 'no-store'],
+      ['design-app://app/branding/apple-touch-icon.png', 'image/png', 'no-store'],
+      [`design-app://app/kernel/design_kernel_bg.wasm?v=${versionHash}`, 'application/wasm', 'public, max-age=31536000, immutable'],
+      [`design-app://app/fonts/NotoSansSC.ttf?v=${versionHash}`, 'font/ttf', 'public, max-age=31536000, immutable'],
+      [`design-app://app/fonts/roboto/Roboto-Variable.ttf?v=${versionHash}`, 'font/ttf', 'public, max-age=31536000, immutable'],
+      ['design-app://app/licenses/react-LICENSE.txt', 'text/plain; charset=utf-8', 'no-store'],
+    ]
+    for (const [url, mime, cacheControl] of expectations) {
+      const response = await state.protocol(new Request(url))
+      assert.equal(response.status, 200, url)
+      assert.equal(response.headers.get('Content-Type'), mime, url)
+      assert.equal(response.headers.get('Cache-Control'), cacheControl, url)
+      assert.ok(response.headers.get('Content-Security-Policy')?.includes("default-src 'none'"))
+    }
+    const missing = await state.protocol(new Request('design-app://app/kernel/nonexistent.wasm'))
+    assert.equal(missing.status, 404)
+  } finally {
+    await state.dispose()
+  }
 })
