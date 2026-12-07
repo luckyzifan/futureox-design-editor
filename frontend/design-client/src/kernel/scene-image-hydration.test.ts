@@ -526,7 +526,6 @@ test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-prof
       }
       expect(new Uint32Array(iccWin.buffer, iccWin.byteOffset, iccWin.length))
         .toEqual(new Uint32Array(expectedIcc.buffer, expectedIcc.byteOffset, expectedIcc.length))
-
       // Sparse bilinear-tap grid with duplicates and non-monotonic order matches
       // full linear decode bit-for-bit and hits the decoded cache on repeat calls.
       const xs = [0, 1, 1, 2, 18, 17, 63]

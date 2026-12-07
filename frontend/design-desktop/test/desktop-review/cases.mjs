@@ -1,5 +1,6 @@
 import { cold111, deep117 } from './gestures.mjs'
 import { nativeFigAssets, nativeFrameRecovery } from './native.mjs'
+import { openingTransition, workspaceOpening } from './opening.mjs'
 import { siblings } from './siblings.mjs'
 import { imagePressure, openAndNavigate, topology } from './views.mjs'
 
@@ -41,6 +42,14 @@ export const reviewCases = [
   { id: 'image-pressure-256', fixture: 'images', budgetMiB: 256, benchmark: true, timeoutMs: 115_000,
     run: (window, fixture) => imagePressure(window, fixture, true) },
   { id: 'dense-topology', fixture: 'topology', benchmark: true, timeoutMs: 170_000, run: topology },
+  { id: 'document-opening', fixture: 'fig', timeoutMs: 65_000,
+    run: (window, fixture) => openingTransition(window, fixture) },
+  { id: 'source-opening', fixture: 'images', timeoutMs: 95_000,
+    run: (window, fixture) => openingTransition(window, fixture, 'source') },
+  { id: 'source-menu-opening', fixture: 'images', timeoutMs: 95_000,
+    run: (window, fixture) => openingTransition(window, fixture, 'source-menu') },
+  { id: 'workspace-opening-figma', timeoutMs: 45_000, run: window => workspaceOpening(window, 'Figma') },
+  { id: 'workspace-opening-sketch', timeoutMs: 45_000, run: window => workspaceOpening(window, 'Sketch') },
   script('layout-shortcuts', 'check-desktop-selection-component-parity'),
   script('layout-isolation', 'check-sketch-figma-isolation'),
   script('compact-chrome', 'check-sketch-compact-window'),

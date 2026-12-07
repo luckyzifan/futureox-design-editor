@@ -139,15 +139,15 @@ export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, w
   return visible.filter(v=>focused!==undefined||!pageFits||v.missing).sort((a,b)=>b.area-a.area).slice(0,16).map(v=>v.index).sort((a,b)=>a-b)
 }
 export type SourceThumbnailCoverage=RefObject<((view:CanvasCamera,width:number,height:number,requirement?:'all'|'any',maximumScale?:number)=>boolean)|undefined>
-const Thumbnail=memo(function Thumbnail({item,index,src,loaded}:{item:SourceCanvasItem;index:number;src:string;loaded:Map<number,string>}){
+const Thumbnail=memo(function Thumbnail({item,index,src,loaded,onImageReady}:{item:SourceCanvasItem;index:number;src:string;loaded:Map<number,string>;onImageReady?:()=>void}){
   useLayoutEffect(()=>()=>{if(loaded.get(index)===src)loaded.delete(index)},[index,src,loaded])
   const b=item.placed
   return <image data-opening-material={index} data-opening-page={item.pageId} x={b.x} y={b.y} width={b.width} height={b.height}
-    preserveAspectRatio="none" href={src} onLoad={e=>{if(e.currentTarget.getAttribute('href')===src)loaded.set(index,src)}}/>
+    preserveAspectRatio="none" href={src} onLoad={e=>{if(e.currentTarget.getAttribute('href')===src){loaded.set(index,src);onImageReady?.()}}}/>
 })
-export function SourceOpeningSurface({source,view,width,height,pageId,focused,onDetail,onViewport,coverage,nativeRegions=[]}:{
+export function SourceOpeningSurface({source,view,width,height,pageId,focused,onDetail,onViewport,coverage,onImageReady,nativeRegions=[]}:{
   source:OpeningView;view:CanvasCamera;width:number;height:number;pageId?:string;focused?:number
-  onDetail?:(roots:number[])=>void;onViewport?:(box:SourceCanvasBox,density:number)=>void;coverage?:SourceThumbnailCoverage;nativeRegions?:readonly SourceCanvasBox[]
+  onDetail?:(roots:number[])=>void;onViewport?:(box:SourceCanvasBox,density:number)=>void;coverage?:SourceThumbnailCoverage;onImageReady?:()=>void;nativeRegions?:readonly SourceCanvasBox[]
 }) {
   const rows=useMemo(()=>source.items.map((item,index)=>({item,index})).filter(r=>!pageId||r.item.pageId===pageId),[source.items,pageId])
   const loaded=useMemo(()=>new Map<number,string>(),[source.owner.documentId,source.owner.sessionEpoch])
@@ -160,8 +160,8 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
     b.x+b.width>(cx-1)*sx && b.y+b.height>(cy-1)*sy && b.x<(cx+2)*sx && b.y<(cy+2)*sy):rows,[rows,sx,sy,cx,cy])
   const images=useMemo(()=>windowRows.map(({item,index})=>{
     const src=source.images.get(index)
-    return src?<Thumbnail key={index} item={item} index={index} src={src} loaded={loaded}/>:null
-  }),[windowRows,source.images,loaded])
+    return src?<Thumbnail key={index} item={item} index={index} src={src} loaded={loaded} onImageReady={onImageReady}/>:null
+  }),[windowRows,source.images,loaded,onImageReady])
   useLayoutEffect(()=>{
     if(!coverage)return
     coverage.current=(camera,w,h,requirement='all',maximumScale)=>{

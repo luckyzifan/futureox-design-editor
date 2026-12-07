@@ -3059,13 +3059,14 @@ test('default-on wholeViewportCommit commits atomically with physical camera, ac
   const opts100 = { backend: 'webgpu', width: 905, height: 922, view: view100, rasterProfile: 'analytic' }
   h.render(opts100)
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
-  // First sync carries wholeViewportCommit with physicalCamera (view * dpr) and skips livePreview/coverageTiles.
+  // First sync carries wholeViewportCommit with canonical renderCamera ({0,0,2}) + wholeViewportOrigin ({80,80}) and skips livePreview/coverageTiles.
   expect(worker.calls[0].options).toMatchObject({
     wholeViewportCommit: true,
+    wholeViewportOrigin: { x: 80, y: 80 },
     tileViewport: [],
     width: 1810,
     height: 1844,
-    view: { x: 80, y: 80, zoom: 2 },
+    view: { x: 0, y: 0, zoom: 2 },
   })
   expect(worker.calls[0].options.livePreview).toBeUndefined()
   expect(worker.calls[0].options.coverageTiles).toBeUndefined()
@@ -3089,6 +3090,7 @@ test('default-on wholeViewportCommit commits atomically with physical camera, ac
   await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
   expect(worker.calls[1].options).toMatchObject({
     wholeViewportCommit: true,
+    wholeViewportOrigin: { x: -332.5, y: -341 },
     tileViewport: [],
     width: 1810,
     height: 1844,
@@ -3168,4 +3170,39 @@ test('optional navigation preview Compositing memory budget exceeded recovers cl
   const parts = surfaceParts(h.render(opts))
   expect(parts.wrapper.props['data-error']).toBeUndefined()
   expect(onFallback).not.toHaveBeenCalled()
+})
+
+test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/figmaSubpixel filtered pages keep it', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  const filteredDoc = blank('unmanaged filtered sketch')
+  filteredDoc.nodes['fx-rect'] = {
+    id: 'fx-rect', kind: 'rectangle', name: 'Card', visible: true, locked: false, opacity: 1, blend: 'normal',
+    width: 200, height: 120, transform: [1, 0, 0, 1, 0, 0], children: [], fills: [], strokes: [],
+    effects: [{ kind: 'shadow', visible: true, radius: 12, spread: 0, offset: [0, 4], color: [0, 0, 0, 0.25] } as any],
+  } as any
+  filteredDoc.pages[0].children = ['fx-rect']
+
+  // Unmanaged analytic + visible shadow -> must NOT request wholeViewportCommit
+  const hSketch = harness(false, filteredDoc)
+  hSketch.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'analytic' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options.wholeViewportCommit).toBeUndefined()
+
+  // Same filtered page under figmaSubpixel (or color-managed) -> keeps wholeViewportCommit with canonical renderCamera
+  worker.calls.length = 0
+  const hFigma = harness(false, { ...filteredDoc, colorManagement: { documentSpace: 'srgb', displaySpace: 'srgb' } as any })
+  hFigma.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'figmaSubpixel' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options).toMatchObject({
+    wholeViewportCommit: true,
+    wholeViewportOrigin: { x: 80, y: 80 },
+    view: { x: 0, y: 0, zoom: 2 },
+  })
 })

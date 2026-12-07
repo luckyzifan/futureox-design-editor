@@ -816,12 +816,13 @@ fn warm_pose_area_programs(
     samples: bool,
     keep_phase: bool,
     device_shift: Option<(i32, i32)>,
+    soft_errors: bool,
 ) -> Result<(), String> {
     let mut jobs = Vec::new();
     for (id, entry) in prepared {
         if entry.support_culled || entry.bounds.empty() { continue; }
         let Some(node) = doc.nodes.get(id) else { continue; };
-        if !node.visible { continue; }
+        if !node.visible || (soft_errors && node.opacity <= 0.0) { continue; }
         let limit = entry.bounds.intersect(extent);
         if limit.empty() { continue; }
         let guard_key = canonical_guard_key(Some(entry), emission_guard);
@@ -843,7 +844,7 @@ fn warm_pose_area_programs(
     jobs.sort_by(|a, b| a.id.cmp(&b.id).then(a.shape.0.cmp(&b.shape.0)));
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = keep_phase;
+        let _ = (keep_phase, soft_errors);
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -872,8 +873,10 @@ fn warm_pose_area_programs(
                     keep_phase.then(|| Arc::clone(&job.contours)),
                 ))
             });
-            if outcome.is_err() {
-                cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+            if let Err(ref error) = outcome {
+                if !soft_errors || error == "PREVIEW_CANCELLED" {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                }
             }
             if let Ok(mut slot) = results_ref.lock() {
                 slot[index] = Some(outcome);
@@ -892,7 +895,7 @@ fn warm_pose_area_programs(
             match outcome {
                 Some(Ok(program)) => programs.insert(&job.id, job.shape, program),
                 Some(Err(error)) => {
-                    if failure.is_none() && error != "PREVIEW_CANCELLED" {
+                    if !soft_errors && failure.is_none() && error != "PREVIEW_CANCELLED" {
                         failure = Some(error);
                     }
                 }
@@ -3976,10 +3979,15 @@ impl Engine {
             && options.animation.is_none() && analytic.is_none() && stages.is_none()
             && backdrop_outputs.is_empty() && shadow_outputs.is_empty()
             && !gaussian_regions && gaussian_reduction == 0 && !source_filter_fields;
+        let dense_samples = !pose_samples && pose_leaf.is_none() && tile_demand.is_none()
+            && options.animation.is_none() && analytic.is_none() && stages.is_none()
+            && backdrop_outputs.is_empty() && shadow_outputs.is_empty()
+            && gaussian_reduction == 0 && !source_filter_fields
+            && prepared.len() >= 128;
         let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
-        if pose_samples {
+        if pose_samples || dense_samples {
             warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
-                options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift)?;
+                options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
         }
         let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some(leaf_id) = pose_leaf {
             if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()

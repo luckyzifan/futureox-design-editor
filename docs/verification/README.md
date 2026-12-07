@@ -23,6 +23,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-12-04 Sketch 2026.4.1 广色域描边、区段字重与文件回读](SKETCH_GAMUT_WEIGHT_FIG_20261204.zh-CN.md)
 - [2026-12-04 Sketch 2026.4.1 选择、原型起点、渐变描边和 FIG 区段轴](SKETCH_SELECTION_PREVIEW_INTEROP_20261204.zh-CN.md)
 - [2026-12-05 Windows Electron 画布 GPU 冷启动与首帧回退](WINDOWS_GPU_COLD_START_20261205.zh-CN.md)
+- [2026-12-07 整视口原子精修、PNG 分带缓存、直连编译端口与 GPU 表面回收](FAST_ATOMIC_REFINEMENT_20261207.zh-CN.md)
 - [2026-12-07 交互缩放、平移、拖拽跟手与超大 PNG 性能验收](INTERACTIVE_5X_DRAG_PAN_ZOOM_20261207.zh-CN.md)
 
 

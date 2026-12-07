@@ -39,6 +39,7 @@ pub(super) fn include_in_scene(record: &Value, records: &BTreeMap<String, Value>
             return false;
         };
         return str_of(parent_record, "type") != Some("DOCUMENT")
+            && bool_of(parent_record, "internalOnly") != Some(true)
             && !is_shared_style(parent_record);
     }
     true
@@ -234,6 +235,34 @@ fn guid_ref(record: &Value, key: &str) -> Option<String> {
     Some(guid_string(value))
 }
 
+fn style_link_ref<'a>(
+    record: &'a Value,
+    legacy_key: &'a str,
+    modern_key: &'a str,
+    key_to_style_id: &BTreeMap<String, String>,
+) -> Option<(&'a str, String)> {
+    if let Some(id) = guid_ref(record, legacy_key)
+        .filter(|id| id != "fig-0-0" && id != "0:0" && !id.starts_with("fig-4294967295-"))
+    {
+        return Some((legacy_key, id));
+    }
+    let modern = record.get(modern_key)?;
+    if let Some(key) = modern
+        .get("assetRef")
+        .and_then(|asset| str_of(asset, "key"))
+        .filter(|key| !key.is_empty())
+        && let Some(id) = key_to_style_id.get(key)
+    {
+        return Some((modern_key, id.clone()));
+    }
+    modern
+        .get("guid")
+        .filter(|v| v.is_object())
+        .map(guid_string)
+        .filter(|id| id != "fig-0-0" && id != "0:0" && !id.starts_with("fig-4294967295-"))
+        .map(|id| (modern_key, id))
+}
+
 fn variant_map(name: &str) -> Option<BTreeMap<String, String>> {
     if !name.contains('=') {
         return None;
@@ -269,10 +298,22 @@ pub(super) fn import_styles(
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
     let mut styles = BTreeMap::new();
+    let mut key_to_style_id = BTreeMap::new();
     let mut retained = Vec::new();
     for (id, record) in records {
         if !is_shared_style(record) {
             continue;
+        }
+        if let Some(asset_key) = str_of(record, "key")
+            .filter(|k| !k.is_empty())
+            .or_else(|| {
+                record
+                    .get("sharedStyleMasterData")
+                    .and_then(|m| str_of(m, "styleKey"))
+                    .filter(|k| !k.is_empty())
+            })
+        {
+            key_to_style_id.insert(asset_key.to_string(), id.clone());
         }
         let style_type = str_of(record, "styleType").unwrap_or("");
         if matches!(style_type, "GRID" | "EXPORT") {
@@ -309,21 +350,27 @@ pub(super) fn import_styles(
         let Some(node) = doc.nodes.get_mut(id) else {
             continue;
         };
-        for (field, key) in [
-            ("fills", "inheritFillStyleID"),
-            ("textStyle", "inheritTextStyleID"),
-            ("effects", "inheritEffectStyleID"),
+        for (field, legacy_key, modern_key) in [
+            ("fills", "inheritFillStyleID", "styleIdForFill"),
+            ("textStyle", "inheritTextStyleID", "styleIdForText"),
+            ("effects", "inheritEffectStyleID", "styleIdForEffect"),
         ] {
-            if let Some(style_id) = guid_ref(record, key) {
+            if let Some((source_key, style_id)) =
+                style_link_ref(record, legacy_key, modern_key, &key_to_style_id)
+            {
                 if style_ids.contains(&style_id) {
                     node.style_refs.insert(field.into(), style_id);
                 } else {
-                    push_untranslated(node, &format!("unresolved shared style {key}={style_id}"));
+                    push_untranslated(
+                        node,
+                        &format!("unresolved shared style {source_key}={style_id}"),
+                    );
                 }
             }
         }
         if guid_ref(record, "inheritFillStyleIDForStroke").is_some()
             || guid_ref(record, "inheritStrokeStyleID").is_some()
+            || record.get("styleIdForStrokeFill").is_some_and(Value::is_object)
         {
             push_untranslated(
                 node,

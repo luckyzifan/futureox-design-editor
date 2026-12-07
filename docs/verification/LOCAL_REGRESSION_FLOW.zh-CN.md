@@ -45,6 +45,8 @@ node scripts/run-desktop-review.mjs --case=cold-111-forward --case=cold-111-reve
 | `navigate-sketch`、`navigate-fig` | 200%、50%、150%、100% 缩放，空格平移，正反连续滚轮。记录每次到清晰的耗时和静止像素。 |
 | `image-window`、`image-pressure-256` | 在大文件的 S7 Dual Plus 定位投影小图层。验证正常预算的 50%、100%、226.7% 以及紧预算的 100%、50%。 |
 | `dense-topology` | 实文件概览、完整画板精修及 1000×700 窗口。每步要求原生清晰帧。 |
+| `document-opening`、`source-opening`、`source-menu-opening` | 从导入入口打开普通 FIG 和大型 Sketch，从文件菜单打开大型 Sketch。检查失败清理、同一个进度指示从读取交接到画布，以及实际帧或可见预览出来后退场。 |
+| `workspace-opening-figma`、`workspace-opening-sketch` | 在两套布局分别打开两个本机项目，检查首次加载的状态。点击标签、Sketch 快捷键和首页重访已就绪项目时，核对画布帧和加载层。 |
 | `layout-shortcuts`、`layout-isolation`、`compact-chrome`、`selection-colors` | 图层选择、快捷键隔离、组件来源及实例替换、紧凑窗口和选区颜色。 |
 | `library-operations`、`resource-actions`、`font-roundtrip` | 实窗编辑外部库、复制删除资源、字体权重、导出和回导。 |
 | `native-formats`、`native-sketch-export`、`wide-gamut-effects`、`metal-shader-exactness` | 现有 FIG、Sketch、PNG、宽色域效果和 Metal 着色器读回检查。用 `--list` 查看需要原生 Sketch 的用例。 |

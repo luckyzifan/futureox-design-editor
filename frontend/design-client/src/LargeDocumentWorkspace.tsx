@@ -7,6 +7,7 @@ import { Editor } from './engine'
 import { blank, type DesignDocument, type Point } from './model'
 import type {SourceCanvasSnapshot,SourceCanvasItem} from './desktop'
 import type {NativeSourceStatus} from './kernel/NativeSourceSurface'
+import type { DocumentOpeningStage } from './document-opening'
 import {deferOverlappingMaterialScope,includesMaterials,materialScope,rememberedMaterialScope,rememberPublishedScope,thumbnailScale,visibleMaterialWindow,firstVisibleMaterialKeys,smallerMaterialRequest} from './source-material-scope'
 import {fitBounds}from'./canvas-camera'
 import { commitPendingEdits, hasPendingEdits, registerPendingEdit, pendingEditsChanged, subscribePendingEdits } from './pending-edits'
@@ -39,6 +40,7 @@ function stageRejectionDetail(label: string, message: string) {
 export type SourceWorkspace = {
   editor:Editor; ready:boolean; busy:boolean; locked:boolean; dirty:boolean; name:string; notice:string; error:string
   failureStage?:SourceFailureStage; stageReport?:SourceStageReport
+  onOpeningStatus?:(status:'ready'|'failed')=>void
   canvas:RefObject<HTMLDivElement|null>; navigation:ReactNode; showLayers:boolean; warnings:string[]
   dismissWarnings():void; dismissError?():void; cancel():void; save():Promise<void>; exportFile():Promise<void>; leave():Promise<void>; openFile(file:File):Promise<void>
   prepareExport(open:()=>void):void
@@ -53,7 +55,7 @@ export type SourceWorkspace = {
 }
 /** Source storage owns the full archive and commits only its admitted workset.
  * UI is the ordinary App workbench; no separate Canvas/Inspector implementation. */
-export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,onWindowClose,renderWorkbench}:{bridge:LargeDocumentBridge;initialFile?:File;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode}) {
+export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening}:{bridge:LargeDocumentBridge;initialFile?:File;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void}) {
   const { locale, tr } = useProfessionalDialogText()
   const [editor]=useState(()=>new Editor(blank()))
   const state=useSyncExternalStore(editor.subscribe,editor.panelSnapshot)
@@ -124,6 +126,18 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
   const itemsForSnapshot=useRef<SourceCanvasItem[]>([]),catalogueStatus=useRef<LargeDocumentStatus|null>(null);
   const nativeSnapshotRef=useRef(nativeSnapshot);nativeSnapshotRef.current=nativeSnapshot
   const [busy,setBusy]=useState(false),busyRef=useRef(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
+  const firstOpeningReported = useRef(false)
+  const onOpeningStatus = useCallback((result: 'ready' | 'failed') => {
+    if (!onInitialOpening || firstOpeningReported.current) return
+    firstOpeningReported.current = true
+    if (result === 'ready') onInitialOpening('canvas')
+    onInitialOpening(result)
+  }, [onInitialOpening])
+  useEffect(() => {
+    if (!onInitialOpening || firstOpeningReported.current) return
+    if (error) onOpeningStatus('failed')
+    else if (status || opening) onInitialOpening('canvas')
+  }, [error, onInitialOpening, onOpeningStatus, opening, status])
   const [failureStage,setFailureStage]=useState<SourceFailureStage>()
   const failureStageRef=useRef<SourceFailureStage|undefined>(undefined)
   const [stageRejection,setStageRejection]=useState<Partial<Record<SourceFailureStage,string>>>({})
@@ -462,7 +476,10 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
       if(board)row={...board,pageId:page.id} as CanvasSelection
     }
     if(row){await load(row);setViewTab('source')}
-    else setNotice('此文件没有可显示的页面或画板。')
+    else {
+      setNotice('此文件没有可显示的页面或画板。')
+      onOpeningStatus('failed')
+    }
   }
   const ensureStatus=async()=>{
     if(statusRef.current)return statusRef.current
@@ -770,6 +787,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
   const missingScope=!!knownKeys&&neededKeys.length>0&&
     !(nativeSnapshot?.viewportSubset?shared:includesMaterials(knownKeys,neededKeys))
   return renderWorkbench({editor,ready:!!active||overview||!!opening,busy,locked:editorLocked,dirty:!!active&&editor.authoredDocument!==baseline.current,
+    onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
     name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,warnings,
     prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
@@ -802,6 +820,6 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
       onStatus:status=>{if(status.phase==='error'){setFailedOpeningToken(earlyDisplay.token);setShowOpening(true)}},
       openPoint:openPreviewPoint,
     }:undefined,
-    dismissWarnings:()=>setWarnings([]),dismissError:()=>setError(''),cancel:()=>{abort.current?.abort();void bridge.cancel().catch(error=>setError(String(error)))},
+    dismissWarnings:()=>setWarnings([]),dismissError:()=>setError(''),cancel:()=>{onOpeningStatus('failed');abort.current?.abort();void bridge.cancel().catch(error=>setError(String(error)))},
     save:saveSource,exportFile,leave,openFile})
 }

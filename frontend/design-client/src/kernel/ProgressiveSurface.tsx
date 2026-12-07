@@ -1904,7 +1904,19 @@ export function ProgressiveSurfaceImpl(
     const atomicViewportRefine = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
     const physW = Math.ceil(width * dpr), physH = Math.ceil(height * dpr)
     const physicalCamera = { x: view.x * dpr, y: view.y * dpr, zoom: view.zoom * dpr }
+    // Unmanaged analytic pages with visible filtering effects rely on crop-anchored
+    // prefix-sum blur/shadow passes whose 1-LSB rounding and peak intermediate surfaces
+    // depend on the 512px tile lattice; keep them on atomic tiled refinement.
+    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !filteredContent
+    const wholeViewportCropX = renderCamera.x - physicalCamera.x
+    const wholeViewportCropY = renderCamera.y - physicalCamera.y
+    const wholeViewportCropAligned =
+      Number.isSafeInteger(Math.round(wholeViewportCropX)) &&
+      Number.isSafeInteger(Math.round(wholeViewportCropY)) &&
+      Math.abs(Math.round(wholeViewportCropX) - wholeViewportCropX) <= 1e-7 &&
+      Math.abs(Math.round(wholeViewportCropY) - wholeViewportCropY) <= 1e-7
     const canReuseCommittedViewport = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+      wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
       !cameraMoving && !zooming && !props.panGestureActive &&
       !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
@@ -1912,7 +1924,7 @@ export function ProgressiveSurfaceImpl(
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
       physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304
     const canWholeViewportRefineBase = canReuseCommittedViewport &&
-      !navigationZoom.active && !props.interaction?.active
+      !navigationZoom.active && !props.interaction?.active && !retainedEditViewport
     const matchingCommittedViewport = () => {
       if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
       const device = previewDevice.current
@@ -2001,13 +2013,14 @@ export function ProgressiveSurfaceImpl(
               pageId,
               width: physW,
               height: physH,
-              view: physicalCamera,
+              view: renderCamera,
               transparent: false,
               grid: props.grid, checkerboard: props.checkerboard,
               pixelPreview: props.pixelPreview || undefined,
               rasterProfile,
               tileViewport: [],
               wholeViewportCommit: true,
+              wholeViewportOrigin: { x: physicalCamera.x, y: physicalCamera.y },
               renderIntent: 'canvas',
               ...(props.presentationEpoch === undefined ? {} : {
                 tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
@@ -3311,7 +3324,7 @@ export function ProgressiveSurfaceImpl(
         if (!props.progressiveBlurWarm) progressiveWarmAttempt.current = undefined
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
-        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture && plan.length >= 4
+        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture && !matchedPreflight && plan.length >= 4
         let wholeViewportAttempted = false
         if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
@@ -3357,10 +3370,10 @@ export function ProgressiveSurfaceImpl(
                     if (pendingLocalizedDamage.current === localState) pendingLocalizedDamage.current = null
                   }
                   const job = c.render(doc, { pageId, width: Math.ceil(width * dpr), height: Math.ceil(height * dpr),
-                    view: syncWholeViewport ? physicalCamera : renderCamera, transparent: false, grid: props.grid, checkerboard: props.checkerboard,
+                    view: renderCamera, transparent: false, grid: props.grid, checkerboard: props.checkerboard,
                     pixelPreview: props.pixelPreview || undefined, rasterProfile, tileViewport: [],
                     ...(inlineRepairTiles && !syncWholeViewport ? { canonicalRepairTiles: inlineRepairTiles } : {}),
-                    ...(syncWholeViewport ? { wholeViewportCommit: true } : {}),
+                    ...(syncWholeViewport ? { wholeViewportCommit: true, wholeViewportOrigin: { x: physicalCamera.x, y: physicalCamera.y } } : {}),
                     renderIntent: 'canvas',
                     ...(captureFocus && { zoomFocusCapture: captureFocus }),
                     ...(props.progressiveBlurRepair && { progressiveBlurRepair: true }),
