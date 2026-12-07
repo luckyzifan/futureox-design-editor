@@ -131,19 +131,28 @@ export function networkWalks(g: Network): Walk[] {
     }
   return result
 }
-export function edgePoints(g: Network, e: Edge, reverse = false, tolerance = 0.2): Point[] {
-  const a = g.vertices.find((v) => v.id === e.from)!,
-    d = g.vertices.find((v) => v.id === e.to)!
+/** One id-to-vertex map per network traversal; callers that only have the
+ * network can omit it and pay one lookup instead. */
+export type VertexIndex = ReadonlyMap<string, { id: string; x: number; y: number }>
+export function vertexIndex(g: Network): VertexIndex {
+  return new Map(g.vertices.map((v) => [v.id, v]))
+}
+export function edgePoints(g: Network, e: Edge, reverse = false, tolerance = 0.2, vertices?: VertexIndex): Point[] {
+  const index = vertices ?? vertexIndex(g),
+    a = index.get(e.from)!,
+    d = index.get(e.to)!
   if (!a || !d) return []
   const ps = e.c1 || e.c2 ? flattenCubic(a, e.c1 || a, e.c2 || d, d, tolerance) : [a, d]
   return reverse ? ps.reverse() : ps
 }
-export function walkPoints(g: Network, w: Walk): Point[] {
-  return w.edges.flatMap((h) => edgePoints(g, h.edge, h.reverse).slice(0, -1))
+export function walkPoints(g: Network, w: Walk, vertices?: VertexIndex): Point[] {
+  const index = vertices ?? vertexIndex(g)
+  return w.edges.flatMap((h) => edgePoints(g, h.edge, h.reverse, 0.2, index).slice(0, -1))
 }
-export function edgeD(g: Network, e: Edge, reverse = false, move = true): string {
-  const a = g.vertices.find((v) => v.id === (reverse ? e.to : e.from))!,
-    d = g.vertices.find((v) => v.id === (reverse ? e.from : e.to))!
+export function edgeD(g: Network, e: Edge, reverse = false, move = true, vertices?: VertexIndex): string {
+  const index = vertices ?? vertexIndex(g),
+    a = index.get(reverse ? e.to : e.from)!,
+    d = index.get(reverse ? e.from : e.to)!
   if (!a || !d) return ''
   const c1 = (reverse ? e.c2 : e.c1) || a,
     c2 = (reverse ? e.c1 : e.c2) || d
@@ -180,17 +189,23 @@ export function strokeWalks(g: Network): Walk[] {
   return result
 }
 function filledWalks(g:Network) {
-  return networkWalks(g).filter(w=>g.filledFaces===undefined || g.filledFaces.some(f=>JSON.stringify([...new Set(f)].sort())===JSON.stringify([...new Set(w.edges.map(h=>h.edge.id))].sort())))
+  if (g.filledFaces === undefined) return networkWalks(g)
+  const faces = g.filledFaces.map(face => new Set(face))
+  return networkWalks(g).filter(w => {
+    const ids = new Set(w.edges.map(h => h.edge.id))
+    return faces.some(face => face.size === ids.size && [...ids].every(id => face.has(id)))
+  })
 }
 export function networkD(g: Network, fill = false): string {
+  const vertices = vertexIndex(g)
   return fill
     ? filledWalks(g)
-        .map((w) => w.edges.map((h, i) => edgeD(g, h.edge, h.reverse, i === 0)).join('') + 'Z')
+        .map((w) => w.edges.map((h, i) => edgeD(g, h.edge, h.reverse, i === 0, vertices)).join('') + 'Z')
         .join(' ')
     : strokeWalks(g)
         .map(
           (w) =>
-            w.edges.map((h, i) => edgeD(g, h.edge, h.reverse, i === 0)).join('') +
+            w.edges.map((h, i) => edgeD(g, h.edge, h.reverse, i === 0, vertices)).join('') +
             (w.closed ? 'Z' : ''),
         )
         .join(' ')
@@ -479,7 +494,7 @@ export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean 
   if (n.fills.some((f) => f.visible) && pointInContours(p, contours(n), n.network?.fillRule))
     return true
   const paths = n.network
-    ? n.network.edges.map((e) => edgePoints(n.network!, e))
+    ? (() => { const index = vertexIndex(n.network!); return n.network!.edges.map((e) => edgePoints(n.network!, e, false, 0.2, index)) })()
     : [n.kind === 'line' ? primitivePoints(n) : [...primitivePoints(n), primitivePoints(n)[0]]]
   const width = Math.max(0, ...n.strokes.filter((s) => s.visible).map((s) => s.width))
   if (!width) return false
