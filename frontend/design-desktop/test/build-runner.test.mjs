@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { quoteForCmd, resolveCommand, runBuildCommand, spawnPlan } from '../scripts/lib/run-command.mjs'
+
+async function toolDirectory(t) {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-run-command-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const shims = path.join(root, 'npm shims & tools')
+  await mkdir(shims, { recursive: true })
+  return { root, shims }
+}
+
+test('a Windows lookup prefers the real executable over the .cmd shim', async t => {
+  const { shims } = await toolDirectory(t)
+  await writeFile(path.join(shims, 'bun.exe'), 'binary')
+  await writeFile(path.join(shims, 'bun.cmd'), 'shim')
+  const resolved = resolveCommand('bun', { platform: 'win32', env: { PATH: shims, PATHEXT: '.COM;.EXE;.BAT;.CMD' } })
+  assert.equal(path.basename(resolved), 'bun.exe')
+  // A path that contains spaces and shell metacharacters stays one argv entry.
+  const plan = spawnPlan('bun', ['run', 'build:kernel'], { platform: 'win32', env: { PATH: shims } })
+  assert.deepEqual(plan, { command: resolved, args: ['run', 'build:kernel'], shell: false })
+})
+
+test('a .cmd-only tool is invoked through cmd.exe with quoted argv, never with raw metacharacters', async t => {
+  const { shims } = await toolDirectory(t)
+  await writeFile(path.join(shims, 'legacy.cmd'), '@echo off\r\n')
+  const env = { PATH: shims, PATHEXT: '.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe' }
+  const plan = spawnPlan('legacy', ['--out=C:\\a b\\c&d'], { platform: 'win32', env })
+  assert.equal(plan.command, 'C:\\Windows\\System32\\cmd.exe')
+  assert.deepEqual(plan.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.ok(plan.args[3].includes('"--out=C:\\a b\\c&d"'))
+  assert.throws(() => quoteForCmd('100%done'), /percent signs/)
+  assert.throws(() => quoteForCmd('line\nbreak'), /percent signs|newlines/)
+  assert.throws(() => spawnPlan('legacy', ['100%'], { platform: 'win32', env }), /percent signs/)
+})
+
+test('a missing tool, an empty PATH, and a failing command fail loudly', async t => {
+  const { shims } = await toolDirectory(t)
+  const env = { PATH: '', PATHEXT: '.EXE' }
+  assert.equal(resolveCommand('cargo', { platform: 'win32', env }), 'cargo')
+  assert.throws(() => runBuildCommand('cargo', ['build'], process.cwd(), {
+    platform: 'win32',
+    spawn: () => ({ status: 3, signal: null }),
+  }), /cargo failed \(3\)/)
+  assert.throws(() => runBuildCommand('cargo', ['build'], process.cwd(), {
+    platform: 'win32',
+    spawn: () => ({ error: new Error('ENOENT') }),
+  }), /ENOENT/)
+  const plan = spawnPlan('bash', ['--list'], { platform: 'linux', env: { PATH: shims } })
+  assert.deepEqual(plan, { command: 'bash', args: ['--list'], shell: false })
+})
