@@ -13,6 +13,24 @@ export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:num
 export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
+
+/** True only when the overlay command struct will rasterize visible GPU chrome.
+ * Empty structs must not mark frames as overlay-contaminated and block clean
+ * NavigationBacking capture. */
+export function hasVisibleCanvasOverlay(
+  overlay: CanvasOverlay | undefined,
+  zoom: number,
+  atomic = false,
+): boolean {
+  if (!overlay) return false
+  return Boolean(
+    overlay.selection ||
+    overlay.labels?.length ||
+    overlay.measurements?.length ||
+    overlay.guides?.length ||
+    (!atomic && overlay.pixelGrid && zoom >= 4),
+  )
+}
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
   alignmentGuide = srgbUnit(ALIGNMENT_GUIDE)
 

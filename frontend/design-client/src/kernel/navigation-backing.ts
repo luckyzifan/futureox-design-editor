@@ -6,6 +6,19 @@ import type { ResidentAcknowledgement } from './resident-presentation'
 /** The worker reserves this optional browser bitmap in the display ledger. */
 export const NAVIGATION_BACKING_BYTES = 1024 * 1024
 export const MAX_NAVIGATION_GAPS = 64
+export const MAX_NAVIGATION_TILE_DIM = 4096
+
+/** Bounded copy dimensions for warming a clean resident GPU tile into the
+ * 1 MiB navigation atlas. Regular <=514px tiles copy 1:1; larger committed
+ * viewport tiles downscale on the GPU within <=1024px and 1 MiB. */
+export function navigationTileCopySize(width: number, height: number): { width: number; height: number } | undefined {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+      width < 1 || height < 1 || width > MAX_NAVIGATION_TILE_DIM || height > MAX_NAVIGATION_TILE_DIM) return
+  if (width <= 514 && height <= 514) return { width, height }
+  const ratio = Math.min(1, 1024 / Math.max(width, height),
+    Math.sqrt(NAVIGATION_BACKING_BYTES / (4 * width * height)))
+  return { width: Math.max(1, Math.floor(width * ratio)), height: Math.max(1, Math.floor(height * ratio)) }
+}
 export type ScreenRect = { x: number; y: number; width: number; height: number }
 export type CameraWindow = { view: CanvasCamera; width: number; height: number }
 
@@ -235,6 +248,7 @@ export class NavigationBacking {
   private generation = 0
   private lastClip = ''
   private atlas?: {bounds: ScreenRect; covered: Map<number, ScreenRect>; complete: boolean}
+  private realComplete = false
   private tried = new Set<number>()
   private copying = false
   private granted = false
@@ -253,6 +267,7 @@ export class NavigationBacking {
     this.generation++
     this.frame = undefined
     this.atlas = undefined
+    this.realComplete = false
     this.tried.clear()
     this.lastCapture = ''
     this.captureSerial = 0
@@ -266,6 +281,7 @@ export class NavigationBacking {
       this.generation++
       this.frame = undefined
       this.atlas = undefined
+      this.realComplete = false
       this.tried.clear()
       this.lastCapture = ''
       this.hide()
@@ -301,10 +317,18 @@ export class NavigationBacking {
         !source.width || !source.height) return
     if (page) {
       this.useBounds(page)
+      // Once real presented pixels or warmed tiles already cover the entire
+      // <=1024px page atlas, re-reading back narrower zoom frames onto the
+      // same bounded canvas adds GPU-to-2D sync stalls without adding coverage.
+      if (this.hasCompleteOverview) return
       const region = {x:-frame.view.x/frame.view.zoom,y:-frame.view.y/frame.view.zoom,
         width:frame.width/frame.view.zoom,height:frame.height/frame.view.zoom}
       const key = JSON.stringify(region)
       if (this.lastCapture === key) return
+      if (this.realRegionCovered(region, page)) {
+        this.lastCapture = key
+        return
+      }
       // Sixteen rotating slots forgot the wide page after a pinch. Keep that
       // region and drop only a smaller one. The slot count stays bounded.
       this.dropSmallestCoverage()
@@ -372,11 +396,33 @@ export class NavigationBacking {
     ctx.clearRect(left,top,w,h)
     ctx.drawImage(source,gutter,gutter,source.width-2*gutter,source.height-2*gutter,left,top,w,h)
     this.atlas.covered.set(id,region)
-    if (!this.atlas.complete && (contains(region,bounds) ||
-        tilesCoverBounds([...this.atlas.covered.values()].map((rect,index) => ({...rect,key:String(index),zoom:1,gutter:0})),bounds)))
-      this.atlas.complete = true
+    if (!this.realComplete) {
+      const realRects = this.realCoveredRects()
+      if (contains(region, bounds) ||
+          tilesCoverBounds(realRects.map((rect, index) => ({ ...rect, key: String(index), zoom: 1, gutter: 0 })), bounds)) {
+        this.realComplete = true
+        this.atlas.complete = true
+      }
+    }
     this.lastClip=''
     return true
+  }
+
+  private realCoveredRects(): ScreenRect[] {
+    if (!this.atlas) return []
+    const rects: ScreenRect[] = []
+    for (const [id, rect] of this.atlas.covered) if (id !== 0) rects.push(rect)
+    return rects
+  }
+
+  private realRegionCovered(region: ScreenRect, bounds: ScreenRect): boolean {
+    if (!this.atlas) return false
+    if (this.realComplete) return true
+    const clipped = intersect(region, bounds)
+    if (!clipped) return true
+    const realRects = this.realCoveredRects()
+    if (!realRects.length) return false
+    return tilesCoverBounds(realRects.map((rect, index) => ({ ...rect, key: String(index), zoom: 1, gutter: 0 })), clipped)
   }
 
   /** Only the immutable source capability can seed this atlas. Draw behind
@@ -411,7 +457,13 @@ export class NavigationBacking {
   /** True when the current scope already captured the full page overview from a
    * presented viewport framebuffer, making per-tile overview readbacks redundant. */
   get hasCapturedCompleteOverview() {
-    return !!this.atlas?.complete && this.lastCapture !== ''
+    return !!this.atlas?.complete && this.realComplete && this.lastCapture !== ''
+  }
+
+  /** True when real presented framebuffers or warmed resident GPU tiles (not
+   * merely a low-resolution source thumbnail seed) already cover the full page. */
+  get hasCompleteOverview() {
+    return !!this.atlas?.complete && this.realComplete
   }
 
   /** Copy already-rasterized page tiles while the display worker is available.
@@ -421,8 +473,8 @@ export class NavigationBacking {
     copy: (id: number, consume: (bitmap: ImageBitmap) => void) => Promise<void>, refresh: () => void) {
     if (!this.granted || !this.scope || !bounds || bounds.width <= 0 || bounds.height <= 0 ||
         ![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite)) return
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.hasCapturedCompleteOverview) return
     this.useBounds(bounds)
+    if (this.hasCompleteOverview) return
     if (this.copying) return
     const generation = this.generation
     if (this.tried.size >= 64) {
@@ -432,19 +484,39 @@ export class NavigationBacking {
         this.atlas?.covered.delete(id)
       }
     }
-    const candidates = tiles.filter(t => t.gpuTile && !this.tried.has(t.gpuTile) && t.width <= 514 && t.height <= 514 &&
-      t.zoom > 0 && Math.max(bounds.width,bounds.height)*t.zoom <= 4096)
+    const tileRegion = (t: RasterTile) => {
+      const gutter = t.gutter ?? 1
+      return {
+        gutter,
+        region: {
+          x: (t.x + gutter - (t.phaseX ?? 0)) / t.zoom,
+          y: (t.y + gutter - (t.phaseY ?? 0)) / t.zoom,
+          width: (t.width - 2 * gutter) / t.zoom,
+          height: (t.height - 2 * gutter) / t.zoom,
+        },
+      }
+    }
+    const candidates = tiles.filter(t => {
+      if (!t.gpuTile || this.tried.has(t.gpuTile) || !(t.zoom > 0)) return false
+      const eligible = t.width <= 514 && t.height <= 514
+        ? Math.max(bounds.width, bounds.height) * t.zoom <= 4096
+        : t.committedViewport === true && (t.gutter ?? 1) === 0 &&
+          navigationTileCopySize(t.width, t.height) !== undefined
+      if (!eligible) return false
+      const { region } = tileRegion(t)
+      return !!intersect(region, bounds) && !this.realRegionCovered(region, bounds)
+    })
     if (!candidates.length || this.tried.size >= 64) return
     const tile = candidates[0], id = tile.gpuTile!, scope = this.scope
-    const gutter = tile.gutter ?? 1
-    const region = { x:(tile.x + gutter - (tile.phaseX ?? 0)) / tile.zoom,
-      y:(tile.y + gutter - (tile.phaseY ?? 0)) / tile.zoom,
-      width:(tile.width-2*gutter)/tile.zoom, height:(tile.height-2*gutter)/tile.zoom }
+    const { gutter, region } = tileRegion(tile)
+    const expectedSize = tile.committedViewport && gutter === 0 ? navigationTileCopySize(tile.width, tile.height) : undefined
     this.tried.add(id)
     this.copying = true
     let copied = false
     void copy(id, bitmap => {
-      if (this.scope !== scope || this.generation !== generation || bitmap.width !== tile.width || bitmap.height !== tile.height || !intersect(region,bounds)) return
+      const sizeMatches = (bitmap.width === tile.width && bitmap.height === tile.height) ||
+        (!!expectedSize && bitmap.width === expectedSize.width && bitmap.height === expectedSize.height)
+      if (this.scope !== scope || this.generation !== generation || !sizeMatches || !intersect(region,bounds)) return
       copied = this.paintRegion(bitmap,bounds,region,gutter,id)
     }).catch(() => {
       // A busy worker or a declined reservation can be retried on the next

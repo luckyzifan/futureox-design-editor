@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { descriptorPresenter } from '../descriptor-presenter.test-helper'
 import { ResidentPresentation } from '../resident-presentation'
 import { cameraPreviewCoverage } from './camera-preview'
+import { residentFrameMessage } from './resident-frame'
 import type { ResidentFrame } from './resident-presenter'
 import type { PresentedFrame } from '../Surface'
 
@@ -75,4 +76,17 @@ test('actual placeholder receipt cannot promote an exact staged context or a sna
   expect(p.resolve(actual)?.preview).toBe(true)
   expect(snapshot(actual)?.preview).toBe(true)
   expect(p.resolve({ ...actual, preview: false })?.preview).toBe(false)
+})
+
+test('cameraPreview background color passes opaque sRGB through the wire and renders temporary gaps cleanly', () => {
+  const f = descriptorPresenter(() => {}), content = proof(), tile = f.presenter.capture(16, 16, undefined, content)
+  f.presenter.draw(frame([item(tile.id)]))
+  const opaqueBg: [number, number, number, number] = [30 / 255, 30 / 255, 30 / 255, 1]
+  const moved = { ...frame([item(tile.id)], 4), cameraPreview: { anchor: tile.id, background: opaqueBg } }
+  const wire = residentFrameMessage(moved)
+  expect(wire.cameraPreview).toEqual({ anchor: tile.id, background: opaqueBg })
+  expect(residentFrameMessage({ ...moved, cameraPreview: { anchor: tile.id, background: [1, 0, 0, 0.5] } }).cameraPreview).toEqual({ anchor: tile.id })
+  f.presenter.draw(wire)
+  expect(f.reports.at(-1)).toMatchObject({ cameraPreview: true, previewPendingPixels: 64, presented: { preview: true } })
+  f.presenter.dispose()
 })

@@ -218,3 +218,34 @@ test('an exact composed viewport is copied on the same pixel lattice and resampl
   f.presenter.acceptPresentation(zoomed.presented.presentationToken)
   f.presenter.dispose()
 })
+
+test('empty overlay commands report gpuOverlay=false and large committed tiles downscale within 1 MiB for navigation warming', async () => {
+  const f = descriptorPresenter(() => {}, true)
+  const tile = f.presenter.capture(2048, 1280, undefined, { owner: {}, contract: 'page' })
+  f.presenter.draw({
+    view: { x: 0, y: 0, zoom: 1 }, width: 1024, height: 640, dpr: 2,
+    overlay: { pixelGrid: false, labels: [], measurements: [], transforms: {} },
+    items: [{ active: true, layer: 1, gutter: 0, tile: { key: 'commit', serial: 1, gpuTile: tile.id, x: 0, y: 0, width: 2048, height: 1280, zoom: 2 } }],
+  })
+  f.queue.completeThrough(f.queue.epoch)
+  await flush()
+  const frame = f.reports.at(-1) as any
+  expect(frame.presented.gpuOverlay).toBe(false)
+  expect(frame.presented.navigationBackingBytes).toBe(1024 * 1024)
+  frame.bitmap.close()
+  f.presenter.acceptPresentation(frame.presented.presentationToken)
+
+  const pending = f.presenter.captureNavigationTile(tile.id, 881)
+  f.queue.completeThrough(f.queue.epoch)
+  const result = await pending
+  expect(result.navigationToken).toBe(881)
+  expect(Math.max(result.bitmap.width, result.bitmap.height)).toBeLessThanOrEqual(1024)
+  const reservedBytes = result.bitmap.width * result.bitmap.height * 4
+  expect(reservedBytes).toBeLessThanOrEqual(1024 * 1024)
+  expect(f.presenter.payloadStats).toMatchObject({ pendingCaptures: 1, captureReservedBytes: reservedBytes })
+  result.bitmap.close()
+  f.presenter.releaseNavigationTransfer(881)
+  await flush()
+  expect(f.presenter.payloadStats).toMatchObject({ pendingCaptures: 0, captureReservedBytes: 0 })
+  f.presenter.dispose()
+})

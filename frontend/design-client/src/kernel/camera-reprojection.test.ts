@@ -395,3 +395,27 @@ test('a wider panBacking restores its CSS dimensions even when a layout effect r
   expect(f.canvas.style.height).toBe('176px')
   f.projection.dispose()
 })
+
+test('temporary navigation gap strips use the page background color and clearZoomHold cancels pending retry timers', () => {
+  vi.useFakeTimers()
+  try {
+    const f = fixture(), settled = vi.fn(), projection = new CameraReprojection(f.canvas, f.host, settled)
+    projection.update(f.backing, { x: 30, y: 25, zoom: 1 }, 100, 80, true, undefined, false, '#1e1e1e')
+    const gaps = [...f.host.querySelectorAll('div')].filter(e => e.style.display === 'block')
+    expect(gaps.length).toBeGreaterThan(0)
+    expect(gaps.every(e => e.style.background === 'rgb(30, 30, 30)')).toBe(true)
+
+    // Page background update refreshes gap strip color without affecting settled frames.
+    projection.update(f.backing, { x: 30, y: 25, zoom: 1 }, 100, 80, true, undefined, false, '#2b3a4a')
+    expect(gaps.every(e => e.style.background === 'rgb(43, 58, 74)')).toBe(true)
+
+    // clearZoomHold cancels the 80ms zoom timer immediately.
+    projection.update(f.backing, { x: 30, y: 25, zoom: 2 }, 100, 80, true, undefined, false, '#2b3a4a')
+    expect(projection.zooming).toBe(true)
+    projection.clearZoomHold()
+    expect(projection.zooming).toBe(false)
+    vi.advanceTimersByTime(100)
+    expect(settled).not.toHaveBeenCalled()
+    projection.dispose()
+  } finally { vi.useRealTimers() }
+})

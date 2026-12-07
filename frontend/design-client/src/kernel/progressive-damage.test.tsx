@@ -3187,3 +3187,223 @@ test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/f
     view: { x: 0, y: 0, zoom: 2 },
   })
 })
+
+test('committedViewport tiles stay eligible for continuityPlan underlay and schedule bounded overview warming after settle', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  const doc = blank('Whole viewport continuity')
+  const h = harness(false, doc)
+  const device = () => ({ client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  const overview = { x: 0, y: 0, width: 2400, height: 1800 }
+
+  // 1. Settle at 100% via wholeViewportCommit (!pageFitsView -> schedules idle warmOverview maintenance).
+  const view100 = { x: 0, y: 0, zoom: 1 }
+  const opts100 = { backend: 'webgpu' as const, width: 900, height: 700, view: view100, rasterProfile: 'analytic' as const, overview }
+  h.render(opts100)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options.wholeViewportCommit).toBe(true)
+  worker.calls[0].progress({
+    key: 'whole-100', x: 0, y: 0, width: 1800, height: 1400, zoom: 2, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 951, backend: 'webgpu', cached: false,
+  })
+  worker.calls[0].resolve({ retainedCommit: true, milliseconds: 8, compileMs: 2, graphMs: 4, finishMs: 1 })
+  await flushRasterWork()
+  let parts = surfaceParts(h.render(opts100))
+  parts.compositor.props.onReady('whole-100', parts.compositor.props.items.find((i: any) => i.tile.gpuTile === 951).tile.serial, false)
+  parts = surfaceParts(h.render(opts100))
+  parts.compositor.props.onPresented({ view: view100, width: 900, height: 700, dpr: 2, interaction: false, ids: [951] },
+    parts.compositor.props.presentation, device())
+  parts = surfaceParts(h.render(opts100))
+  expect(parts.wrapper.props['data-detail-ready']).toBe('true')
+  // Whole-viewport settle still schedules background warmOverview and its readiness predicate accepts committedViewport!
+  expect(worker.maintenance.length).toBeGreaterThanOrEqual(1)
+  expect(worker.maintenance.at(-1).current()).toBe(true)
+
+  // 2. Settle at 50% (wider) via wholeViewportCommit too, then return to 100% and zoom out to 75%:
+  // the wider 50% committedViewport tile (gpuTile 952) must appear in continuityPlan underlay!
+  const view50 = { x: 0, y: 0, zoom: 0.5 }
+  const opts50 = { ...opts100, view: view50, commandCamera: true }
+  h.render(opts50)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  worker.calls[1].progress({
+    key: 'whole-50', x: 0, y: 0, width: 1800, height: 1400, zoom: 1, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 952, backend: 'webgpu', cached: false,
+  })
+  worker.calls[1].resolve({ retainedCommit: true, milliseconds: 7, compileMs: 2, graphMs: 3, finishMs: 1 })
+  await flushRasterWork()
+  parts = surfaceParts(h.render(opts50))
+  parts.compositor.props.onReady('whole-50', parts.compositor.props.items.find((i: any) => i.tile.gpuTile === 952).tile.serial, false)
+  parts = surfaceParts(h.render(opts50))
+  parts.compositor.props.onPresented({ view: view50, width: 900, height: 700, dpr: 2, interaction: false, ids: [952] },
+    parts.compositor.props.presentation, device())
+  h.render(opts50)
+
+  // Zoom in to 100% (reuses cached whole-100) then zoom out to 75%: whole-50 (gpuTile 952) must supply continuity underlay!
+  h.render({ ...opts100, commandCamera: true })
+  await flushRasterWork()
+  parts = surfaceParts(h.render({ ...opts100, commandCamera: true }))
+  parts.compositor.props.onPresented({ view: view100, width: 900, height: 700, dpr: 2, interaction: false, ids: [951] },
+    parts.compositor.props.presentation, device())
+  h.render(opts100)
+
+  // Zoom out to 75%: cached wider 50% committedViewport tile (gpuTile 952) covers the viewport immediately!
+  const view75 = { x: 0, y: 0, zoom: 0.75 }
+  worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 1, view: view75 } }
+  parts = surfaceParts(h.render({ ...opts100, view: view75 }))
+  expect(parts.compositor.props.items.filter((i: any) => i.active).map((i: any) => i.tile.gpuTile)).toContain(952)
+
+  // Zoom out past 50% (to 35%) where neither tile covers alone: BOTH displayed 100% (951) and wider 50% (952)
+  // committedViewport tiles stay active via displayedResident + continuityPlan underlay!
+  const view35 = { x: 0, y: 0, zoom: 0.35 }
+  worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 2, view: view35 } }
+  parts = surfaceParts(h.render({ ...opts100, view: view35 }))
+  const activeGpuTiles = parts.compositor.props.items.filter((i: any) => i.active).map((i: any) => i.tile.gpuTile)
+  expect(activeGpuTiles).toContain(951)
+  expect(activeGpuTiles).toContain(952)
+})
+
+test('post-zoom settle cancels an obsolete non-covering preview and dispatches exact refinement without blocking', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
+  vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE', '0')
+  worker.dpr = 1
+  worker.dynamicPlan = true
+  const seeds = planTiles({ x: 0, y: 0, width: 1024 / 32, height: 512 / 32 }, 32).map((t, i) => ({ ...t, gpuTile: 19900 + i }))
+  const h = harness(seeds)
+  const start = { backend: 'webgpu' as const, width: 1024, height: 512, view: { x: 0, y: 0, zoom: 32 }, rasterProfile: 'figmaSubpixel' as const }
+  h.render(start)
+  await flushRasterWork()
+  let parts = surfaceParts(h.render(start))
+  const device = { client: worker.clients[0], deviceWorkerScope: 11, deviceIncarnation: 1, deviceOwner: 1 }
+  parts.compositor.props.onPresented({ view: start.view, width: 1024, height: 512, dpr: 1, interaction: false, ids: seeds.map(t => t.gpuTile) },
+    parts.compositor.props.presentation, device)
+  h.render(start)
+
+  // Start an active zoom-out preview at 4x.
+  const before = worker.calls.length
+  const mid = { x: 0, y: 0, zoom: 4 }
+  worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 1, view: mid } }
+  h.render({ ...start, view: mid })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(before + 1))
+  const obsoletePreview = worker.calls[before]
+  expect(obsoletePreview.options.livePreview).toBe(true)
+
+  // Zoom settles at a different wider camera (2x) where the 4x preview does NOT cover the viewport:
+  // obsolete preview is immediately cancelled instead of blocking settle!
+  const finalView = { x: 0, y: 0, zoom: 2 }
+  worker.navigation = { active: false, suspended: false, sample: undefined }
+  h.render({ ...start, view: finalView })
+  expect(obsoletePreview.signal?.aborted).toBe(true)
+  obsoletePreview.reject(new Error('PREVIEW_CANCELLED'))
+  await settleRejected()
+  await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThan(before + 1))
+  expect(worker.calls[before + 1].options.view).toEqual(finalView)
+})
+
+test('complete page backing skips redundant warmOverview, preserves wholeViewportCommit on zoom-50/150, and avoids zoom-in committedViewport sharper promotion', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  const doc = blank('Complete backing whole viewport')
+  const h = harness(false, doc)
+  const device = () => ({ client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  const overview = { x: 0, y: 0, width: 1600, height: 1200 }
+
+  // 1. Open at fit-all (0.5x covers entire 1600x1200 overview): wholeViewportCommit delivers full-page tile.
+  const viewOpen = { x: 50, y: 50, zoom: 0.5 }
+  const baseOpts = { backend: 'webgpu' as const, width: 900, height: 700, rasterProfile: 'analytic' as const, overview }
+  h.render({ ...baseOpts, view: viewOpen })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options.wholeViewportCommit).toBe(true)
+  worker.calls[0].progress({
+    key: 'whole-open', x: -100, y: -100, width: 1800, height: 1400, zoom: 1, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 961, backend: 'webgpu', cached: false,
+  })
+  worker.calls[0].resolve({ retainedCommit: true, milliseconds: 5, compileMs: 1, graphMs: 2, finishMs: 1 })
+  await flushRasterWork()
+  let parts = surfaceParts(h.render({ ...baseOpts, view: viewOpen }))
+  parts.compositor.props.onReady('whole-open', parts.compositor.props.items.find((i: any) => i.tile.gpuTile === 961).tile.serial, false)
+  parts = surfaceParts(h.render({ ...baseOpts, view: viewOpen }))
+  parts.compositor.props.onPresented({ view: viewOpen, width: 900, height: 700, dpr: 2, interaction: false, ids: [961] },
+    parts.compositor.props.presentation, device())
+  // Simulate ResidentCompositeSurface reporting complete NavigationBacking coverage after open.
+  parts.compositor.props.navigationBackingComplete.current = {
+    client: worker.clients[0], document: doc, pageId: doc.pages[0].id, revision: Number(parts.wrapper.props['data-revision']),
+  }
+  h.render({ ...baseOpts, view: viewOpen })
+
+  // 2. Discrete zoom to 200%: uses wholeViewportCommit and schedules ZERO redundant warmOverview maintenance!
+  const maintenanceBefore = worker.maintenance.length
+  const view200 = { x: 0, y: 0, zoom: 2 }
+  h.render({ ...baseOpts, view: view200, commandCamera: true })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  expect(worker.calls[1].options.wholeViewportCommit).toBe(true)
+  worker.calls[1].progress({
+    key: 'whole-200', x: 0, y: 0, width: 1800, height: 1400, zoom: 4, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 962, backend: 'webgpu', cached: false,
+  })
+  worker.calls[1].resolve({ retainedCommit: true, milliseconds: 5, compileMs: 1, graphMs: 2, finishMs: 1 })
+  await flushRasterWork()
+  parts = surfaceParts(h.render({ ...baseOpts, view: view200, commandCamera: true }))
+  parts.compositor.props.onReady('whole-200', parts.compositor.props.items.find((i: any) => i.tile.gpuTile === 962).tile.serial, false)
+  parts = surfaceParts(h.render({ ...baseOpts, view: view200, commandCamera: true }))
+  parts.compositor.props.onPresented({ view: view200, width: 900, height: 700, dpr: 2, interaction: false, ids: [962] },
+    parts.compositor.props.presentation, device())
+  parts = surfaceParts(h.render({ ...baseOpts, view: view200, commandCamera: true }))
+  expect(worker.maintenance.length).toBe(maintenanceBefore)
+
+  // 3. Discrete zoom-out to 50% (with overviewPresentation active -> reusePageOverview && pageFitsView):
+  // MUST STILL dispatch wholeViewportCommit (never knocked onto tiled refine by focus!) and schedule ZERO warmOverview.
+  const view50 = { x: 50, y: 50, zoom: 0.5 }
+  parts.compositor.props.overviewPresentation.current = {
+    client: worker.clients[0], document: doc, pageId: doc.pages[0].id,
+    revision: Number(parts.wrapper.props['data-revision']),
+    view: view50, width: 900, height: 700, dpr: 2, coversPage: true, reducedSampling: true,
+  }
+  const view50Distinct = { x: 40, y: 40, zoom: 0.5 }
+  parts.compositor.props.overviewPresentation.current.view = view50Distinct
+  h.render({ ...baseOpts, view: view50Distinct, commandCamera: true })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(3))
+  expect(worker.calls[2].options.wholeViewportCommit).toBe(true)
+  worker.calls[2].progress({
+    key: 'whole-50', x: -80, y: -80, width: 1800, height: 1400, zoom: 1, gutter: 0,
+    committedViewport: true, viewportPreview: true, gpuTile: 963, backend: 'webgpu', cached: false,
+  })
+  worker.calls[2].resolve({ retainedCommit: true, milliseconds: 5, compileMs: 1, graphMs: 2, finishMs: 1 })
+  await flushRasterWork()
+  parts = surfaceParts(h.render({ ...baseOpts, view: view50Distinct, commandCamera: true }))
+  parts.compositor.props.onReady('whole-50', parts.compositor.props.items.find((i: any) => i.tile.gpuTile === 963).tile.serial, false)
+  parts = surfaceParts(h.render({ ...baseOpts, view: view50Distinct, commandCamera: true }))
+  parts.compositor.props.onPresented({ view: view50Distinct, width: 900, height: 700, dpr: 2, interaction: false, ids: [963] },
+    parts.compositor.props.presentation, device())
+  h.render({ ...baseOpts, view: view50Distinct, commandCamera: true })
+  expect(worker.maintenance.length).toBe(maintenanceBefore)
+
+  // 4. Discrete zoom-in from 50% -> 150%: whole-50 covers 150%; partial whole-200 (gpuTile 962) must NOT be
+  // promoted as sharper zoom-in focal underlay, AND wholeViewportCommit must still be dispatched!
+  const view150 = { x: 0, y: 0, zoom: 1.5 }
+  parts = surfaceParts(h.render({ ...baseOpts, view: view150, commandCamera: true }))
+  const activeBefore150 = parts.compositor.props.items.filter((i: any) => i.active).map((i: any) => i.tile.gpuTile)
+  expect(activeBefore150).not.toContain(962)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(4))
+  expect(worker.calls[3].options.wholeViewportCommit).toBe(true)
+})

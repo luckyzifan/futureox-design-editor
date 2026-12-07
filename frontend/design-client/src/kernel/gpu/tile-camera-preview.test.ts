@@ -53,3 +53,12 @@ test('camera preview cannot fill holes under isolated compositing layers', () =>
   const f = fixture()
   expect(f.compositor.draw([{ ...f.item, blend: true }], { x: 4, y: 0, zoom: 1 }, 16, 16, 1, false, true)).toBe(false)
 })
+
+test('bitmap camera preview uses explicit opaque page background for uncovered strips while keeping settled clears unchanged', () => {
+  const f = fixture(), bg: [number, number, number, number] = [30 / 255, 32 / 255, 36 / 255, 1]
+  expect(f.compositor.draw([f.item], { x: 4, y: 0, zoom: 1 }, 16, 16, 1, false, true, bg)).toBe(true)
+  expect(f.calls.clearColor).toHaveBeenLastCalledWith(...bg)
+  expect(f.compositor.draw([f.item], { x: 0, y: 0, zoom: 1 }, 16, 16, 1, false, true, bg)).toBe(true)
+  expect(f.compositor.preview).toBe(false)
+  expect(f.calls.clearColor).toHaveBeenLastCalledWith(0, 0, 0, 0)
+})

@@ -29,6 +29,7 @@ const boundsMessage = ({ x, y, width, height }: Bounds) => ({ x, y, width, heigh
  * diagnostics at runtime. A TypeScript type does not remove those fields. */
 export function residentFrameMessage(frame: ResidentFrame): ResidentFrame {
   const pageBackground = opaqueByteClear(frame.pageBackground)
+  const previewBackground = opaqueByteClear(frame.cameraPreview?.background)
   return {
     diagnosticSequence: Number.isSafeInteger(frame.diagnosticSequence) && frame.diagnosticSequence! > 0 ? frame.diagnosticSequence : undefined,
     presentationId: frame.presentationId,
@@ -53,7 +54,7 @@ export function residentFrameMessage(frame: ResidentFrame): ResidentFrame {
     allowEmpty: frame.allowEmpty,
     allowBackground: frame.allowBackground,
     ...(frame.zoomUnderlay ? { zoomUnderlay: true } : {}),
-    cameraPreview: frame.cameraPreview ? { anchor: frame.cameraPreview.anchor } : undefined,
+    cameraPreview: frame.cameraPreview ? { anchor: frame.cameraPreview.anchor, ...(previewBackground ? { background: previewBackground } : {}) } : undefined,
     backgroundTranslation: frame.backgroundTranslation ? { x: frame.backgroundTranslation.x, y: frame.backgroundTranslation.y } : undefined,
     backgroundBoard: frame.backgroundBoard ? {
       moving: boundsMessage(frame.backgroundBoard.moving),

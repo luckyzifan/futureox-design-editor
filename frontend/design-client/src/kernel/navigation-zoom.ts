@@ -7,17 +7,18 @@ import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit } from './tile-p
  * into the same preview tier; object edits remain outside it. These are host
  * policy values, not kernel limits or estimates of the device frame rate. */
 export const NAVIGATION_ZOOM_SAMPLE_MS = 160
-export const NAVIGATION_ZOOM_QUIET_MS = 160
+export const NAVIGATION_ZOOM_QUIET_MS = 96
 // Sparse wheel input retains the conservative quiet window. Once a dense
-// burst has established its cadence, waiting another 160 ms only delays the
+// burst has established its cadence, waiting another quiet window only delays
 // exact final tiles. Three recent input intervals tolerate skipped frames;
 // the floor also keeps short irregular gaps within the same gesture.
 export const NAVIGATION_ZOOM_DENSE_QUIET_MS = 48
 export const NAVIGATION_ZOOM_OCTAVE_RATIO = MAX_PREVIEW_SCALE_RATIO
 const CADENCE_INTERVALS = 8
-// Require the whole window before inferring dense input; a five-event wheel
-// packet is not enough evidence to speculate about the next packet gap.
-const CADENCE_REQUIRED_INTERVALS = CADENCE_INTERVALS
+// Require three recent intervals before inferring dense input so isolated ticks
+// and short reversals keep the conservative quiet guard while sustained wheel
+// gestures settle quickly into exact refinement.
+const CADENCE_REQUIRED_INTERVALS = 3
 const CADENCE_QUIET_MULTIPLIER = 3
 /** Filtered native repair adapts for inward/outward dense zoom and pan after zoom-out. */
 export type NavigationZoomOptions = {

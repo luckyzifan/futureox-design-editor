@@ -5,6 +5,7 @@ import { InteractionRenderer } from './interaction-renderer'
 import { liveInteractionStack } from './resident-layer-stack'
 import type { InteractionProps } from './interaction-layers'
 import type { DesignDocument } from '../model'
+import { opaquePageClear } from '../color'
 import type { KernelOptions } from './client'
 import type { BackendPreference } from './gpu/types'
 import type { PresentedFrame } from './Surface'
@@ -88,8 +89,11 @@ export function TileCompositeSurface({ items, view, width, height, dpr, onReady,
         pageId, width, height, dpr, items, backing: panBacking,
       })
       const retainedMove = !!moved && moving?.mode !== 'live-kernel'
+      const previewBackground = preview
+        ? opaquePageClear(sourceDocument?.pages?.find(p => p.id === pageId)?.background)
+        : undefined
       const submitted = renderer.draw(composition,
-        view, width, height, dpr, retainedMove, preview, retainedMove ? moving?.pageBackground : undefined)
+        view, width, height, dpr, retainedMove, preview, retainedMove ? moving?.pageBackground : previewBackground)
       if (submitted) {
         // Publish the camera actually drawn, even between plan generations.
         // A live pose is a preview; it must not certify the source as exact.

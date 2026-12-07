@@ -1,5 +1,6 @@
 import React from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { NAVIGATION_ZOOM_QUIET_MS } from './navigation-zoom'
 import { useNavigationZoom } from './use-navigation-zoom'
 
 const owners: (() => void)[] = []
@@ -146,7 +147,7 @@ test('unmount removes all gesture frame callbacks and visibility subscriptions',
   expect(h.pending).toBe(0); expect(h.listeners).toBe(0)
 })
 
-test('the normal hook keeps conservative 160ms settling with one live RAF subscription', () => {
+test('the normal hook keeps conservative quiet settling with one live RAF subscription', () => {
   const h = harness()
   h.render(1)
   for (let index = 1; index <= 20; index++) {
@@ -155,12 +156,12 @@ test('the normal hook keeps conservative 160ms settling with one live RAF subscr
     h.render(1 + index)
     expect(h.pending).toBe(1)
   }
-  for (let at = 168; at < 320; at += 8) {
+  for (let at = 168; at < 160 + NAVIGATION_ZOOM_QUIET_MS; at += 8) {
     h.frame(at)
     expect(h.render(21).active).toBe(true)
     expect(h.pending).toBe(1)
   }
-  h.frame(320)
+  h.frame(160 + NAVIGATION_ZOOM_QUIET_MS)
   expect(h.render(21).active).toBe(false)
   expect(h.pending).toBe(0)
 })
@@ -176,8 +177,8 @@ test('native hook coalesces all raw targets until RAF without losing the immedia
   h.frame(8)
   const latest = h.render(100, 'document', true, policy).sample!
   expect(latest.view.zoom).toBe(100); expect(latest.sequence).toBe(first.sequence + 1)
-  h.frame(159); expect(h.render(100, 'document', true, policy).active).toBe(true)
-  h.frame(160); expect(h.render(100, 'document', true, policy).active).toBe(false)
+  h.frame(NAVIGATION_ZOOM_QUIET_MS - 1); expect(h.render(100, 'document', true, policy).active).toBe(true)
+  h.frame(NAVIGATION_ZOOM_QUIET_MS); expect(h.render(100, 'document', true, policy).active).toBe(false)
 })
 
 test.each(['document', 'policy', 'disabled', 'visibility'] as const)('an already queued native RAF callback cannot publish after %s ownership is revoked', change => {

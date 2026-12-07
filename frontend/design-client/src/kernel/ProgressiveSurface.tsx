@@ -43,7 +43,7 @@ import { scheduleRasterMaintenance } from './idle-raster-maintenance'
 import { panPrefetch } from './pan-prefetch'
 import { tilePrepareViewport, tileBatchPrepareViewport } from './tile-prepare-viewport'
 import { TileCompositeSurface } from './TileCompositeSurface'
-import { ResidentCompositeSurface, type ProjectedPageOverview } from './ResidentCompositeSurface'
+import { ResidentCompositeSurface, type NavigationBackingCompleteScope, type ProjectedPageOverview } from './ResidentCompositeSurface'
 import { isolatedSrgbBoard } from './page-translation'
 import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoardLattice } from './clipped-board-drag'
 import { PresentationOwnership } from './presentation-ownership'
@@ -429,6 +429,8 @@ export function ProgressiveSurfaceImpl(
   const latestContext = useRef(props)
   latestContext.current = props
   const overviewPresentation = useRef<ProjectedPageOverview | undefined>(undefined)
+  const navigationBackingComplete = useRef<NavigationBackingCompleteScope | undefined>(undefined)
+  const overviewWarmedContract = useRef<object | undefined>(undefined)
   const client = useRef<KernelClient | null>(null)
   const [rasterClient, setRasterClient] = useState<KernelClient | null>(null)
   const residentDisplay = singleCanvas && allowsResidentSdr(renderExecutionPolicy, backend) && !!navigator.gpu &&
@@ -1637,17 +1639,30 @@ export function ProgressiveSurfaceImpl(
     // At quiet, a same-owner coarse image already supplies continuity. Spend
     // the next turn on exact detail, not a second intermediate-resolution copy.
     // This does not authorize skipping the sharper moving-camera preview.
+    const hasNavigationBackingCoverage = () => {
+      const overview = overviewPresentation.current
+      return !!overview?.coversPage && overview.client === c && overview.document === doc &&
+        overview.pageId === pageId && overview.revision === contract.revision &&
+        overview.width === width && overview.height === height && overview.dpr === dpr &&
+        overview.view.x === requestedView.x && overview.view.y === requestedView.y && overview.view.zoom === requestedView.zoom
+    }
+    const hasRetainedExactBacking = () =>
+      reusableFrame && !!displayed && !displayed.preview &&
+      displayed.document === doc && displayed.revision === contract.revision &&
+      tilesCoverBounds([...displayed.residents.values()], viewport)
     const hasRepairBacking = () => progressiveNativeRepair&&
       residentDisplay&&!navigationZoom.active&&syncedDoc.current===doc&&
-      navigationHasCoverage(validCoverage(),requestedView,width,height)
+      (hasContinuityBacking() || hasNavigationBackingCoverage() || hasRetainedExactBacking())
     // Once input has settled, already covering same-owner pixels can stay
     // visible while the exact lattice starts. An undelivered whole-viewport
     // preview capture cannot certify native readiness and would only delay
     // those exact tiles, including at the same camera zoom or after reversal.
     if (!nativeNavigation && residentDisplay && !navigationZoom.active && syncedDoc.current === doc &&
-        !props.paused && !navigationZoom.suspended && props.visible !== false && hasContinuityBacking()) {
+        !props.paused && !navigationZoom.suspended && props.visible !== false) {
       const flight = coverageFlight.current
-      if (flight?.contract === contract && flight.generation === generation)
+      if (flight?.contract === contract && flight.generation === generation &&
+          (hasContinuityBacking() || hasNavigationBackingCoverage() || hasRetainedExactBacking() ||
+            !flight.coversViewport(requestedView, width, height)))
         flight.cancelForNative()
     }
     // A large reversal can leave a costly zoom-in capture occupying the sole
@@ -1951,7 +1966,7 @@ export function ProgressiveSurfaceImpl(
         const { onScreen, offScreen } = prioritizeTileFill(tiles, focus)
         return prioritizeUncoveredTiles([...onScreen, ...offScreen], residents, focus, priorities)
       }
-      const cachedWhole = allowWholeViewport && !focus && !clippedCommit ? matchingCommittedViewport() : undefined
+      const cachedWhole = allowWholeViewport && !clippedCommit ? matchingCommittedViewport() : undefined
       if (cachedWhole && activePlan.current?.key === frameKey) {
         const touched = new Map(tileRef.current)
         touched.delete(cachedWhole.key)
@@ -2000,7 +2015,7 @@ export function ProgressiveSurfaceImpl(
         return
       }
       if (!missing.length) commitRef.current()
-      if (allowWholeViewport && canWholeViewportRefineBase && !focus && !clippedCommit &&
+      if (allowWholeViewport && canWholeViewportRefineBase && !clippedCommit &&
           plan.length >= 4 && missing.length >= Math.max(4, Math.ceil(plan.length * 0.75)) &&
           activePlan.current?.key === frameKey) {
         const bufferedWhole: TileResult[] = []
@@ -2665,7 +2680,7 @@ export function ProgressiveSurfaceImpl(
         // An already visible projection plus the full same-owner page cache
         // can bridge the native tile fill. The receipt does not claim exact
         // viewport coverage, and this only skips optional preview renders.
-        const reusePageOverview = !!extent && !!overview && progressiveNativeRepair && residentDisplay &&
+        const reusePageOverview = !!extent && !!overview && overview.reducedSampling !== false && progressiveNativeRepair && residentDisplay &&
           props.visible !== false && reusableFrame && !cameraDependent && !props.interaction?.active &&
           !props.interactionPreview && !!displayed && requestedView.zoom < displayed.view.zoom &&
           overview.client === c && overview.document === doc && overview.pageId === pageId && overview.revision === contract.revision &&
@@ -3324,6 +3339,47 @@ export function ProgressiveSurfaceImpl(
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
         const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture && !matchedPreflight && plan.length >= 4
+        const hasCompletePageBacking = () => {
+          const completeNav = navigationBackingComplete.current
+          if (completeNav && completeNav.client === c && completeNav.document === doc &&
+              completeNav.pageId === pageId && completeNav.revision === contract.revision) return true
+          if (!extent) return false
+          const currentDevice = previewDevice.current
+          const covering = [...tileRef.current.values()].filter(tile =>
+            (!tile.viewportPreview || !!tile.committedViewport) &&
+            tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
+            (!residentDisplay || (tile.gpuTile !== undefined &&
+              (!tile.residentDevice || (currentDevice.client === c && !!currentDevice.key &&
+                tile.residentDevice.client === c && tile.residentDevice.key === currentDevice.key)))))
+          return covering.length > 0 && tilesCoverBounds(covering, extent)
+        }
+        const warmOverview = () => {
+          if (!baseOverview || !extent || hasCompletePageBacking() || overviewWarmedContract.current === contract) return
+          if (baseOverview.tiles.some(tile => !ready.current.has(tile.key))) {
+            // Bound background overview warming to genuine idle (cancelled immediately
+            // on any camera change) and avoid firing monolithic multi-tile batches
+            // between consecutive zoom steps when page backing is already complete.
+            const job = coldOverview ?? (() => fillOverview(baseOverview.tiles.length > 2))
+            cancelOverview = scheduleRasterMaintenance([baseOverview], async () => {
+              if (hasCompletePageBacking()) return
+              overviewWarmedContract.current = contract
+              await job()
+            },
+              () => current() && !hasCompletePageBacking() && desired.current.length > 0 && desired.current.every(key => ready.current.has(key)),
+              error => console.debug('[overview] optional maintenance dropped', error),
+              undefined,
+              750)
+          }
+        }
+        const maybeWarmOverview = () => {
+          // A selected object is about to move (or is warming its live scene).
+          // A monolithic overview tile cannot be preempted inside WASM, so do
+          // not put it behind selection warm-up and ahead of the first pose.
+          if (!primedFit && !reusePageOverview && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving &&
+              !props.progressiveBlurRepair && !props.interaction?.selection.length && current()) {
+            warmOverview()
+          }
+        }
         let wholeViewportAttempted = false
         if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
@@ -3429,6 +3485,7 @@ export function ProgressiveSurfaceImpl(
               setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0,
                 graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
               commitRef.current()
+              maybeWarmOverview()
               return
             }
             if (incomingSyncTiles.length) publishTileDeliveries()
@@ -3493,7 +3550,8 @@ export function ProgressiveSurfaceImpl(
           }
         }
         const finishingCoverage = coverageFlight.current
-        if (finishingCoverage?.contract === contract && finishingCoverage.generation === generation) {
+        if (finishingCoverage?.contract === contract && finishingCoverage.generation === generation &&
+            !finishingCoverage.cancellationRequested) {
           await finishingCoverage.done
           if (!current()) return
         }
@@ -3594,13 +3652,6 @@ export function ProgressiveSurfaceImpl(
           displayed.document.id===doc.id && displayed.pageId===pageId && displayed.epoch===(props.presentationEpoch||0) &&
           tilesCoverBounds([...displayed.residents.values()],viewport)
         const hasCoverage = currentCoverage() || gestureCoverage
-        const warmOverview = () => {
-          if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
-            cancelOverview = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
-              () => current() && plan.every(tile => ready.current.has(tile.key)),
-              error => console.debug('[overview] optional maintenance dropped',error))
-          }
-        }
         // Visible pixels always start before whole-page maintenance. Retained
         // residents and progressive exact deliveries remain on screen while
         // cold areas fill; never clear them to wait for an overview.
@@ -3677,11 +3728,7 @@ export function ProgressiveSurfaceImpl(
         await request(plan, fullPlan, prefetch, bootstrap,
           reusePageOverview && pageFitsView ? extent : undefined, !!bands, !prefetch.protect && !boardRim.length,
           canWholeViewportRefine && !wholeViewportAttempted)
-        // A selected object is about to move (or is warming its live scene).
-        // A monolithic overview tile cannot be preempted inside WASM, so do
-        // not put it behind selection warm-up and ahead of the first pose.
-        if (!canWholeViewportRefine && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
-            !props.interaction?.selection.length && current()) warmOverview()
+        maybeWarmOverview()
         if (current()) {
           const nextComplete = desired.current.every((key) => ready.current.has(key))
           setStats((s) =>
@@ -3994,7 +4041,7 @@ export function ProgressiveSurfaceImpl(
   // frame. The published residents are still the picture; the preview may
   // only fill what they do not paint.
   const displayedResident = (tile: PaintedTile) => !fullPlanReady && !coarseCohort && !inactiveSet.has(tile) &&
-    displayed?.residents.get(tile.key) === tile && !tile.viewportPreview
+    displayed?.residents.get(tile.key) === tile && (!tile.viewportPreview || !!tile.committedViewport)
   // The previous frame is one camera. Zoom-out and a pan during zoom expose
   // world the frame does not own. Ready overview and coarser tiles already in
   // memory paint those pixels in the same present; they are not a new density.
@@ -4007,12 +4054,16 @@ export function ProgressiveSurfaceImpl(
     const device = previewDevice.current
     if (device.client !== rasterClient || !device.key) return none
     // A whole-viewport preview has its own admission. A mismatched capture must
-    // not sneak back in as underlay; ordinary world tiles are the coverage stack.
-    const candidates = visible.filter(tile => !tile.viewportPreview && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
+    // not sneak back in as underlay; exact committed viewports and ordinary
+    // world tiles form the same-revision zoom-out/pan underlay stack, while
+    // sharper focal promotion keeps ordinary world tiles so discrete zoom-in
+    // does not allocate throwaway zoomUnderlay basis textures from partial crops.
+    const underlayCandidates = visible.filter(tile => (!tile.viewportPreview || !!tile.committedViewport) && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
       (!atomicViewportRefineRender || navigationZoom.active || !plan?.ids.has(tile.key)) &&
       tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
       tile.gpuTile !== undefined && (!tile.residentDevice ||
         tile.residentDevice.client === rasterClient && tile.residentDevice.key === device.key))
+    const sharperCandidates = underlayCandidates.filter(tile => !tile.viewportPreview)
     const zoomingOut = !!displayed && requestedView.zoom < displayed.view.zoom
     // During a reversal the last exact camera can still be farther in than
     // the live one. Keep the outward coverage fallback, but let ready sharper
@@ -4025,12 +4076,12 @@ export function ProgressiveSurfaceImpl(
       (navigationZoom.active || !!displayed && requestedView.zoom > displayed.view.zoom) && !cameraDependent ? dpr : undefined }
     if (tilesCoverBounds(shown, world)) {
       if (zoomingOut && !zoomingIn) return none
-      const sharper = selectSharperCoverage(candidates, requestedView, size, shown)
+      const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, shown)
       return { tiles: sharper, sharper }
     }
-    const under = selectCoverageUnderlay(candidates, requestedView, size, shown, 24, zoomingOut)
+    const under = selectCoverageUnderlay(underlayCandidates, requestedView, size, shown, 24, zoomingOut)
     if (zoomingOut && !zoomingIn) return { tiles: under, sharper: [] as PaintedTile[] }
-    const sharper = selectSharperCoverage(candidates, requestedView, size, [...shown, ...under], 24 - under.length)
+    const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, [...shown, ...under], 24 - under.length)
     return { tiles: [...under, ...sharper], sharper }
   })()
   const continuityUnderlay = continuityPlan.tiles
@@ -4039,7 +4090,7 @@ export function ProgressiveSurfaceImpl(
   const previewTile = previewReplacement ?? heldPreviews[heldPreviews.length - 1]
   const stackShows = (tile: PaintedTile) => !inactiveSet.has(tile) && !heldPreviews.includes(tile) &&
     (fineTile(tile) || displayedResident(tile) || baseTile(tile) || coarseTile(tile) || cachedPreviewTile(tile) || continuityKeys.has(tile.key))
-  const sameRevisionShown = previewTile ? visible.filter(tile => stackShows(tile) && !tile.viewportPreview &&
+  const sameRevisionShown = previewTile ? visible.filter(tile => stackShows(tile) && (!tile.viewportPreview || !!tile.committedViewport) &&
     !previewUnderlayHides(tile, previewTile)) : []
   const shownZoom = sameRevisionShown.reduce((max, tile) => Math.max(max, tile.zoom), 0)
   const previewRole = viewportPreviewRole({
@@ -4290,7 +4341,7 @@ export function ProgressiveSurfaceImpl(
             ariaLabel={english ? 'GPU compositing canvas' : 'GPU 合成画布'}
           navigationInputOwner={props.navigationInputOwner}
           subscribeHistoryChanges={props.subscribeHistoryChanges}
-          {...(residentDisplay ? { reuseSequence: previewReuseSequence.current, overviewPresentation,
+          {...(residentDisplay ? { reuseSequence: previewReuseSequence.current, overviewPresentation, navigationBackingComplete,
             progressiveBlurDragActive: props.progressiveBlurDragActive,
             panGestureActive: props.panGestureActive, livePanCamera: props.livePanCamera } : {})}
           items={compositeItems}

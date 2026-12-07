@@ -1,5 +1,5 @@
 import type { Rect } from './types'
-import { MAX_NAVIGATION_GAPS, NAVIGATION_BACKING_BYTES } from '../navigation-backing'
+import { MAX_NAVIGATION_GAPS, NAVIGATION_BACKING_BYTES, navigationTileCopySize } from '../navigation-backing'
 import { PresenterPayloadLedger, type PayloadToken } from './presenter-payload-ledger'
 import { deviceDiagnosticFields, registerDeviceDiagnosticOwner, recordDeviceLifecycle, recordDeviceCallback, deviceLostReason, deviceLifecyclePhase } from './device-lifecycle-diagnostics'
 import { TerminalQualityGate, type TerminalQuality } from './terminal-quality'
@@ -9,14 +9,14 @@ import type { CompositeItem } from './tile-compositor'
 import { presentationQuality } from './presentation-quality'
 import { compositeDrawPlan, compositeRasterQuad, subtract } from './composite-draw-plan'
 import { DISPLAY_TEXTURE_BUDGET, isDisplayBudgetError } from './display-budget'
-import { CanvasOverlayRenderer, translateOverlay, transformOverlay, type CanvasOverlay } from './canvas-overlay'
+import { CanvasOverlayRenderer, hasVisibleCanvasOverlay, translateOverlay, transformOverlay, type CanvasOverlay } from './canvas-overlay'
 import { ResidentUniforms } from './resident-uniforms'
 import { physicalCoverage, physicalPixelCoverage, physicalCoverageGaps } from './physical-coverage'
 import { backgroundPaintRects, emptyBackgroundTile, pageBackgroundProof, type PageBackgroundProof, type PixelContentProof } from './page-background'
 import { opaqueByteClear } from './resident-frame'
 import { presentedFragmentQuality } from './presented-fragment-quality'
 import { PresenterAlphaTrace } from './presenter-alpha-trace'
-import { cameraPreviewCoverage, cameraPreviewShader, type CameraPreview } from './camera-preview'
+import { cameraPreviewCoverage, cameraPreviewShader, DEFAULT_PREVIEW_BACKGROUND, type CameraPreview } from './camera-preview'
 import { retainedPreviewUnderlay } from '../zoom-underlay'
 import { paintDamageIntersects, paintDamageRects, viewportDamage, type PaintDamage, type PaintRect } from '../paint-damage'
 import { dirtyPresentRegions, ordinaryZoom, scissorIntersection, type PresentFragment } from './dirty-tile-present'
@@ -165,6 +165,17 @@ const clearSource = `struct U { box:vec4<f32>, color:vec4<f32>, viewport:vec2<f3
  return vec4(corners[i],0.,1.);
 }
 @fragment fn fragment()->@location(0) vec4<f32> { return u.color; }`
+/** Bounded linear downscale blit for warming clean >514px committed-viewport
+ * tiles into the 1 MiB browser navigation atlas without exceeding its budget. */
+const navigationBlitSource = `@group(0) @binding(0) var pixels:texture_2d<f32>;
+@group(0) @binding(1) var filtering:sampler;
+struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
+@vertex fn vertex(@builtin(vertex_index) i:u32)->V {
+ let p=array<vec2<f32>,3>(vec2(-1.,-1.),vec2(3.,-1.),vec2(-1.,3.));
+ let uv=array<vec2<f32>,3>(vec2(0.,1.),vec2(2.,1.),vec2(0.,-1.));
+ return V(vec4(p[i],0.,1.),uv[i]);
+}
+@fragment fn fragment(v:V)->@location(0) vec4<f32>{return textureSample(pixels,filtering,v.uv);}`
 
 /** The raster device also owns display textures and the final canvas. Frames
  * contain handles and transforms only; no ImageBitmap or pixel readback. */
@@ -188,6 +199,9 @@ export class ResidentPresenter {
   private affineUniforms?: GPUBuffer
   private readonly affineBinds = new Map<GPUTexture, GPUBindGroup>()
   private previewPipeline?: GPURenderPipeline
+  private previewBind?: GPUBindGroup
+  private navBlitLayout?: GPUBindGroupLayout
+  private navBlitPipeline?: GPURenderPipeline
   private linearTarget?: { texture: GPUTexture; bind: GPUBindGroup; width: number; height: number; samples:1|4; payload: PayloadToken }
   private sampler: GPUSampler
   private uniforms: GPUBuffer
@@ -911,14 +925,16 @@ export class ResidentPresenter {
 
   async captureNavigationTile(id: number, token: number) {
     const entry = this.textures.get(id)
-    if (!this.navigationBacking || this.navigationTransfer || !entry?.content || entry.linear ||
-        entry.texture.width > 514 || entry.texture.height > 514) throw Error('Navigation tile unavailable')
-    const {width, height} = entry.texture
+    const size = entry && !entry.linear ? navigationTileCopySize(entry.texture.width, entry.texture.height) : undefined
+    if (!this.navigationBacking || this.navigationTransfer || !entry?.content || !size)
+      throw Error('Navigation tile unavailable')
+    const { width, height } = size
     // A copy is optional. Never queue it ahead of the required display frame.
     const payload = this.payload.reserve(width * height * 4, 'capture')
     this.navigationTransfer = {token, payload}
     try {
-      return await this.copyOwnedBitmap({texture: entry.texture, width, height}, payload, () => {
+      const sameSize = width === entry.texture.width && height === entry.texture.height
+      return await this.copyOwnedBitmap({texture: entry.texture, width, height, downscale: !sameSize}, payload, () => {
         if (this.textures.get(id) !== entry) throw Error('Navigation tile owner changed')
         return {navigationToken: token}
       }, true)
@@ -928,20 +944,50 @@ export class ResidentPresenter {
     }
   }
 
-  private async copyOwnedBitmap<T extends object>(owner: {texture: GPUTexture; width: number; height: number},
+  private ensureNavigationBlitPipeline() {
+    if (this.navBlitPipeline && this.navBlitLayout) return
+    this.navBlitLayout = this.device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ] })
+    const module = this.device.createShaderModule({ code: navigationBlitSource })
+    this.navBlitPipeline = this.device.createRenderPipeline({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.navBlitLayout] }),
+      vertex: { module, entryPoint: 'vertex' },
+      fragment: { module, entryPoint: 'fragment', targets: [{ format: this.format }] },
+      primitive: { topology: 'triangle-list' },
+    })
+  }
+
+  private async copyOwnedBitmap<T extends object>(owner: {texture: GPUTexture; width: number; height: number; downscale?: boolean},
     payload: PayloadToken, identity: () => T, transfer = false) {
     let context: GPUCanvasContext | undefined, bitmap: ImageBitmap | undefined
     let submitted = false, completed = false, cleanupFailed = false
     try {
       this.payload.assertOpen()
       const receipt = identity()
-      const {texture,width,height}=owner
+      const {texture,width,height,downscale}=owner
       const canvas=new OffscreenCanvas(width,height)
       context=canvas.getContext('webgpu')!
       if (!context) throw Error('WebGPU content snapshot unavailable')
       context.configure({device:this.device,format:this.format,alphaMode:'premultiplied',usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT})
       const encoder=this.device.createCommandEncoder()
-      encoder.copyTextureToTexture({texture},{texture:context.getCurrentTexture()},[width,height])
+      if (downscale) {
+        this.ensureNavigationBlitPipeline()
+        const bind = this.device.createBindGroup({ layout: this.navBlitLayout!, entries: [
+          { binding: 0, resource: texture.createView() },
+          { binding: 1, resource: this.sampler },
+        ] })
+        const pass = encoder.beginRenderPass({ colorAttachments: [{
+          view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0],
+        }] })
+        pass.setPipeline(this.navBlitPipeline!)
+        pass.setBindGroup(0, bind)
+        pass.draw(3)
+        pass.end()
+      } else {
+        encoder.copyTextureToTexture({texture},{texture:context.getCurrentTexture()},[width,height])
+      }
       this.device.queue.submit([encoder.finish()]);submitted=true;await this.device.queue.onSubmittedWorkDone()
       this.payload.assertOpen()
       bitmap=canvas.transferToImageBitmap();completed=true
@@ -1263,6 +1309,7 @@ export class ResidentPresenter {
     const terminalQuality = this.terminalQualityGate.claim(complete && !usedZoomUnderlay && !frame.affinePreview ? frame.terminalQuality : undefined, detailedDiagnostics)
     const measureCoverage=!frame.affinePreview && (strictSharpDiagnostics || traceQuality || !!terminalQuality || import.meta.env.DEV || (detailedDiagnostics && coverageAt-this.diagnosticCoverageAt>=250))
     if(measureCoverage)this.diagnosticCoverageAt=coverageAt
+    const visibleOverlay = hasVisibleCanvasOverlay(frame.overlay, view.zoom, this.atomic)
     const report = {
       ...this.diagnosticFields(),
       coverageDeferred: 0,
@@ -1293,8 +1340,8 @@ export class ResidentPresenter {
         ...(frame.panBacking ? { panBacking: true } : {}),
         preview: !!preview || usedZoomUnderlay || !!frame.affinePreview,
         zoomUnderlay: usedZoomUnderlay,
-        gpuOverlay: !!frame.overlay,
-        gpuSelection: !!frame.overlay?.selection,
+        gpuOverlay: visibleOverlay,
+        gpuSelection: visibleOverlay && !!frame.overlay?.selection,
         gpuPixelGrid: !this.atomic && !!frame.overlay?.pixelGrid && view.zoom>=4,
         view,
         width,
@@ -1492,12 +1539,21 @@ export class ResidentPresenter {
     preview: ReturnType<typeof cameraPreviewCoverage>, freshZoomBasis: ZoomBasis | undefined, capture?: GPUTexture) {
     const { view, width, height, dpr } = frame
     const linear = frame.linearBlend === true && rows.some(row => row.item.blend)
-    if (preview && !this.previewPipeline) {
+    if (preview && (!this.previewPipeline || !this.previewBind)) {
+      const layout = this.device.createBindGroupLayout({ entries: [{
+        binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 48 },
+      }] })
       const module = this.device.createShaderModule({ code: cameraPreviewShader })
-      this.previewPipeline = this.device.createRenderPipeline({ layout: 'auto',
+      this.previewPipeline = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         vertex: { module, entryPoint: 'vertex' },
         fragment: { module, entryPoint: 'fragment', targets: [{ format: this.format }] },
-        primitive: { topology: 'triangle-list' } })
+        primitive: { topology: 'triangle-list' },
+      })
+      this.previewBind = this.device.createBindGroup({ layout, entries: [
+        { binding: 0, resource: { buffer: this.uniforms, size: 48 } },
+      ] })
     }
     if(!linear&&rows.some(row=>row.entry.linear))throw Error('Linear retained layers require linear composition')
     const samples:1|4=linear&&rows.some(row=>row.entry.samples===4)?4:1
@@ -1512,7 +1568,7 @@ export class ResidentPresenter {
       ? row.entry.texture : undefined
     const drawSamples = retainedViewport ? 0 : samples
     const drawCount = rows.length * drawSamples
-    if (drawCount + (linear ? 1 : 0) > 4096) throw Error('Too many visible display tiles')
+    if (drawCount + (linear ? 1 : 0) + (preview ? 1 : 0) > 4096) throw Error('Too many visible display tiles')
     // Reserve the entire replacement peak before creating either target. Keep
     // the old targets and visible canvas unchanged if admission/setup fails.
     const replaceBack = !capture && (!this.backbuffer || this.backbuffer.width !== w || this.backbuffer.height !== h)
@@ -1581,8 +1637,13 @@ export class ResidentPresenter {
         0, 0, 0, 0, ...byteClear, width, height, 0, 0,
       ]))
       if(linear)this.transformData.set(drawCount,[0,0,width,height,0,0,1,1,width,height,0,0])
+      if (preview) {
+        const previewColor = opaqueByteClear(frame.cameraPreview?.background) ??
+          opaqueByteClear(frame.pageBackground) ?? DEFAULT_PREVIEW_BACKGROUND
+        this.transformData.set(drawCount, [0, 0, 0, 0, ...previewColor, width, height, 0, 0])
+      }
       const update=this.transformData.changed()
-      const uniformSlots = shadeDirty ? rows.length + dirty!.length : drawCount + (linear ? 1 : 0)
+      const uniformSlots = shadeDirty ? rows.length + dirty!.length : drawCount + (linear || preview ? 1 : 0)
       const upload=import.meta.env.VITE_DESIGN_RESIDENT_TRANSFORMS==='0'
         ?{offset:0,data:this.transformData.data.subarray(0,uniformSlots*64)}:update
       if(upload?.data.length)this.device.queue.writeBuffer(this.uniforms,upload.offset,upload.data)
@@ -1645,6 +1706,7 @@ export class ResidentPresenter {
     }
     if (preview) {
       pass.setPipeline(this.previewPipeline!)
+      pass.setBindGroup(0, this.previewBind!, [drawCount * 256])
       for (const gap of preview.gaps) {
         pass.setScissorRect(gap.x, gap.y, gap.width, gap.height)
         pass.draw(3)
@@ -1726,11 +1788,12 @@ export class ResidentPresenter {
   }
   private drawOverlay(encoder: GPUCommandEncoder, output: GPUTexture, frame: ResidentFrame) {
     const guides = frame.gestureGuides ? frame.input?.guides : undefined
-    if (!frame.overlay && !guides?.length) return
+    const visibleOverlay = hasVisibleCanvasOverlay(frame.overlay, frame.view.zoom, this.atomic)
+    if (!visibleOverlay && !guides?.length) return
     this.overlay ??= new CanvasOverlayRenderer(this.device, this.format)
     // Atomic images are reprojected between native frames. A baked grid would
     // survive below 400% and alias on fast zoom; the window owns this chrome.
-    const base = frame.overlay ? {...frame.overlay,pixelGrid:!this.atomic&&frame.overlay.pixelGrid} : { pixelGrid:false }
+    const base = visibleOverlay && frame.overlay ? {...frame.overlay,pixelGrid:!this.atomic&&frame.overlay.pixelGrid} : { pixelGrid:false }
     const overlay = frame.overlayAffines ? transformOverlay(base, new Map(Object.entries(frame.overlayAffines))) :
       frame.overlayPose ? translateOverlay(base, new Map(Object.entries(frame.overlayPose))) : base
     // Guide coordinates already describe this sampled pose and its stationary

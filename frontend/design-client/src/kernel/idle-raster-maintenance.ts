@@ -3,9 +3,9 @@ export type MaintenanceDriver = {
   delay: (run: () => void) => Cancel
   idle: (run: () => void) => Cancel
 }
-const browserDriver: MaintenanceDriver = {
+const createBrowserDriver = (delayMs = 250): MaintenanceDriver => ({
   delay(run) {
-    const id = setTimeout(run, 250)
+    const id = setTimeout(run, delayMs)
     return () => clearTimeout(id)
   },
   idle(run) {
@@ -16,7 +16,8 @@ const browserDriver: MaintenanceDriver = {
     const id = requestAnimationFrame(run)
     return () => cancelAnimationFrame(id)
   },
-}
+})
+const browserDriver: MaintenanceDriver = createBrowserDriver(250)
 
 /** Optional cache maintenance never owns the visible frame's critical path.
  * Admit one tile after a quiet interval and an idle opportunity, then yield
@@ -27,16 +28,18 @@ export function scheduleRasterMaintenance<T>(
   submit: (job: T) => Promise<unknown>,
   current: () => boolean,
   onError: (error: unknown) => void,
-  driver: MaintenanceDriver = browserDriver,
+  driver?: MaintenanceDriver,
+  delayMs = 250,
 ): Cancel {
+  const effectiveDriver = driver ?? (delayMs === 250 ? browserDriver : createBrowserDriver(delayMs))
   let cancelled = false, index = 0, cancelPending: Cancel | undefined
   const live = () => !cancelled && current()
   const schedule = () => {
     if (!live() || index === jobs.length) return
-    cancelPending = driver.delay(() => {
+    cancelPending = effectiveDriver.delay(() => {
       cancelPending = undefined
       if (!live()) return
-      cancelPending = driver.idle(() => {
+      cancelPending = effectiveDriver.idle(() => {
         cancelPending = undefined
         if (!live()) return
         void Promise.resolve().then(() => live() ? submit(jobs[index++]) : undefined).then(schedule, error => {

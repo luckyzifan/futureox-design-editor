@@ -20,8 +20,8 @@ void main(){
   gl_Position=vec4(screen.x*2.-1.,1.-screen.y*2.,0.,1.);
 }`
 const fragment = `#version 300 es
-precision highp float; uniform sampler2D pixels; uniform bool preview; in vec2 uv; out vec4 color;
-void main(){color=preview?vec4(1.):texture(pixels,uv);}`
+precision highp float; uniform sampler2D pixels; uniform bool preview; uniform vec4 previewColor; in vec2 uv; out vec4 color;
+void main(){color=preview?previewColor:texture(pixels,uv);}`
 
 /** Persistent display textures, independent from raster work and React tiles.
  * ImageBitmap transport crosses the raster/display device boundary once per
@@ -35,6 +35,7 @@ export class TileCompositor {
   private readonly uvBox: WebGLUniformLocation
   private readonly viewport: WebGLUniformLocation
   private readonly previewUniform: WebGLUniformLocation
+  private readonly previewColorUniform: WebGLUniformLocation
   private textures = new Map<number, { texture: WebGLTexture; bytes: number }>()
   private disposed = false
   bytes = 0
@@ -69,6 +70,7 @@ export class TileCompositor {
     this.uvBox = gl.getUniformLocation(program, 'uvBox')!
     this.viewport = gl.getUniformLocation(program, 'viewport')!
     this.previewUniform = gl.getUniformLocation(program, 'preview')!
+    this.previewColorUniform = gl.getUniformLocation(program, 'previewColor')!
     gl.useProgram(program); gl.uniform1i(gl.getUniformLocation(program, 'pixels'), 0)
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND)
   }
@@ -134,13 +136,15 @@ export class TileCompositor {
     gl.uniform2f(this.viewport, width, height)
     gl.disable(gl.SCISSOR_TEST)
     const pageClear = allowEmpty && !preview ? opaqueByteClear(pageBackground) : undefined
-    if (preview) gl.clearColor(1, 1, 1, 1)
+    const previewClear = preview ? opaqueByteClear(pageBackground) ?? [1, 1, 1, 1] : undefined
+    if (previewClear) gl.clearColor(...previewClear)
     else if (pageClear) gl.clearColor(...pageClear)
     else gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    if (preview && this.textures.size) {
+    if (previewClear && this.textures.size) {
       gl.bindTexture(gl.TEXTURE_2D, this.textures.values().next().value!.texture)
       gl.disable(gl.BLEND); gl.uniform1i(this.previewUniform, 1)
+      gl.uniform4f(this.previewColorUniform, ...previewClear)
       gl.uniform4f(this.box, 0, 0, width, height); gl.uniform4f(this.uvBox, 0, 0, 1, 1)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
     }

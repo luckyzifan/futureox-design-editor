@@ -196,8 +196,8 @@ test('opted-in wheel translation waits for the existing quiet boundary and emits
     log.record(at + 16, owner.frame(at + 16))
     expect(owner.active).toBe(true)
   }
-  log.record(799, owner.frame(799)); expect(owner.active).toBe(true)
-  log.record(800, owner.frame(800)); expect(owner.active).toBe(false)
+  log.record(640 + NAVIGATION_ZOOM_QUIET_MS - 1, owner.frame(640 + NAVIGATION_ZOOM_QUIET_MS - 1)); expect(owner.active).toBe(true)
+  log.record(640 + NAVIGATION_ZOOM_QUIET_MS, owner.frame(640 + NAVIGATION_ZOOM_QUIET_MS)); expect(owner.active).toBe(false)
   const finals = log.samples.filter(sample => !sample.value.active)
   expect(finals).toHaveLength(1)
   expect(finals[0].value.view).toEqual(camera(32, 641, -640))
@@ -267,11 +267,11 @@ test('unchanged cameras over 1200 frames do not publish preview or exact work', 
 test('identical target updates cannot spend the preview cadence on duplicate pixels', () => {
   const owner = new NavigationZoom(camera(1)), target = camera(32, -50, 20)
   const first = owner.update(target, 0)
-  for (let now = 16; now < 160; now += 16) {
+  for (let now = 16; now < NAVIGATION_ZOOM_QUIET_MS; now += 16) {
     expect(owner.update({ ...target }, now)).toBe(first)
     expect(owner.frame(now)).toBe(first)
   }
-  const final = owner.frame(160)
+  const final = owner.frame(NAVIGATION_ZOOM_QUIET_MS)
   expect(final.active).toBe(false)
   expect(final.sequence).toBe(first.sequence + 1)
   expect(final.view).toEqual(target)
@@ -328,27 +328,40 @@ test.each([60, 90, 120, 144, 240])('experimental dense %i Hz zoom admits exact w
 })
 
 test('experimental one isolated change and short bursts cannot learn a fast cadence', () => {
-  for (const changes of [1, 2, 3, 4, 5, 6, 7, 8]) {
+  for (const changes of [1, 2, 3]) {
     const owner = new NavigationZoom(camera(1), { adaptiveQuiet: true })
     for (let index = 0; index < changes; index++) owner.update(camera(2 + index), index * 8)
     const last = (changes - 1) * 8
-    for (let elapsed = 8; elapsed < 160; elapsed += 8) {
+    for (let elapsed = 8; elapsed < NAVIGATION_ZOOM_QUIET_MS; elapsed += 8) {
       owner.frame(last + elapsed)
       expect(owner.active).toBe(true)
     }
-    owner.frame(last + 160)
+    owner.frame(last + NAVIGATION_ZOOM_QUIET_MS)
     expect(owner.active).toBe(false)
   }
+})
+
+test('four dense wheel ticks establish a 3-interval cadence and settle within the dense quiet window', () => {
+  const owner = new NavigationZoom(camera(1), { adaptiveQuiet: true })
+  for (let index = 0; index < 4; index++) owner.update(camera(2 + index), index * 8)
+  const last = 24
+  for (let elapsed = 8; elapsed < NAVIGATION_ZOOM_DENSE_QUIET_MS; elapsed += 8) {
+    owner.frame(last + elapsed)
+    expect(owner.active).toBe(true)
+  }
+  const final = owner.frame(last + NAVIGATION_ZOOM_DENSE_QUIET_MS)
+  expect(final.active).toBe(false)
+  expect(final.view).toEqual(camera(5))
 })
 
 test('experimental a recent slow interval protects irregular gestures instead of using the fastest sample', () => {
   const owner = new NavigationZoom(camera(1), { adaptiveQuiet: true })
   for (const [index, at] of [0, 8, 16, 96, 104, 112].entries()) owner.update(camera(2 + index), at)
-  for (let at = 120; at < 272; at += 8) {
+  for (let at = 120; at < 112 + NAVIGATION_ZOOM_QUIET_MS; at += 8) {
     owner.frame(at)
     expect(owner.active).toBe(true)
   }
-  owner.frame(272)
+  owner.frame(112 + NAVIGATION_ZOOM_QUIET_MS)
   expect(owner.active).toBe(false)
 })
 
@@ -358,11 +371,11 @@ test('experimental a later isolated gesture does not inherit a previous dense ca
   owner.frame(192); owner.frame(200)
   expect(owner.active).toBe(false)
   owner.update(camera(32), 1000)
-  for (let at = 1008; at < 1160; at += 8) {
+  for (let at = 1008; at < 1000 + NAVIGATION_ZOOM_QUIET_MS; at += 8) {
     owner.frame(at)
     expect(owner.active).toBe(true)
   }
-  owner.frame(1160)
+  owner.frame(1000 + NAVIGATION_ZOOM_QUIET_MS)
   expect(owner.active).toBe(false)
 })
 
@@ -389,11 +402,11 @@ test('experimental an unexpected long gap after a dense burst starts a fresh ges
   expect(owner.active).toBe(true)
   expect(owner.sample.sequence).toBe(sequence + 1)
   // The new gesture does not inherit the old fast cadence.
-  for (let at = 248; at < 400; at += 8) {
+  for (let at = 248; at < 240 + NAVIGATION_ZOOM_QUIET_MS; at += 8) {
     owner.frame(at)
     expect(owner.active).toBe(true)
   }
-  owner.frame(400)
+  owner.frame(240 + NAVIGATION_ZOOM_QUIET_MS)
   expect(owner.active).toBe(false)
   expect(owner.sample.view).toEqual(resumed)
 })
@@ -483,23 +496,23 @@ test.each([60, 120, 144])('fast-completing %i Hz renderer cannot refine once per
   const { owner, completed, finalView, end } = await shortResumeTrace(hz, 13, 5, 96)
   const exact = completed.filter(row => !row.sample.active), previews = completed.filter(row => row.sample.active)
   expect(exact).toHaveLength(1)
-  expect(previews.length).toBeLessThanOrEqual(Math.ceil((end + 160) / 160) + 1)
+  expect(previews.length).toBeLessThanOrEqual(Math.ceil((end + NAVIGATION_ZOOM_SAMPLE_MS) / NAVIGATION_ZOOM_SAMPLE_MS) + 1)
   expect(exact.at(-1)!.sample.view).toEqual(finalView)
-  expect(exact.at(-1)!.at - end).toBeGreaterThanOrEqual(160 - 1e-8)
+  expect(exact.at(-1)!.at - end).toBeGreaterThanOrEqual(NAVIGATION_ZOOM_QUIET_MS - 1e-8)
   expect(owner.active).toBe(false)
 })
 
 test('experimental short-resume fallback cannot be forgotten by long dense bursts or ten seconds of continued input', async () => {
-  for (const [bursts, changes, period] of [[101, 5, 96], [20, 20, 224]]) {
+  for (const [bursts, changes, period] of [[101, 3, 96], [101, 5, 96], [20, 20, 224]]) {
     const { completed, finalView, end } = await shortResumeTrace(120, bursts, changes, period, true)
     const exact = completed.filter(row => !row.sample.active)
-    expect(exact).toHaveLength(changes === 5 ? 1 : 2)
-    expect(exact.at(-1)!.at - end).toBeGreaterThanOrEqual(160 - 1e-8)
+    expect(exact).toHaveLength(changes === 3 ? 1 : 2)
+    expect(exact.at(-1)!.at - end).toBeGreaterThanOrEqual(NAVIGATION_ZOOM_QUIET_MS - 1e-8)
     expect(exact.at(-1)!.sample.view).toEqual(finalView)
   }
 })
 
-test('experimental mode: a genuine 160ms input gap restores fast dense settling after a short-resume fallback', async () => {
+test('experimental mode: a genuine quiet input gap restores fast dense settling after a short-resume fallback', async () => {
   const { owner, end } = await shortResumeTrace(120, 20, 20, 224, true)
   const start = end + 500
   for (let index = 0; index < 20; index++) {
@@ -518,7 +531,7 @@ test('default conservative scheduling never enables adaptive refinement for long
     const exact = completed.filter(row => !row.sample.active)
     expect(exact).toHaveLength(1)
     expect(exact[0].sample.view).toEqual(finalView)
-    expect(exact[0].at - end).toBeGreaterThanOrEqual(160 - 1e-8)
+    expect(exact[0].at - end).toBeGreaterThanOrEqual(NAVIGATION_ZOOM_QUIET_MS - 1e-8)
   }
 })
 
@@ -544,8 +557,8 @@ test('opt-in frame sampling publishes first input immediately, then only the lat
   const frame = owner.frame(8)
   expect(frame.sequence).toBe(first.sequence + 1); expect(frame.view).toEqual(camera(202, 200, -200))
   expect(owner.frame(16)).toBe(frame) // no identical old pixel submissions.
-  expect(owner.frame(161).active).toBe(true)
-  const final = owner.frame(162)
+  expect(owner.frame(2 + NAVIGATION_ZOOM_QUIET_MS - 1).active).toBe(true)
+  const final = owner.frame(2 + NAVIGATION_ZOOM_QUIET_MS)
   expect(final.active).toBe(false); expect(final.view).toEqual(frame.view)
 })
 
