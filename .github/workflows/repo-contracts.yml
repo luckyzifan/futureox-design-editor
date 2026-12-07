@@ -89,6 +89,16 @@ jobs:
       - name: Run packaging and Windows release script tests
         working-directory: frontend/design-desktop
         run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs
+      - name: Run the MCP host contracts
+        working-directory: frontend/design-mcp
+        shell: pwsh
+        run: |
+          npm run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run test:integration
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   wasm-kernel-windows:
     # Optional WASM/kernel build on Windows. This validates the wasm-bindgen and
