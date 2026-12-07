@@ -55,7 +55,8 @@ import { registerNativeRender } from './native-render.mjs'
 import { registerNativePreparation } from './preparation.mjs'
 import { formatForNativePath, sketchInspection } from './kernel-admission.mjs'
 import { DirectoryGrants } from './directory-grants.mjs'
-import { fitWindowState, readWindowState, writeWindowState, constrainWindowToDisplays } from './window-state.mjs'
+import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
+import { handleQuerySessionEnd } from './session-end.mjs'
 import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legacy-user-data.mjs'
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
@@ -2227,6 +2228,31 @@ else {
     if (window && !window.isDestroyed()) window.close()
     else if (windowOpening) void windowOpening.then(() => window ? window.close() : shutdown())
     else void shutdown()
+  })
+  // A Windows logoff/shutdown skips `before-quit`. Refuse the query once, put the
+  // window placement on disk synchronously (window-state-v1.json), then run the
+  // ordinary bounded shutdown: it awaits the pending state writes, drains the
+  // backend's own write queue (commits are already durable per commit) and
+  // leaves the workspace presence lease before quitting.
+  let sessionEndRefused = false
+  app.on('query-session-end', (event) => {
+    handleQuerySessionEnd(event, {
+      shutdownComplete,
+      alreadyRefused: sessionEndRefused,
+      flush: () => {
+        sessionEndRefused = true
+        quitRequested = true
+        if (window && !window.isDestroyed())
+          writeWindowStateSync(path.join(app.getPath('userData'), 'window-state-v1.json'), currentWindowState(window))
+        saveWindowState(window)
+      },
+      quitAfterFlush: () => {
+        if (window && !window.isDestroyed()) window.close()
+        else if (windowOpening) void windowOpening.then(() => window ? window.close() : shutdown())
+        else void shutdown()
+      },
+      warn: error => console.warn('Could not flush the session-end state:', error.message),
+    })
   })
   app
     .whenReady()

@@ -1,3 +1,4 @@
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { open, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 
@@ -83,5 +84,29 @@ export async function writeWindowState(filename, state) {
   } finally {
     await file?.close()
     if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error })
+  }
+}
+
+/**
+ * Blocking variant for a host that is about to be taken down by the OS (Windows
+ * logoff/shutdown), where no promise gets another turn. Same bytes, same
+ * owner-only file mode, same temp-then-rename replacement.
+ */
+export function writeWindowStateSync(filename, state) {
+  if (state?.version !== 1 || !rect(state.bounds)) throw new Error('Invalid window state')
+  const temporary = `${filename}.${randomUUID()}.tmp`
+  let descriptor
+  try {
+    descriptor = openSync(temporary, 'wx', 0o600)
+    writeSync(descriptor, JSON.stringify({
+      version: 1, bounds: state.bounds, maximized: !!state.maximized, fullscreen: !!state.fullscreen,
+      ...layoutPreferences(state),
+    }))
+    fsyncSync(descriptor)
+    closeSync(descriptor); descriptor = undefined
+    renameSync(temporary, filename)
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor)
+    try { unlinkSync(temporary) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
 }
