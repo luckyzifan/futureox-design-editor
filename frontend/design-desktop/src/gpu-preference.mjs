@@ -46,6 +46,26 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
 
+// While the first GPU programs compile, an application canvas can show its
+// exact CPU picture at once and let the GPU take over when its first frame is
+// ready. The launch budget then only decides how long the GPU keeps trying;
+// it changes when a picture appears, never which renderer draws a request.
+export const GPU_COLD_START_REFERENCE = Object.freeze(['auto', 'on', 'off'])
+
+export function parseGpuColdStartReference(value) {
+  if (value === undefined || value === 'auto') return 'auto'
+  if (typeof value !== 'string' || !GPU_COLD_START_REFERENCE.includes(value)) throw new TypeError('CORE_GPU_COLD_START_REFERENCE must be auto, on or off')
+  return value
+}
+
+/** Whether an application canvas shows its exact CPU picture while its first
+ * GPU programs compile. Enabled where it was measured (Windows) until the host
+ * names a value for every platform. */
+export function selectGpuColdStartReference(value, { platform } = {}) {
+  const setting = parseGpuColdStartReference(value)
+  return setting === 'on' || (setting === 'auto' && platform === 'win32')
+}
+
 // With Chromium's default cache limits no compiled WebGPU program larger than
 // about 0.7 MB was kept on disk (Electron 44, Windows; measured on the canvas
 // programs). This Chromium feature doubles the cache limits, so the heaviest

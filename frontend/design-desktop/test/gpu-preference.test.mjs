@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  GPU_PREFERENCES, GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, MAX_GPU_COLD_START_FALLBACK_MS, gpuPreferenceSwitches,
-  mergedChromiumFeatures, parseGpuColdStartFallbackMs, parseGpuPreference, parseGpuShaderCacheLimits,
-  selectGpuColdStartFallbackMs, selectGpuPreference, selectGpuShaderCacheFeatures,
+  GPU_COLD_START_REFERENCE, GPU_PREFERENCES, GPU_SHADER_CACHE_FEATURES, GPU_SHADER_CACHE_LIMITS, MAX_GPU_COLD_START_FALLBACK_MS, gpuPreferenceSwitches,
+  mergedChromiumFeatures, parseGpuColdStartFallbackMs, parseGpuColdStartReference, parseGpuPreference, parseGpuShaderCacheLimits,
+  selectGpuColdStartFallbackMs, selectGpuColdStartReference, selectGpuPreference, selectGpuShaderCacheFeatures,
 } from '../src/gpu-preference.mjs'
 
 test('unconfigured and explicit auto keep the Chromium adapter choice on every platform', () => {
@@ -52,6 +52,27 @@ test('explicit invalid cold-start budgets fail without coercion or silent clampi
     assert.throws(() => parseGpuColdStartFallbackMs(value), /CORE_GPU_COLD_START_FALLBACK_MS/)
 })
 
+test('the CPU picture first applies to Windows until the host names a value', () => {
+  assert.equal(parseGpuColdStartReference(undefined), 'auto')
+  assert.equal(parseGpuColdStartReference('auto'), 'auto')
+  assert.deepEqual([...GPU_COLD_START_REFERENCE], ['auto', 'on', 'off'])
+  assert.equal(selectGpuColdStartReference(undefined, { platform: 'win32' }), true)
+  assert.equal(selectGpuColdStartReference('auto', { platform: 'win32' }), true)
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(selectGpuColdStartReference(undefined, { platform }), false)
+    assert.equal(selectGpuColdStartReference('auto', { platform }), false)
+  }
+  // An explicit value, including off, wins on every platform.
+  assert.equal(selectGpuColdStartReference('off', { platform: 'win32' }), false)
+  assert.equal(selectGpuColdStartReference('on', { platform: 'darwin' }), true)
+  assert.equal(selectGpuColdStartReference('on'), true)
+})
+
+test('explicit invalid CPU-picture-first settings fail without coercion or silent fallback', () => {
+  for (const value of ['', 'AUTO', 'On', 'OFF', ' on', 'off\n', 'true', 'false', '0', '1', 'yes', null, true, 0, {}, []])
+    assert.throws(() => parseGpuColdStartReference(value), /CORE_GPU_COLD_START_REFERENCE/)
+})
+
 test('the larger program cache is enabled where it was measured until the host names a value', () => {
   assert.deepEqual([...GPU_SHADER_CACHE_FEATURES], ['AggressiveShaderCacheLimits'])
   assert.deepEqual([...GPU_SHADER_CACHE_LIMITS], ['auto', 'on', 'off'])
@@ -93,4 +114,8 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.ok(main.indexOf('gpuPreferenceSwitches(gpuPreference)') < main.indexOf('.whenReady()'), 'GPU steering must precede the first window')
   // A strict CPU launch has no GPU programs to compile and forwards no budget.
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
+  assert.match(main, /const gpuColdStartReference = selectGpuColdStartReference\(process\.env\.CORE_GPU_COLD_START_REFERENCE, \{ platform: process\.platform \}\)/)
+  assert.ok(main.indexOf('const gpuColdStartReference = ') < main.indexOf('.whenReady()'), 'The launch policy must be known before the first window')
+  // A strict CPU launch displays its CPU picture anyway and forwards no flag.
+  assert.match(main, /\.\.\.\(gpuColdStartReference && !cpuOnly \? \['--core-gpu-cold-start-reference'\] : \[\]\)/)
 })

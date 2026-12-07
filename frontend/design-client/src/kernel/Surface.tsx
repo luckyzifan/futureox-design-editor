@@ -9,6 +9,7 @@ import type { DesignDocument } from '../model'
 import {
   KernelClient,
   backendPreference,
+  gpuColdStartReference,
   renderExecutionPolicy,
   type KernelOptions,
 } from './client'
@@ -619,6 +620,21 @@ export function ReferenceSurface(
   )
 }
 
+type ShownFrame = { frame: PresentedFrame; backend: 'gpu' | 'cpu'; computeBackend: BackendPreference }
+/** Whether a shown frame belongs to the document a surface is asked to display now. */
+function showsDocument(shown: ShownFrame | null, props: SurfaceProps) {
+  return !!shown && shown.frame.document.id === props.document.id && shown.frame.pageId === props.pageId &&
+    shown.frame.epoch === (props.presentationEpoch || 0)
+}
+/** Launch policy: the exact CPU reference displays this document while the GPU does not. */
+function referenceDisplays(shown: ShownFrame | null, props: SurfaceProps, referenceFirst: boolean) {
+  return referenceFirst && !!shown && shown.backend === 'cpu' && shown.computeBackend === 'cpu' && showsDocument(shown, props)
+}
+/** Launch policy: the GPU has not displayed this document yet. */
+function gpuPending(shown: ShownFrame | null, props: SurfaceProps, referenceFirst: boolean) {
+  return referenceFirst && !(shown?.backend === 'gpu' && showsDocument(shown, props))
+}
+
 export function KernelSurface(props: SurfaceProps) {
   const { locale, tr } = useProfessionalDialogText()
   // Screen density and the file's export supersampling are separate contracts.
@@ -626,7 +642,7 @@ export function KernelSurface(props: SurfaceProps) {
   const [fallback, setFallback] = useState<{
     reason: string; from: BackendPreference; committed: boolean
   } | null>(null)
-  const [presented, setPresented] = useState<{ frame: PresentedFrame; backend: 'gpu' | 'cpu'; computeBackend: BackendPreference } | null>(null)
+  const [presented, setPresented] = useState<ShownFrame | null>(null)
   const [previewed, setPreviewed] = useState<PresentedFrame | null>(null)
   const [gpuSelection, setGpuSelection] = useState<{
     identity: string; documentId: string; pageId: string; epoch: number
@@ -636,6 +652,13 @@ export function KernelSurface(props: SurfaceProps) {
   const directReference = effectiveBackend(renderExecutionPolicy, backend) === 'cpu' ||
     !!props.animation || !!props.pixelPreview
   const target = fallback || directReference ? 'cpu' : 'gpu'
+  // Launch policy of the host: until the GPU displays this document, the exact
+  // CPU reference may show it while the first GPU programs compile. A host
+  // whose reference and GPU displays take different capabilities keeps the GPU
+  // as the only display.
+  const referenceFirst = target === 'gpu' && gpuColdStartReference && (!props.document.colorManagement ||
+    referencePresentationPolicy(renderExecutionPolicy, 'cpu', backend).requireManaged ===
+      referencePresentationPolicy(renderExecutionPolicy, backend).requireManaged)
   if (!props.rasterProfile) props = { ...props, rasterProfile: canvasSamplingProfile(
     renderExecutionPolicy, props.document.rasterProfile || (props.document.colorManagement ? 'figma' : 'analytic'),
     target === 'cpu' ? 'cpu' : backend, !!props.document.colorManagement, props.pixelPreview,
@@ -651,8 +674,8 @@ export function KernelSurface(props: SurfaceProps) {
     props.animation, backend, target, dpr, displayCapability])
   const renderView = props.view
   const [failedPresentation, setFailedPresentation] = useState<{ contract: object; view: SurfaceProps['view'] } | null>(null)
-  const latest = useRef({ props, backend, fallback, dpr, target, displayCapability, contract, renderView })
-  latest.current = { props, backend, fallback, dpr, target, displayCapability, contract, renderView }
+  const latest = useRef({ props, backend, fallback, dpr, target, displayCapability, contract, renderView, presented, referenceFirst })
+  latest.current = { props, backend, fallback, dpr, target, displayCapability, contract, renderView, presented, referenceFirst }
   const onRenderFailure = useCallback(() => {
     const current = latest.current
     setFailedPresentation({ contract: current.contract, view: current.renderView })
@@ -660,7 +683,10 @@ export function KernelSurface(props: SurfaceProps) {
   }, [])
   const onFallback = useCallback((reason: string) => {
     const current = latest.current
-    setFallback((old) => old || { reason, from: current.backend, committed: false })
+    // Under the launch policy the exact reference may already display this
+    // document: the budget then only releases the GPU surface.
+    setFallback((old) => old || { reason, from: current.backend,
+      committed: referenceDisplays(current.presented, current.props, current.referenceFirst) })
   }, [])
   const onGpuPresentation = useCallback((frame: PresentedFrame | null) => {
     const current = latest.current
@@ -692,24 +718,28 @@ export function KernelSurface(props: SurfaceProps) {
     }
   }, [])
   const onReferencePresentation = useCallback((frame: PresentedFrame | null) => {
-    const { props: current, fallback: transition, dpr: pixelRatio } = latest.current
-    if (latest.current.target !== 'cpu' || (frame?.computeBackend && frame.computeBackend !== (transition ? 'cpu' : latest.current.backend))) return
+    const latestNow = latest.current
+    const { props: current, fallback: transition, dpr: pixelRatio, target, backend: preference } = latestNow
+    // Launch policy: until the GPU displays this document, the exact CPU reference may.
+    const first = target === 'gpu' && gpuPending(latestNow.presented, current, latestNow.referenceFirst)
+    if (target !== 'cpu' && !first) return
+    const compute = transition ? 'cpu' : target === 'cpu' ? preference : 'cpu'
+    if (frame?.computeBackend && frame.computeBackend !== compute) return
     if (frame?.preview) {
-      if ((!transition || transition.committed) && presentationMatches(frame, { ...current,
-        epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latest.current.displayCapability })) setPreviewed(frame)
+      if (!first && (!transition || transition.committed) && presentationMatches(frame, { ...current,
+        epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latestNow.displayCapability })) setPreviewed(frame)
       return
     }
-    if (transition) {
-      const requested = { ...current, view: latest.current.renderView, epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latest.current.displayCapability }
+    const requested = { ...current, view: latestNow.renderView, epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latestNow.displayCapability }
+    if (transition || first) {
       const managed = !!current.document.colorManagement && referencePresentationPolicy(
-        renderExecutionPolicy, 'cpu', transition.from,
+        renderExecutionPolicy, 'cpu', transition ? transition.from : preference,
       ).requireManaged
       if (!canReplaceFallback(frame, requested, managed, !!frame?.managed)) return
-      if (!transition.committed) setFallback((old) => old && { ...old, committed: true })
+      if (transition && !transition.committed) setFallback((old) => old && { ...old, committed: true })
     }
-    const requested = { ...current, view: latest.current.renderView, epoch: current.presentationEpoch || 0, pixelRatio, displayCapability: latest.current.displayCapability }
     if (frame && presentationMatches(frame, requested)) {
-      setPresented({ frame, backend: 'cpu', computeBackend: transition ? 'cpu' : latest.current.backend })
+      setPresented({ frame, backend: 'cpu', computeBackend: compute })
       setPreviewed(null)
       setFailedPresentation(null)
     }
@@ -737,7 +767,9 @@ export function KernelSurface(props: SurfaceProps) {
   const renderFailed = failedPresentation?.contract === contract &&
     failedPresentation.view.x === props.view.x && failedPresentation.view.y === props.view.y &&
     failedPresentation.view.zoom === props.view.zoom
-  const ready = !renderFailed && !props.interactionPreview && !holding && !(fallback && !fallback.committed) &&
+  // The reference the launch policy displays is an exact picture of the request.
+  const liveReference = referenceDisplays(presented, props, referenceFirst)
+  const ready = !renderFailed && !props.interactionPreview && (!holding || liveReference) && !(fallback && !fallback.committed) &&
     presentationMatches(frame || null, requested)
   const presentationState = renderFailed ? 'error' : ready ? 'ready' : visualFrame ? 'preview' : 'loading'
   const identifiedFrame = sameIdentity ? frame : undefined
@@ -745,6 +777,10 @@ export function KernelSurface(props: SurfaceProps) {
   const referenceSources = new Set<BackendPreference>(target === 'cpu' ? [targetCompute] : [])
   if (holdGpu) gpuSources.add(presented!.computeBackend)
   if (holdReference) referenceSources.add(presented!.computeBackend)
+  // Launch policy: until something displays this document, the exact CPU reference may.
+  if (referenceFirst && !sameIdentity) referenceSources.add('cpu')
+  // While that reference is mounted its status describes the displayed canvas.
+  const referenceStatusOwns = target === 'gpu' && referenceSources.has('cpu')
   return (
     <div className="kernel-presentation"
       aria-busy={!ready && !renderFailed}
@@ -778,18 +814,23 @@ export function KernelSurface(props: SurfaceProps) {
           // The retained source is appended last and covers the replacement.
           // Keep the replacement GPU canvas drawable during the handoff.
           backend={source} paused={held} visible={true}
+          statusHidden={referenceStatusOwns}
           onPresentation={onGpuPresentation}
           onFallback={onFallback}
         />
       })}
       {[...referenceSources].map((source) => {
-        const held = holdReference && presented?.computeBackend === source
+        // Launch policy: the reference that displays while the GPU prepares
+        // stays live, and its own failure does not fail the GPU target.
+        const first = referenceFirst && source === 'cpu'
+        const live = first && liveReference
+        const held = holdReference && presented?.computeBackend === source && !live
         return <ReferenceSurface key={`reference:${source}`}
-          {...(held ? heldProps : renderProps)}
+          {...(held ? heldProps : first ? { ...renderProps, onRenderFailure: undefined } : renderProps)}
           paused={held}
           fallbackReason={fallback?.reason}
-          fallbackFrom={fallback?.from}
-          visible={held || (!holding && (!fallback || fallback.committed))}
+          fallbackFrom={fallback?.from ?? (first ? backend : undefined)}
+          visible={held || live || (!holding && (!fallback || fallback.committed))}
           backend={source}
           onPresentation={onReferencePresentation}
         />
