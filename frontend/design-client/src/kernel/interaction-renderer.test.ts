@@ -128,6 +128,64 @@ test('retiring a committed live preview notifies Canvas once so its interactionP
  expect(owner.control.isActive()).toBe(false);expect(ready).toHaveBeenCalledOnce()
  owner.prepare(final,doc.pages[0].id,view,1,'analytic','webgpu',after,size);expect(ready).toHaveBeenCalledOnce()
 })
+test('undo before exact settle hides the released pose synchronously and via prepare, redo shows it, and the next drag reuses the warm slot', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 20, 20)
+  root.children = [child.id]
+  doc.nodes = { [root.id]: root, [child.id]: child }
+  doc.pages[0].children = [root.id]
+  const changed = vi.fn()
+  const owner = new InteractionRenderer(changed, new KernelClient()); owners.push(owner)
+  const props: InteractionProps = { document: doc, selection: [child.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn() }
+  const view = { x: 0, y: 0, zoom: 1 }, size = { width: 400, height: 300 }
+  const prepare = (document = doc, active = true, settled?: typeof doc) =>
+    owner.prepare({ ...props, document, active }, doc.pages[0].id, view, 1, 'analytic', 'webgpu', settled, size)
+  prepare()
+  worker.jobs[0].resolve({ gpuTile: 670, residentInteraction: true, bytes: new Uint8Array() })
+  await vi.waitFor(() => expect(owner.ready).toBe(true))
+  const moved = [1, 0, 0, 1, 80, 40] as typeof child.transform
+  const after = { ...doc, nodes: { ...doc.nodes, [child.id]: { ...child, transform: moved } } }
+  owner.control.apply(doc, { [child.id]: { transform: moved } })
+  owner.acceptResidentSample({ slot: 670, sequence: owner.moves, at: 0 })
+  owner.control.end(after)
+  const releaseSeq = owner.moves
+  const held = owner.items(view)
+  expect(held).not.toBeNull()
+
+  // Fast Undo (46-64 ms after release, even before React prepares `after`!)
+  changed.mockClear()
+  owner.control.applyHistoryDocument?.(doc)
+  expect(owner.items(view)).toBeNull()
+  expect(owner.control.isActive()).toBe(false)
+  expect(changed).toHaveBeenCalled()
+
+  // A late worker sample from the undone release is ignored while suppressed.
+  const prevSamples = owner.samples
+  owner.acceptResidentSample({ slot: 670, sequence: releaseSeq, at: 10 })
+  expect(owner.samples).toBe(prevSamples)
+  expect(owner.items(view)).toBeNull()
+
+  prepare(doc, false)
+  expect(owner.items(view)).toBeNull()
+
+  // Redo restores the released pose while exact tiles are still catching up.
+  owner.control.applyHistoryDocument?.(after)
+  expect(owner.items(view)).toEqual(held)
+  prepare(after, false)
+  expect(owner.items(view)).toEqual(held)
+
+  // Undo again, then start a new drag on the warm slot.
+  prepare(doc, false)
+  expect(owner.items(view)).toBeNull()
+  prepare(doc, true)
+  expect(owner.items(view)).toBeNull()
+  const again = [1, 0, 0, 1, 30, 12] as typeof child.transform
+  const poses = worker.poses.length
+  expect(owner.control.apply(doc, { [child.id]: { transform: again } })).not.toBeNull()
+  expect(worker.poses.length).toBe(poses + 1)
+  expect(worker.poses.at(-1)?.[1]?.[child.id]).toEqual(again)
+  owner.acceptResidentSample({ slot: 670, sequence: owner.moves, at: 20 })
+  expect(owner.items(view)?.[0].tile.gpuTile).toBe(670)
+})
 test('a warm native pose after commit and undo carries its submitted document order above the settled page',async()=>{
  const doc=blank(),root=node('frame',0,0,200,200),child=node('rectangle',10,10,20,20)
  root.children=[child.id];doc.nodes={[root.id]:root,[child.id]:child};doc.pages[0].children=[root.id]

@@ -113,8 +113,21 @@ export class InteractionRenderer {
     this.navigationWarmTimer=undefined
     this.navigationWarmRequest=undefined
     this.handoff = undefined
+    this.handoffCommitUnseen = false
     this.captureAbort.abort(); this.captureAbort = new AbortController()
     return ++this.generation
+  }
+  private holdReleasedDocument(resident: ResidentInteraction, document: DesignDocument) {
+    if (!this.props || !this.viewport || this.sessionEpoch === undefined) {
+      this.handoff = undefined
+      this.handoffCommitUnseen = false
+      return
+    }
+    this.handoff = {
+      resident, document, previousDocument: this.props.document, epoch: this.sessionEpoch,
+      viewportRevision: this.viewportRevision,
+    }
+    this.handoffCommitUnseen = true
   }
   private pending?: { document: DesignDocument; pageId: string; ids: string; scale: number; viewportRevision:number; idleHaloRejected?: true }
   private pendingDensity?: Parameters<InteractionRenderer['prepare']>
@@ -292,6 +305,12 @@ export class InteractionRenderer {
     resident: ResidentInteraction; document: DesignDocument; previousDocument: DesignDocument; epoch: number; viewportRevision: number
     settled?: true
   }
+  /** True only until React prepares the document end() just committed.
+   * A later visit to the pre-commit snapshot is undo, not that stale frame. */
+  private handoffCommitUnseen = false
+  /** Undo hides the released pose immediately. Redo of that same snapshot may show it again. */
+  private suppressReleasedPose = false
+  private releasedPoseDocument?: DesignDocument
   error = ''
   warming = false
   moves = 0
@@ -332,7 +351,36 @@ export class InteractionRenderer {
         }
       },
       setReleasingForCommit: releasing => { this.releasingForCommit = releasing },
-      isActive: () => !!this.resident?.active,
+      applyHistoryDocument: document => {
+        const r = this.resident
+        if (r && this.suppressReleasedPose && !r.active && document === this.releasedPoseDocument) {
+          this.suppressReleasedPose = false
+          r.active = true
+          this.endedDocument = document
+          this.endedMove = true
+          this.holdReleasedDocument(r, document)
+          this.handoffCommitUnseen = false
+          this.props?.onReady()
+          this.changed()
+          return
+        }
+        const handoff = this.handoff
+        if (!handoff || handoff.document === document) return
+        this.handoff = undefined
+        this.endedDocument = undefined
+        this.endedMove = false
+        this.handoffCommitUnseen = false
+        if (r && r === handoff.resident && r.active) {
+          this.suppressReleasedPose = true
+          this.releasedPoseDocument = handoff.document
+          r.active = false
+          if (this.lastInput.sequence > this.lastPresentedInput.sequence)
+            this.lastPresentedInput = { ...this.lastPresentedInput, sequence: this.lastInput.sequence }
+          this.props?.onReady()
+          this.changed()
+        }
+      },
+      isActive: () => !!this.resident?.active && !this.suppressReleasedPose,
       guidesInSurface: () => !!this.sharedClient,
       blocksCanvasRefinement:(document,ids,view)=>{
         const r=this.resident,v=this.viewport
@@ -401,6 +449,9 @@ export class InteractionRenderer {
         // A new accepted gesture owns new capture work. The previous complete
         // pixels remain available while an aborted predecessor unwinds.
         this.handoff = undefined
+        this.handoffCommitUnseen = false
+        this.suppressReleasedPose = false
+        this.releasedPoseDocument = undefined
         const transforms = poses
         if (this.liveAuthored !== document) this.clearPoseFeedback(2)
         if (!this.recoveryScope || this.recoveryScope.document !== document) {
@@ -415,6 +466,8 @@ export class InteractionRenderer {
         const retainedRebase = !r.live && (affine || !!offsets && !this.retainedOffsetsReusable(r, offsets))
         if (!retainedRebase && offsets) r.offsets = offsets
         r.active = true; this.moves++
+        this.suppressReleasedPose = false
+        this.releasedPoseDocument = undefined
         const inputPriority=!!this.viewport&&!!this.control.blocksCanvasRefinement?.(document,r.plan.ids,this.viewport.view)
         if(inputPriority&&(newGesture||!r.inputPriority))this.sharedClient?.cancelPreview('canvas')
         r.inputPriority=inputPriority
@@ -560,9 +613,7 @@ export class InteractionRenderer {
           this.sharedClient.moveResidentInteraction(r.tiles[0].gpuTile,
             Object.fromEntries(r.plan.ids.map(id=>[id,document.nodes[id].transform])),this.lastInput,true)
           this.endedDocument = document
-          this.handoff = this.props && this.viewport && this.sessionEpoch !== undefined ? {
-            resident: r, document, previousDocument: this.props.document, epoch: this.sessionEpoch, viewportRevision: this.viewportRevision,
-          } : undefined
+          this.holdReleasedDocument(r, document)
           if (!(import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.releasingForCommit)) this.changed()
           return
         }
@@ -582,8 +633,7 @@ export class InteractionRenderer {
           // empty residents remain unready and cannot certify any new pixels.
           this.livePending = this.liveRequested = undefined
           this.pending = undefined; this.pendingDensity = undefined
-          this.handoff = { resident: r, document, previousDocument: this.props.document, epoch: this.sessionEpoch,
-            viewportRevision: this.viewportRevision }
+          this.holdReleasedDocument(r, document)
           // Only this explicit handoff carries the completed capture's chrome
           // across capture cancellation. Other generations cannot borrow it.
           if(r.overlayCapture)r.overlayCapture.handoffGeneration=this.generation
@@ -1025,11 +1075,24 @@ export class InteractionRenderer {
     let r = this.resident
     const key = props.selection.join(',')
     const samePolicy = profile === this.profile && backend === this.backend
+    const releasedViewport = !!r && !cameraChanged && !props.navigating && r.plan.pageId === pageId &&
+      this.sameIds(props.selection) && samePolicy && !!this.viewport && props.epoch === this.sessionEpoch
+    if (r && this.suppressReleasedPose && releasedViewport && !r.active && !props.active &&
+        props.document === this.releasedPoseDocument) {
+      this.suppressReleasedPose = false
+      r.active = true
+      this.endedDocument = props.document
+      this.endedMove = true
+      this.holdReleasedDocument(r, props.document)
+      this.handoffCommitUnseen = false
+      return
+    }
     const handoff = this.handoff
     if (handoff) {
       // end() can run synchronously before React publishes the final document.
-      // Do not let that stale props pass revoke the committed handoff fence.
-      if (props.document === handoff.previousDocument && props.document !== handoff.document &&
+      // Only that first stale props pass may keep the fence. After the committed
+      // document has been prepared, the same snapshot is an undo.
+      if (this.handoffCommitUnseen && props.document === handoff.previousDocument && props.document !== handoff.document &&
           props.epoch === handoff.epoch && r === handoff.resident && r.plan.pageId === pageId &&
           this.sameIds(props.selection) && samePolicy && !!this.viewport && !cameraChanged &&
           this.viewportRevision === handoff.viewportRevision) {
@@ -1055,11 +1118,17 @@ export class InteractionRenderer {
         props.epoch === handoff.epoch && r.plan.pageId === pageId && this.sameIds(props.selection) &&
         !!this.viewport && samePolicy && !cameraChanged && this.viewportRevision === handoff.viewportRevision
       if (r && sameHandoff) {
+        this.handoffCommitUnseen = false
         // ProgressiveSurface supplies fullPlanReady here. Waiting for a later
         // presentation ACK would keep the interaction layer covering that frame.
         if (settledDocument === props.document) {
           handoff.settled = true
-          if (r.active) { r.active = false; props.onReady() }
+          if (r.active) {
+            r.active = false
+            this.suppressReleasedPose = false
+            this.releasedPoseDocument = undefined
+            props.onReady()
+          }
         }
         // Retain the ownership fence across idle React updates, even after
         // preview retirement. A real apply(), changed authored snapshot or
@@ -1068,6 +1137,20 @@ export class InteractionRenderer {
       }
       this.handoff = undefined
       this.endedDocument = undefined
+      this.endedMove = false
+      this.handoffCommitUnseen = false
+      if (r && releasedViewport && !props.active && r === handoff.resident &&
+          this.viewportRevision === handoff.viewportRevision) {
+        if (r.active) {
+          this.suppressReleasedPose = true
+          this.releasedPoseDocument = handoff.document
+          r.active = false
+          if (this.lastInput.sequence > this.lastPresentedInput.sequence)
+            this.lastPresentedInput = { ...this.lastPresentedInput, sequence: this.lastInput.sequence }
+          props.onReady()
+        }
+        return
+      }
     }
     if (!props.active && (props.navigating || cameraChanged) && samePolicy && r?.live &&
         r.plan.pageId === pageId && r.plan.document.id === props.document.id && this.sameIds(props.selection)) {
@@ -1424,7 +1507,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
   }
 
   items(view: CanvasCamera): CompositeItem[] | null {
-    if (this.waitingForBoardPixels) return null
+    if (this.waitingForBoardPixels || this.suppressReleasedPose) return null
     const r = this.resident
     // Warming reproduces the original pixels. Let the accepted page keep
     // painting until the worker produces this gesture's first sampled pose.
@@ -1645,7 +1728,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
 
   acceptResidentSample(sample:{slot:number;sequence:number;at:number;guides?:InteractionInput['guides'];total?:number;compileMs?:number;nativePose?:boolean;phaseReplay?:boolean;graphMs?:number;finishMs?:number;groupHits?:number;sceneUpdateBytes?:number;geometryUploadBytes?:number;residentProgramHits?:number;residentProgramHitBytes?:number;posePrepareMs?:number;documentMs?:number;translationMs?:number;patchSession?:boolean;affectedNodes?:number;passTimings?:unknown[];compileStats?:Record<string,unknown>;fieldUploadBytes?:number;groupBytes?:number;prefixHits?:number;fieldHits?:number;checkpointMs?:number;fieldMs?:number;drawCalls?:number;passPixels?:number;textureBytes?:number;bounds?:Bounds;needsRebase?:boolean;expandCapture?:boolean;signature?:string}, accepted?:()=>void) {
     const resident=this.resident
-    if(this.disposed||!resident?.live||resident.held||this.inlineDisabled||!resident.workerPoses||resident.tiles[0]?.gpuTile!==sample.slot){this.poseEvent(4,this.disposed?6:9,sample.sequence);return}
+    if(this.disposed||!resident?.live||resident.held||this.suppressReleasedPose||this.inlineDisabled||!resident.workerPoses||resident.tiles[0]?.gpuTile!==sample.slot){this.poseEvent(4,this.disposed?6:9,sample.sequence);return}
     this.poseEvent(2,0,sample.sequence,1)
     if(sample.needsRebase){
       this.poseEvent(4,10,sample.sequence)
@@ -2314,6 +2397,9 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     this.latestCandidate=undefined;this.latestPatch=undefined;this.patchBase=undefined;this.affineBase=undefined;this.inlineDisabled=false
     this.endedDocument=undefined
     this.handoff=undefined
+    this.handoffCommitUnseen=false
+    this.suppressReleasedPose=false
+    this.releasedPoseDocument=undefined
     this.boardPromotion = undefined
   }
   dispose() {
