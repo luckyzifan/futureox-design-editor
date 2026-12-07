@@ -2,7 +2,10 @@ use base64::Engine as _;
 use futureox_design_desktop_backend::{Backend, workspace::WorkspaceStore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, Executor, sqlite::SqliteConnection};
+use sqlx::{
+    Connection, Executor,
+    sqlite::{SqliteConnectOptions, SqliteConnection},
+};
 use std::{
     fs,
     path::PathBuf,
@@ -25,7 +28,7 @@ impl Fixture {
         self.0.join("workspace.sqlite3")
     }
     async fn connection(&self) -> SqliteConnection {
-        SqliteConnection::connect(&format!("sqlite://{}", self.db().display()))
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&self.db()))
             .await
             .unwrap()
     }

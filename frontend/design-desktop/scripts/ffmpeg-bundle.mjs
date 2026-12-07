@@ -4,6 +4,7 @@
 // is added under vendor/ffmpeg/<triple>/.
 import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 
 export function ffmpegVendorTriple(platform = process.platform, arch = process.arch) {
@@ -16,8 +17,34 @@ export function ffmpegExecutableName(platform = process.platform) {
   return platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
 }
 
-export function requiresBundledFfmpeg(platform, arch) {
+export function requiresBundledFfmpeg(platform, arch, env = process.env) {
+  if (platform === 'win32' && env.FUTUREOX_FFMPEG_REQUIRED === '1') return true
   return platform === 'linux' && arch === 'x64'
+}
+
+async function sha256File(file) {
+  return createHash('sha256').update(await readFile(file)).digest('hex')
+}
+
+/** Compare a vendored binary with the digest recorded beside it, when present. */
+export async function vendoredFfmpegDigest(desktop, triple = ffmpegVendorTriple()) {
+  const directory = path.join(desktop, 'vendor/ffmpeg', triple)
+  const source = path.join(directory, 'source.json')
+  if (!existsSync(source)) return null
+  let record
+  try {
+    record = JSON.parse(await readFile(source, 'utf8'))
+  } catch {
+    // A GPL notice may share the name in fixture trees; only a parsed record pins a digest.
+    return null
+  }
+  if (typeof record.exeSha256 !== 'string') return null
+  const binary = path.join(directory, ffmpegExecutableName(triple.split('-')[0]))
+  if (!existsSync(binary)) return null
+  if ((await sha256File(binary)) !== record.exeSha256) {
+    throw new Error(`Vendored FFmpeg at ${binary} does not match source.json exeSha256`)
+  }
+  return record.exeSha256
 }
 
 // Packaged names stay beside the binary. The source tarballs are the
@@ -45,6 +72,7 @@ export async function installBundledFfmpeg({
   output,
   platform = process.platform,
   arch = process.arch,
+  env = process.env,
 }) {
   const triple = ffmpegVendorTriple(platform, arch)
   const exe = ffmpegExecutableName(platform)
@@ -53,18 +81,19 @@ export async function installBundledFfmpeg({
   const destDir = path.join(output, 'bin')
   await mkdir(destDir, { recursive: true })
   if (!existsSync(source)) {
-    if (requiresBundledFfmpeg(platform, arch)) {
-      throw new Error(`Bundled FFmpeg is required at ${source}`)
+    if (requiresBundledFfmpeg(platform, arch, env)) {
+      throw new Error(`Bundled FFmpeg is required at ${source}; run node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download`)
     }
     return { installed: false, triple, source }
   }
+  if (platform === 'win32') await vendoredFfmpegDigest(desktop, triple)
   const dest = path.join(destDir, exe)
   await copyFile(source, dest)
   if (platform !== 'win32') await chmod(dest, 0o755)
   for (const [fromName, toName] of FFMPEG_PACKAGE_NOTICES) {
     const from = path.join(sourceDir, fromName)
     if (!existsSync(from)) {
-      if (requiresBundledFfmpeg(platform, arch)) {
+      if (requiresBundledFfmpeg(platform, arch, env)) {
         throw new Error(`Bundled FFmpeg notice is required at ${from}`)
       }
       continue
@@ -100,6 +129,9 @@ export async function assertPackagedFfmpeg({
   }
   if (platform === 'linux' && packaged.subarray(0, 4).toString('hex') !== '7f454c46') {
     throw new Error('bundled ffmpeg must be an ELF executable')
+  }
+  if (platform === 'win32' && packaged.subarray(0, 2).toString('ascii') !== 'MZ') {
+    throw new Error('bundled ffmpeg.exe must be a PE executable')
   }
   if (required) {
     for (const name of LINUX_NOTICES) {

@@ -308,7 +308,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       !!moved&&interaction.current?.holdingReleasedMove&&!p.interaction?.active)
     if(holdMove&&!overlay&&
         scopedOverlay?.uiIdentity&&heldChrome&&heldChrome.client===p.client&&
-        heldChrome.source.gpuOverlayIdentity===scopedOverlay.uiIdentity&&
+        (heldChrome.source.gpuOverlayIdentity===scopedOverlay.uiIdentity||
+          !!scopedOverlay.chromeHoldIdentity&&heldChrome.source.gpuOverlayHoldIdentity===scopedOverlay.chromeHoldIdentity)&&
         heldChrome.source.document.id===scopedOverlay.document.id&&heldChrome.source.pageId===scopedOverlay.pageId&&
         heldChrome.source.epoch===scopedOverlay.epoch&&heldChrome.source.rasterProfile===p.rasterProfile&&
         heldChrome.actual.width===p.width&&heldChrome.actual.height===p.height&&heldChrome.actual.dpr===p.dpr&&
@@ -412,6 +413,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         ...(interactionDocument ? { interactionDocument } : {}),
         gpuOverlay: !!overlay,
         gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,
+        gpuOverlayHoldIdentity: overlay ? scopedOverlay?.chromeHoldIdentity : undefined,
         gpuSelectionIdentity: overlay?.selection ? scopedOverlay?.selectionIdentity : undefined,
         gpuOverlayCapture: overlay ? capturedOverlay?.cohort : undefined,
       } : null
@@ -664,13 +666,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             !current.panGestureActive && !actual.preview && !actual.interaction && !projected?.active
           if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview)
+          const pageInputOwner = usePageTranslation.current || (!!pageTranslation.current?.handingOff && !interaction.current?.ready)
           flushSync(() => {
-            if(input?.sequence&&!(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
-              interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
-            if(input?.sequence&&(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
-              pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
+            if(input?.sequence&&!pageInputOwner)
+              interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
+            if(input?.sequence&&pageInputOwner)
+              pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
           })
           if (deferNavigationCapture && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && actualPresentation.current === actual)
@@ -714,7 +717,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         renderer.prepare({ ...p.interaction, document: displayed,
           ...(clipped ? { clippedBoardHandoff: true } : {}) }, p.pageId, p.view, p.dpr,
           p.rasterProfile, p.backend, clipped ? displayed : p.settledDocument, { width: p.width, height: p.height },
-          clipped ? p.overlay : undefined)
+          p.overlay)
         return renderer.control.apply(document, patches, undefined, guides)
       }, p.client.presentationDiagnosticsEnabled?.() ? fields=>latest.current.client.recordViewportDiagnostic(fields) : undefined,
         (source,offset,sequence,failed,region)=>latest.current.onTranslatedCoverage?.(source,offset,sequence,failed,region)===true,

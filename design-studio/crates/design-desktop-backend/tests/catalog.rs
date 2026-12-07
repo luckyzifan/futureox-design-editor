@@ -1,5 +1,8 @@
 use futureox_design_desktop_backend::catalog::Catalog;
-use sqlx::{Connection, Executor, sqlite::SqliteConnection};
+use sqlx::{
+    Connection, Executor,
+    sqlite::{SqliteConnectOptions, SqliteConnection},
+};
 use std::{
     fs,
     path::PathBuf,
@@ -97,8 +100,7 @@ async fn future_schema_and_corrupt_database_are_preserved() {
     let f = Fixture::new();
     let c = Catalog::open(&f.db()).await.unwrap();
     c.close().await;
-    let url = format!("sqlite://{}", f.db().display());
-    let mut conn = SqliteConnection::connect(&url).await.unwrap();
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(f.db())).await.unwrap();
     conn.execute("PRAGMA user_version=999").await.unwrap();
     conn.close().await.unwrap();
     let before = fs::read(f.db()).unwrap();
@@ -115,7 +117,7 @@ async fn register_sql_failure_rolls_back_project_update() {
     let f = Fixture::new();
     let c = Catalog::open(&f.db()).await.unwrap();
     c.register(&f.0, Some("Original")).await.unwrap();
-    let mut conn = SqliteConnection::connect(&format!("sqlite://{}", f.db().display()))
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&f.db()))
         .await
         .unwrap();
     conn.execute("CREATE TRIGGER reject_directory BEFORE UPDATE ON directories BEGIN SELECT RAISE(ABORT,'injected'); END").await.unwrap();

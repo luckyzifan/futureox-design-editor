@@ -45,3 +45,33 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   if (configured !== undefined || value === 'off') return configured
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
+
+// The native design-render bridge owns no CPU handoff while it waits, so its
+// own request bound only decides when the host stops waiting and retires the
+// sidecar. Windows compiles the first native programs for a minute or more on
+// a cold cache (measured 74-155 s for the first program), so the former fixed
+// two-minute bound could retire a frame that was still compiling. Windows
+// hosts may raise or lower their request bound within limits.
+export const MAX_NATIVE_RENDER_TIMEOUT_MS = 600_000
+export const MIN_NATIVE_RENDER_TIMEOUT_MS = 10_000
+export const DEFAULT_NATIVE_RENDER_TIMEOUT_MS = 120_000
+const WINDOWS_NATIVE_RENDER_TIMEOUT_MS = 240_000
+
+/** Strict decimal integer, no sign, no whitespace, no leading zero. */
+export function parseNativeRenderTimeoutMs(value) {
+  const message = `CORE_NATIVE_RENDER_TIMEOUT_MS must be auto or a decimal integer from ${MIN_NATIVE_RENDER_TIMEOUT_MS} to ${MAX_NATIVE_RENDER_TIMEOUT_MS} ms`
+  if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value)) throw new TypeError(message)
+  const budget = Number(value)
+  if (!Number.isSafeInteger(budget) || String(budget) !== value || budget < MIN_NATIVE_RENDER_TIMEOUT_MS || budget > MAX_NATIVE_RENDER_TIMEOUT_MS)
+    throw new TypeError(message)
+  return budget
+}
+
+/** Request bound for one native serve-mode command. `auto` and an unset value
+ * both select the host default; an invalid value fails closed instead of
+ * silently falling back. */
+export function selectNativeRenderTimeoutMs(value, { platform = process.platform } = {}) {
+  if (platform !== 'win32') return DEFAULT_NATIVE_RENDER_TIMEOUT_MS
+  if (value === undefined || value === 'auto') return WINDOWS_NATIVE_RENDER_TIMEOUT_MS
+  return parseNativeRenderTimeoutMs(value)
+}

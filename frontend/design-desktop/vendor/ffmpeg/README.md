@@ -18,7 +18,13 @@ unavailable there.
 | `linux-x64` | `ffmpeg` | GPL-3.0-or-later build from the tarballs in `linux-x64/sources/`. `rebuild.sh` is the build. libx264 and libvpx are static; glibc and libz stay dynamic. |
 | `darwin-arm64` | `ffmpeg` | Not vendored. Place the executable at `darwin-arm64/ffmpeg`. |
 | `darwin-x64` | `ffmpeg` | Not vendored. Place the executable at `darwin-x64/ffmpeg`. |
-| `win32-x64` | `ffmpeg.exe` | Not vendored. Place the executable at `win32-x64/ffmpeg.exe`. |
+| `win32-x64` | `ffmpeg.exe` | Not committed. `source.json` pins the archive URL, byte length, and SHA256; `node scripts/ffmpeg-fetch.mjs --download` verifies the archive and extracts `ffmpeg.exe`. A changed upstream fails closed. |
+
+On Windows the binary stays out of the repository: run
+`node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download` (HTTPS proxy via
+`HTTPS_PROXY`) before packaging, or set `FUTUREOX_FFMPEG_REQUIRED=1` to make the
+build fail when it is missing instead of warning. `build.mjs` verifies the
+digest in `source.json` (`exeSha256`, when recorded) before copying.
 
 Dev builds prefer `dist/bin/ffmpeg`. A `PATH` lookup is only a fallback when
 that file is missing and the app is not packaged. A packaged app never uses

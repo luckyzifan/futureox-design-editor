@@ -310,6 +310,7 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
       parent.instanceOrigin || parent.component || parent.componentSet || parent.repeat ||
       parent.spatial || parent.sketchFade ||
       (parent.layout && parent.layout.mode !== 'none') ||
+      (parent.clip && parent.radii?.some(radius => radius > 0)) ||
       parent.effects.some(effect => effect.visible) || hasVisibleParentStroke(parent) ||
       Object.keys(parent.bindings || {}).length || Object.keys(parent.variableModes || {}).length) return null
   const index = parent.children.indexOf(id)
@@ -402,6 +403,7 @@ export function siblingIntervalClip(document: DesignDocument, pageId: string, id
   const matrix = entries.find(item => item.id === entry.parent)?.matrix
   if (!parent || !matrix) return undefined
   if (!parent.clip) return null
+  if (parent.radii?.some(radius => radius > 0)) return undefined
   return axisAlignedParent(matrix, parent.width, parent.height) ?? undefined
 }
 

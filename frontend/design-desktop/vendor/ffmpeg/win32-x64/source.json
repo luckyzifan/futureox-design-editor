@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "product": "ffmpeg",
+  "triple": "win32-x64",
+  "version": "9.1",
+  "build": "gyan.dev essentials build",
+  "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip",
+  "archiveSha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+  "archiveBytes": 119467219,
+  "license": "GPL-3.0-or-later",
+  "redistribution": "Not committed: fetch with scripts/ffmpeg-fetch.mjs --download and verify the pinned digest before packaging.",
+  "fetchedAt": null
+}
