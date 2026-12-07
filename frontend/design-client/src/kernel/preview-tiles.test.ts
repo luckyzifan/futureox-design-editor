@@ -206,3 +206,17 @@ it('spatial scene geometry admission splits exactly but per-path failures do not
     expect(render).toHaveBeenCalledOnce()
   }
 })
+
+it('128 MiB preparation response budget splits spatially down to 64px and fails closed at the floor', async () => {
+  const result = await renderPreviewTiles(256, 128, async tile => {
+    if (tile.width > 64) throw Error('Preparation response exceeds 128 MiB')
+    return pixels(tile, true)
+  }, 256)
+  expect(result.pixels).toEqual(pixels({ x: 0, y: 0, width: 256, height: 128 }, true))
+  const stuck = vi.fn(async () => { throw Error('Preparation response exceeds 128 MiB') })
+  await expect(renderPreviewTiles(64, 64, stuck, 64)).rejects.toThrow('Preparation response exceeds 128 MiB')
+  expect(stuck).toHaveBeenCalledOnce()
+  const mixed = vi.fn(async () => { throw Error('Preparation response exceeds 128 MiB; device lost') })
+  await expect(renderPreviewTiles(256, 128, mixed, 256)).rejects.toThrow('device lost')
+  expect(mixed).toHaveBeenCalledOnce()
+})
