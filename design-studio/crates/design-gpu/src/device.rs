@@ -1109,6 +1109,29 @@ pub(crate) fn readback_plan(
     Ok((total, slots))
 }
 
+/// Pack the padded rows of one mapped staging range into tightly packed bytes.
+/// A row that already meets the copy alignment (a 512-pixel RGBA tile) leaves
+/// its rows contiguous, so one copy replaces one copy per row; a padded row
+/// keeps the row loop.
+pub(crate) fn unpad_readback_rows(
+    mapped: &[u8],
+    row_bytes: usize,
+    stride: usize,
+) -> Result<Vec<u8>, String> {
+    if stride == 0 || row_bytes > stride || !mapped.len().is_multiple_of(stride) {
+        return Err("GPU readback rows do not match their padded stride".into());
+    }
+    let mut out = Vec::with_capacity(row_bytes * (mapped.len() / stride));
+    if row_bytes == stride {
+        out.extend_from_slice(mapped);
+        return Ok(out);
+    }
+    for line in mapped.chunks_exact(stride) {
+        out.extend_from_slice(&line[..row_bytes]);
+    }
+    Ok(out)
+}
+
 /// Split one mapped staging range into per-rectangle tightly packed bytes.
 /// Rows are unpadded exactly as [`Frame::read_surface_rect`] unpads them.
 pub(crate) fn split_mapped_rects(
@@ -1129,11 +1152,7 @@ pub(crate) fn split_mapped_rects(
         let span = mapped
             .get(start..end)
             .ok_or_else(|| "GPU readback range outside the mapping".to_owned())?;
-        let mut bytes = Vec::with_capacity(row * slot.height as usize);
-        for line in span.chunks_exact(stride) {
-            bytes.extend_from_slice(&line[..row]);
-        }
-        out.push(bytes);
+        out.push(unpad_readback_rows(span, row, stride)?);
     }
     Ok(out)
 }
@@ -2351,13 +2370,14 @@ impl<'a> Frame<'a> {
         let mapped = buffer
             .get_mapped_range(..)
             .map_err(|e| format!("GPU mapped range: {e}"))?;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * bpp as usize);
-        for row in mapped.chunks_exact(stride as usize) {
-            rgba.extend_from_slice(&row[..width as usize * bpp as usize]);
-        }
+        let rgba = unpad_readback_rows(
+            &mapped,
+            width as usize * bpp as usize,
+            stride as usize,
+        );
         drop(mapped);
         buffer.unmap();
-        Ok(rgba)
+        rgba
     }
     /// Record a cropped copy of `output` into one slot of a shared readback
     /// batch, then submit this frame's encoder. The batch owner polls once for
@@ -2658,6 +2678,31 @@ mod tests {
             assert_eq!(out.len(), row * slot.height as usize);
         }
         assert!(split_mapped_rects(&mapped[..bytes as usize - 1], &slots).is_err());
+    }
+
+    #[test]
+    fn unpad_readback_rows_copies_an_aligned_tile_once() {
+        // A 512-pixel RGBA tile needs no padding: the copy returns the very
+        // same bytes, and the row loop would have produced that too.
+        let aligned: Vec<u8> = (0..2048 * 3).map(|index| (index % 253) as u8).collect();
+        let single = unpad_readback_rows(&aligned, 2048, 2048).unwrap();
+        assert_eq!(single, aligned);
+
+        // A 100-pixel RGBA tile keeps the per-row fallback and drops padding.
+        let mut padded = vec![0xEEu8; 512 * 2];
+        for row in 0..2 {
+            for column in 0..400 {
+                padded[row * 512 + column] = (row * 7 + column) as u8;
+            }
+        }
+        let looped = unpad_readback_rows(&padded, 400, 512).unwrap();
+        let mut expected = Vec::new();
+        for line in padded.chunks_exact(512) {
+            expected.extend_from_slice(&line[..400]);
+        }
+        assert_eq!(looped, expected);
+        assert_eq!(&looped[400..], &padded[512..912]);
+        assert!(unpad_readback_rows(&padded, 400, 300).is_err());
     }
 
     #[test]
