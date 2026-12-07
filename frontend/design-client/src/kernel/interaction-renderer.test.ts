@@ -186,6 +186,72 @@ test('undo before exact settle hides the released pose synchronously and via pre
   owner.acceptResidentSample({ slot: 670, sequence: owner.moves, at: 20 })
   expect(owner.items(view)?.[0].tile.gpuTile).toBe(670)
 })
+test('undo after an interrupted cold drag retires the inlineDisabled shell once settled so the next drag regains inline poses', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 20, 20)
+  root.children = [child.id]
+  doc.nodes = { [root.id]: root, [child.id]: child }
+  doc.pages[0].children = [root.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient()); owners.push(owner)
+  const props: InteractionProps = { document: doc, selection: [child.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn(), figmaBoardPreview: false }
+  const view = { x: 0, y: 0, zoom: 1 }, size = { width: 400, height: 300 }
+  const prepare = (document = doc, active = true, settled?: typeof doc) =>
+    owner.prepare({ ...props, document, active }, doc.pages[0].id, view, 1, 'analytic', 'webgpu', settled, size)
+  // First drag releases before the initial cold capture finishes -> end() disables inline poses.
+  prepare(doc, true)
+  const moved = [1, 0, 0, 1, 50, 30] as typeof child.transform
+  const after = { ...doc, nodes: { ...doc.nodes, [child.id]: { ...child, transform: moved } } }
+  owner.control.apply(doc, { [child.id]: { transform: moved } })
+  owner.control.end(after)
+  worker.jobs[0].reject(new Error('PREVIEW_CANCELLED'))
+  await Promise.resolve()
+  // Fast undo back to doc and settle -> dead inlineDisabled resident must retire so next drag is fresh.
+  const jobsBeforeUndo = worker.jobs.length
+  owner.control.applyHistoryDocument?.(doc)
+  prepare(doc, false, doc)
+  prepare(doc, true, doc)
+  await vi.waitFor(() => expect(worker.jobs.length).toBeGreaterThan(jobsBeforeUndo))
+  worker.jobs.at(-1)!.resolve({ gpuTile: 671, residentInteraction: true, bytes: new Uint8Array() })
+  await vi.waitFor(() => expect(owner.ready).toBe(true))
+  const posesBefore = worker.poses.length
+  const again = [1, 0, 0, 1, 20, 10] as typeof child.transform
+  owner.control.apply(doc, { [child.id]: { transform: again } })
+  expect(worker.poses.length).toBe(posesBefore + 1)
+})
+test('ordinary undo after settled commit preserves the warm resident pose session without re-warming', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 20, 20)
+  root.children = [child.id]
+  doc.nodes = { [root.id]: root, [child.id]: child }
+  doc.pages[0].children = [root.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient()); owners.push(owner)
+  const props: InteractionProps = { document: doc, selection: [child.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn(), figmaBoardPreview: false }
+  const view = { x: 0, y: 0, zoom: 1 }, size = { width: 400, height: 300 }
+  const prepare = (document = doc, active = true, settled?: typeof doc) =>
+    owner.prepare({ ...props, document, active }, doc.pages[0].id, view, 1, 'analytic', 'webgpu', settled, size)
+  prepare(doc, true)
+  worker.jobs[0].resolve({ gpuTile: 672, residentInteraction: true, bytes: new Uint8Array() })
+  await vi.waitFor(() => expect(owner.ready).toBe(true))
+  const moved = [1, 0, 0, 1, 40, 20] as typeof child.transform
+  const after = { ...doc, nodes: { ...doc.nodes, [child.id]: { ...child, transform: moved } } }
+  owner.control.apply(doc, { [child.id]: { transform: moved } })
+  owner.acceptResidentSample({ slot: 672, sequence: owner.moves, at: 10 })
+  owner.control.end(after)
+  prepare(after, false, after)
+  expect(owner.items(view)).toBeNull()
+  // Ordinary undo after exact settle must keep the warm resident slot intact.
+  const jobsBeforeUndo = worker.jobs.length
+  const posesBeforeUndo = worker.poses.length
+  owner.control.applyHistoryDocument?.(doc)
+  prepare(doc, false, doc)
+  prepare(doc, true, doc)
+  expect(worker.jobs.length).toBe(jobsBeforeUndo)
+  expect(owner.ready).toBe(true)
+  const next = [1, 0, 0, 1, 24, 14] as typeof child.transform
+  expect(owner.control.apply(doc, { [child.id]: { transform: next } })).not.toBeNull()
+  expect(worker.jobs.length).toBe(jobsBeforeUndo)
+  expect(worker.poses.length).toBe(posesBeforeUndo + 1)
+  owner.acceptResidentSample({ slot: 672, sequence: owner.moves, at: 20 })
+  expect(owner.items(view)?.[0].tile.gpuTile).toBe(672)
+})
 test('a warm native pose after commit and undo carries its submitted document order above the settled page',async()=>{
  const doc=blank(),root=node('frame',0,0,200,200),child=node('rectangle',10,10,20,20)
  root.children=[child.id];doc.nodes={[root.id]:root,[child.id]:child};doc.pages[0].children=[root.id]

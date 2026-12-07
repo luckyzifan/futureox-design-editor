@@ -752,13 +752,17 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
     }
   }, [props.client, props.livePanCamera])
   useLayoutEffect(() => props.subscribeHistoryChanges?.(() => {
-    acceptedChrome.current = undefined
+    const hadInteraction = !!acceptedCamera.current?.actual.interaction ||
+      canvas.current?.dataset.interactionActive === 'true'
     if (atomicCanvas.current) {
       presentation.current.retirePendingBitmaps()
-      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || acceptedCamera.current?.actual.interaction)
+      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || hadInteraction)
         lastFrameSignature.current = ''
     }
-    repaint.current()
+    if (hadInteraction) {
+      acceptedChrome.current = undefined
+      repaint.current()
+    }
   }), [props.subscribeHistoryChanges])
   useLayoutEffect(() => {
     canvas.current?.setAttribute('aria-label', props.ariaLabel ?? 'GPU 合成画布')

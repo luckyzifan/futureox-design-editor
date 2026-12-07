@@ -366,19 +366,18 @@ export class InteractionRenderer {
         }
         const handoff = this.handoff
         if (!handoff || handoff.document === document) return
+        if (!r || r !== handoff.resident || !r.active) return
         this.handoff = undefined
         this.endedDocument = undefined
         this.endedMove = false
         this.handoffCommitUnseen = false
-        if (r && r === handoff.resident && r.active) {
-          this.suppressReleasedPose = true
-          this.releasedPoseDocument = handoff.document
-          r.active = false
-          if (this.lastInput.sequence > this.lastPresentedInput.sequence)
-            this.lastPresentedInput = { ...this.lastPresentedInput, sequence: this.lastInput.sequence }
-          this.props?.onReady()
-          this.changed()
-        }
+        this.suppressReleasedPose = true
+        this.releasedPoseDocument = handoff.document
+        r.active = false
+        if (this.lastInput.sequence > this.lastPresentedInput.sequence)
+          this.lastPresentedInput = { ...this.lastPresentedInput, sequence: this.lastInput.sequence }
+        this.props?.onReady()
+        this.changed()
       },
       isActive: () => !!this.resident?.active && !this.suppressReleasedPose,
       guidesInSurface: () => !!this.sharedClient,
@@ -1090,9 +1089,12 @@ export class InteractionRenderer {
     const handoff = this.handoff
     if (handoff) {
       // end() can run synchronously before React publishes the final document.
-      // Only that first stale props pass may keep the fence. After the committed
-      // document has been prepared, the same snapshot is an undo.
-      if (this.handoffCommitUnseen && props.document === handoff.previousDocument && props.document !== handoff.document &&
+      // Keep the fence for that first stale props pass and after the committed
+      // frame has already settled (!r.active, preserving the warm pose session
+      // across ordinary undo). An unsettled active pose returning to
+      // previousDocument is a fast undo and must drop the released pose now.
+      if ((this.handoffCommitUnseen || (handoff.settled && !r?.active)) &&
+          props.document === handoff.previousDocument && props.document !== handoff.document &&
           props.epoch === handoff.epoch && r === handoff.resident && r.plan.pageId === pageId &&
           this.sameIds(props.selection) && samePolicy && !!this.viewport && !cameraChanged &&
           this.viewportRevision === handoff.viewportRevision) {
@@ -1149,7 +1151,7 @@ export class InteractionRenderer {
             this.lastPresentedInput = { ...this.lastPresentedInput, sequence: this.lastInput.sequence }
           props.onReady()
         }
-        return
+        if (!(r.live && this.inlineDisabled && settledDocument === props.document)) return
       }
     }
     if (!props.active && (props.navigating || cameraChanged) && samePolicy && r?.live &&
@@ -1274,14 +1276,15 @@ export class InteractionRenderer {
         this.promoteRetained(candidate || props.document); return
       }
       if (offsets && r.active && settledDocument !== props.document && !needsDensity && !needsViewport) { r.offsets = offsets; return }
-      if (r.plan.document === props.document && !needsDensity && !needsViewport) {
+      const inlineRetired = r.live && this.inlineDisabled && !props.active && !r.active && settledDocument === props.document
+      if (!inlineRetired && r.plan.document === props.document && !needsDensity && !needsViewport) {
         // A boolean/dependency capture may adopt the committed document after
         // end() has run. Even this same-document reuse must retire its preview
         // once the complete page takes over; otherwise Canvas stays "editing".
         if(!props.active&&settledDocument===props.document&&r.active){r.active=false;props.onReady()}
         this.scheduleIdleWarm(); return
       }
-      if (offsets && settledDocument === props.document && !needsDensity && !needsViewport && !cameraChanged) {
+      if (!inlineRetired && offsets && settledDocument === props.document && !needsDensity && !needsViewport && !cameraChanged) {
         // The final pose already owns the right pixels/programs. Publishing the
         // authored translation must not synchronously rebuild scene bounds and
         // warm the same selection again before the committed frame can paint.
