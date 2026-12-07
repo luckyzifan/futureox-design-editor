@@ -1563,12 +1563,7 @@ impl<'a> FigExporter<'a> {
         style: &crate::font::TextStyle,
         node: &mut Map<String, Value>,
     ) -> Result<(), Error> {
-        let font_style = if style.weight >= 600. {
-            "Bold"
-        } else {
-            "Regular"
-        };
-        let face = self.selected_face(&style.font_id, None, font_style);
+        let face = self.selected_face(&style.font_id, None, None, style.weight, false);
         node.insert("fontName".into(), json!(face));
         node.insert("fontSize".into(), json!(16.0));
         node.insert("textData".into(), json!({ "characters": "" }));
