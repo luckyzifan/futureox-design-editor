@@ -1,4 +1,5 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
+import { appUserModelId } from './app-identity.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -101,6 +102,9 @@ if (cpuOnly) {
 }
 const applicationName = app.isPackaged ? app.getName() : 'futureox-design'
 app.setName(applicationName)
+// Windows taskbar identity. It is set before any window exists so the first
+// window already groups under the packaged product id registered by the installer.
+if (process.platform === 'win32') app.setAppUserModelId(appUserModelId(applicationName))
 app.enableSandbox()
 protocol.registerSchemesAsPrivileged([
   { scheme: 'design-pet', privileges: { standard: true, secure: true, supportFetchAPI: true } },

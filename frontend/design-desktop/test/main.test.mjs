@@ -53,6 +53,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const app = new EventEmitter()
   Object.assign(app, {
     setName() {},
+    setAppUserModelId() {},
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => true,
