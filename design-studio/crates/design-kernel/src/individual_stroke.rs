@@ -830,6 +830,51 @@ pub(crate) fn device_outline(
     Ok(local)
 }
 
+/// Device-space guarded outline for `hit_test_device` so extreme-zoom clicks on
+/// rounded individual-stroke rectangles never flatten distant corners at full density.
+pub(crate) fn device_hit_outline(
+    node: &Node,
+    stroke: &Stroke,
+    point: Point,
+    matrix: Transform,
+    tolerance: f64,
+    device_error: f64,
+    local_error: f64,
+) -> Result<Option<Vec<Contour>>, String> {
+    let Some(weights) = weights_for(node, stroke) else {
+        return Ok(None);
+    };
+    crate::stroke::validate(stroke)?;
+    if crate::stroke::pattern(&stroke.dash)?.is_empty() {
+        let path = styled_band_path(
+            node.width,
+            node.height,
+            node.radii,
+            node.smoothing,
+            weights,
+            &stroke.align,
+            &stroke.join,
+            0.,
+            node.corner_style,
+        );
+        if path.commands.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let pad = Point::new(tolerance + device_error, tolerance + device_error);
+        let contours = path.flatten_for_box(matrix, device_error, point - pad, point + pad)?;
+        return Ok(Some(contours));
+    }
+    let Some(mut outline) = expand_node_stroke(node, stroke, local_error, 0.)? else {
+        return Ok(None);
+    };
+    for contour in &mut outline {
+        for p in &mut contour.points {
+            *p = matrix.point(*p);
+        }
+    }
+    Ok(Some(outline))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

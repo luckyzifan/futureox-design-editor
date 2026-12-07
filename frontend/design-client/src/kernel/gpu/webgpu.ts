@@ -45,7 +45,7 @@ import { displayFilterWgsl, pairedDisplayFilterWgsl, writeBoundedDisplayCoeffici
 import { VARIABLE_FILTER_LANES, VARIABLE_FILTER_REACH, variableFilterSource } from './variable-filter'
 import { displayArithmeticSource } from './display-arithmetic'
 import { displayImageSource } from './display-image-source'
-import { hostedByteImageSource, imageCoordinateSource } from './image-coordinate-source'
+import { byteImageCoordinateSource, hostedByteImageSource, imageCoordinateSource } from './image-coordinate-source'
 import { hostedStraightFloatInputs, noteHostedStraightImage, straightImageUploadRows } from './source-bitmap-grid'
 import { IMAGE_RESOLVE_STEP_MODE, imageResolveStepWgsl } from './image-resolve-step'
 import { certifyExactImageRange, imageXTablePlanRange, type ExactImageRange, type ExactImageXTablePlan } from './exact-image-x-table'
@@ -1025,9 +1025,9 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
  return addRN4(src,mulRN4(dst,vec4<f32>(addRN(1.,-src.a))));
 }`
     const exactCode=import.meta.env.VITE_DESIGN_EXACT_IDENTITIES==='1'&&!this.displayMath?exactArithmeticIdentities(compositorCode):compositorCode
-    const imageAddressedCode = this.managed ? imageCoordinateSource(exactCode + imageResolveStepWgsl + gradientPaintOverWgsl) : exactCode
+    const imageAddressedCode = this.managed ? imageCoordinateSource(exactCode + imageResolveStepWgsl + gradientPaintOverWgsl) : byteImageCoordinateSource(exactCode)
     const parameterCode = this.gradientPhaseFields ? gradientPhaseSource(imageAddressedCode) : imageAddressedCode
-    const addressedCode = this.managed ? hostedByteImageSource(scalarCoverageSource(gradientWindowSource(parameterCode))) : exactCode
+    const addressedCode = this.managed ? hostedByteImageSource(scalarCoverageSource(gradientWindowSource(parameterCode))) : imageAddressedCode
     if (this.managed && !this.displayMath && !this.hdr) this.displayImageBaseSource = addressedCode
     const module = this.device.createShaderModule({
       code: this.displayMath ? displayArithmeticSource(addressedCode, import.meta.env.VITE_DESIGN_NATIVE_DIVISION !== '0') : addressedCode,

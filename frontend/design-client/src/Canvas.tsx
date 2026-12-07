@@ -80,7 +80,7 @@ import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
-import { createBox, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
+import { createBox, layerPixelSnaps, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
 import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { desktopBridge,type LocalPeer } from './desktop'
@@ -3231,23 +3231,23 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   function resizeArgs(d: Drag, e: { shiftKey: boolean; ctrlKey: boolean; altKey: boolean }, p: Point): Parameters<typeof resizeInBasis> | null {
     if (d.kind !== 'resize' && d.kind !== 'scale') return null
+    const snapPixels = d.kind !== 'scale' && layerPixelSnaps(editor.state.snapPixels, e.ctrlKey, d.view.zoom)
     if (d.basis && d.localBox) {
       const n = editor.state.doc.nodes[d.ids[0]]
       if (!n) return null
       return [d.basis, d.localBox, d.start, p, d.handle || 0,
         d.kind === 'scale' || (!e.ctrlKey && ((d.ids.length === 1 && !!n.constrainProportions) || e.shiftKey)),
         e.altKey,
-        // Control suspends object snap and the aspect lock. Pixel-grid snap
-        // follows the preference for every layer, frames included. Figma
-        // suspends it under Control only in vector edit once the pixel grid
-        // is visible. A shared-rotation multi-selection uses the oriented
-        // basis without taking the first layer's lock.
-        d.kind !== 'scale' && editor.state.snapPixels]
+        // Control suspends object snap and the aspect lock, and suspends
+        // pixel-grid snap once the pixel grid is drawn (matching vector vertices).
+        // A shared-rotation multi-selection uses the oriented basis without
+        // taking the first layer's lock.
+        snapPixels, undefined, d.view.zoom]
     }
     return [[1, 0, 0, 1, d.box.x, d.box.y], { x: 0, y: 0, width: d.box.width, height: d.box.height },
       d.start, p, d.handle || 0,
       d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
-      d.kind !== 'scale' && editor.state.snapPixels]
+      snapPixels, undefined, d.view.zoom]
   }
   function publishRotation(d: Drag, transform: Matrix) {
     const parents = editor.parentMap()
@@ -3324,7 +3324,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       args: [args[0], args[1], args[2], snapped.end, args[4], args[5], args[6], args[7], {
         // A rotated world guide can depend on both local dimensions.
         x: axisAligned && !snapped.snapped.x, y: axisAligned && !snapped.snapped.y,
-      }],
+      }, args[9]],
       guides: placedSmartGuides({
         dx: snapped.end.x - args[3].x, dy: snapped.end.y - args[3].y,
         guides: snapped.guides, targetSpans: snapped.targetSpans,
@@ -3385,10 +3385,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (guidedX) dx += snap.dx
       if (guidedY) dy += snap.dy
     }
-    // Control already skipped object snap above. Pixel-grid snap follows the
-    // preference for every layer, frames included.
-    const snapped = snapMove(d.box, { x: dx, y: dy }, editor.state.snapPixels,
-      { x: moveAxes.x && !guidedX, y: moveAxes.y && !guidedY })
+    // Control suspends object snap above, and suspends pixel-grid snap once the
+    // pixel grid is drawn (matching vector vertices). At extreme zoom (>= 16×),
+    // snapMove subdivides the grid to <= 1 CSS px so drags never stall.
+    const snapped = snapMove(d.box, { x: dx, y: dy },
+      layerPixelSnaps(editor.state.snapPixels, e.ctrlKey, d.view.zoom),
+      { x: moveAxes.x && !guidedX, y: moveAxes.y && !guidedY }, d.view.zoom)
     return {
       matrix: translate(snapped.x, snapped.y),
       guides: placedSmartGuides(snapResult, { x: d.box.x + snapped.x, y: d.box.y + snapped.y, width: d.box.width, height: d.box.height },
@@ -5415,7 +5417,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} />
               {showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
-                stroke="transparent" strokeWidth={8/zoom} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
+                stroke="transparent" strokeWidth={8} vectorEffect="non-scaling-stroke" pointerEvents="stroke" style={{cursor:h.edgeCursor}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />)}
               {showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
                 <polygon data-testid={`rotate-corner-${h.index}`} data-anchor-x={h.rotateAnchor.x} data-anchor-y={h.rotateAnchor.y}

@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, viewportOverlapFraction } from './navigation-coverage'
+import { captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationHasNativeCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, viewportOverlapFraction } from './navigation-coverage'
 import { navigationPreviewDensity } from './navigation-zoom'
 import { compositeDrawPlan, compositeRasterQuad } from './gpu/composite-draw-plan'
 import { physicalCoverage } from './gpu/physical-coverage'
@@ -241,4 +241,17 @@ test('geometry admission is never a clipped submitted-fragment coverage certific
     clip: { left: 0, top: 0, width: 1023, height: 512 } }], view, 1024, 512)
   const rows = draws.map(row => ({ ...compositeRasterQuad(row.placement, row.clip, 1024, 512, 1)!, native: false }))
   expect(physicalCoverage(rows, 1024, 512)).toEqual({ pixelCoverageComplete: false, nativeCoverageComplete: false })
+})
+
+test('navigationHasNativeCoverage rejects blurry previews, overviews, LOD, and lower-than-native tiles', () => {
+  const view = { x: 0, y: 0, zoom: 128 }
+  const nativeTile = { ...tile, key: 'native-256', x: 0, y: 0, width: 2048, height: 1024, zoom: 256 }
+  expect(navigationHasNativeCoverage([nativeTile], view, 1024, 512, 2)).toBe(true)
+  expect(navigationHasNativeCoverage([{ ...nativeTile, viewportPreview: true }], view, 1024, 512, 2)).toBe(false)
+  expect(navigationHasNativeCoverage([{ ...nativeTile, overview: true }], view, 1024, 512, 2)).toBe(false)
+  expect(navigationHasNativeCoverage([{ ...nativeTile, lod: true }], view, 1024, 512, 2)).toBe(false)
+  // Lower density (zoom 128 instead of 256 at dpr=2) fails native coverage check.
+  const halfDensity = { ...tile, key: 'half', x: 0, y: 0, width: 1024, height: 512, zoom: 128 }
+  expect(navigationHasCoverage([halfDensity], view, 1024, 512)).toBe(true)
+  expect(navigationHasNativeCoverage([halfDensity], view, 1024, 512, 2)).toBe(false)
 })

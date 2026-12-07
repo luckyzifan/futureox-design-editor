@@ -192,6 +192,12 @@ test('Retina viewport limits and far-world coordinates preserve native density',
   expect(big.scale).toBe(2.02)
   expect(big.density).toBe(2)
   expect(canvasRasterPlan({x:-5e7,y:0,zoom:1},2,800,600,{}).mode).toBe('native')
+  // Extreme zoom on a canvas object at x = 3000 (view.x = -768_000 at zoom 256, dpr 2 -> 1_536_000 dev px)
+  // crosses the 2^20 exact GPU lattice limit and must rebase into native mode.
+  const extremeFar = canvasRasterPlan({ x: -768_000, y: 0, zoom: 256 }, 2, 1000, 800, { exactPhase: true })
+  expect(extremeFar.mode).toBe('native')
+  expect(extremeFar.scale).toBe(512)
+  expect(extremeFar.camera).toEqual({ x: -1_536_000, y: 0, zoom: 512 })
 })
 
 test('translation reuses covering tiles; increasing zoom requires new exact density', () => {

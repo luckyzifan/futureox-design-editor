@@ -267,19 +267,119 @@ pub fn expand(
     tolerance: f64,
     dilation: f64,
 ) -> Result<Vec<Contour>, String> {
+    expand_in_box(cs, s, tolerance, dilation, None)
+}
+/// Stroke expansion with an optional local-space visibility guard `[min, max]`.
+/// Callers must already have expanded `[min, max]` by the stroke's full reach
+/// (half-width * miter/cap factor + dilation + tolerance). Distant segments and
+/// dashes outside the guard are dropped after dash/profile arc-length layout so
+/// extreme-zoom hit testing stays exact without blowing stroke output budgets.
+pub fn expand_in_box(
+    cs: &[Contour],
+    s: &Stroke,
+    tolerance: f64,
+    dilation: f64,
+    guard: Option<(Point, Point)>,
+) -> Result<Vec<Contour>, String> {
     validate(s)?;
-    let mut result = expand_body(cs, s, tolerance, dilation)?;
+    let mut result = expand_body(cs, s, tolerance, dilation, guard)?;
     let mut count = result.iter().map(|c| c.points.len()).sum();
     result.extend(super::markers::expand(
         cs, s, tolerance, dilation, &mut count,
     )?);
     Ok(result)
 }
+fn filter_contours_for_box(cs: &[Contour], min: Point, max: Point) -> Vec<Contour> {
+    let seg_hits = |a: Point, b: Point| {
+        a.x.max(b.x) >= min.x
+            && a.x.min(b.x) <= max.x
+            && a.y.max(b.y) >= min.y
+            && a.y.min(b.y) <= max.y
+    };
+    let mut out = Vec::new();
+    for c in cs {
+        let n = c.points.len();
+        if n == 0 {
+            continue;
+        }
+        if n == 1 {
+            let p = c.points[0];
+            if p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y {
+                out.push(c.clone());
+            }
+            continue;
+        }
+        let edges = if c.closed { n } else { n - 1 };
+        let mut hit = vec![false; edges];
+        let mut any_hit = false;
+        for i in 0..edges {
+            if seg_hits(c.points[i], c.points[(i + 1) % n]) {
+                hit[i] = true;
+                any_hit = true;
+            }
+        }
+        if !any_hit {
+            continue;
+        }
+        // Keep one neighbor edge on each side of any intersecting edge so joins
+        // at vertices touching `[min, max]` retain their exact tangents.
+        let mut keep = hit.clone();
+        for i in 0..edges {
+            if !hit[i] {
+                continue;
+            }
+            if i > 0 {
+                keep[i - 1] = true;
+            } else if c.closed {
+                keep[edges - 1] = true;
+            }
+            if i + 1 < edges {
+                keep[i + 1] = true;
+            } else if c.closed {
+                keep[0] = true;
+            }
+        }
+        if keep.iter().all(|&k| k) {
+            out.push(c.clone());
+            continue;
+        }
+        // Walk contiguous kept edge runs. For a closed contour that wraps across
+        // index 0, start right after an unkept edge so each run stays unbroken.
+        let start = if c.closed {
+            keep.iter().position(|&k| !k).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut run: Vec<Point> = Vec::new();
+        for step in 0..edges {
+            let i = (start + step) % edges;
+            if keep[i] {
+                if run.is_empty() {
+                    run.push(c.points[i]);
+                }
+                run.push(c.points[(i + 1) % n]);
+            } else if !run.is_empty() {
+                out.push(Contour {
+                    points: std::mem::take(&mut run),
+                    closed: false,
+                });
+            }
+        }
+        if !run.is_empty() {
+            out.push(Contour {
+                points: run,
+                closed: false,
+            });
+        }
+    }
+    out
+}
 fn expand_body(
     cs: &[Contour],
     s: &Stroke,
     tolerance: f64,
     dilation: f64,
+    guard: Option<(Point, Point)>,
 ) -> Result<Vec<Contour>, String> {
     if !tolerance.is_finite()
         || tolerance <= 0.
@@ -310,7 +410,7 @@ fn expand_body(
         ..Budget::default()
     };
     if tolerance >= 1e-6 {
-        return expand_geometry(cs, s, tolerance, dilation, &pattern, &mut budget);
+        return expand_geometry(cs, s, tolerance, dilation, &pattern, &mut budget, guard);
     }
     // An absolute short-edge epsilon must not swallow a device-visible segment.
     // Use one exact power-of-two unit change for each ENTIRE contour, including
@@ -363,6 +463,7 @@ fn expand_body(
             points,
             closed: contour.closed,
         };
+        let local_guard = guard.map(|(min, max)| ((min - origin) * factor, (max - origin) * factor));
         let mut output = expand_geometry(
             &[local],
             &normalized,
@@ -370,6 +471,7 @@ fn expand_body(
             dilation,
             &pattern,
             &mut budget,
+            local_guard,
         )?;
         for contour in &mut output {
             for point in &mut contour.points {
@@ -398,6 +500,7 @@ fn expand_geometry(
     dilation: f64,
     pattern: &[f64],
     budget: &mut Budget,
+    guard: Option<(Point, Point)>,
 ) -> Result<Vec<Contour>, String> {
     let width = s.width * if s.align == "center" { 1. } else { 2. };
     if s.width_profile.is_empty() {
@@ -406,8 +509,15 @@ fn expand_geometry(
         } else {
             super::dash_geometry(cs, pattern, s.dash_offset, &mut budget.dash)?
         };
+        let filtered;
+        let target = if let Some((min, max)) = guard {
+            filtered = filter_contours_for_box(&dashed, min, max);
+            &filtered
+        } else {
+            &dashed
+        };
         return super::outline_geometry(
-            &dashed,
+            target,
             width + dilation * 2.,
             &s.cap,
             &s.join,
@@ -488,6 +598,31 @@ fn expand_geometry(
             dash_count,
         )?;
         for (ps, closed) in parts {
+            if let Some((min, max)) = guard {
+                let mut intersects = false;
+                let n = ps.len();
+                if n == 1 {
+                    let p = ps[0].p;
+                    intersects = p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
+                } else {
+                    let edges = if closed { n } else { n.saturating_sub(1) };
+                    for i in 0..edges {
+                        let a = ps[i].p;
+                        let b = ps[(i + 1) % n].p;
+                        if a.x.max(b.x) >= min.x
+                            && a.x.min(b.x) <= max.x
+                            && a.y.max(b.y) >= min.y
+                            && a.y.min(b.y) <= max.y
+                        {
+                            intersects = true;
+                            break;
+                        }
+                    }
+                }
+                if !intersects {
+                    continue;
+                }
+            }
             emit(&ps, closed, s, tolerance, &mut out, &mut budget.output)?;
         }
     }

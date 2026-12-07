@@ -382,3 +382,56 @@ test('pen placement keeps pixel snap at zoom 1 and lets Control skip it once the
   await act(async () => pointer('pointerdown', 160.5, 81, { ctrlKey: true }))
   expect(anchorX()).toBeCloseTo(40.125, 6)
 })
+
+test('Control suspends layer pixel-grid snap once the pixel grid is drawn at 400%', async () => {
+  const shape = node('rectangle', 10, 10, 40, 30)
+  await render([shape], { snapPixels: true })
+  await act(async () => {
+    editor.set({ view: { x: 0, y: 0, zoom: 4 }, pixelGrid: true })
+    editor.select([shape.id])
+  })
+  // Move 5 CSS px (= 1.25 world px) without Control: snaps to integer world pixel 11.
+  await act(async () => pointer('pointerdown', 120, 100))
+  await act(async () => pointer('pointermove', 125, 100))
+  await act(async () => pointer('pointerup', 125, 100))
+  expect(editor.state.doc.nodes[shape.id].transform[4]).toBeCloseTo(11, 6)
+  await act(async () => editor.undo())
+  // Move 5 CSS px (= 1.25 world px) while holding Control: suspends integer world snap.
+  await act(async () => pointer('pointerdown', 120, 100, { ctrlKey: true }))
+  await act(async () => pointer('pointermove', 125, 100, { ctrlKey: true }))
+  await act(async () => pointer('pointerup', 125, 100, { ctrlKey: true }))
+  expect(editor.state.doc.nodes[shape.id].transform[4]).toBeCloseTo(11.25, 6)
+  // Resize right edge by 5 CSS px (= 1.25 world px) while holding Control.
+  const edge = mount.querySelector('[data-testid="resize-edge-1"]')!
+  await act(async () => pointer('pointerdown', (11.25 + 40) * 4, 100, { ctrlKey: true }, edge))
+  await act(async () => pointer('pointerup', (11.25 + 40) * 4 + 5, 100, { ctrlKey: true }))
+  expect(editor.state.doc.nodes[shape.id].width).toBeCloseTo(41.25, 6)
+})
+
+test('extreme 25600% zoom allows smooth move and non-scaling edge resize with snapPixels enabled', async () => {
+  const shape = node('rectangle', 0, 0, 2, 2)
+  await render([shape], { snapPixels: true })
+  await act(async () => {
+    editor.set({ view: { x: 100, y: 100, zoom: 256 } })
+    editor.select([shape.id])
+  })
+  // Edge hit line uses non-scaling 8 CSS px stroke rather than 8/256 local stroke width.
+  const edge = mount.querySelector('[data-testid="resize-edge-1"]')!
+  expect(edge).not.toBeNull()
+  expect(edge.getAttribute('stroke-width')).toBe('8')
+  expect(edge.getAttribute('vector-effect')).toBe('non-scaling-stroke')
+
+  // Dragging 10 CSS px (10/256 world px) moves smoothly even without holding Control.
+  await act(async () => pointer('pointerdown', 200, 200))
+  await act(async () => pointer('pointermove', 210, 206))
+  await act(async () => pointer('pointerup', 210, 206))
+  expect(editor.state.doc.nodes[shape.id].transform[4]).toBeCloseTo(10 / 256, 6)
+  expect(editor.state.doc.nodes[shape.id].transform[5]).toBeCloseTo(6 / 256, 6)
+
+  // Resizing right edge by 12 CSS px (12/256 world px) updates width cleanly.
+  const rightEdge = mount.querySelector('[data-testid="resize-edge-1"]')!
+  const edgeScreenX = 100 + (10 / 256 + 2) * 256
+  await act(async () => pointer('pointerdown', edgeScreenX, 200, {}, rightEdge))
+  await act(async () => pointer('pointerup', edgeScreenX + 12, 200))
+  expect(editor.state.doc.nodes[shape.id].width).toBeCloseTo(2 + 12 / 256, 6)
+})

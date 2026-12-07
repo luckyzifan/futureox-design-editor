@@ -6,6 +6,7 @@ import { tilesCoverBounds, type RasterTile } from './tile-cache'
 export type CoverageTile = RasterTile & {
   document?: object; revision: number; gpuTile?: number
   residentDevice?: Readonly<{ client: object; key: string }>
+  viewportPreview?: boolean; overview?: boolean; lod?: boolean
 }
 export type CoverageOwner = {
   document: object; revision: number; resident: boolean; client: object; device?: string
@@ -89,6 +90,22 @@ export function navigationCoverageTiles<T extends CoverageTile>(tiles: Iterable<
 
 export function navigationHasCoverage(tiles: Iterable<RasterTile>, view: CanvasCamera, width: number, height: number, density = 0) {
   return tilesCoverBounds([...tiles], navigationCoverageBounds(view, width, height), density)
+}
+
+/** True only when full native-density (non-preview, non-overview, non-LOD)
+ * same-owner tiles cover the entire viewport. Stale revisions and
+ * lower-than-native previews never certify settled refinement coverage. */
+export function navigationHasNativeCoverage(
+  tiles: Iterable<CoverageTile>,
+  view: CanvasCamera,
+  width: number,
+  height: number,
+  dpr: number,
+) {
+  if (!Number.isFinite(view.zoom) || view.zoom <= 0 || !Number.isFinite(dpr) || dpr <= 0) return false
+  const nativeDensity = view.zoom * dpr * (1 - 1e-6)
+  const exact = [...tiles].filter(tile => !tile.viewportPreview && !tile.overview && !tile.lod)
+  return navigationHasCoverage(exact, view, width, height, nativeDensity)
 }
 
 export const ZOOM_OUT_DETAIL_MIN_ZOOM = 8

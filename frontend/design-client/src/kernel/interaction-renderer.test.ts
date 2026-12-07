@@ -2291,3 +2291,44 @@ test('only an owner-valid capture-boundary rebase retains the old crop for bound
   expect(render).toHaveBeenCalledOnce();render.mockRestore()
  }
 })
+
+test('extreme 25600% zoom renderLive bounds pad/guard in device space, reuses resident capture, and clamps far origins', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 1000, 1000), child = node('rectangle', 100, 100, 20, 20)
+  root.blend = 'normal'; root.children = [child.id]
+  doc.nodes = { [root.id]: root, [child.id]: child }; doc.pages[0].children = [root.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient()); owners.push(owner)
+  const view = { x: -100 * 256 + 200, y: -100 * 256 + 200, zoom: 256 }, dpr = 2, size = { width: 1000, height: 800 }
+  const props: InteractionProps = { document: doc, selection: [child.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn() }
+  owner.prepare(props, doc.pages[0].id, view, dpr, 'analytic', 'webgpu', undefined, size)
+  expect(worker.jobs).toHaveLength(1)
+  const firstOpts = worker.jobs[0].options
+  // Bounded to visible viewport + modest device margin (never blowing up to 8M px where guard < pad).
+  expect(firstOpts.width * firstOpts.height).toBeLessThan(8_000_000)
+  expect(firstOpts.width).toBeLessThanOrEqual(4096)
+  expect(firstOpts.height).toBeLessThanOrEqual(4096)
+  worker.jobs[0].resolve({ gpuTile: 996, residentInteraction: true, bytes: new Uint8Array() })
+  await vi.waitFor(() => expect(owner.ready).toBe(true))
+
+  // Consecutive small screen-space moves (10, 20, 30 CSS px at 25600% zoom) must reuse resident capture without recapture thrashing.
+  for (const cssPx of [10, 20, 30]) {
+    const moved = [1, 0, 0, 1, 100 + cssPx / 256, 100] as typeof child.transform
+    expect(owner.control.apply(doc, { [child.id]: { transform: moved } })).not.toBeNull()
+  }
+  expect(worker.jobs).toHaveLength(1)
+  expect(worker.poses).toHaveLength(3)
+
+  // Far-world object at x = 40_000 (40_000 * 512 = 20_480_000 > 16_000_000) must never send |captureViewport.x| > 16_000_000.
+  const farDoc = blank(), farRoot = node('frame', 39_900, 0, 500, 500), farChild = node('rectangle', 100, 100, 20, 20)
+  farRoot.blend = 'normal'; farRoot.children = [farChild.id]
+  farDoc.nodes = { [farRoot.id]: farRoot, [farChild.id]: farChild }; farDoc.pages[0].children = [farRoot.id]
+  const farOwner = new InteractionRenderer(vi.fn(), new KernelClient()); owners.push(farOwner)
+  const farView = { x: -40_000 * 256 + 200, y: -100 * 256 + 200, zoom: 256 }
+  farOwner.prepare({ ...props, document: farDoc, selection: [farChild.id] }, farDoc.pages[0].id, farView, dpr, 'analytic', 'webgpu', undefined, size)
+  expect(worker.jobs).toHaveLength(2)
+  const farOpts = worker.jobs[1].options
+  expect(farOpts.width * farOpts.height).toBeLessThan(8_000_000)
+  if (farOpts.captureViewport) {
+    expect(Math.abs(farOpts.captureViewport.x)).toBeLessThanOrEqual(16_000_000)
+    expect(Math.abs(farOpts.captureViewport.y)).toBeLessThanOrEqual(16_000_000)
+  }
+})

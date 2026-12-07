@@ -646,7 +646,7 @@ impl Path {
         )
     }
     pub fn flatten(&self, m: Transform, tolerance: f64) -> Result<Vec<Contour>, String> {
-        self.flatten_impl(m, tolerance, None, false)
+        self.flatten_impl(m, tolerance, None, false, false)
     }
     /// Smooth-arc chord replacements outside `guard` preserve fill winding in
     /// the guard. Callers must include every effect's sampling halo. Only the
@@ -666,6 +666,7 @@ impl Path {
                 max: Point::new(f64::from(guard.right()), f64::from(guard.bottom())),
             }),
             coverage_bias,
+            false,
         )
     }
     /// Preserve full-polyline winding at `point` and boundary proximity within
@@ -679,15 +680,19 @@ impl Path {
         point: Point,
     ) -> Result<Vec<Contour>, String> {
         let radius = Point::new(tolerance, tolerance);
-        self.flatten_impl(
-            m,
-            tolerance,
-            Some(FillGuard {
-                min: point - radius,
-                max: point + radius,
-            }),
-            false,
-        )
+        self.flatten_for_box(m, tolerance, point - radius, point + radius)
+    }
+    /// Guarded flattening for hit-testing within `[min, max]`. Curves and arcs
+    /// whose convex hulls lie strictly beyond one half-plane of `[min, max]`
+    /// collapse to their chords without exhausting high-zoom subdivision budgets.
+    pub(crate) fn flatten_for_box(
+        &self,
+        m: Transform,
+        tolerance: f64,
+        min: Point,
+        max: Point,
+    ) -> Result<Vec<Contour>, String> {
+        self.flatten_impl(m, tolerance, Some(FillGuard { min, max }), false, true)
     }
     fn flatten_impl(
         &self,
@@ -695,13 +700,14 @@ impl Path {
         tolerance: f64,
         clip: Option<FillGuard>,
         coverage_bias: bool,
+        clip_arcs: bool,
     ) -> Result<Vec<Contour>, String> {
         if !tolerance.is_finite() || tolerance <= 0. || tolerance > 10. {
             return Err("Invalid flattening tolerance".into());
         }
         if coverage_bias && self.coverage_bias.is_empty() {
             if let Some(exact) = crate::rounded::dequantized_smooth_rectangle(self) {
-                return exact.flatten_impl(m, tolerance, clip, true);
+                return exact.flatten_impl(m, tolerance, clip, true, clip_arcs);
             }
         }
         // Account for uncancelled affine products before fill-only culling.
@@ -855,21 +861,101 @@ impl Path {
                     sweep,
                 } => {
                     let device_radius = radius.x.abs().max(radius.y.abs()) * m.max_scale();
-                    let step = if device_radius <= tolerance {
-                        std::f64::consts::FRAC_PI_2
+                    if clip_arcs && let Some(guard) = clip {
+                        if sweep == 0. {
+                            let (s, c) = start.sin_cos();
+                            local_pen = center + Point::new(radius.x * c, radius.y * s);
+                            pen = m.point(local_pen);
+                            current.points.push(pen);
+                        } else {
+                            let pieces = (sweep.abs() / std::f64::consts::FRAC_PI_2)
+                                .ceil()
+                                .max(1.) as usize;
+                            if pieces > 131072 {
+                                return Err("Arc subdivision budget exceeded".into());
+                            }
+                            let arc_point = |angle: f64| {
+                                let (s, c) = angle.sin_cos();
+                                center + Point::new(radius.x * c, radius.y * s)
+                            };
+                            for i in 0..pieces {
+                                let mut stack = [(0_f64, 0_f64, 0_u8); 32];
+                                stack[0] = (
+                                    start + sweep * i as f64 / pieces as f64,
+                                    start + sweep * (i + 1) as f64 / pieces as f64,
+                                    0,
+                                );
+                                let mut len = 1usize;
+                                while len > 0 {
+                                    len -= 1;
+                                    let (a0, a1, depth) = stack[len];
+                                    if current.points.len() > 131072 {
+                                        return Err("Arc subdivision budget exceeded".into());
+                                    }
+                                    let l0 = arc_point(a0);
+                                    let l1 = arc_point(a1);
+                                    let p0 = m.point(l0);
+                                    let p1 = m.point(l1);
+                                    let half = (a1 - a0) * 0.5;
+                                    let mid = (a0 + a1) * 0.5;
+                                    let weight = half.cos();
+                                    let (ms, mc) = mid.sin_cos();
+                                    let ctrl = m.point(
+                                        center
+                                            + Point::new(radius.x * mc / weight, radius.y * ms / weight),
+                                    );
+                                    let outside = if p0.x >= guard.min.x
+                                        && p0.x <= guard.max.x
+                                        && p0.y >= guard.min.y
+                                        && p0.y <= guard.max.y
+                                    {
+                                        false
+                                    } else {
+                                        let ps = [p0, ctrl, p1];
+                                        let pad = 64.
+                                            * f64::EPSILON
+                                            * ps.iter()
+                                                .map(|p| p.x.abs().max(p.y.abs()))
+                                                .fold(0_f64, f64::max);
+                                        ps.iter().all(|p| p.x < guard.min.x - pad)
+                                            || ps.iter().all(|p| p.x > guard.max.x + pad)
+                                            || ps.iter().all(|p| p.y < guard.min.y - pad)
+                                            || ps.iter().all(|p| p.y > guard.max.y + pad)
+                                    };
+                                    let sagitta =
+                                        2. * device_radius * (half * 0.5).sin().powi(2);
+                                    if outside || sagitta <= tolerance {
+                                        local_pen = l1;
+                                        pen = p1;
+                                        current.points.push(p1);
+                                    } else {
+                                        if depth == 24 || len + 2 > stack.len() {
+                                            return Err("Arc subdivision budget exceeded".into());
+                                        }
+                                        stack[len] = (mid, a1, depth + 1);
+                                        stack[len + 1] = (a0, mid, depth + 1);
+                                        len += 2;
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        2. * (1. - tolerance / device_radius).clamp(-1., 1.).acos()
-                    };
-                    let segments = (sweep.abs() / step.max(1e-9)).ceil().max(1.) as usize;
-                    if segments > 131072 {
-                        return Err("Arc subdivision budget exceeded".into());
-                    }
-                    for i in 1..=segments {
-                        let angle = start + sweep * i as f64 / segments as f64;
-                        let (s, c) = angle.sin_cos();
-                        local_pen = center + Point::new(radius.x * c, radius.y * s);
-                        pen = m.point(local_pen);
-                        current.points.push(pen);
+                        let step = if device_radius <= tolerance {
+                            std::f64::consts::FRAC_PI_2
+                        } else {
+                            2. * (1. - tolerance / device_radius).clamp(-1., 1.).acos()
+                        };
+                        let segments = (sweep.abs() / step.max(1e-9)).ceil().max(1.) as usize;
+                        if segments > 131072 {
+                            return Err("Arc subdivision budget exceeded".into());
+                        }
+                        for i in 1..=segments {
+                            let angle = start + sweep * i as f64 / segments as f64;
+                            let (s, c) = angle.sin_cos();
+                            local_pen = center + Point::new(radius.x * c, radius.y * s);
+                            pen = m.point(local_pen);
+                            current.points.push(pen);
+                        }
                     }
                 }
             }

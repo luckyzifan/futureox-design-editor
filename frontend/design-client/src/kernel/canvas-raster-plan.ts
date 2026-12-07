@@ -139,10 +139,11 @@ export function canvasRasterPlan(
   const ceiling = options.rasterProfile === 'figma' || options.rasterProfile === 'figmaSoftware' || options.rasterProfile === 'figmaMcp' ? MAX_CANVAS_RASTER_SCALE / 2 : MAX_CANVAS_RASTER_SCALE
   if (needed > ceiling) return native() // Preserve the renderer's explicit limit error.
   const scale = needed
-  // World-origin rasterization must not send distant device coordinates past
-  // exact half-pixel representation. Such views keep the existing local camera.
+  // World-origin rasterization must stay inside the 2^20 exact-lattice proof
+  // (1,048,576 minus 65,536 filter halo headroom) so analytic regions, prefix
+  // blurs, and exact blends never fail past |x| > 2048 at 256× zoom (DPR=2).
   if ([-view.x, width - view.x, -view.y, height - view.y]
-    .some(value => Math.abs(value * scale / view.zoom) >= 4_000_000)) return native()
+    .some(value => Math.abs(value * scale / view.zoom) >= 983_040)) return native()
   const density = dpr
   try { displayTileBudget(width, height, density, !!options.hdr) }
   catch { return native() } // Extra density must not reject an otherwise supported display.

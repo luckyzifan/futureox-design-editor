@@ -6,8 +6,8 @@ mod markers;
 pub use markers::{Marker, has_markers};
 mod profile;
 pub use profile::{
-    WidthPoint, allowance_scale, default_miter_limit, expand, handles, is_default_miter_limit,
-    maximum_width, validate, MITER_LIMIT_MAX,
+    WidthPoint, allowance_scale, default_miter_limit, expand, expand_in_box, handles,
+    is_default_miter_limit, maximum_width, validate, MITER_LIMIT_MAX,
 };
 fn polygon(mut points: Vec<Point>) -> Contour {
     if area(&points) < 0. {

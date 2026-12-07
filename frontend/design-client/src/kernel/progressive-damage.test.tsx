@@ -3187,3 +3187,48 @@ test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/f
     view: { x: 0, y: 0, zoom: 2 },
   })
 })
+
+test('settled pressure error never silently locks on a blurry preview or stale document tile', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  worker.dpr = 2
+  // Only a low-density / viewportPreview tile is resident (zoom 16 while view is 128 at dpr=2 -> native 256).
+  const blurrySeed: RasterTile[] = [{
+    key: 'preview-blurry', x: 0, y: 0, width: 1024, height: 512, zoom: 16, viewportPreview: true,
+  } as RasterTile]
+  const h = harness(blurrySeed)
+  const onRenderFailure = vi.fn(), onFallback = vi.fn()
+  const opts = {
+    backend: 'auto' as const, width: 1024, height: 512,
+    view: { x: 0, y: 0, zoom: 128 }, onRenderFailure, onFallback,
+  }
+  h.render(opts)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  // Reject with a retained pressure error wrapped for exact CPU fallback (as render-worker emits for backend='auto').
+  worker.calls[0].reject(Error('PREVIEW_CPU_FALLBACK: Compositing memory budget exceeded'))
+  await vi.waitFor(() => expect(onRenderFailure).toHaveBeenCalledTimes(1))
+  expect(onFallback).toHaveBeenCalledWith(expect.stringContaining('PREVIEW_CPU_FALLBACK:'))
+
+  // Explicit webgpu with only a blurry preview also reports failure instead of staying silently blurry.
+  const hGpu = harness(blurrySeed)
+  const gpuFailure = vi.fn(), gpuFallback = vi.fn()
+  hGpu.render({
+    backend: 'webgpu' as const, width: 1024, height: 512,
+    view: { x: 0, y: 0, zoom: 128 }, onRenderFailure: gpuFailure, onFallback: gpuFallback,
+  })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  worker.calls[1].reject(Error('Compositing memory budget exceeded'))
+  await vi.waitFor(() => expect(gpuFailure).toHaveBeenCalledTimes(1))
+  expect(gpuFallback).not.toHaveBeenCalled()
+
+  // Stale post-edit document: native tile belongs to previous document, so settled pressure must not be swallowed.
+  const hStale = harness([{ key: 'stale-native', x: 0, y: 0, width: 2048, height: 1024, zoom: 256 }])
+  const editedDoc = { ...hStale.doc, name: 'after drag edit' }
+  const staleFailure = vi.fn()
+  hStale.render({
+    document: editedDoc, backend: 'webgpu' as const, width: 1024, height: 512,
+    view: { x: 0, y: 0, zoom: 128 }, onRenderFailure: staleFailure,
+  })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(3))
+  worker.calls[2].reject(Error('Layer surface exceeds 16 million pixels'))
+  await vi.waitFor(() => expect(staleFailure).toHaveBeenCalledTimes(1))
+})

@@ -7,6 +7,12 @@ use std::collections::HashMap;
 
 const MAX_SURFACE_PIXELS: usize = 16_777_216;
 const MAX_LATTICE: i64 = 1_048_576;
+// Binary32 represents every half-integer pixel centre `k + 0.5` and filter tap
+// `k + 0.5 ± 4096` bit-exactly up to 2^23 (8,388,608). Bounding absolute device
+// coordinates at 2^22 (4,194,304) and tile-relative offsets at MAX_LATTICE (2^20)
+// preserves exact shader addressing while lifting the artificial |x| <= 2048
+// world rejection at 256× zoom (DPR=2).
+const MAX_COORD: i64 = 4_194_304;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,9 +82,25 @@ pub(super) struct Plan {
     pub extra_nodes: Vec<(String, String, Rect)>,
 }
 
+fn bounded_near(r: Rect, origin: (i64, i64)) -> bool {
+    let (Some(right), Some(bottom)) = (r.checked_right(), r.checked_bottom()) else {
+        return false;
+    };
+    r.pixels() <= MAX_SURFACE_PIXELS
+        && r.w.max(r.h) <= 16_384
+        && [r.x, right].iter().all(|v| {
+            let abs = i64::from(*v);
+            abs.abs() <= MAX_COORD && (abs - origin.0).abs() <= MAX_LATTICE
+        })
+        && [r.y, bottom].iter().all(|v| {
+            let abs = i64::from(*v);
+            abs.abs() <= MAX_COORD && (abs - origin.1).abs() <= MAX_LATTICE
+        })
+}
+
+#[cfg(test)]
 fn bounded(r: Rect) -> bool {
-    r.pixels() <= MAX_SURFACE_PIXELS && r.w.max(r.h) <= 16_384 && [r.x, r.y, r.right(), r.bottom()].iter()
-        .all(|v| i64::from(*v).abs() <= MAX_LATTICE)
+    bounded_near(r, (0, 0))
 }
 
 fn expand_axis(r: Rect, radius: i32, axis: usize) -> Rect {
@@ -87,8 +109,8 @@ fn expand_axis(r: Rect, radius: i32, axis: usize) -> Rect {
     else { Rect::new(r.x, r.y - radius, r.w, r.h + 2 * radius as u32) }
 }
 
-fn box_region(radii: [u32; 3], source: Rect, output: Rect, domain: Rect) -> Option<BoxRegion> {
-    if !bounded(output) { return None; }
+fn box_region(radii: [u32; 3], source: Rect, output: Rect, domain: Rect, origin: (i64, i64)) -> Option<BoxRegion> {
+    if !bounded_near(output, origin) { return None; }
     let mut bounds = source;
     let mut steps = Vec::new();
     for radius in radii.into_iter().filter(|r| *r > 0) {
@@ -102,14 +124,14 @@ fn box_region(radii: [u32; 3], source: Rect, output: Rect, domain: Rect) -> Opti
     let mut axes = Vec::new();
     for (radius, axis, input, _) in steps.into_iter().rev() {
         if need.empty() { break; }
-        if !bounded(need) { return None; }
+        if !bounded_near(need, origin) { return None; }
         axes.push(BoxAxis { output: need, radius, axis });
         // Box pass centres are integer-aligned. Keep the adjacent sample
         // too, including the original zero boundary at the legacy extent.
         need = expand_axis(need, radius as i32 + 1, axis).intersect(input);
     }
     axes.reverse();
-    bounded(need).then_some(BoxRegion { input: need, output, axes })
+    bounded_near(need, origin).then_some(BoxRegion { input: need, output, axes })
 }
 
 fn radii(effect: &Effect, scale: f64) -> Option<[u32; 3]> {
@@ -171,7 +193,8 @@ pub(super) fn uniform_inner_shadow(node: &Node, p: &Prepared, output: Rect, doma
     let needed = output.expand(offset + 8);
     let support = needed.expand(reach + spread as i32 + 8);
     let [left, top, right, bottom] = crate::coverage::rectangle(&p.fill)?;
-    if !bounded(support) || support.intersect(domain) != support ||
+    let origin = (i64::from(output.x), i64::from(output.y));
+    if !bounded_near(support, origin) || support.intersect(domain) != support ||
         f64::from(support.x) < left || f64::from(support.y) < top ||
         f64::from(support.right()) > right || f64::from(support.bottom()) > bottom
     { return None; }
@@ -214,9 +237,10 @@ pub(super) fn solid_shadow(
     let output = requested.expand(2).intersect(domain);
     let sharp = sharp.expand(2).intersect(domain);
     if output.empty() || sharp.empty() { return None; }
-    let filter = box_region(effects::gaussian_box_radii(sigma).ok()?, sharp, output.expand(2).intersect(domain), domain)?;
+    let origin = (i64::from(requested.x), i64::from(requested.y));
+    let filter = box_region(effects::gaussian_box_radii(sigma).ok()?, sharp, output.expand(2).intersect(domain), domain, origin)?;
     let input = output.union(filter.input);
-    if !bounded(input) { return None; }
+    if !bounded_near(input, origin) { return None; }
     Some(NodeRegion { input, output, effects: vec![EffectRegion {output, filter, small_gaussian_sigma: None}], backdrop: None, omit_shadow: false })
 }
 
@@ -287,11 +311,11 @@ const MAX_TILED_BACKDROP_PASS12_PIXELS: usize = 14_200_000;
 const MAX_PATCH_GROUP_PIXELS: usize = 589_824;
 const MAX_CACHED_BACKDROP_PIXELS: usize = 4_500_000;
 
-fn backdrop_tiles(weights: [u32; 3], domain: Rect, output: Rect) -> Option<Vec<BoxRegion>> {
+fn backdrop_tiles(weights: [u32; 3], domain: Rect, output: Rect, origin: (i64, i64)) -> Option<Vec<BoxRegion>> {
     let mut pending = vec![output];
     let mut tiles = Vec::new();
     while let Some(r) = pending.pop() {
-        if let Some(filter) = box_region(weights, domain, r, domain) {
+        if let Some(filter) = box_region(weights, domain, r, domain, origin) {
             let pass0 = filter.axes.first().map_or(0, |a| a.output.pixels());
             let pass1 = filter.axes.get(1).map_or(0, |a| a.output.pixels());
             let pass2 = filter.axes.get(2).map_or(0, |a| a.output.pixels());
@@ -316,12 +340,12 @@ fn backdrop_tiles(weights: [u32; 3], domain: Rect, output: Rect) -> Option<Vec<B
     Some(tiles)
 }
 
-fn partition_patch(patch: Rect, max_pixels: usize) -> Option<Vec<Rect>> {
+fn partition_patch(patch: Rect, max_pixels: usize, origin: (i64, i64)) -> Option<Vec<Rect>> {
     let mut pending = vec![patch];
     let mut out = Vec::new();
     while let Some(r) = pending.pop() {
         if r.empty() { continue; }
-        if bounded(r) && r.pixels() <= max_pixels {
+        if bounded_near(r, origin) && r.pixels() <= max_pixels {
             out.push(r);
             continue;
         }
@@ -343,6 +367,7 @@ struct Walk<'a> {
     doc: &'a Document,
     prepared: &'a HashMap<String, Prepared>,
     legacy: Rect,
+    origin: (i64, i64),
     eager_prefix: bool,
     nodes: HashMap<String, NodeRegion>,
     extra_nodes: Vec<(String, String, Rect)>,
@@ -380,7 +405,7 @@ impl Walk<'_> {
             if contributing.len() > 16 { return None; }
         }
         if contributing.is_empty() { return None; }
-        let rects = partition_patch(patch, MAX_PATCH_GROUP_PIXELS)?;
+        let rects = partition_patch(patch, MAX_PATCH_GROUP_PIXELS, self.origin)?;
         let mut groups = Vec::new();
         for rect in rects {
             let mut nodes = Vec::new();
@@ -417,7 +442,7 @@ impl Walk<'_> {
                     };
                     demand = demand.union(input.intersect(parent));
                 }
-                if !bounded(demand) { return None; }
+                if !bounded_near(demand, self.origin) { return None; }
                 self.nodes.insert(id.clone(), region);
             }
         }
@@ -436,7 +461,7 @@ impl Walk<'_> {
         if !n.render_children().is_empty() {
             if !visible.is_empty() { return None; }
             let input = self.list(n.render_children(), output, domain, solid_frame_interior(n, p))?;
-            return bounded(input).then_some(Some(NodeRegion {
+            return bounded_near(input, self.origin).then_some(Some(NodeRegion {
                 input, output, effects: Vec::new(), backdrop: None, omit_shadow: false,
             }));
         }
@@ -494,7 +519,7 @@ impl Walk<'_> {
         for (effect, weights, source, dx, dy, small_gaussian_sigma) in stages.into_iter().rev() {
             let shadow = matches!(effect.kind.as_str(), "shadow" | "inner-shadow");
             let filter_output = if shadow { shift(need, -dx, -dy).expand(2).intersect(domain) } else { need };
-            let filter = box_region(weights, source, filter_output, domain)?;
+            let filter = box_region(weights, source, filter_output, domain, self.origin)?;
             let filtered_input = filter.input;
             effects.push(EffectRegion { output: need, filter, small_gaussian_sigma });
             if shadow {
@@ -507,7 +532,7 @@ impl Walk<'_> {
         }
         if need.empty() { return Some(None); }
         effects.reverse();
-        if !bounded(need) { return None; }
+        if !bounded_near(need, self.origin) { return None; }
         // The renderer masks the filtered backdrop into the sharp layer
         // before foreground effects. Earlier siblings must supply the whole
         // capture used by those stages, including pixels outside the tile.
@@ -530,8 +555,8 @@ impl Walk<'_> {
                 } else {
                     rgb_need.expand(reach + neighbours).intersect(domain)
                 };
-                let single_filter = box_region(weights, domain, need, domain);
-                let prove = self.eager_prefix || previous.is_empty() || !bounded(demand.union(captured)) || single_filter.is_none();
+                let single_filter = box_region(weights, domain, need, domain, self.origin);
+                let prove = self.eager_prefix || previous.is_empty() || !bounded_near(demand.union(captured), self.origin) || single_filter.is_none();
                 let before_prefix_extra = self.extra_nodes.len();
                 let prefix = uniform.filter(|(solid, _)| prove && solid.intersect(captured) == captured).and_then(|(solid, color)| {
                     let full_patch = if captured.empty() {
@@ -540,7 +565,7 @@ impl Walk<'_> {
                         self.painted_prefix(captured, solid, previous, proof_work)?
                     };
                     let accepts = |patch: Rect| {
-                        (patch.pixels() < captured.pixels() || single_filter.is_none()) && bounded(demand.union(patch))
+                        (patch.pixels() < captured.pixels() || single_filter.is_none()) && bounded_near(demand.union(patch), self.origin)
                     };
                     if accepts(full_patch) {
                         return Some((color, full_patch, Vec::new()));
@@ -554,13 +579,13 @@ impl Walk<'_> {
                         if accepts(rgb_patch) {
                             return Some((color, rgb_patch, Vec::new()));
                         }
-                        if single_filter.is_none() && !rgb_patch.empty() && bounded(demand) {
+                        if single_filter.is_none() && !rgb_patch.empty() && bounded_near(demand, self.origin) {
                             let groups = self.build_patch_groups(&n.id, rgb_patch, previous)?;
                             return Some((color, Rect::default(), groups));
                         }
                         return None;
                     }
-                    if single_filter.is_none() && !full_patch.empty() && bounded(demand) {
+                    if single_filter.is_none() && !full_patch.empty() && bounded_near(demand, self.origin) {
                         let groups = self.build_patch_groups(&n.id, full_patch, previous)?;
                         return Some((color, Rect::default(), groups));
                     }
@@ -568,7 +593,7 @@ impl Walk<'_> {
                 });
                 let identity = || BoxRegion { input: need, output: need, axes: Vec::new() };
                 let (filter, base_color, source_patch, patch_groups, tiles, cache_bounds) = match prefix {
-                    Some((_, patch, groups)) if patch.empty() && groups.is_empty() && captured == support && bounded(demand.union(need)) =>
+                    Some((_, patch, groups)) if patch.empty() && groups.is_empty() && captured == support && bounded_near(demand.union(need), self.origin) =>
                         (identity(), None, None, Vec::new(), Vec::new(), None),
                     // Earlier paint is read from the actual composited parent.
                     // Outside its complete write bound the source is the same
@@ -581,7 +606,7 @@ impl Walk<'_> {
                                 let cached = (!sharp_bounds.empty()
                                     && sharp_bounds.pixels() <= MAX_CACHED_BACKDROP_PIXELS
                                     && sharp_bounds.intersect(need) == need
-                                    && bounded(demand))
+                                    && bounded_near(demand, self.origin))
                                 .then(|| {
                                     let (solid, _) = uniform?;
                                     let full_captured = sharp_bounds.expand(reach + neighbours).intersect(domain);
@@ -599,7 +624,7 @@ impl Walk<'_> {
                                         } else {
                                             self.build_patch_groups(&n.id, full_patch, previous)?
                                         };
-                                        let full_tiles = backdrop_tiles(weights, domain, sharp_bounds)?;
+                                        let full_tiles = backdrop_tiles(weights, domain, sharp_bounds, self.origin)?;
                                         Some((full_groups, full_tiles))
                                     })();
                                     match build {
@@ -614,7 +639,7 @@ impl Walk<'_> {
                                 if let Some((full_groups, full_tiles)) = cached {
                                     (identity(), Some(color.to_owned()), None, full_groups, full_tiles, Some(sharp_bounds))
                                 } else {
-                                    (identity(), Some(color.to_owned()), patch, groups, backdrop_tiles(weights, domain, need)?, None)
+                                    (identity(), Some(color.to_owned()), patch, groups, backdrop_tiles(weights, domain, need, self.origin)?, None)
                                 }
                             }
                         }
@@ -644,8 +669,9 @@ pub(super) fn plan(
         .then_some((legacy, color))
     });
     let initial = viewport.expand(2).intersect(legacy);
+    let origin = (i64::from(viewport.x), i64::from(viewport.y));
     for eager_prefix in [false, true] {
-        let mut walk = Walk { doc, prepared, legacy, eager_prefix, nodes: HashMap::new(), extra_nodes: Vec::new() };
+        let mut walk = Walk { doc, prepared, legacy, origin, eager_prefix, nodes: HashMap::new(), extra_nodes: Vec::new() };
         if let Some(root) = walk.list(roots, initial, legacy, root_uniform) {
             return Some(Plan { root, nodes: walk.nodes, extra_nodes: walk.extra_nodes });
         }
@@ -710,7 +736,7 @@ mod tests {
         let output = Rect::new(-22, -15, 6, 9);
         let radii = [2, 3, 4];
         let mut full: Pixels = points(source).map(|(x, y)| ((x, y), i64::from((x * y).rem_euclid(17)))).collect();
-        let regional = box_region(radii, source, output, domain).unwrap();
+        let regional = box_region(radii, source, output, domain, (0, 0)).unwrap();
         let mut crop: Pixels = points(regional.input).map(|p| (p, full[&p])).collect();
         assert!(regional.input.pixels() < source.pixels());
         assert_eq!(regional.axes.len(), 6);
@@ -908,8 +934,8 @@ mod tests {
         let weights = effects::gaussian_box_radii(512.).unwrap();
         let domain = Rect::new(-4096, -4096, 8192, 8192);
         let output = Rect::new(-512, -1536, 4000, 1200);
-        assert!(box_region(weights, domain, output, domain).is_none());
-        let tiles = backdrop_tiles(weights, domain, output).unwrap();
+        assert!(box_region(weights, domain, output, domain, (0, 0)).is_none());
+        let tiles = backdrop_tiles(weights, domain, output, (0, 0)).unwrap();
         assert!(tiles.len() > 1);
         assert_eq!(tiles.iter().map(|t| t.output.pixels()).sum::<usize>(), output.pixels());
         for (i, t) in tiles.iter().enumerate() {
@@ -1066,5 +1092,90 @@ mod tests {
             }
         }
         assert!(used_patch_groups);
+    }
+
+    #[test]
+    fn high_zoom_far_world_coordinates_compile_within_exact_binary32_lattice() {
+        // Place a compound shadow + blur ellipse at world (3000, 2500).
+        // At zoom = 512 (256× at DPR=2), its device origin is (1,536,000, 1,280,000),
+        // strictly beyond the old absolute 1,048,576 cap yet well within exact
+        // binary32 half-integer precision (<= 4,194,304) with tile-relative offsets
+        // bounded by MAX_LATTICE.
+        let build_doc = |ox: f64, oy: f64| json!({
+            "schemaVersion": 20,
+            "id": "far-analytic",
+            "name": "far-analytic",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["card"]}],
+            "nodes": {
+                "card": {
+                    "id": "card",
+                    "kind": "ellipse",
+                    "transform": [1, 0, 0, 1, ox, oy],
+                    "width": 4,
+                    "height": 4,
+                    "fills": [{"kind": "solid", "color": "#2358ab"}],
+                    "effects": [
+                        {"kind": "shadow", "radius": 0.25, "x": 0.0625, "y": 0.03125, "color": "#000000"},
+                        {"kind": "gaussian-blur", "radius": 1.25, "color": "#000000"}
+                    ]
+                }
+            }
+        });
+        let mut engine = crate::Engine::new();
+        engine.load_document(&build_doc(0., 0.).to_string()).unwrap();
+        let base_req = json!({
+            "pageId": "p",
+            "width": 512,
+            "height": 512,
+            "view": {"x": 0., "y": 0., "zoom": 512.},
+            "rasterProfile": "analytic",
+            "gpuViewport": {"x": 512, "y": 512, "w": 512, "h": 512},
+            "gpuAnalyticRegions": true
+        });
+        let base_scene = engine.compile_gpu_request(&base_req.to_string()).unwrap();
+        let base_region = base_scene.nodes["card"].analytic_region.as_ref().unwrap();
+
+        let dx = 3000_i32 * 512;
+        let dy = 2500_i32 * 512;
+        assert!(i64::from(dx) > MAX_LATTICE && i64::from(dx) <= MAX_COORD);
+        engine.load_document(&build_doc(3000., 2500.).to_string()).unwrap();
+        let mut far_req = base_req.clone();
+        far_req["gpuViewport"] = json!({"x": 512 + dx, "y": 512 + dy, "w": 512, "h": 512});
+        far_req["gpuAnalyticRegions"] = json!(false);
+        assert_eq!(
+            engine.compile_gpu_request(&far_req.to_string()).err().as_deref(),
+            Some("GPU surface budget exceeded")
+        );
+        far_req["gpuAnalyticRegions"] = json!(true);
+        let far_scene = engine.compile_gpu_request(&far_req.to_string()).unwrap();
+        let far_region = far_scene.nodes["card"].analytic_region.as_ref().unwrap();
+        assert_eq!(far_scene.output, Some(Rect::new(512 + dx, 512 + dy, 512, 512)));
+        assert_eq!(far_scene.extent.w, base_scene.extent.w);
+        assert_eq!(far_scene.extent.h, base_scene.extent.h);
+        assert_eq!(far_scene.extent.x, base_scene.extent.x + dx);
+        assert_eq!(far_scene.extent.y, base_scene.extent.y + dy);
+        assert_eq!(far_region.effects.len(), base_region.effects.len());
+        for (far_fx, base_fx) in far_region.effects.iter().zip(base_region.effects.iter()) {
+            assert_eq!(far_fx.filter.axes.len(), base_fx.filter.axes.len());
+            for (far_axis, base_axis) in far_fx.filter.axes.iter().zip(base_fx.filter.axes.iter()) {
+                assert_eq!(far_axis.axis, base_axis.axis);
+                assert_eq!(far_axis.radius, base_axis.radius);
+                assert_eq!(far_axis.output.x, base_axis.output.x + dx);
+                assert_eq!(far_axis.output.y, base_axis.output.y + dy);
+                assert_eq!(far_axis.output.w, base_axis.output.w);
+                assert_eq!(far_axis.output.h, base_axis.output.h);
+            }
+        }
+
+        // Coordinates past MAX_COORD (2^22 = 4,194,304) still fail closed so
+        // binary32 half-pixel addressing never loses precision silently.
+        let too_far = 10_000_i32 * 512;
+        assert!(i64::from(too_far) > MAX_COORD);
+        engine.load_document(&build_doc(10_000., 2500.).to_string()).unwrap();
+        far_req["gpuViewport"] = json!({"x": 512 + too_far, "y": 512 + dy, "w": 512, "h": 512});
+        assert_eq!(
+            engine.compile_gpu_request(&far_req.to_string()).err().as_deref(),
+            Some("GPU surface budget exceeded")
+        );
     }
 }

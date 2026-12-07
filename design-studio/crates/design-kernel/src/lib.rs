@@ -358,21 +358,50 @@ pub fn hit_test_device(
     if !individual_stroke::node_has_visible_stroke(node) {
         return Ok(false);
     }
-    let local_error = (ERROR / scale).min(1.);
-    let lines = stroke_path.flatten(math::Transform::default(), local_error)?;
+    // Keep normal-zoom picking bit-identical to HIT_DEVICE_ERROR. At extreme
+    // zoom with a nonzero pointer halo, bound device flattening error relative
+    // to tolerance (up to 1/8 CSS px, matching GPU stroke rendering tolerance)
+    // and clip curves/strokes to the pointer neighborhood so clicking curved
+    // stroked nodes at 25600% never exhausts arc/point budgets.
+    let stroke_device_error = if scale > 32. && tolerance > 0. {
+        ERROR.max((tolerance * 0.025).min(0.125))
+    } else {
+        ERROR
+    };
+    let local_error = (stroke_device_error / scale).min(1.);
+    let stroke_bounds = bounds::path_bounds(&stroke_path, matrix);
+    let local_window = matrix.inverse().ok().and_then(|inv| {
+        let tol = tolerance + stroke_device_error;
+        let corners = [
+            inv.point(math::Point::new(point.x - tol, point.y - tol)),
+            inv.point(math::Point::new(point.x + tol, point.y - tol)),
+            inv.point(math::Point::new(point.x + tol, point.y + tol)),
+            inv.point(math::Point::new(point.x - tol, point.y + tol)),
+        ];
+        if !corners.iter().all(|p| p.finite()) {
+            return None;
+        }
+        let min_x = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let min_y = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let max_x = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        let max_y = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+        Some((math::Point::new(min_x, min_y), math::Point::new(max_x, max_y)))
+    });
+    let mut full_lines: Option<Vec<path::Contour>> = None;
     for stroke in node
         .strokes
         .iter()
         .filter(|s| individual_stroke::stroke_has_ink(node, s))
     {
-        if let Some(mut outline) =
-            individual_stroke::expand_node_stroke(node, stroke, local_error, 0.)?
-        {
-            for contour in &mut outline {
-                for p in &mut contour.points {
-                    *p = matrix.point(*p);
-                }
-            }
+        if let Some(outline) = individual_stroke::device_hit_outline(
+            node,
+            stroke,
+            point,
+            matrix,
+            tolerance,
+            stroke_device_error,
+            local_error,
+        )? {
             if path::winding(point, &outline) != 0
                 || (tolerance > 0. && near_contours(point, &outline, tolerance))
             {
@@ -389,7 +418,58 @@ pub fn hit_test_device(
         {
             continue;
         }
-        let mut outline = stroke::expand(&lines, stroke, local_error, 0.)?;
+        let base_width =
+            stroke::maximum_width(stroke) * if stroke.align == "center" { 1. } else { 2. };
+        let half = base_width * 0.5;
+        let has_markers = !stroke.start_marker.is_none() || !stroke.end_marker.is_none();
+        let marker_pad = if has_markers { base_width * 8. } else { 0. };
+        let reach_local =
+            half * stroke::allowance_scale(stroke).max(2.) + marker_pad + local_error * 4.;
+        if let Some(bounds) = stroke_bounds {
+            let right = bounds.x + bounds.width;
+            let bottom = bounds.y + bounds.height;
+            let magnitude = bounds
+                .x
+                .abs()
+                .max(bounds.y.abs())
+                .max(right.abs())
+                .max(bottom.abs());
+            let device_margin =
+                tolerance + reach_local * scale + stroke_device_error + magnitude * f64::EPSILON * 16.;
+            if device_margin.is_finite()
+                && (point.x < bounds.x - device_margin
+                    || point.x > right + device_margin
+                    || point.y < bounds.y - device_margin
+                    || point.y > bottom + device_margin)
+            {
+                continue;
+            }
+        }
+        let guard = local_window.and_then(|(min, max)| {
+            let pad = math::Point::new(reach_local, reach_local);
+            let gmin = min - pad;
+            let gmax = max + pad;
+            (gmin.finite() && gmax.finite()).then_some((gmin, gmax))
+        });
+        let can_clip_path = stroke.dash.trim().is_empty()
+            && stroke.width_profile.is_empty()
+            && !has_markers
+            && guard.is_some();
+        let mut outline = if can_clip_path {
+            let (gmin, gmax) = guard.unwrap();
+            let clipped_lines =
+                stroke_path.flatten_for_box(math::Transform::default(), local_error, gmin, gmax)?;
+            stroke::expand_in_box(&clipped_lines, stroke, local_error, 0., Some((gmin, gmax)))?
+        } else {
+            let lines = match &full_lines {
+                Some(lines) => lines,
+                None => {
+                    let lines = stroke_path.flatten(math::Transform::default(), local_error)?;
+                    full_lines.insert(lines)
+                }
+            };
+            stroke::expand_in_box(lines, stroke, local_error, 0., guard)?
+        };
         for contour in &mut outline {
             for p in &mut contour.points {
                 *p = matrix.point(*p);
@@ -3509,5 +3589,98 @@ mod portable_wasm {
     #[wasm_bindgen]
     pub fn forma_decode_json(bytes: &[u8]) -> Result<String, JsValue> {
         binfmt::decode_authored_json(bytes).map_err(|e| JsValue::from_str(&e))
+    }
+}
+
+#[cfg(test)]
+mod hit_test_extreme_zoom_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hit_test_device_handles_256x_zoom_curved_strokes_without_budget_overflow() {
+        // Large stroked ellipse with round caps/joins at 256× and 512× zoom.
+        let ellipse: scene::Node = serde_json::from_value(json!({
+            "id": "e",
+            "kind": "ellipse",
+            "width": 20000.,
+            "height": 20000.,
+            "fills": [],
+            "strokes": [{
+                "width": 20.,
+                "align": "center",
+                "cap": "round",
+                "join": "round",
+                "paint": { "kind": "solid", "color": "#111111" }
+            }]
+        }))
+        .unwrap();
+        for zoom in [256., 512.] {
+            // Rebased around the right edge (20000, 10000), matching kernelHitWorld.
+            let m = math::Transform([zoom, 0., 0., zoom, -20000. * zoom, -10000. * zoom]);
+            assert!(hit_test_device(&ellipse, math::Point::new(0., 0.), m, 5.).unwrap());
+            assert!(hit_test_device(&ellipse, math::Point::new(0., 0.), m, 0.).unwrap());
+            // Outer stroke edge is at +10 world px = +10*zoom device px.
+            assert!(
+                hit_test_device(&ellipse, math::Point::new(10. * zoom + 3., 0.), m, 5.).unwrap()
+            );
+            assert!(
+                !hit_test_device(&ellipse, math::Point::new(10. * zoom + 8., 0.), m, 5.).unwrap()
+            );
+            // Far interior miss without exhausting budgets.
+            let m_center =
+                math::Transform([zoom, 0., 0., zoom, -10000. * zoom, -10000. * zoom]);
+            assert!(!hit_test_device(&ellipse, math::Point::new(0., 0.), m_center, 5.).unwrap());
+        }
+
+        // Smooth-corner rounded rectangle with dashed round-capped stroke at 256× zoom.
+        let smooth: scene::Node = serde_json::from_value(json!({
+            "id": "s",
+            "kind": "rectangle",
+            "width": 4000.,
+            "height": 4000.,
+            "radii": [2000., 2000., 2000., 2000.],
+            "smoothing": 1.,
+            "fills": [],
+            "strokes": [{
+                "width": 24.,
+                "align": "center",
+                "cap": "round",
+                "join": "round",
+                "dash": "40, 20",
+                "paint": { "kind": "solid", "color": "#111111" }
+            }]
+        }))
+        .unwrap();
+        let m256 = math::Transform([256., 0., 0., 256., -2000. * 256., 0.]);
+        assert!(hit_test_device(&smooth, math::Point::new(0., 0.), m256, 5.).unwrap());
+        assert!(
+            !hit_test_device(&smooth, math::Point::new(0., -12. * 256. - 10.), m256, 5.).unwrap()
+        );
+
+        // Individual per-side rounded stroke at 256× zoom.
+        let individual: scene::Node = serde_json::from_value(json!({
+            "id": "ind",
+            "kind": "rectangle",
+            "width": 4000.,
+            "height": 4000.,
+            "radii": [800., 800., 800., 800.],
+            "smoothing": 1.,
+            "fills": [],
+            "strokes": [{
+                "width": 4.,
+                "sideWeights": [4., 2., 4., 2.],
+                "align": "inside",
+                "cap": "butt",
+                "join": "miter",
+                "paint": { "kind": "solid", "color": "#111111" }
+            }]
+        }))
+        .unwrap();
+        let m_top = math::Transform([256., 0., 0., 256., -2000. * 256., -2. * 256.]);
+        assert!(hit_test_device(&individual, math::Point::new(0., 0.), m_top, 5.).unwrap());
+        assert!(
+            !hit_test_device(&individual, math::Point::new(0., 6. * 256.), m_top, 5.).unwrap()
+        );
     }
 }

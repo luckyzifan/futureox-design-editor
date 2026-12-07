@@ -1836,12 +1836,15 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           if (resident.foregroundExclusions && foregroundSafe !== resident.foregroundCaptureBounds) {
             resident.captureBounds = undefined; resident.foregroundCaptureBounds = foregroundSafe
           }
-          let bounds = this.viewport ? { x: -this.viewport.view.x / this.viewport.view.zoom,
+          const viewWorld = this.viewport ? { x: -this.viewport.view.x / this.viewport.view.zoom,
             y: -this.viewport.view.y / this.viewport.view.zoom, width: this.viewport.width / this.viewport.view.zoom,
-            height: this.viewport.height / this.viewport.view.zoom } : offsets && roots && resident.plan.ids.every(id => roots.has(id))
+            height: this.viewport.height / this.viewport.view.zoom } : undefined
+          const viewZoom = this.viewport?.view.zoom ?? 1
+          let bounds = viewWorld ? { ...viewWorld } : offsets && roots && resident.plan.ids.every(id => roots.has(id))
             ? unionBounds([...roots].map(([id, b]) => ({ ...b, x: b.x + (offsets.get(id)?.x || 0), y: b.y + (offsets.get(id)?.y || 0) })))
             : unionBounds(scene(document, resident.plan.pageId).map(e => e.bounds))
-          const pad = this.viewport ? (coldInnerShadow ? 4 : 16) : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
+          const basePad = coldInnerShadow ? 4 : 16
+          const pad = this.viewport ? Math.min(basePad, basePad / viewZoom) : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
             .map(e => e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))))
           const paddedWidth = Math.ceil((bounds.width + 2 * pad) * resident.scale) + 1
           const paddedHeight = Math.ceil((bounds.height + 2 * pad) * resident.scale) + 1
@@ -1969,8 +1972,21 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               b = resident.captureBounds = undefined
           }
           const epsilon = Math.max(1, bounds.width, bounds.height) * 1e-9
-          if (!b || bounds.x - pad < b.x - epsilon || bounds.y - pad < b.y - epsilon ||
-              bounds.x + bounds.width + pad > b.x + b.width + epsilon || bounds.y + bounds.height + pad > b.y + b.height + epsilon) {
+          const needX = viewWorld ? Math.max(viewWorld.x, bounds.x - pad) : bounds.x - pad
+          const needY = viewWorld ? Math.max(viewWorld.y, bounds.y - pad) : bounds.y - pad
+          const needR = viewWorld ? Math.min(viewWorld.x + viewWorld.width, bounds.x + bounds.width + pad) : bounds.x + bounds.width + pad
+          const needB = viewWorld ? Math.min(viewWorld.y + viewWorld.height, bounds.y + bounds.height + pad) : bounds.y + bounds.height + pad
+          const clipHighZoomCapture = (rect: Bounds): Bounds => {
+            if (!viewWorld || !(viewZoom > 1)) return rect
+            const margin = Math.max(pad, 256 / viewZoom)
+            const x = Math.max(viewWorld.x - margin, rect.x)
+            const y = Math.max(viewWorld.y - margin, rect.y)
+            const right = Math.min(viewWorld.x + viewWorld.width + margin, rect.x + rect.width)
+            const bottom = Math.min(viewWorld.y + viewWorld.height + margin, rect.y + rect.height)
+            return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : rect
+          }
+          if (!b || needX < b.x - epsilon || needY < b.y - epsilon ||
+              needR > b.x + b.width + epsilon || needB > b.y + b.height + epsilon) {
             // The proven final foreground needs only a short movement reserve.
             // The complete old/new footprint and semantic pad remain in bounds;
             // leaving this reserve still expands and recompiles the capture.
@@ -1985,7 +2001,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               shortTravel && this.viewport ? pad + Math.max(16 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
-              pad + Math.max(64, this.viewport ? 96 / this.viewport.view.zoom : 0, bounds.width * .05, bounds.height * .05)
+              pad + Math.max(this.viewport ? Math.min(64, 96 / viewZoom) : 64, this.viewport ? 96 / viewZoom : 0, bounds.width * .05, bounds.height * .05)
             if (!maskedRotation && !bitmapViewport && !localizedContentEdit && !finalForeground && !localizedDesktop && !shortTravel &&
                 this.viewport && resident.plan.ids.every(id => resident.localizedBounds?.has(id))) {
               const travelGuard = Math.max(guard, pad + 256 / this.viewport.view.zoom)
@@ -2002,7 +2018,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               const rasterHeight = Math.ceil((bounds.height + travel * 2) * resident.scale) + 1
               if (travel > guard && rasterWidth * rasterHeight <= 524288) guard = travel
             }
-            let capture = { x:bounds.x-guard,y:bounds.y-guard,width:bounds.width+guard*2,height:bounds.height+guard*2 }
+            let capture = clipHighZoomCapture({ x:bounds.x-guard,y:bounds.y-guard,width:bounds.width+guard*2,height:bounds.height+guard*2 })
             const local = offsets?.get(resident.plan.ids[0])
             if (!b && coldInnerShadow && local && this.viewport && input.sequence > 0 &&
                 import.meta.env.VITE_DESIGN_COLD_DIRECTIONAL_CAPTURE !== '0') {
@@ -2028,7 +2044,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 if (width * height <= 262144) capture = bidirectional
               }
             }
-            b = resident.captureBounds = expandedInteractionCapture(b, capture, resident.scale)
+            b = resident.captureBounds = clipHighZoomCapture(expandedInteractionCapture(b, capture, resident.scale))
           }
           const reduced=allowsReducedSampling(this.qualityZoom)
           // Gesture-time adaptive density (strict opt-in): a still-moving
@@ -2039,10 +2055,12 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           const adaptive = gestureScale !== resident.scale
           if(!adaptive && !reduced && b.width*b.height*resident.scale**2>8_000_000){
             // Spend the native pixel budget on visible output, not speculative
-            // movement guard. A later pose can expand/rebase the exact capture.
+            // movement guard. Keep all reserve that fits in 8M pixels so
+            // subsequent moves reuse the capture instead of thrashing.
             const area=8_000_000/resident.scale**2
-            const guard=Math.max(0,Math.min(pad,(-(bounds.width+bounds.height)+Math.sqrt((bounds.width-bounds.height)**2+4*area))/4))
-            b=resident.captureBounds={x:bounds.x-guard,y:bounds.y-guard,width:bounds.width+2*guard,height:bounds.height+2*guard}
+            const maxGuard=Math.max(0,(-(bounds.width+bounds.height)+Math.sqrt((bounds.width-bounds.height)**2+4*area))/4)
+            const clampedGuard=Math.max(0,Math.min(pad+96/viewZoom,maxGuard))
+            b=resident.captureBounds=clipHighZoomCapture({x:bounds.x-clampedGuard,y:bounds.y-clampedGuard,width:bounds.width+2*clampedGuard,height:bounds.height+2*clampedGuard})
           }
           let scale = reduced ? Math.min(resident.scale, 8192 / Math.max(1, b.width, b.height),
             Math.sqrt(4_194_304 / Math.max(1, b.width * b.height))) : gestureScale
@@ -2110,11 +2128,15 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               const nativeRegionalCapture = import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS !== '0' &&
                 this.profile === 'analytic' && nativeDensity && scale >= 2 && !!this.sharedClient && !!offsets && !resident.affine
               const worldCapture=!!this.sharedClient && !reduced && this.profile!=='figma' && this.profile!=='figmaSoftware' &&
-                canonical?.camera.x===0 && canonical?.camera.y===0
-              const canonicalCapture = !!((maskedRotation && nativeDensity || nativeImagePose ||
+                canonical?.camera.x===0 && canonical?.camera.y===0 &&
+                Math.abs(originX)<=16_000_000 && Math.abs(originY)<=16_000_000
+              const canonicalOriginFits = !!canonical &&
+                Math.abs(originX + Math.floor(canonical.camera.x)) <= 16_000_000 &&
+                Math.abs(originY + Math.floor(canonical.camera.y)) <= 16_000_000
+              const canonicalCapture = canonicalOriginFits && (!!((maskedRotation && nativeDensity || nativeImagePose ||
                 boundedAnalyticLeaf && nativeDensity || nativeRegionalCapture) && canonical) ||
                 (import.meta.env.VITE_DESIGN_CANONICAL_CAPTURE==='1'||exactInnerShadowGesture(resident)||!!resident.foregroundExclusions&&foregroundSafe&&!resident.affine)&&this.allowIdleWarm&&!!this.sharedClient&&nativeDensity&&
-                this.profile==='figmaSubpixel'&&!!canonical
+                this.profile==='figmaSubpixel'&&!!canonical)
               phaseX = canonical?.phase.x || 0; phaseY = canonical?.phase.y || 0
               const captureCamera=canonicalCapture?canonical!.camera:{x:worldCapture?0:-originX+phaseX,y:worldCapture?0:-originY+phaseY,zoom:scale}
               // Keep the already-established camera arithmetic, but tell the
