@@ -755,6 +755,9 @@ pub(crate) fn interpolate(
             if a.bevel_size.is_some() || b.bevel_size.is_some() {
                 o.bevel_size = Some(mix(a.bevel_size(), b.bevel_size(), t));
             }
+            if a.splay.is_some() || b.splay.is_some() {
+                o.splay = Some(mix(a.splay.unwrap_or(0.), b.splay.unwrap_or(0.), t).clamp(0., 1.));
+            }
             o.light_angle = a.light_angle
                 + ((b.light_angle - a.light_angle + 180.).rem_euclid(360.) - 180.) * t;
         }

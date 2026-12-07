@@ -18,7 +18,9 @@ export function radialCorners(node: GpuNode, paint: GpuPaint, phase: number) {
   const transform = paint.transform
   if (transform && Math.abs(transform[0] * transform[3] - transform[1] * transform[2]) < 1e-12) return
   const paintInverse = transform && inverse(transform)
-  const offset = sampleOffsets[phase], r = node.rect, m = node.inverse
+  const offset = phase === 4 ? [0.5, 0.5] : sampleOffsets[phase]
+  if (!offset) return
+  const r = node.rect, m = node.inverse
   const xs: number[] = [], ys: number[] = []
   for (const y of [r.y, r.y + r.h - 1]) for (const x of [r.x, r.x + r.w - 1]) {
     const px = x + offset[0], py = y + offset[1]
@@ -30,6 +32,37 @@ export function radialCorners(node: GpuNode, paint: GpuPaint, phase: number) {
   }
   const values = [...xs, ...ys]
   if (values.every(v => Number.isFinite(v) && Math.abs(v) <= 8)) return values
+}
+
+/** Exact corner parameter weights for a linear gradient at pixel-center (phase 4)
+ * or coherent sample phases (0..3), matching Rust `GradientCoordinates::gradient_t`. */
+export function linearPlaneCorners(node: GpuNode, paint: GpuPaint, phase: number) {
+  if (paint.kind !== 'linear' || paint.paintProjection || paint.stops.length < 2 || paint.stops.length > 32) return
+  const offset = phase === 4 ? [0.5, 0.5] : sampleOffsets[phase]
+  if (!offset) return
+  const r = node.rect, m = node.inverse
+  if (r.w < 2 || r.h < 2 || r.w > 16384 || r.h > 16384 || !node.size.every(v => Number.isFinite(v) && v > 0)) return
+  const transform = paint.transform
+  if (transform && Math.abs(transform[0] * transform[3] - transform[1] * transform[2]) < 1e-12) return
+  const paintInverse = transform && inverse(transform)
+  const rad = ((paint.angle ?? 0) * Math.PI) / 180
+  const s = Math.sin(rad), c = Math.cos(rad), denom = Math.max(Math.abs(c) + Math.abs(s), 1e-12)
+  const out = new Float32Array(4)
+  let idx = 0
+  for (const y of [r.y, r.y + r.h - 1]) for (const x of [r.x, r.x + r.w - 1]) {
+    const px = x + offset[0], py = y + offset[1]
+    const u = (m[0] * px + m[2] * py + m[4]) / node.size[0]
+    const v = (m[1] * px + m[3] * py + m[5]) / node.size[1]
+    const mu = paintInverse ? paintInverse[0] * u + paintInverse[2] * v + paintInverse[4] : u
+    const mv = paintInverse ? paintInverse[1] * u + paintInverse[3] * v + paintInverse[5] : v
+    const t = paintInverse ? mu : ((mu - .5) * c + (mv - .5) * s) / denom + .5
+    if (!Number.isFinite(t)) return
+    out[idx++] = Math.fround(t)
+  }
+  if (out.every(v => v <= 0)) out.fill(0)
+  else if (out.every(v => v >= 1)) out.fill(1)
+  else if (out.some(v => Math.abs(v) > 4)) return
+  return out
 }
 
 export type SourceLayerProgram = { data: Float32Array[]; fields: SourceFilterField[]; transparentOnZeroFields:boolean; phaseIndependent:boolean }

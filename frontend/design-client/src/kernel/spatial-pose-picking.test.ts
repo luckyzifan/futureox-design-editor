@@ -96,8 +96,16 @@ test('repeats keep their independent expansion check even when the projection is
   const { doc, shape } = fixture()
   shape.repeat = { count: 3, translation: { x: 0, y: 0 }, pivot: { x: 0, y: 0 }, rotation: 0,
     scale: { x: 20, y: 1 } }
+  const plain = node('rectangle', 10, 10, 40, 40)
+  doc.pages[0].children.push(plain.id)
+  doc.nodes[plain.id] = plain
   freezeOwnedDocument(doc)
   expect(kernelSpatialDocument(doc)).toBe(doc)
+  // A pose on a repeat-disjoint sibling stays on the zero-handoff flat path
+  const plainPose = producePoseDocument(doc, { [plain.id]: { transform: [0.8, 0.6, -0.6, 0.8, 12, 14] } })!
+  expect(fullHandoffs(plainPose)).toBe(0)
+  expect(kernelSpatialDocument(plainPose)).toBe(plainPose)
+  // A pose on the repeat node itself still runs full Rust repeat validation
   const pose = producePoseDocument(doc, { [shape.id]: { transform: [1, 0, 0, 1, 1e7, 0] } })!
   expect(() => kernelSpatialDocument(pose)).toThrow(/Repeated transform exceeds precision budget/)
 })

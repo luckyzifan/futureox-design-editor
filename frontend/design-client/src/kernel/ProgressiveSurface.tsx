@@ -2642,7 +2642,7 @@ focus?: SurfaceProps['overview'],
           // zooming out can fill the exposed world from this same revision.
           // Later cameras and active gestures still seed only a local batch.
           const primePage = renderExecutionPolicy.desktopDisplay && props.visible !== false &&
-            !displayed && !navigationZoom.active && !props.interaction?.selection.length && !cameraDependent &&
+            !displayed && !navigationZoom.active && !props.interaction?.active && !cameraDependent &&
             baseOverview && baseOverview.tiles.length > 2 && baseOverview.tiles.length <= 16 &&
             allowsReducedSampling(baseOverview.view.zoom / dpr)
           const seed = async () => {
@@ -3518,7 +3518,7 @@ focus?: SurfaceProps['overview'],
         // A monolithic overview tile cannot be preempted inside WASM, so do
         // not put it behind selection warm-up and ahead of the first pose.
         if (!primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
-            !props.interaction?.selection.length && current()) warmOverview()
+            !props.interaction?.active && current()) warmOverview()
         if (current()) {
           const nextComplete = desired.current.every((key) => ready.current.has(key))
           setStats((s) =>
@@ -3682,7 +3682,7 @@ focus?: SurfaceProps['overview'],
           current.animation || current.paused || current.visible === false) return
       // Leave room for a replacement frame and for the cached wide view.
       // Standby history can use the rest of the steady budget during input.
-      trimTileHistory(Math.floor(displayBudget / 2), doc, new Set([...displayed.ids, ...protectedKeys.current]))
+      trimTileHistory(Math.floor(displayBudget / 2), doc, new Set([...displayed.ids, ...protectedKeys.current, ...overviewKeys.current]))
     }, 1000)
     return () => clearTimeout(timer)
   }, [residentDisplay, complete, displayed, hdrCompositing, navigationZoom.suspended, cameraMoving,
@@ -3951,7 +3951,7 @@ focus?: SurfaceProps['overview'],
       const tile = tileRef.current.get(key)
       return !!tile && Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 &&
         tile.document === doc && tile.revision === contract.revision &&
-        !tile.viewportPreview && !tile.lod && tile.zoom >= detailLevel * 0.999 &&
+        (tile.committedViewport || !tile.viewportPreview && !tile.lod) && tile.zoom >= detailLevel * 0.999 &&
         (!tile.residentDevice || (!!previewDevice.current.key && tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key))
     })
   // The worker can deliver a native viewport for the committed document in
@@ -3960,8 +3960,8 @@ focus?: SurfaceProps['overview'],
   // queuing a duplicate full-screen composite. commitReady still requires ACK.
   const exactCommitPlan = ((plan && commitTile?.committedViewport && commitTile.gpuTile &&
     commitTile.document === doc && commitTile.revision === contract.revision &&
-    commitTile.zoom === requestedView.zoom * dpr && commitTile.gutter === 0 &&
-    commitTile.x === -requestedView.x * dpr && commitTile.y === -requestedView.y * dpr &&
+    Math.abs(commitTile.zoom - requestedView.zoom * dpr) <= 1e-6 * Math.max(1, requestedView.zoom * dpr) && commitTile.gutter === 0 &&
+    Math.abs(commitTile.x - -requestedView.x * dpr) <= 1e-4 && Math.abs(commitTile.y - -requestedView.y * dpr) <= 1e-4 &&
     commitTile.width === Math.ceil(width * dpr) && commitTile.height === Math.ceil(height * dpr) &&
     !navigationZoom.active && props.visible !== false && !props.paused && !props.interaction?.active &&
     phaseExact && stableDensity === detailLevel && plan.width === width && plan.height === height && plan.dpr === dpr &&

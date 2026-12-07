@@ -131,7 +131,7 @@ pub(crate) struct PaintProjection {
 }
 
 impl PaintProjection {
-    fn new(size: [f64; 2], quad: [Point; 4]) -> Result<Self, String> {
+    pub(crate) fn new(size: [f64; 2], quad: [Point; 4]) -> Result<Self, String> {
         let [a, b, c, d] = quad;
         let dx1 = b.x - c.x;
         let dx2 = d.x - c.x;
@@ -310,15 +310,15 @@ fn project(
     // gradient stays on the solid silhouette. Text, shadows and empty frames
     // follow the plane; masks, offsets, repeats and brushes still need a
     // separate projective coverage pass and stay rejected.
-    let sampled_fill = node.fills.iter().any(|paint| paint.visible && matches!(paint.kind.as_str(), "linear" | "image"));
+    let sampled_fill = node.fills.iter().any(|paint| paint.visible && matches!(paint.kind.as_str(), "linear" | "radial" | "angular" | "diamond" | "image"));
     let deferred_text = node.kind == "text" && fonts.is_none() && defer_text;
     let text = node.kind == "text" && (deferred_text || fonts.is_some()) && !spatial_material::has_strokes(node);
     if !(supports_projected_outline(node) || text)
-        || !node.children.is_empty() || node.mask || node.clip && node.kind != "frame" || node.path_offset != 0.
+        || node.mask || node.clip && node.kind != "frame" || node.path_offset != 0.
         || node.vector_brush.is_some() || node.repeat.is_some()
         || !node.bindings.is_empty() || !node.style_refs.is_empty()
-        || node.fills.iter().any(|paint| paint.visible && !matches!(paint.kind.as_str(), "solid" | "linear" | "image"))
-        || node.effects.iter().any(|effect| effect.visible && effect.kind != "shadow")
+        || node.fills.iter().any(|paint| paint.visible && !matches!(paint.kind.as_str(), "solid" | "linear" | "radial" | "angular" | "diamond" | "image"))
+        || node.effects.iter().any(|effect| effect.visible && !matches!(effect.kind.as_str(), "shadow" | "inner-shadow" | "blur" | "gaussian-blur" | "background-blur" | "glass"))
         || spatial_material::has_strokes(node)
             && (sampled_fill || node.effects.iter().any(|effect| effect.visible))
     {
@@ -435,7 +435,7 @@ fn projections_with_text(
                 patch.hide_fills=true;
                 result.insert(id.to_owned(), patch);
                 if node.visible {
-                    result.extend(crate::spatial_depth::project_scene(doc, node, own_camera.or(next), page_parent.concat(node.transform), pose)?);
+                    result.extend(crate::spatial_depth::project_scene(doc, node, own_camera.or(next), page_parent.concat(node.transform), pose, fonts, defer_text)?);
                 }
                 return Ok(());
             }

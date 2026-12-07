@@ -8,7 +8,7 @@ import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
-export const FD_EXPORT_BYTE_LIMIT = 64 * 1024 * 1024
+export const FD_EXPORT_BYTE_LIMIT = 512 * 1024 * 1024
 export const HTML_ZIP_BYTE_LIMIT = 8 * 1024 * 1024
 export const ASSET_ZIP_BYTE_LIMIT = 64 * 1024 * 1024
 const MAX_ZIP_ENTRIES = 503

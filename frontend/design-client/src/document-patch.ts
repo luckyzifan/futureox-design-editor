@@ -123,6 +123,10 @@ function rememberTransition(before: DesignDocument, after: DesignDocument, ids: 
   if (before !== after && ids.length <= MAX_TRANSITION_IDS)
     documentTransitions.set(after, { before: new WeakRef(before), ids, ...transitionFlags(before, after, ids) })
 }
+/** Record a complete producer-computed transition witness for derived layout/component snapshots. */
+export function rememberDocumentTransition(before: DesignDocument, after: DesignDocument, ids: string[]): void {
+  rememberTransition(before, after, ids)
+}
 /** The producing edit, when this snapshot is still the immediate result of one.
  * Unpublished drafts have no transition and must not reuse a parent index. */
 export function documentTransition(document: DesignDocument): { before: DesignDocument; structural: boolean; references: boolean } | undefined {

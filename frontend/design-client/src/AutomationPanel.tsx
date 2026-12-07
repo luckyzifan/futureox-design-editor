@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { zipSync, strToU8 } from 'fflate'
 import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
+import { documentCapacity } from './document-capacity'
 import { useInterfacePreferences } from './interface-preference'
 import { automationScopeLabel, automationText } from './automation-interface-messages'
 import { createEditorDesignAutomation } from './automation'
@@ -190,7 +191,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
           </div>
           <label className="dialog-field">
             <span>{text.importLabel}</span>
-            <input type="file" accept=".fd,.sketch,.json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;const revision=editor.state.version,session=editor.sessionGeneration;void task(async signal=>{if(file.size>24*1024*1024)throw new Error(text.importTooLarge);const isFd=file.name.toLowerCase().endsWith('.fd'),isSketch=file.name.toLowerCase().endsWith('.sketch');let content:string;if(isFd||isSketch){const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));content=btoa(binary)}else content=await file.text();if(signal.aborted||!mounted.current||revision!==editor.state.version||session!==editor.sessionGeneration)throw new Error(text.importCancelled);if(isSketch)execute('sketch.import',{base64:content,name:file.name.slice(0,200),pageId:editor.state.page});else execute('document.import',{format:isFd?'fd':'native-json',...(isFd?{base64:content}:{content}),pageId:editor.state.page})})}}/>
+            <input type="file" accept=".fd,.sketch,.json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;const revision=editor.state.version,session=editor.sessionGeneration;void task(async signal=>{const limit=Math.max(24*1024*1024,documentCapacity().documentBytes);if(file.size>limit)throw new Error(text.importTooLarge);const isFd=file.name.toLowerCase().endsWith('.fd'),isSketch=file.name.toLowerCase().endsWith('.sketch');let content:string;if(isFd||isSketch){const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));content=btoa(binary)}else content=await file.text();if(signal.aborted||!mounted.current||revision!==editor.state.version||session!==editor.sessionGeneration)throw new Error(text.importCancelled);if(isSketch)execute('sketch.import',{base64:content,name:file.name.slice(0,200),pageId:editor.state.page});else execute('document.import',{format:isFd?'fd':'native-json',...(isFd?{base64:content}:{content}),pageId:editor.state.page})})}}/>
           </label>
         </fieldset>
 

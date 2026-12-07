@@ -47,13 +47,14 @@ import {
 import type { ImportedDesign } from './import-svg'
 import { emptySystem } from './design-system'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
-import { applyFigFacet, assertFigStructure, figNodeKind, figNote, importFigPrototype, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
+import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
 import { figImageAdjust, figImageTile } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
-import { figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
+import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables } from './import-fig-document'
 import { inverse } from './commands/affine'
+import type { RepeatTransform } from './repeat-transforms'
 
 const BYTE_ARRAY_LIMIT = 64 * 1024 * 1024
 function collector(limit = BYTE_ARRAY_LIMIT, compressedLength?: number) {
@@ -443,14 +444,78 @@ function parseFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsuppor
   }
 }
 
-function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
-  if (raw === undefined || raw === 'NORMAL') return 'normal'
-  if (raw === 'PASS_THROUGH') return 'pass-through'
-  if (raw === 'PLUS_DARKER') return 'linear-burn'
-  if (raw === 'PLUS_LIGHTER') return 'plus-lighter'
-  if (typeof raw !== 'string') return undefined
-  const mapped = raw.toLowerCase().replaceAll('_', '-') as Blend
-  return blendModes.includes(mapped) ? mapped : undefined
+function figSingleChainLength(network: Network): number | undefined {
+  const { vertices, edges } = network
+  if (vertices.length < 2 || vertices.length > 10000 || edges.length < 1 || edges.length > 10000) return undefined
+  const vMap = new Map(vertices.map(v => [v.id, v]))
+  const adj = new Map<string, number[]>()
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i]
+    if (!vMap.has(e.from) || !vMap.has(e.to)) return undefined
+    const a = adj.get(e.from) ?? []
+    a.push(i)
+    if (a.length > 2) return undefined
+    adj.set(e.from, a)
+    const b = adj.get(e.to) ?? []
+    b.push(i)
+    if (b.length > 2) return undefined
+    adj.set(e.to, b)
+  }
+  const start = [...adj.entries()].find(([, list]) => list.length === 1)?.[0] ?? edges[0].from
+  const visitedEdges = new Set<number>()
+  let current = start
+  let total = 0
+  while (visitedEdges.size < edges.length) {
+    const nextEdge = (adj.get(current) ?? []).find(idx => !visitedEdges.has(idx))
+    if (nextEdge === undefined) return undefined
+    visitedEdges.add(nextEdge)
+    const e = edges[nextEdge]
+    const forward = e.from === current
+    const p0 = vMap.get(forward ? e.from : e.to)!
+    const p3 = vMap.get(forward ? e.to : e.from)!
+    const c1 = forward ? e.c1 : e.c2
+    const c2 = forward ? e.c2 : e.c1
+    if (c1 || c2) {
+      const c1x = c1?.x ?? p0.x, c1y = c1?.y ?? p0.y
+      const c2x = c2?.x ?? p3.x, c2y = c2?.y ?? p3.y
+      let px = p0.x, py = p0.y
+      for (let step = 1; step <= 8; step++) {
+        const t = step / 8, mt = 1 - t
+        const nx = mt * mt * mt * p0.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * p3.x
+        const ny = mt * mt * mt * p0.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * p3.y
+        total += Math.hypot(nx - px, ny - py)
+        px = nx; py = ny
+      }
+    } else {
+      total += Math.hypot(p3.x - p0.x, p3.y - p0.y)
+    }
+    current = forward ? e.to : e.from
+  }
+  return Number.isFinite(total) && total >= 1e-6 ? total : undefined
+}
+
+function figRepeatFromModifier(mod: any, boxWidth: number, boxHeight: number, childWidth: number, childHeight: number): RepeatTransform | undefined {
+  if (!mod || mod.type !== 'REPEAT' || mod.visible === false) return undefined
+  const count = typeof mod.count === 'number' && Number.isInteger(mod.count) && mod.count >= 2 && mod.count <= 256 ? mod.count : undefined
+  if (!count) return undefined
+  const reverse = mod.order === 'REVERSE' ? -1 : 1
+  if (mod.repeatType === 'RADIAL') {
+    const angle = (Math.PI * 2 / count) * reverse
+    const cx = Number.isFinite(boxWidth) ? boxWidth / 2 : 0
+    const cy = Number.isFinite(boxHeight) ? boxHeight / 2 : 0
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || Math.abs(cx) > 1e7 || Math.abs(cy) > 1e7) return undefined
+    return { count, translation: { x: 0, y: 0 }, pivot: { x: cx, y: cy }, rotation: angle, scale: { x: 1, y: 1 } }
+  }
+  if (mod.repeatType === 'LINEAR') {
+    const rawX = typeof mod.offset === 'number' ? (mod.axis === 'Y' ? 0 : mod.offset) : (typeof mod.offset?.x === 'number' ? mod.offset.x : 0)
+    const rawY = typeof mod.offset === 'number' ? (mod.axis === 'Y' ? mod.offset : 0) : (typeof mod.offset?.y === 'number' ? mod.offset.y : 0)
+    const relative = mod.unitType === 'RELATIVE'
+    const dx = (relative ? rawX * Math.max(0.01, childWidth) : rawX) * reverse
+    const dy = (relative ? rawY * Math.max(0.01, childHeight) : rawY) * reverse
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.abs(dx) > 1e7 || Math.abs(dy) > 1e7) return undefined
+    return { count, translation: { x: dx, y: dy }, pivot: { x: 0, y: 0 }, rotation: 0, scale: { x: 1, y: 1 } }
+  }
+  return undefined
 }
 
 function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord | undefined, reverseZ: Set<string>, note?: (message: string) => void) {
@@ -939,10 +1004,29 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     return JSON.parse(encoded) as NonNullable<DesignNode['vectorGeometry']>
   }
   const imageUris = new WeakMap<Uint8Array, string>()
-  const toPaint = (p: any, note?: (message: string) => void): Paint | undefined => {
+  const toPaint = (p: any, note?: (message: string) => void, nodeIdForRetain?: string): Paint | undefined => {
     if (p.interpolationColorSpace !== undefined && p.interpolationColorSpace !== 'DEFAULT')
       throw new Error(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
     if (p.type === 'PATTERN' || p.type === 'VIDEO' || p.type === 'EMOJI') {
+      if (nodeIdForRetain) {
+        const current = receipts.get(nodeIdForRetain) ?? {}
+        const list: unknown[] = current.figRetainedPaints ? JSON.parse(current.figRetainedPaints) : []
+        list.push(p)
+        figPreserveRaw(receipts, nodeIdForRetain, 'figRetainedPaints', list)
+      }
+      if (p.type === 'PATTERN' && p.sourceNodeId) {
+        const sourceRecord = records.get(guid(p.sourceNodeId))
+        const sourceImage = Array.isArray(sourceRecord?.fillPaints)
+          ? sourceRecord.fillPaints.find((item: any) => item?.type === 'IMAGE' && item?.visible !== false)
+          : undefined
+        if (sourceImage) {
+          try {
+            const tileScale = typeof p.scale === 'number' && Number.isFinite(p.scale) && p.scale >= 0.01 && p.scale <= 100 ? p.scale : 1
+            const tiled = toPaint({ ...sourceImage, imageScaleMode: 'TILE', scale: tileScale, opacity: (p.opacity ?? 1) * (sourceImage.opacity ?? 1), visible: p.visible !== false, blendMode: p.blendMode ?? sourceImage.blendMode }, note)
+            if (tiled) return tiled
+          } catch { /* fall through to metadata retention */ }
+        }
+      }
       note?.(`paintType=${p.type}`)
       warnings.add(`FIG 填充 ${p.type} 暂不能绘制，已保留为源元数据`)
       return undefined
@@ -1343,14 +1427,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     if (kind === 'polygon' || kind === 'star') { n.points = r.count ?? n.points; n.cornerRadius = clampRadius(r.cornerRadius ?? 0) }
     if (kind === 'ellipse' && r.arcData) {
-      const start=r.arcData.startingAngle ?? 0
-      let sweep=(r.arcData.endingAngle ?? 0)-start
-      if(Math.abs(sweep)===Math.fround(Math.PI*2))sweep=Math.sign(sweep)*Math.PI*2
-      n.arc={startAngle:start,sweepAngle:sweep,innerRadius:r.arcData.innerRadius ?? 0}
+      const arc = figArcData(r.arcData)
+      if (arc) n.arc = arc
     }
     if (kind === 'star') n.innerRadius = r.starInnerScale ?? n.innerRadius
     n.fills = (r.fillPaints || r.backgroundPaints || []).flatMap((p: any) => {
-      const mapped = toPaint(p, message => figNote(receipts, n.id, message))
+      const mapped = toPaint(p, message => figNote(receipts, n.id, message), n.id)
       return mapped ? [mapped] : []
     })
     const canHaveIndividualStrokes = supportsIndividualStrokes(n) && r.type !== 'BOOLEAN_OPERATION'
@@ -1400,6 +1482,18 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
           n.strokes=n.strokes.map(item=>({...item,...(cap?{cap:cap.cap,...(cap.endMarker?{endMarker:cap.endMarker}:{})}:{}),...(join?{join}:{})}))
         }
         const {strokeCap: _strokeCap, strokeJoin: _strokeJoin, ...geometry}=piece
+        if (r.type === 'TEXT_PATH' && geometry.network) {
+          const chainLen = figSingleChainLength(geometry.network)
+          if (chainLen !== undefined) {
+            const rawT = typeof r.textPathStart?.tValue === 'number' && Number.isFinite(r.textPathStart.tValue) ? r.textPathStart.tValue : 0
+            n.textPath = {
+              network: geometry.network,
+              offset: Math.max(0, Math.min(1e7, rawT * chainLen)),
+              normal: 0,
+              reverse: r.textPathStart?.forward === false,
+            }
+          }
+        }
         // Rounded rectangles already own their corner radii. A derived outline
         // is not a second authoritative path on a non-vector layer.
         if (n.kind !== 'vector') delete geometry.vectorGeometry
@@ -1601,6 +1695,81 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     bindings.figStackReverseZIndex = 'true'
     receipts.set(id, bindings)
   }
+  const booleanDescendants = new Set<string>()
+  for (const layer of Object.values(doc.nodes)) {
+    if (!layer.booleanOperation) continue
+    const stack = [...layer.children]
+    while (stack.length) {
+      const cid = stack.pop()!
+      if (booleanDescendants.has(cid)) continue
+      booleanDescendants.add(cid)
+      stack.push(...(doc.nodes[cid]?.children || []))
+    }
+  }
+  let repeatExpandedEstimate = 0
+  for (const [key, record] of records) {
+    if (record.type !== 'TRANSFORM' || !Array.isArray(record.transformModifiers) || !record.transformModifiers.length) continue
+    const layer = doc.nodes[ids.get(key)!]
+    if (!layer || !layer.children.length || layer.mask || booleanDescendants.has(layer.id)) continue
+    const visibleMods = record.transformModifiers.filter((mod: any) => mod && mod.visible !== false)
+    if (!visibleMods.length) continue
+    const firstChild = doc.nodes[layer.children[0]]
+    if (!firstChild) continue
+    const mapped = visibleMods
+      .map((mod: any) => figRepeatFromModifier(mod, layer.width, layer.height, firstChild.width, firstChild.height))
+      .filter((item: RepeatTransform | undefined): item is RepeatTransform => !!item)
+    if (mapped.length !== visibleMods.length || mapped.length > 2) {
+      figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
+      continue
+    }
+    const factor = mapped.reduce((prod: number, item: RepeatTransform) => prod * item.count, 1)
+    if (repeatExpandedEstimate + factor * Math.max(1, layer.children.length) > 8192) {
+      figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}(budget)`)
+      continue
+    }
+    const [a, b, c, d, tx, ty] = layer.transform
+    const toParentPivot = (pt: { x: number; y: number }) => ({
+      x: a * pt.x + c * pt.y + tx,
+      y: b * pt.x + d * pt.y + ty,
+    })
+    const toParentDelta = (pt: { x: number; y: number }) => ({
+      x: a * pt.x + c * pt.y,
+      y: b * pt.x + d * pt.y,
+    })
+    const parentRepeat = (spec: RepeatTransform): RepeatTransform | undefined => {
+      const pivot = toParentPivot(spec.pivot)
+      const translation = toParentDelta(spec.translation)
+      if (![pivot.x, pivot.y, translation.x, translation.y].every(v => Number.isFinite(v) && Math.abs(v) <= 1e7)) return undefined
+      return { ...spec, pivot, translation }
+    }
+    const singleChild = layer.children.length === 1 && !firstChild.mask && firstChild.kind !== 'slice' && !firstChild.repeat
+    if (mapped.length === 1) {
+      if (singleChild) {
+        firstChild.repeat = mapped[0]
+        repeatExpandedEstimate += factor
+      } else {
+        const lifted = parentRepeat(mapped[0])
+        if (lifted && !layer.repeat) {
+          layer.repeat = lifted
+          repeatExpandedEstimate += factor * layer.children.length
+        } else {
+          figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
+        }
+      }
+    } else if (mapped.length === 2 && singleChild && !layer.repeat) {
+      const outer = parentRepeat(mapped[1])
+      if (outer) {
+        firstChild.repeat = mapped[0]
+        layer.repeat = outer
+        repeatExpandedEstimate += factor
+      } else {
+        figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
+      }
+    } else {
+      figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
+    }
+  }
+  let bakedBrushCount = 0
   for (const [key, record] of records) {
     if (!record.strokeBrushGuid) continue
     const layer = doc.nodes[ids.get(key)!]
@@ -1652,7 +1821,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       layer.children.push(child.id)
     }
     figNote(receipts, layer.id, `strokeBrushGuid=${guid(record.strokeBrushGuid)}; baked outline`)
-    warnings.add(`${label}已按原文件的轮廓导入，可编辑矢量外形`)
+    bakedBrushCount += 1
+  }
+  if (bakedBrushCount > 0) {
+    warnings.add(`FIG 笔刷图层已按原文件轮廓导入（共 ${bakedBrushCount} 处，可编辑矢量外形）`)
   }
   if (!doc.pages.length) throw new Error('FIG 文件没有可导入页面')
   const instanceTextLayouts = importFigComponents(doc, records, ids, toPaint, strokesOf, warnings, receipts, effectsOf)
@@ -1766,7 +1938,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   const unhandledProps = new Set<string>()
   for (const record of records.values()) {
     for (const def of record.componentPropDefs || []) {
-      if (def?.isDeleted || def?.type === 'VARIANT' || def?.type === 'BOOL' || def?.type === 'TEXT' || def?.type === 'INSTANCE_SWAP') continue
+      if (def?.isDeleted || def?.type === 'VARIANT' || def?.type === 'BOOL' || def?.type === 'TEXT' || def?.type === 'INSTANCE_SWAP' || def?.type === 'SLOT') continue
+      if (!def?.type && def?.parentPropDefId) continue
       unhandledProps.add(String(def?.type || 'unknown'))
     }
   }
@@ -1816,6 +1989,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasVectorGeometry) doc.schemaVersion = 16
   else if (hasFilledFaces) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasTextCase) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.repeat !== undefined)) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasRunSpacing) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasStrokeMarkers(doc) || hasLayerExports(doc)) doc.schemaVersion = Math.max(8, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLayoutGridOrOverflow) doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion

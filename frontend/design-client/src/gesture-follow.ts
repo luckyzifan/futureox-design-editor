@@ -55,7 +55,8 @@ export function visibleFollowBox(box: Bounds, view: FollowCamera, width: number,
   const y = Math.max(box.y, top)
   const farX = Math.min(box.x + box.width, right)
   const farY = Math.min(box.y + box.height, bottom)
-  if (!(farX - x >= 1) || !(farY - y >= 1)) return null
+  const minWorld = Math.min(1, 4 / view.zoom)
+  if (!(farX - x >= minWorld) || !(farY - y >= minWorld)) return null
   return { x, y, width: farX - x, height: farY - y }
 }
 

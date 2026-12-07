@@ -122,6 +122,7 @@ test('variable set aliases resolve by publish key and supported fields bind', ()
     ['1:6', { type: 'RECTANGLE', variableConsumptionMap: { entries: [
       { variableField: 'WIDTH', variableData: { value: { alias: { assetRef: { key: 'gap-key' } } } } },
       { variableField: 'RECTANGLE_TOP_LEFT_CORNER_RADIUS', variableData: { value: { alias: { assetRef: { key: 'gap-key' } } } } },
+      { variableField: 'EFFECT_SPREAD', variableData: { value: { alias: { assetRef: { key: 'gap-key' } } } } },
     ] } }],
   ])
   importFigVariableNodes(doc, records, new Map([['1:6', chip.id]]))
@@ -129,6 +130,7 @@ test('variable set aliases resolve by publish key and supported fields bind', ()
   expect(doc.designSystem?.variables['1:5'].values.Light).toEqual({ alias: '1:4' })
   expect(doc.designSystem?.variables['1:4'].values.Dark).toBe(12)
   expect(chip.bindings?.width).toBe('1:4')
+  expect(chip.bindings?.['radii.0']).toBe('1:4')
   expect(chip.bindings?.figVariableConsumption).toBeUndefined()
   expect(doc.designSystem?.sketchContainers?.figDocument).toMatchObject({
     notes: expect.arrayContaining(['FIG variable fields without an executable property are retained as figVariableConsumption']),

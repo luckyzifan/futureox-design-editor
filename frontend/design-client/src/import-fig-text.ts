@@ -463,10 +463,15 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
   }
   if (Array.isArray(lines) && lines.length) {
     const paragraphs = paragraphRanges(text)
-    if (lines.length !== paragraphs.length) {
-      noteOnce(warnings, seen, `textData.lines (${lines.length}) does not match paragraphs (${paragraphs.length}); list styles were not applied`)
+    const hasNonPlain = lines.some((line: any) => (line?.lineType ?? 'PLAIN') !== 'PLAIN' || (typeof line?.indentationLevel === 'number' && line.indentationLevel > 0))
+    if (lines.length !== paragraphs.length && !hasNonPlain) {
+      // Plain text with extra/fewer trailing line metadata entries needs no list formatting or warning.
     } else {
-      const items = lines.map((line: any, index: number) => {
+      const count = Math.min(lines.length, paragraphs.length)
+      if (lines.length > paragraphs.length && lines.slice(count).some((line: any) => (line?.lineType ?? 'PLAIN') !== 'PLAIN')) {
+        noteOnce(warnings, seen, `textData.lines (${lines.length}) exceeds paragraphs (${paragraphs.length}); trailing list items were not applied`)
+      }
+      const items = lines.slice(0, count).map((line: any, index: number) => {
         const lineType = line?.lineType ?? 'PLAIN'
         let kind: 'plain' | 'bullet' | 'ordered' = 'plain'
         if (lineType === 'ORDERED_LIST') kind = 'ordered'
@@ -482,7 +487,7 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
         return { kind, level: indentationLevel(line, warnings, seen) }
       })
       const listed = items.filter(item => item.kind !== 'plain')
-      const uniform = listed.length === items.length && listed.every(item => item.kind === listed[0].kind && item.level === listed[0].level)
+      const uniform = items.length === paragraphs.length && listed.length === items.length && listed.every(item => item.kind === listed[0].kind && item.level === listed[0].level)
       if (uniform && listed.length) {
         style.list = listed[0].kind === 'ordered' ? 'ordered' : 'bullet'
         style.listLevel = listed[0].level > 0 ? listed[0].level : undefined

@@ -1618,7 +1618,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onChange={(e) => {
                 const choice = e.currentTarget.value
                 if (choice === 'pose' || choice === 'perspective') {
-                  if (allowSpatial && uiMode === 'figma' && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
+                  if (allowSpatial && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
                   return
                 }
                 const kind = choice as Effect['kind'] | ''
@@ -1644,7 +1644,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind])}
                 </option>
               ))}
-              {allowSpatial && uiMode === 'figma' && <>
+              {allowSpatial && <>
                 <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
                 <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
               </>}
@@ -1841,7 +1841,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           )}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}
-        {allowSpatial && uiMode === 'figma' && (n.spatial || n.kind === 'frame' && !n.graphic &&
+        {allowSpatial && (n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section>
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
           {(['pose', 'perspective'] as const).map(kind => n.spatial?.[kind] &&

@@ -196,6 +196,11 @@ export function keepCompleteCameraBacking(backing: ResidentAcknowledgement | und
     }
     if (next.preview || (next.previewGaps?.length ?? 0) > 0) return true
     if (!target) return false
+    if (next.view.zoom < backing.view.zoom && target.view.zoom <= next.view.zoom) {
+      const nextCovered = intersect(screen(target), project(next, target))
+      const oldCovered = intersect(screen(target), project(backing, target))
+      if (nextCovered && (!oldCovered || nextCovered.width * nextCovered.height > oldCovered.width * oldCovered.height + 1)) return false
+    }
     return !contains(project(next, target), screen(target))
   }
   if (!target) return !!next.preview || zooming && next.view.zoom > backing.view.zoom
@@ -297,7 +302,7 @@ export class NavigationBacking {
       this.bind(scope)
     }
     this.granted = frame.navigationBackingBytes === NAVIGATION_BACKING_BYTES
-    if (!this.granted || !this.scope || frame.gpuOverlay || frame.preview || frame.interaction ||
+    if (!this.granted || !this.scope || (frame.gpuOverlayVisible ?? frame.gpuOverlay) || frame.preview || frame.interaction ||
         !source.width || !source.height) return
     if (page) {
       this.useBounds(page)

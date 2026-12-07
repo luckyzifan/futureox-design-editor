@@ -7,11 +7,12 @@ const warnings = () => {
   return { messages, add(message: string) { messages.push(message) } }
 }
 
-test('component sets map to frames and unsupported shapes or tables are named', () => {
+test('component sets map to frames natively and unsupported shapes or tables are named', () => {
   const sink = warnings()
   expect(figNodeKind({ type: 'COMPONENT_SET' }, sink)).toBe('frame')
-  expect(sink.messages.some((message) => message.includes('COMPONENT_SET'))).toBe(true)
-  expect(() => figNodeKind({ type: 'SHAPE_WITH_TEXT', shapeWithTextType: 'HEXAGON' }, sink)).toThrow(/HEXAGON/)
+  expect(sink.messages).toEqual([])
+  expect(figNodeKind({ type: 'SHAPE_WITH_TEXT', shapeWithTextType: 'HEXAGON' }, sink)).toBe('group')
+  expect(() => figNodeKind({ type: 'SHAPE_WITH_TEXT', shapeWithTextType: 'UNKNOWN_FUTURE_SHAPE' }, sink)).toThrow(/UNKNOWN_FUTURE_SHAPE/)
   expect(() => figNodeKind({ type: 'TABLE' }, sink)).toThrow(/TABLE\(0x0/)
   expect(figNodeKind({
     type: 'TABLE',

@@ -6,6 +6,9 @@ export type ResidentAcknowledgement = {
   presentationId?: string
   presentationToken?: number
   gpuOverlay?: boolean
+  /** True only when the GPU overlay pass actually drew visible chrome pixels
+   * (selection, measurements, titles, pixel grid, or guides) onto the swapchain. */
+  gpuOverlayVisible?: boolean
   gpuSelection?: boolean
   gpuPixelGrid?: boolean
   view: CanvasCamera

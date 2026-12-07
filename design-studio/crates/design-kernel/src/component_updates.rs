@@ -28,8 +28,14 @@ fn endpoint_in_transformed_subtree(start:&str,patched:&BTreeSet<&str>,parents:&B
         match parents.get(&id){Some(parent)=>id.clone_from(parent),None=>return false}
     }
 }
-fn blocks_scoped_patch(n:&Node)->bool{
- n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||n.bindings.keys().any(|k|crate::design_system::valid_property(k))||!n.style_refs.is_empty()||!n.variable_modes.is_empty()||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())||n.component.as_ref().is_some_and(|c|!c.properties.is_empty()||!c.slots.is_empty())
+fn blocks_scoped_always(n:&Node)->bool{
+ n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())
+}
+fn has_design_system_refs(n:&Node)->bool{
+ n.bindings.keys().any(|k|crate::design_system::valid_property(k))||!n.style_refs.is_empty()||!n.variable_modes.is_empty()
+}
+fn has_component_defaults(n:&Node)->bool{
+ n.component.as_ref().is_some_and(|c|!c.properties.is_empty()||!c.slots.is_empty())
 }
 pub(crate) fn plan(before:&Document,after:&Document)->Result<Option<Plan>,String>{
  let patch=DocumentPatch::between(before,after).map_err(|e|e.to_string())?;
@@ -48,8 +54,22 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  // Cold connectors do not force a full resolve. An endpoint that names the
  // transformed subtree does: a parent pose moves every descendant, and a wire
  // aimed at one of them is not described by the patched id list. Patched nodes
- // and their ancestors keep the previous dependency gate.
- for id in patch.nodes.keys(){if ancestors(id,&parent).iter().any(|id|blocks_scoped_patch(next(id))){return Ok(None)}}
+ // and their ancestors keep the structural dependency gate; static style_refs,
+ // bindings, and variable_modes on unmodified ancestors (or transform-only
+ // patched nodes) are already resolved in the resident model and never touch
+ // transform.
+ for id in patch.nodes.keys(){
+  let chain = ancestors(id,&parent);
+  for anc in &chain {
+   let node = next(anc);
+   if blocks_scoped_always(node) { return Ok(None); }
+   if let Some(Some(patched_node)) = patch.nodes.get(anc) {
+    if has_design_system_refs(patched_node) && !pose::transform_only(&before.nodes[anc], patched_node)? {
+     return Ok(None);
+    }
+   }
+  }
+ }
  let patched:BTreeSet<&str>=patch.nodes.keys().map(String::as_str).collect();
  if connector_targets_transformed_subtree(before,&patched,&parent){return Ok(None)}
  // An ordinary reparent/reorder affects both complete original root islands.
@@ -66,7 +86,7 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  }
  for id in &topology{
   if !before.nodes.contains_key(id){return Ok(None)}
-  if ancestors(id,&parent).iter().any(|id|{let n=next(id);n.component.is_some()||n.instance.is_some()||n.instance_origin.is_some()||n.component_set}){return Ok(None)}
+  if ancestors(id,&parent).iter().any(|id|{let n=next(id);n.component.is_some()||n.instance.is_some()||n.instance_origin.is_some()||n.component_set||!n.variable_modes.is_empty()}){return Ok(None)}
  }
  let mut definitions=BTreeSet::new();let mut instances=BTreeSet::new();let mut roots=BTreeSet::new();
  // A malformed partial reparent can temporarily make another island's child
@@ -86,6 +106,15 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
   }}
   if definitions.len()==count{break}if depth==32{return Ok(None)}
  }}
+ if !instances.is_empty() {
+  // Definition defaults/slots and ancestor variable modes can rewrite expanded
+  // instance subtrees; retain the full path whenever instances will re-expand
+  // from such a definition or mode scope.
+  if definitions.iter().any(|id| has_component_defaults(next(id))) { return Ok(None); }
+  for id in patch.nodes.keys() {
+   if ancestors(id, &parent).iter().any(|anc| !next(anc).variable_modes.is_empty()) { return Ok(None); }
+  }
+ }
  for id in &instances{if !before.nodes.contains_key(id){return Ok(None)}if let Some(root)=ancestors(id,&parent).last(){roots.insert(root.clone());}}
  Ok(Some(Plan{instances,roots}))
 }
@@ -541,5 +570,53 @@ mod tests{
   let transform=serde_json::to_value(drag.nodes[&moved].transform).unwrap();
   drag.nodes.get_mut("card-instance").unwrap().instance.as_mut().unwrap().overrides.entry("action".into()).or_default().insert("transform".into(),transform);
   assert!(nested_drag::translation(&imaged,&DocumentPatch::between(&imaged,&drag).unwrap()).is_none());
+ }
+ #[test]
+ fn static_ancestor_style_ref_and_binding_stay_scoped_and_match_full() {
+  let fonts = Fonts::new();
+  let doc: Document = serde_json::from_value(json!({
+   "schemaVersion": 26,
+   "id": "d",
+   "name": "static-ancestor-refs",
+   "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["master", "panel"]}],
+   "designSystem": {
+    "styles": {
+     "s-fill": {"name": "Fill", "kind": "paint", "value": [{"kind": "solid", "color": "#112233"}]}
+    },
+    "collections": {"c1": {"name": "Theme", "modes": ["light"], "defaultMode": "light"}},
+    "variables": {"v-bg": {"name": "bg", "collection": "c1", "kind": "color", "values": {"light": "#eeeeee"}}},
+    "activeModes": {"c1": "light"}
+   },
+   "nodes": {
+    "master": {"id": "master", "kind": "frame", "width": 40, "height": 40, "component": {}, "children": ["compound"]},
+    "compound": {"id": "compound", "kind": "vector", "width": 20, "height": 20, "booleanOperation": "compoundEvenodd", "styleRefs": {"fills": "s-fill"}, "children": ["leaf"]},
+    "leaf": {"id": "leaf", "kind": "rectangle", "width": 16, "height": 16},
+    "panel": {"id": "panel", "kind": "frame", "width": 200, "height": 200, "fills": [{"kind": "solid", "color": "#ffffff"}], "bindings": {"fills.0.color": "v-bg"}, "children": ["rect"]},
+    "rect": {"id": "rect", "kind": "rectangle", "width": 50, "height": 50}
+   }
+  })).unwrap();
+  let mut state = State::default();
+  state.full(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+  // Rotate child inside compound boolean with styleRefs inside component master (0 instances)
+  let base = state.document.clone().unwrap();
+  let mut rot_leaf = base.clone();
+  rot_leaf.nodes.get_mut("leaf").unwrap().transform = crate::math::Transform([0.8, 0.6, -0.6, 0.8, 2., 3.]);
+  let patch = DocumentPatch::between(&base, &rot_leaf).unwrap();
+  let reply: serde_json::Value = serde_json::from_str(&state.patch(&serde_json::to_string(&patch).unwrap(), state.receipt, &fonts).unwrap()).unwrap();
+  assert_eq!(reply["stats"]["scoped"], true);
+  assert_eq!(reply["stats"]["instanceRoots"], 0);
+  let mut oracle = rot_leaf.clone();
+  resolve_full(&mut oracle, &fonts).unwrap();
+  assert_eq!(state.document.as_ref().unwrap(), &oracle);
+  // Rotate child inside frame with color binding
+  let base2 = state.document.clone().unwrap();
+  let mut rot_rect = base2.clone();
+  rot_rect.nodes.get_mut("rect").unwrap().transform = crate::math::Transform([0.6, 0.8, -0.8, 0.6, 10., 12.]);
+  let patch2 = DocumentPatch::between(&base2, &rot_rect).unwrap();
+  let reply2: serde_json::Value = serde_json::from_str(&state.patch(&serde_json::to_string(&patch2).unwrap(), state.receipt, &fonts).unwrap()).unwrap();
+  assert_eq!(reply2["stats"]["scoped"], true);
+  let mut oracle2 = rot_rect.clone();
+  resolve_full(&mut oracle2, &fonts).unwrap();
+  assert_eq!(state.document.as_ref().unwrap(), &oracle2);
  }
 }

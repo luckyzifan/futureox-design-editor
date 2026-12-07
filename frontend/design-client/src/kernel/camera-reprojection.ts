@@ -214,10 +214,15 @@ export class CameraReprojection {
     if (!stage) return
     const style = stage.style
     if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
-    const scale = shown && `${shown.zoom} / var(--canvas-chrome-zoom)`
-    const delta = shown && style.getPropertyValue('--canvas-chrome-zoom')
-      ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(calc(${scale}))`
-      : this.canvas.style.transform
+    const chromeZoom = Number(style.getPropertyValue('--canvas-chrome-zoom'))
+    const scale = shown && chromeZoom > 0 ? shown.zoom / chromeZoom : 0
+    const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16
+      ? this.canvas.style.transform : ''
+    const delta = shown && chromeZoom > 0
+      ? (scale > 0 && Number.isFinite(scale) && scale <= 16
+          ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(${scale})`
+          : '')
+      : safeFallback
     if (style.transform !== delta) style.transform = delta
   }
   dispose() { this.cachedStage = null; this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }

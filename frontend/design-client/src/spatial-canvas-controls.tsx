@@ -4,7 +4,7 @@ import type { InterfaceLocale } from './interface-preference'
 import type { Point, SpatialPose } from './model'
 import { SELECTION_BLUE } from './selection-blue'
 
-export type SpatialHandle = 'origin' | 'rotateX' | 'rotateY' | 'rotateZ'
+export type SpatialHandle = 'origin' | 'rotateX' | 'rotateY' | 'rotateZ' | 'depth'
 
 export function spatialPivotPoint([origin, x, y]: SpatialPivotPlane, [u, v]: SpatialPose['origin']): Point | null {
   const at = (i: number) => origin[i] + u * (x[i] - origin[i]) + v * (y[i] - origin[i])
@@ -43,6 +43,12 @@ export function spatialPoseAfterDrag(
     const origin = spatialPivotOrigin(plane, { x: pointer.x - start.x + pivot.x, y: pointer.y - start.y + pivot.y })
     return origin ? { ...pose, origin } : null
   }
+  if (handle === 'depth') {
+    const delta = -(pointer.y - start.y) * zoom
+    const next = pose.depth + delta
+    const rounded = snap ? Math.round(next / 10) * 10 : Math.round(next * 100) / 100
+    return { ...pose, depth: Math.max(-1e5, Math.min(1e5, rounded)) }
+  }
   let delta = handle === 'rotateX' ? (pointer.y - start.y) * zoom : (pointer.x - start.x) * zoom
   if (handle === 'rotateZ') {
     const before = Math.atan2(start.y - pivot.y, start.x - pivot.x)
@@ -58,6 +64,7 @@ const axes = [
   { axis: 'X', handle: 'rotateX', x: 36, y: 0, cursor: 'ns-resize' },
   { axis: 'Y', handle: 'rotateY', x: 0, y: 36, cursor: 'ew-resize' },
   { axis: 'Z', handle: 'rotateZ', x: -26, y: -26, cursor: 'grab' },
+  { axis: 'D', handle: 'depth', x: 26, y: -26, cursor: 'ns-resize' },
 ] as const
 
 export function SpatialCanvasControls({ pivot, screen, zoom, locale, onStart }: {
@@ -76,10 +83,13 @@ export function SpatialCanvasControls({ pivot, screen, zoom, locale, onStart }: 
   const y = Math.round(screen.y * ratio) / ratio
   return <g data-testid="spatial-transform-handles" shapeRendering="crispEdges" transform={`translate(${x} ${y})`}>
     {axes.map(({ axis, handle, x, y, cursor }) => {
-      const label = locale === 'en' ? `Rotate about ${axis}` : `绕 ${axis} 轴旋转`
+      const label = handle === 'depth'
+        ? (locale === 'en' ? 'Adjust Z depth' : '调整 Z 轴深度')
+        : (locale === 'en' ? `Rotate about ${axis}` : `绕 ${axis} 轴旋转`)
+      const testId = handle === 'depth' ? 'spatial-depth' : `spatial-rotate-${axis.toLowerCase()}`
       return <g key={axis}>
         <line x2={x} y2={y} stroke={SELECTION_BLUE} strokeWidth={1} pointerEvents="none" />
-        <g data-testid={`spatial-rotate-${axis.toLowerCase()}`} {...anchor(x, y)} transform={`translate(${x} ${y})`}
+        <g data-testid={testId} {...anchor(x, y)} transform={`translate(${x} ${y})`}
           aria-label={label} style={{ cursor }} onPointerDown={event => onStart(event, handle)}>
           <circle r={10.5} fill={SELECTION_BLUE} pointerEvents="all" />
           <circle r={9.5} fill="white" pointerEvents="none" />

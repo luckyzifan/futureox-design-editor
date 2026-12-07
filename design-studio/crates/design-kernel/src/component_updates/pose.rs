@@ -35,7 +35,7 @@ fn top_level_instance(n:&Node)->bool {
 /// not rewrite its transform when width and height stay put. Ancestors still
 /// use `ordinary`: an auto-layout parent would reflow this node.
 fn pose_subject(n:&Node)->bool { dependency_free(n) || top_level_instance(n) }
-fn transform_only(old:&Node,next:&Node)->Result<bool,String> {
+pub(super) fn transform_only(old:&Node,next:&Node)->Result<bool,String> {
     if old.derived_path.is_some() || next.derived_path.is_some() || old.repeat_origin.is_some() || next.repeat_origin.is_some() {
         return Ok(false);
     }

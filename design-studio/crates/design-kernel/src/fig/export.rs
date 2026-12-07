@@ -1397,6 +1397,53 @@ impl<'a> FigExporter<'a> {
             }
         }
 
+        // Spatial 3D effects (scene3d / transform3d / transformOrigin)
+        if let Some(sp) = &n.spatial {
+            if sp.perspective.is_some() || sp.preserve3d {
+                let (dist, vis) = match sp.perspective {
+                    Some(p) => (p.distance, p.visible),
+                    None => (1000., false),
+                };
+                m.insert(
+                    "scene3d".into(),
+                    json!({
+                        "perspective": dist,
+                        "preserve3d": sp.preserve3d,
+                        "visible": vis,
+                        "perspectiveOrigin": {
+                            "x": { "value": 50., "units": "PERCENT" },
+                            "y": { "value": 50., "units": "PERCENT" },
+                        },
+                    }),
+                );
+            }
+            if let Some(pose) = sp.pose {
+                m.insert(
+                    "transform3d".into(),
+                    json!({
+                        "type": "FIXED_ORDER",
+                        "backfaceHidden": !pose.backface_visible,
+                        "visible": pose.visible,
+                        "value": {
+                            "fixedOrderTransform3d": {
+                                "translateZ": pose.depth,
+                                "rotateX": pose.rotate_x.to_radians(),
+                                "rotateY": pose.rotate_y.to_radians(),
+                                "rotateZ": pose.rotate_z.to_radians(),
+                            },
+                        },
+                    }),
+                );
+                m.insert(
+                    "transformOrigin".into(),
+                    json!({
+                        "x": { "value": pose.origin[0] * 100., "units": "PERCENT" },
+                        "y": { "value": pose.origin[1] * 100., "units": "PERCENT" },
+                    }),
+                );
+            }
+        }
+
         // Text
         if fig_type == "TEXT" {
             self.encode_text_fields(n, &mut m)?;
@@ -2917,6 +2964,12 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
             ],
         ),
         ("PrototypeInteraction", 2, vec![("id", "GUID", false), ("event", "PrototypeEvent", false), ("actions", "PrototypeAction", true)]),
+        ("Transform3DType", 0, vec![("FIXED_ORDER", "", false), ("FREEFORM", "", false)]),
+        ("TransformOrigin", 2, vec![("x", "Number", false), ("y", "Number", false)]),
+        ("Scene3D", 2, vec![("perspective", "float", false), ("preserve3d", "bool", false), ("visible", "bool", false), ("perspectiveOrigin", "TransformOrigin", false)]),
+        ("FixedOrderTransform3D", 2, vec![("translateZ", "float", false), ("rotateX", "float", false), ("rotateY", "float", false), ("rotateZ", "float", false)]),
+        ("Transform3DValue", 2, vec![("fixedOrderTransform3d", "FixedOrderTransform3D", false)]),
+        ("Transform3D", 2, vec![("type", "Transform3DType", false), ("backfaceHidden", "bool", false), ("visible", "bool", false), ("value", "Transform3DValue", false)]),
         (
             "NodeChange",
             2,
@@ -3038,6 +3091,9 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
                 ("prototypeInteractions", "PrototypeInteraction", true),
                 ("backgroundEnabled", "bool", false),
                 ("backgroundOpacity", "float", false),
+                ("scene3d", "Scene3D", false),
+                ("transform3d", "Transform3D", false),
+                ("transformOrigin", "TransformOrigin", false),
             ],
         ),
         (
@@ -3235,12 +3291,6 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     if doc.design_system.as_ref().is_some_and(|system| !system.sketch_datasets.is_empty())
         || doc.nodes.values().any(|node| node.sketch_data.is_some()) {
         return Err(Error::Unsupported("FIG export cannot preserve editable Sketch Data bindings or datasets".into()));
-    }
-    if crate::spatial::has_spatial(doc) {
-        return Err(Error::Unsupported(
-            "FIG export cannot preserve editable 3D spatial effects; keep the native FD document"
-                .into(),
-        ));
     }
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
         return Err(Error::Unsupported(format!(

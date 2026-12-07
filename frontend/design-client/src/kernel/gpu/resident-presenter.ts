@@ -1137,20 +1137,22 @@ export class ResidentPresenter {
     const basisCamera = basis?.camera ?? previous
     const basisContent = basis?.content ?? (!this.drawnPreview ? this.drawnContent : undefined)
     const basisDensity = basisCamera ? basisCamera.view.zoom * basisCamera.dpr : 0
+    const deepZoomResample = !!basisCamera && view.zoom > basisCamera.view.zoom * 16
+    const underlayContent = content ?? (deepZoomResample && !!basisContent && (!rows.length || rows.every(row => !row.entry.content || sameContent(row.entry.content, basisContent))) ? basisContent : undefined)
     const coarseBackedUnderlay = !incompleteAffine && !!frame.zoomUnderlay && complete && !frame.interaction && !frame.linearBlend &&
       !!content && basisDensity > 0 &&
       rows.some(row => row.item.tile.zoom * 2 < view.zoom * dpr - 1e-6) &&
       rows.some(row => row.item.tile.zoom > basisDensity * (1 + 1e-9))
     const underlay = !incompleteAffine && frame.zoomUnderlay && !complete && !frame.interaction && !frame.linearBlend &&
-      basisCamera && source && content && sameContent(basisContent, content) &&
-      rows.some(row => row.item.tile.zoom > basisDensity * (1 + 1e-9))
+      basisCamera && source && underlayContent && sameContent(basisContent, underlayContent) &&
+      (deepZoomResample || rows.some(row => row.item.tile.zoom > basisDensity * (1 + 1e-9)))
       ? retainedPreviewUnderlay({
           view: basisCamera.view, width: basisCamera.width, height: basisCamera.height, dpr: basisCamera.dpr,
           textureWidth: basis?.width ?? source.width, textureHeight: basis?.height ?? source.height,
         }, frame) : undefined
     let usedZoomUnderlay = coarseBackedUnderlay
     let freshZoomBasis: ZoomBasis | undefined
-    if (underlay && source && basisCamera && content) {
+    if (underlay && source && basisCamera && underlayContent) {
       let texture: GPUTexture | undefined
       let payload: PayloadToken | undefined
       try {
@@ -1169,7 +1171,7 @@ export class ResidentPresenter {
               { binding: 1, resource: texture.createView() },
               { binding: 2, resource: this.sampler },
             ] })
-            freshZoomBasis = hold = { texture, width: source.width, height: source.height, payload, bind, camera: basisCamera, content }
+            freshZoomBasis = hold = { texture, width: source.width, height: source.height, payload, bind, camera: basisCamera, content: underlayContent }
           }
         }
         if (hold) {
@@ -1228,7 +1230,7 @@ export class ResidentPresenter {
       this.payload.retire(retiring.payload)
       retiring.texture.destroy()
     }
-    this.drawnContent = complete && !preview && !frame.interaction && !frame.linearBlend ? content : undefined
+    this.drawnContent = complete && !preview && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
     this.drawnUnderlay = usedZoomUnderlay
     const pending: typeof this.bitmapPending = bitmapPayload
       ? {token:++nextPresentationToken,payload:bitmapPayload,frame:requestFrame,sent:false} : undefined
@@ -1295,6 +1297,9 @@ export class ResidentPresenter {
         preview: !!preview || usedZoomUnderlay || !!frame.affinePreview,
         zoomUnderlay: usedZoomUnderlay,
         gpuOverlay: !!frame.overlay,
+        gpuOverlayVisible: Boolean(frame.overlay?.selection || frame.overlay?.measurements?.length ||
+          frame.overlay?.labels?.length || (!this.atomic && frame.overlay?.pixelGrid && view.zoom >= 4) ||
+          (frame.gestureGuides && frame.input?.guides?.length)),
         gpuSelection: !!frame.overlay?.selection,
         gpuPixelGrid: !this.atomic && !!frame.overlay?.pixelGrid && view.zoom>=4,
         view,

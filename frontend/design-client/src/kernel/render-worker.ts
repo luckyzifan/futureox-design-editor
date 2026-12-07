@@ -3158,7 +3158,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       }
                     }
                     if(output){
-                      self.postMessage({id:request.id,tile:{key:`repair:${laneState.loadedRevision}:${output}`,x:origin.x-view.x,y:origin.y-view.y,width,height,
+                      self.postMessage({id:request.id,tile:{key:`repair:${laneState.loadedRevision}:${output}`,x:-frame.view.x*frame.dpr,y:-frame.view.y*frame.dpr,width,height,
                         zoom:view.zoom,gutter:0,committedViewport:true,viewportPreview:true,gpuTile:output,backend,
                         variableFilterPasses:captured?.variableFilterPasses,description:'exact local repair',cached:false}})
                       output=undefined // ownership transferred to the surface

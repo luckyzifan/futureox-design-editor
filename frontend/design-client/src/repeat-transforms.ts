@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
 import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import { scenePoseSource } from './pose-document'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
  * R(radians) S(scale) T(-pivot))^i × source transform, in parent coordinates. */
 export type RepeatTransform = { count: number; translation: Point; pivot: Point; rotation: number; scale: Point }
@@ -32,19 +33,53 @@ export function validateRepeatDocument(d:DesignDocument) {
  function walk(id:string,m:number,depth:number){
   if(depth>64||seen.has(id))throw Error('重复源存在循环');seen.add(id)
   const n=d.nodes[id];if(!n)throw Error('缺少重复源');if(n.repeat){validateRepeat(n.repeat);if(n.mask||n.kind==='slice')throw Error('蒙版和切片不能拥有重复变换');let power=identity();for(let i=0;i<n.repeat.count;i++){checkTransform(mul(power,n.transform));power=mul(repeatStep(n.repeat),power)}}
-  m*=n.repeat?.count??1;nodes+=m;if(nodes>REPEAT_MAX_NODES)throw Error('重复场景超过 16384 个节点')
-  bytes+=(new TextEncoder().encode(JSON.stringify(n)).length+512)*m;if(bytes>REPEAT_MAX_BYTES)throw Error('重复场景超过 16 MiB')
-  for(const c of n.children)walk(c,m,depth+1)
+  const nextM=m*(n.repeat?.count??1)
+  if(n.repeat||m>1){
+   nodes+=nextM;if(nodes>REPEAT_MAX_NODES)throw Error('重复场景超过 16384 个节点')
+   bytes+=(new TextEncoder().encode(JSON.stringify(n)).length+512)*nextM;if(bytes>REPEAT_MAX_BYTES)throw Error('重复场景超过 16 MiB')
+  }
+  for(const c of n.children)walk(c,nextM,depth+1)
  }
  for(const p of d.pages)for(const id of p.children)walk(id,1,0)
 }
 const recentScenes:DesignDocument[]=[]
-const cache=new WeakMap<DesignDocument,DesignDocument>(),origins=new WeakMap<DesignDocument,Map<string,string>>()
+const cache=new WeakMap<DesignDocument,DesignDocument>(),origins=new WeakMap<DesignDocument,Map<string,string>>(),expandedFrom=new WeakMap<DesignDocument,DesignDocument>()
 export function repeatSourceId(d:DesignDocument,id:string) {return origins.get(d)?.get(id)??id}
+export function repeatExpandedOrigin(d:DesignDocument):DesignDocument|undefined {return expandedFrom.get(d)}
+function repeatDisjointInDoc(d:DesignDocument,ids:readonly string[]):boolean {
+ const parents=new Map<string,string>()
+ for(const n of Object.values(d.nodes))for(const c of n.children)parents.set(c,n.id)
+ let visited=0
+ for(const id of ids){
+  let at:string|undefined=id,depth=0
+  while(at&&depth<128){const n=d.nodes[at];if(!n||n.repeat!==undefined)return false;at=parents.get(at);depth++}
+  if(depth>=128)return false
+  const stack=[...(d.nodes[id]?.children??[])]
+  while(stack.length){if(++visited>512)return false;const cid=stack.pop()!,ch=d.nodes[cid];if(!ch||ch.repeat!==undefined)return false;for(const g of ch.children)stack.push(g)}
+ }
+ return true
+}
 /** Disposable immutable scene. Never persist this result or use it as Editor state. */
 export function expandRepeats(d:DesignDocument):DesignDocument {
  if(!hasRepeats(d))return d
  const cached=cache.get(d);if(cached)return cached
+ const pose=scenePoseSource(d)
+ if(pose){
+  const prevExpanded=cache.get(pose.document),prevOrigins=prevExpanded?origins.get(prevExpanded):undefined
+  const movedIds=Object.keys(pose.transforms)
+  if(prevExpanded&&prevOrigins&&movedIds.length&&movedIds.every(id=>!!prevExpanded.nodes[id]&&!d.nodes[id]?.repeat)&&repeatDisjointInDoc(pose.document,movedIds)){
+   const nodes={...prevExpanded.nodes}
+   for(const id of movedIds){
+    const moved=d.nodes[id]
+    checkTransform(moved.transform)
+    nodes[id]={...prevExpanded.nodes[id],transform:moved.transform}
+   }
+   const result={...prevExpanded,nodes}
+   cache.set(d,result);origins.set(result,prevOrigins);expandedFrom.set(result,d)
+   recentScenes.push(d);while(recentScenes.length>2)cache.delete(recentScenes.shift()!)
+   return result
+  }
+ }
  validateRepeatDocument(d)
  const nodes:Record<string,DesignNode>={},sourceIds=new Map<string,string>()
  function walk(id:string,path:string):string[]{
@@ -59,7 +94,7 @@ export function expandRepeats(d:DesignDocument):DesignDocument {
   }return roots
  }
  const pages=d.pages.map(p=>({...p,children:p.children.flatMap(id=>walk(id,''))})),result={...d,pages,nodes}
- cache.set(d,result);origins.set(result,sourceIds)
+ cache.set(d,result);origins.set(result,sourceIds);expandedFrom.set(result,d)
  // Undo history retains authored snapshots. Do not multiply the derived-scene
  // budget by every history entry: retain at most two reusable expansions.
  recentScenes.push(d);while(recentScenes.length>2)cache.delete(recentScenes.shift()!)

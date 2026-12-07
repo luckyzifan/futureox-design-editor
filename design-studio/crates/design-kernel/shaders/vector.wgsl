@@ -1133,22 +1133,48 @@ fn solidPaintOver(p:vec2<f32>)->vec4<f32>{
  let blended:vec4<f32>=clamp(vec4<f32>(positiveFmaRN(dst.x,factor,src.x),positiveFmaRN(dst.y,factor,src.y),positiveFmaRN(dst.z,factor,src.z),positiveFmaRN(dst.w,factor,src.w)),vec4<f32>(0),vec4<f32>(1));
  return vec4<f32>(f32(figmaEncodeUnorm8(blended.x)),f32(figmaEncodeUnorm8(blended.y)),f32(figmaEncodeUnorm8(blended.z)),f32(figmaEncodeUnorm8(blended.w)))/255.;
 }
+fn glassSmoothstep(lo:f32,hi:f32,x:f32)->f32{
+ let t:f32=clamp(divideRN(addRN(x,-lo),max(addRN(hi,-lo),1e-6)),0.,1.);
+ return mulRN(mulRN(t,t),addRN(3.,-mulRN(2.,t)));
+}
 fn materialGlass(p:vec2<f32>)->vec4<f32>{
  let d:f32=linearDistance(p);let gx:f32=addRN(linearDistance(p+vec2<f32>(1,0)),-linearDistance(p-vec2<f32>(1,0)));let gy:f32=addRN(linearDistance(p+vec2<f32>(0,1)),-linearDistance(p-vec2<f32>(0,1)));
  let len:f32=max(sqrtRN(addRN(mulRN(gx,gx),mulRN(gy,gy))),1e-5);let nx:f32=divideRN(gx,len);let ny:f32=divideRN(gy,len);
- let edge:f32=clamp(addRN(1.,-divideRN(d,max(u(9).x,1e-5))),0.,1.);let nz:f32=sqrtRN(max(addRN(1.,-mulRN(edge,edge)),0.));let eta:f32=divideRN(1.,addRN(1.,u(9).y));
- let transmitted:f32=sqrtRN(max(addRN(1.,-mulRN(mulRN(eta,eta),mulRN(edge,edge))),1e-10));var bend:f32=0.;if(u(9).y!=0.){bend=addRN(edge,-divideRN(mulRN(mulRN(eta,edge),nz),transmitted));}
- let shift:f32=mulRN(mulRN(u(9).x,u(9).y),bend);let spread:f32=mulRN(mulRN(mulRN(mulRN(u(9).x,u(10).x),edge),edge),0.125);
- let red:f32=addRN(shift,-spread);let blue:f32=addRN(shift,spread);
- let r:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,red),mulRN(ny,red)));let g:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,shift),mulRN(ny,shift)));let b:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,blue),mulRN(ny,blue)));
- var result:vec4<f32>=vec4<f32>(r.x,g.y,b.z,bitcast<f32>(max(max(bitcast<u32>(r.a),bitcast<u32>(g.a)),bitcast<u32>(b.a))));
- let dot:f32=addRN(mulRN(nx,u(10).y),mulRN(ny,u(10).z));
- let tint:f32=mulRN(mulRN(mulRN(mulRN(dot,u(9).z),edge),edge),0.125);
- if(tint<0.){result=materialOver(result,vec4<f32>(0,0,0,-tint));}else{result=materialOver(result,vec4<f32>(tint));}
- let rim:f32=clamp(addRN(1.,-divideRN(max(addRN(d,-0.5),0.),mulRN(u(11).x,0.9375))),0.,1.);
- let angular:f32=mulRN(abs(dot),sqrtRN(abs(dot)));
- let highlight:f32=clamp(mulRN(mulRN(mulRN(u(9).z,angular),addRN(2.,-mulRN(0.5,dot))),rim),0.,1.);
- result=materialOver(result,vec4<f32>(highlight));
+ let depth:f32=max(u(9).x,1e-5);let bevel:f32=max(u(11).x,1e-4);let dIn:f32=max(d,0.);
+ let t:f32=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
+ let curve:f32=mulRN(mulRN(depth,mulRN(mulRN(mulRN(t,t),t),sqrtRN(t))),u(9).y);
+ let limit:f32=mulRN(depth,0.999);let body:f32=clamp(curve,-limit,limit);
+ let rimMag:f32=mulRN(mulRN(u(9).y,0.2),limit);
+ let trans:f32=clamp(divideRN(addRN(addRN(bevel,0.0001),-dIn),addRN(mulRN(bevel,0.7),0.0001)),0.,1.);
+ let shift:f32=addRN(body,mulRN(addRN(rimMag,-body),trans));
+ let disp:f32=u(10).x;
+ var result:vec4<f32>=vec4<f32>(0);
+ if(disp<0.001||shift==0.){
+  result=materialSample(p,vec2<f32>(mulRN(nx,shift),mulRN(ny,shift)));
+ }else{
+  var weights:f32=0.;
+  for(var tap:u32=0u;tap<8u;tap=tap+1u){
+   let tt:f32=addRN(mulRN(f32(tap),0.14285715),-0.5);
+   let weight:f32=addRN(1.,-abs(mulRN(tt,2.)));
+   var val:vec4<f32>=vec4<f32>(0);
+   for(var ch:u32=0u;ch<3u;ch=ch+1u){
+    let phase:f32=addRN(tt,addRN(0.5,-mulRN(f32(ch),0.5)));
+    let s:f32=mulRN(shift,addRN(1.,mulRN(phase,disp)));
+    let ray:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,s),mulRN(ny,s)));
+    val[ch]=ray[ch];val.w=max(val.w,ray.w);
+   }
+   result=addRN4(result,mulRN4(val,vec4<f32>(weight)));
+   weights=addRN(weights,weight);
+  }
+  result=vec4<f32>(divideRN(result.x,weights),divideRN(result.y,weights),divideRN(result.z,weights),divideRN(result.w,weights));
+ }
+ let alignment:f32=addRN(mulRN(nx,u(10).y),mulRN(ny,u(10).z));
+ let edge:f32=glassSmoothstep(0.,1.,clamp(divideRN(addRN(addRN(bevel,0.001),-dIn),addRN(mulRN(bevel,0.8),0.001)),0.,1.));
+ let broad:f32=clamp(divideRN(addRN(depth,-dIn),max(addRN(addRN(depth,-bevel),0.0001),1e-4)),0.,1.);
+ let lightStart:f32=mulRN(0.35,addRN(1.,-clamp(u(11).y,0.,1.)));
+ let spec:f32=addRN(glassSmoothstep(lightStart,1.,-alignment),mulRN(0.6,glassSmoothstep(lightStart,1.,alignment)));
+ let lightAmt:f32=mulRN(u(9).z,addRN(mulRN(edge,spec),mulRN(mulRN(mulRN(alignment,broad),broad),0.05)));
+ result=addRN4(result,vec4<f32>(lightAmt,lightAmt,lightAmt,0.));
  if(u(9).w>0.5){return result;}return mulRN4(result,vec4<f32>(at(sourceC,p,u(3)).a));
 }
 // SDR pixel preview has an explicit straight-RGBA8 source boundary. Recreate

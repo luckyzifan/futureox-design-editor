@@ -71,7 +71,7 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
         throw new Error(`${format.toUpperCase()} 文档准备响应无效`)
       checkImportWarnings(result, format === 'fig')
       return result
-    }, signal, diagnostic, format === 'fig' || format === 'sketch' ? 120_000 : 30_000)
+    }, signal, diagnostic, format === 'fig' || format === 'sketch' || format === 'fd' || format === 'json' ? 120_000 : 30_000)
 }
 
 export const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
@@ -110,15 +110,26 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
 
 /** Native `.fig` archive export shares the same WASM codec in both application hosts. */
 export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
   return runFileWorker({ format: 'fig-export', document, pageId }, [], 'FIG 导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > 64 * 1024 * 1024)
-      throw new Error('FIG 导出结果无效或超过 64 MB')
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     const omittedPresetFormats = message.omittedPresetFormats
     if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
         omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
       throw new Error('FIG 导出兼容报告无效')
     return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[] }
-  }, signal)
+  }, signal, undefined, 120_000)
+}
+
+/** Native `.fd` binary export runs off the UI thread with host-owned capacity. */
+export function exportFdInWorker(document: DesignDocument, signal?: AbortSignal): Promise<Uint8Array> {
+  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  return runFileWorker({ format: 'fd-export', document }, [], 'FD 导出', (message) => {
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+      throw new Error(`FD 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    return new Uint8Array(message.bytes)
+  }, signal, undefined, 120_000)
 }
 
 function runFileWorker<T>(

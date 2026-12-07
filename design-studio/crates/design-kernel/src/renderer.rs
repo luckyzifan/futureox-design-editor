@@ -1462,7 +1462,20 @@ impl Engine {
                     bounds: None, rects: None, translation_only: None });
         }
         if crate::repeat::has_repeats(source) || crate::repeat::has_repeats(next) {
-            damage.full = true; damage.reason = Some("repeat-derived-scene"); damage.bounds = None; damage.rects = None;
+            let repeat_disjoint = patch.fields.is_empty()
+                && !patch.nodes.is_empty()
+                && self.render_index.as_ref().is_some_and(|index| {
+                    patch.nodes.iter().all(|(id, node)| {
+                        node.as_ref().is_some_and(|n| n.repeat.is_none())
+                            && Self::repeat_disjoint_node(source, &index.parents, id)
+                    })
+                })
+                && self.doc.as_ref().is_some_and(|resolved| {
+                    !resolved.nodes.values().any(|n| n.repeat_origin.is_some() && n.backdrop_effect().is_some())
+                });
+            if !repeat_disjoint {
+                damage.full = true; damage.reason = Some("repeat-derived-scene"); damage.bounds = None; damage.rects = None;
+            }
         }
         if translation && !in_sketch_mask_chain && !damage.full &&
             let Some((native_zoom, display_damage)) = display_damage &&
@@ -1663,6 +1676,30 @@ impl Engine {
         self.source_doc_bytes = None;
         self.source_doc = Some(source);
     }
+    fn repeat_disjoint_node(doc: &Document, parents: &crate::render_index::Parents, id: &str) -> bool {
+        if doc.nodes.get(id).is_none_or(|n| n.repeat.is_some()) {
+            return false;
+        }
+        if parents.ancestors(id).any(|anc| doc.nodes.get(anc).is_none_or(|n| n.repeat.is_some())) {
+            return false;
+        }
+        let mut stack = vec![id];
+        let mut visited = 0usize;
+        while let Some(cur) = stack.pop() {
+            visited += 1;
+            if visited > 1024 {
+                return false;
+            }
+            let Some(node) = doc.nodes.get(cur) else { return false; };
+            if node.repeat.is_some() {
+                return false;
+            }
+            for child in &node.children {
+                stack.push(child.as_str());
+            }
+        }
+        true
+    }
     fn has_active_variable_bindings(bindings: &std::collections::BTreeMap<String, String>) -> bool {
         bindings.keys().any(|k| crate::design_system::valid_property(k))
     }
@@ -1674,7 +1711,7 @@ impl Engine {
     ) -> Option<Vec<String>> {
         let resolved = self.doc.as_ref()?;
         let index = self.render_index.as_ref()?;
-        if index.has_repeats || index.has_spatial {
+        if index.has_spatial {
             return None;
         }
         if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
@@ -1683,6 +1720,9 @@ impl Engine {
             return None;
         }
         if patch.fields.len() == 1 && patch.fields.contains_key("pages") && patch.nodes.is_empty() {
+            if index.has_repeats {
+                return None;
+            }
             if source.pages.len() != next.pages.len() {
                 return None;
             }
@@ -1713,6 +1753,9 @@ impl Engine {
         let next_node = next_node.as_ref()?;
         let old_node = source.nodes.get(parent_id)?;
         let derived_parent = resolved.nodes.get(parent_id)?;
+        if index.has_repeats && (derived_parent.repeat_origin.is_some() || !Self::repeat_disjoint_node(source, &index.parents, parent_id)) {
+            return None;
+        }
         if index.in_sketch_mask_chain(parent_id) || old_node.children != derived_parent.children {
             return None;
         }
@@ -1863,7 +1906,14 @@ impl Engine {
     fn can_retain_pose(&self, patch:&crate::editing::DocumentPatch, affine:bool, checked_boolean:bool) -> bool {
         let (Some(source), Some(resolved)) = (&self.source_doc, &self.doc) else { return false; };
         let Some(index) = &self.render_index else { return false; };
-        if index.has_repeats || index.has_spatial { return false; }
+        if index.has_spatial { return false; }
+        if index.has_repeats && !patch.nodes.iter().all(|(id, next)| {
+            next.as_ref().is_some_and(|n| n.repeat.is_none())
+                && resolved.nodes.get(id).is_some_and(|d| d.repeat_origin.is_none())
+                && Self::repeat_disjoint_node(source, &index.parents, id)
+        }) {
+            return false;
+        }
         if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
             || !source.animations.is_empty() || !patch.fields.is_empty() || patch.nodes.is_empty()
             || index.has_connectors || index.has_instance_slots { return false; }
@@ -8361,7 +8411,7 @@ impl Painter<'_> {
             apply_effects && !(self.display_degrade && effect_exceeds_display_budget(fx, scale, r))
         }) {
             let resolved_glass = fx.evaluated_glass();
-            if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+            if (fx.sketch_backdrop && fx.kind == "background-blur") || fx.sketch_ramp().is_some() {
                 let rotated = (!self.compatible)
                     .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m))
                     .flatten();
@@ -8489,6 +8539,9 @@ impl Painter<'_> {
                     crate::optics::input_region(basis, r, shape, m, glass, None)?
                 } else { r };
                 effects::gaussian_region(target, basis, samples, fx.backdrop_radius() * scale / 2.)?
+            } else if fx.sketch_backdrop && fx.kind == "glass" {
+                let copy = effects::copy_region(target, r)?;
+                effects::gaussian_backdrop(copy, fx.sketch_backdrop_sigma(scale), self.compatible)?
             } else {
                 let copy = effects::copy_region(target, r)?;
                 self.blur_filter(fx.backdrop_radius() * scale).apply_owned(copy)?

@@ -75,7 +75,7 @@ export function gestureViewportCapture(view: CanvasCamera, dpr: number, width: n
 
 export function motionRasterScale(view: CanvasCamera, dpr: number, width: number, height: number) {
   const requested = view.zoom * dpr, scale = 2 ** (Math.ceil(Math.log2(requested) * 2) / 2)
-  if (scale > 128) return requested
+  if (scale > 512) return requested
   try { displayTileBudget(width, height, scale / view.zoom, false); return scale }
   catch { return requested }
 }

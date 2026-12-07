@@ -154,13 +154,16 @@ export function applyFigDocumentSemantics(
       for (const message of notes) warnings.add(`FIG 共享样式 ${name}: ${message}`)
     }
     else styles[id] = { name, kind: 'text', value: textStyleOf(record, warnings) }
-    if (record.fontName?.family) remember(notes, `shared style ${name}: fontName.family=${record.fontName.family}`)
+    if (record.fontName?.family) {
+      const styleFonts = (system(doc).sketchContainers!.figStyleFontFamilies ??= {}) as Record<string, string>
+      styleFonts[id] = String(record.fontName.family)
+    }
   }
 
   for (const [key, record] of records) {
     const node = doc.nodes[ids.get(key)!]
     if (!node) continue
-    const use = (field: 'fills' | 'textStyle' | 'effects', source: string) => {
+    const use = (field: 'fills' | 'strokes' | 'textStyle' | 'effects', source: string) => {
       const styleId = ids.get(guid(record[source]))
       if (!record[source] || typeof record[source] !== 'object') return
       if (styleId && styles[styleId]) node.styleRefs = { ...node.styleRefs, [field]: styleId }
@@ -169,9 +172,22 @@ export function applyFigDocumentSemantics(
     use('fills', 'inheritFillStyleID')
     use('textStyle', 'inheritTextStyleID')
     use('effects', 'inheritEffectStyleID')
-    if (record.inheritFillStyleIDForStroke || record.inheritStrokeStyleID)
-      warnings.add(`FIG ${node.name || node.id}: stroke style reference is preserved on the style, not applied to fills`)
-    if (record.inheritGridStyleID) warnings.add(`FIG ${node.name || node.id}: grid style reference is not executable`)
+    if (record.inheritStrokeStyleID) use('strokes', 'inheritStrokeStyleID')
+    else if (record.inheritFillStyleIDForStroke) {
+      const strokeStyleId = ids.get(guid(record.inheritFillStyleIDForStroke))
+      if (strokeStyleId && styles[strokeStyleId]) {
+        node.styleRefs = { ...node.styleRefs, strokes: strokeStyleId }
+      } else {
+        const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
+        const receipt = (metadata[node.id] ??= { format: 'fig', bindings: {} })
+        receipt.bindings.figInheritFillStyleIDForStroke = guid(record.inheritFillStyleIDForStroke)
+      }
+    }
+    if (record.inheritGridStyleID) {
+      const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
+      const receipt = (metadata[node.id] ??= { format: 'fig', bindings: {} })
+      receipt.bindings.figInheritGridStyleID = guid(record.inheritGridStyleID)
+    }
     if (record.boundVariables) {
       const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
       const receipt = (metadata[node.id] ??= { format: 'fig', bindings: {} })
@@ -280,10 +296,35 @@ const VARIABLE_FIELDS: Record<string, string> = {
   WIDTH: 'width', HEIGHT: 'height', OPACITY: 'opacity', VISIBLE: 'visible',
   TEXT_DATA: 'text', CHARACTERS: 'text', FONT_SIZE: 'fontSize',
   STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap', STACK_COUNTER_SPACING: 'layout.lineGap',
+  STACK_PADDING_TOP: 'layout.padding.0', STACK_PADDING_RIGHT: 'layout.padding.1',
+  STACK_PADDING_BOTTOM: 'layout.padding.2', STACK_PADDING_LEFT: 'layout.padding.3',
   LINE_HEIGHT: 'textStyle.lineHeight', LETTER_SPACING: 'textStyle.letterSpacing',
+  PARAGRAPH_SPACING: 'textStyle.paragraphSpacing', PARAGRAPH_INDENT: 'textStyle.paragraphIndent',
   FONT_WEIGHT: 'textStyle.weight',
+  MIN_WIDTH: 'sizing.minWidth', MAX_WIDTH: 'sizing.maxWidth',
+  MIN_HEIGHT: 'sizing.minHeight', MAX_HEIGHT: 'sizing.maxHeight',
   BORDER_TOP_WEIGHT: 'strokeWeights.0', BORDER_RIGHT_WEIGHT: 'strokeWeights.1',
   BORDER_BOTTOM_WEIGHT: 'strokeWeights.2', BORDER_LEFT_WEIGHT: 'strokeWeights.3',
+}
+
+function nodeVariablePaths(fieldName: string, node: DesignDocument['nodes'][string]): string[] | undefined {
+  if (fieldName === 'STROKE_WEIGHT') {
+    return node.strokes.length
+      ? Array.from({ length: Math.min(node.strokes.length, 16) }, (_, index) => `strokes.${index}.width`)
+      : undefined
+  }
+  const polygon = node.kind === 'polygon' || node.kind === 'star'
+  if (fieldName === 'CORNER_RADIUS') {
+    return polygon ? ['cornerRadius'] : ['radii.0', 'radii.1', 'radii.2', 'radii.3']
+  }
+  const corners: Record<string, string> = {
+    RECTANGLE_TOP_LEFT_CORNER_RADIUS: 'radii.0',
+    RECTANGLE_TOP_RIGHT_CORNER_RADIUS: 'radii.1',
+    RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS: 'radii.2',
+    RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS: 'radii.3',
+  }
+  if (corners[fieldName]) return polygon ? undefined : [corners[fieldName]]
+  return VARIABLE_FIELDS[fieldName] ? [VARIABLE_FIELDS[fieldName]] : undefined
 }
 
 export function figVariableKind(record: FigRecord): 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing' {
@@ -548,15 +589,16 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       if (!node) continue
       const seen = new Set<string>()
       const bindEntries = (entries: FigRecord[] | undefined, strict: boolean) => {
-        for (const entry of entries || []) {
+        const ordered = [...(entries || [])].sort(
+          (left, right) => Number(figConsumptionFieldName(left) !== 'CORNER_RADIUS') - Number(figConsumptionFieldName(right) !== 'CORNER_RADIUS'),
+        )
+        for (const entry of ordered) {
           const data = entry?.variableData
           const value = data?.value
           // parameterConsumptionMap also stores component-property refs.
           if (figIsPropertyRef(data) || (!strict && !value)) continue
           const fieldName = figConsumptionFieldName(entry)
-          const paths = fieldName === 'STROKE_WEIGHT'
-            ? (node.strokes.length ? Array.from({ length: Math.min(node.strokes.length, 16) }, (_, index) => `strokes.${index}.width`) : undefined)
-            : VARIABLE_FIELDS[fieldName] ? [VARIABLE_FIELDS[fieldName]] : undefined
+          const paths = nodeVariablePaths(fieldName, node)
           if (!paths?.length) {
             if (fieldName) unsupportedField = true
             continue
@@ -568,8 +610,9 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
               continue
             }
           }
-          if (paths.some((p) => (p.startsWith('layout.') && !node.layout) || (p.startsWith('textStyle.') && !node.textStyle))) continue
-          if (paths.every((p) => seen.has(p))) continue
+          if (paths.some((p) => (p.startsWith('layout.') && !node.layout) || (p.startsWith('textStyle.') && !node.textStyle) || (p.startsWith('sizing.') && !node.sizing))) continue
+          const replaceCorner = fieldName.startsWith('RECTANGLE_') && fieldName.endsWith('CORNER_RADIUS')
+          if (!replaceCorner && paths.every((p) => seen.has(p))) continue
           const effectiveValue = unwrapFigConsumptionData(data, paths.length === 1 && paths[0] === 'text')?.value
           const target = aliasTarget(effectiveValue, keyToId, known)
           const variable = target ? systemDoc.variables[target] : undefined
@@ -580,7 +623,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
             continue
           }
           for (const path of paths) {
-            if (seen.has(path)) continue
+            if (seen.has(path) && !replaceCorner) continue
             seen.add(path)
             node.bindings = { ...node.bindings, [path]: target }
           }
@@ -780,10 +823,10 @@ export function storeFigVariables(doc: DesignDocument, tree: FigRecord) {
   if (!Object.keys(variables).length) return
   const encoded = JSON.stringify(variables)
   const receipt = (doc.designSystem?.sketchContainers?.figDocument ?? {}) as FigRecord
-  if (encoded.length > 256 * 1024) {
+  if (encoded.length > 1024 * 1024) {
     receipt.variables = { omitted: true }
     const notes = Array.isArray(receipt.notes) ? receipt.notes : []
-    notes.push('variable payload exceeds the 256 KiB inert metadata budget and was not copied')
+    notes.push('variable payload exceeds the 1 MiB inert metadata budget and was not copied')
     receipt.notes = notes
   } else receipt.variables = variables
   doc.designSystem ??= { collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {} }

@@ -211,11 +211,12 @@ pub struct GlassMaterial {
     pub light: f32,
     pub dispersion: f32,
     pub direction: [f32; 2],
+    pub splay: f32,
     pub modern: bool,
 }
 impl GlassMaterial {
     pub fn new(effect: &crate::scene::Effect, scale: f64) -> Self {
-        if let Some(g) = &effect.glass {
+        if let Some(g) = effect.evaluated_glass() {
             let angle = g.light_angle.rem_euclid(360.);
             let direction = match angle {
                 0. => [0., -1.],
@@ -234,6 +235,7 @@ impl GlassMaterial {
                 light: g.light_intensity as f32,
                 dispersion: g.chromatic_aberration(),
                 direction,
+                splay: g.splay.unwrap_or(0.) as f32,
                 modern: true,
             }
         } else {
@@ -244,11 +246,12 @@ impl GlassMaterial {
                 light: effect.opacity as f32,
                 dispersion: 0.,
                 direction: [0., 0.],
+                splay: 0.,
                 modern: false,
             }
         }
     }
-    pub fn uniforms(self) -> [f32; 9] {
+    pub fn uniforms(self) -> [f32; 10] {
         [
             self.depth,
             self.refraction,
@@ -259,8 +262,13 @@ impl GlassMaterial {
             self.direction[1],
             f32::from(self.modern),
             self.scale,
+            self.splay,
         ]
     }
+}
+fn smoothstep_f32(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo).max(1e-6)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 pub(crate) fn glass_pixel(
     input: &Surface,
@@ -275,36 +283,57 @@ pub(crate) fn glass_pixel(
     let len = (gx * gx + gy * gy).sqrt().max(1e-5);
     let nx = gx / len;
     let ny = gy / len;
-    let edge = (1. - d / m.depth.max(1e-5)).clamp(0., 1.);
-    let nz = (1. - edge * edge).max(0.).sqrt();
-    let eta = 1. / (1. + m.refraction);
-    let transmitted = (1. - (eta * eta) * (edge * edge)).max(1e-10).sqrt();
-    let bend = if m.refraction == 0. {
-        0.
+    let depth = m.depth.max(1e-5);
+    let bevel = m.scale.max(1e-4);
+    let d_in = d.max(0.);
+    // Match Figma's analytic optical refraction curve (t^3.5 + bevel rim transition).
+    let t = ((depth + bevel - d_in) / depth).clamp(0., 1.);
+    let curve = depth * ((t * t * t) * t.sqrt()) * m.refraction;
+    let limit = depth * 0.999;
+    let body = curve.clamp(-limit, limit);
+    let rim_mag = m.refraction * 0.2 * limit;
+    let trans = ((bevel + 0.0001 - d_in) / (bevel * 0.7 + 0.0001)).clamp(0., 1.);
+    let shift = body + (rim_mag - body) * trans;
+    let mut p = if m.dispersion < 0.001 || shift == 0. {
+        sample(input, x, y, [nx * shift, ny * shift], linear)
     } else {
-        edge - ((eta * edge) * nz) / transmitted
+        // 8-tap triangular chromatic dispersion spectrum matching optics.rs / analyticGlass.
+        let mut acc = [0.0_f32; 4];
+        let mut weights = 0.0_f32;
+        for tap in 0..8_u32 {
+            let tt = tap as f32 * 0.14285715 - 0.5;
+            let weight = 1. - (tt * 2.).abs();
+            let mut value = [0.0_f32; 4];
+            for ch in 0..3_usize {
+                let phase = tt + 0.5 - ch as f32 * 0.5;
+                let s = shift * (1. + phase * m.dispersion);
+                let ray = sample(input, x, y, [nx * s, ny * s], linear);
+                value[ch] = ray.0[ch];
+                value[3] = value[3].max(ray.0[3]);
+            }
+            for c in 0..4 {
+                acc[c] += value[c] * weight;
+            }
+            weights += weight;
+        }
+        Pixel([
+            acc[0] / weights,
+            acc[1] / weights,
+            acc[2] / weights,
+            acc[3] / weights,
+        ])
     };
-    let shift = (m.depth * m.refraction) * bend;
-    let spread = (m.depth * m.dispersion) * edge * edge * 0.125;
-    let rays = [shift - spread, shift, shift + spread]
-        .map(|v| sample(input, x, y, [nx * v, ny * v], linear));
-    let mut p = Pixel([
-        rays[0].0[0],
-        rays[1].0[1],
-        rays[2].0[2],
-        rays.iter().map(|p| p.0[3]).fold(0_f32, f32::max),
-    ]);
-    let dot = nx * m.direction[0] + ny * m.direction[1];
-    let tint = (((dot * m.light) * edge) * edge) * 0.125;
-    if tint < 0. {
-        p = crate::blend::over(p, Pixel::rgba(0., 0., 0., -tint), "normal");
-    } else {
-        p = crate::blend::over(p, Pixel::rgba(1., 1., 1., tint), "normal");
-    }
-    let rim = (1. - (d - 0.5).max(0.) / (m.scale * 0.9375)).clamp(0., 1.);
-    let angular = dot.abs() * dot.abs().sqrt();
-    let highlight = (((m.light * angular) * (2. - 0.5 * dot)) * rim).clamp(0., 1.);
-    crate::blend::over(p, Pixel::rgba(1., 1., 1., highlight), "normal")
+    // Match Figma's analytic specular + splay lighting model.
+    let alignment = nx * m.direction[0] + ny * m.direction[1];
+    let edge = smoothstep_f32(0., 1., ((bevel + 0.001 - d_in) / (bevel * 0.8 + 0.001)).clamp(0., 1.));
+    let broad = ((depth - d_in) / (depth - bevel + 0.0001).max(1e-4)).clamp(0., 1.);
+    let light_start = 0.35 * (1. - m.splay.clamp(0., 1.));
+    let spec = smoothstep_f32(light_start, 1., -alignment) + 0.6 * smoothstep_f32(light_start, 1., alignment);
+    let light_amt = m.light * (edge * spec + alignment * broad * broad * 0.05);
+    p.0[0] += light_amt;
+    p.0[1] += light_amt;
+    p.0[2] += light_amt;
+    p
 }
 pub fn texture(
     input: &Surface,

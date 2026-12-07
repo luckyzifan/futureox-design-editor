@@ -286,6 +286,17 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       } else if ((effect.kind === 'blur' || effect.kind === 'gaussian-blur' || effect.kind === 'background-blur') && !effect.gradientBlur) {
         ;(effect.kind === 'background-blur' ? backdrop : filters).push(`blur(${px(effect.radius)})`)
         if (emitWarnings) warn('EFFECT_APPROXIMATION', 'Browser CSS shadow and blur kernels differ from the native compositor.', nodeId)
+      } else if (effect.kind === 'glass') {
+        const radius = effect.glass ? Math.max(1, effect.radius) : effect.radius
+        backdrop.push(`blur(${px(radius)})`)
+        if (effect.colorControls) {
+          if (effect.colorControls.saturation !== 1) backdrop.push(`saturate(${number(effect.colorControls.saturation * 100)}%)`)
+          if (effect.colorControls.brightness !== 0) backdrop.push(`brightness(${number((1 + effect.colorControls.brightness) * 100)}%)`)
+        }
+        if (effect.glass && effect.glass.lightIntensity > 0) {
+          shadows.push(`inset 0 1px 1px rgba(255,255,255,${number(Math.min(1, effect.glass.lightIntensity * 0.65))})`)
+        }
+        if (emitWarnings) warn('EFFECT_APPROXIMATION', 'Glass optical refraction and dispersion are approximated as CSS backdrop-filter.', nodeId)
       } else if (emitWarnings) warn('UNSUPPORTED_EFFECT', `${effect.kind}${effect.gradientBlur ? ' with gradient blur' : ''} is omitted; native material parameters remain in semantic context and canonical export.`, nodeId)
     }
     const decls: string[] = []
@@ -361,7 +372,21 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     // Flex order changes paint order too. Keep the authored order across all
     // direct children, including the absolute children that skip flex layout.
     if (parentWrapsInReverse) decl(`z-index:${index}`)
-    decl(`transform:matrix(${matrix.map(number).join(',')})`)
+    if (n.spatial?.perspective?.visible) decl(`perspective:${px(n.spatial.perspective.distance)}`)
+    if (n.spatial?.preserve3d) decl('transform-style:preserve-3d')
+    const spatialPose = n.spatial?.pose?.visible ? n.spatial.pose : undefined
+    if (spatialPose) {
+      const parts = [`matrix(${matrix.map(number).join(',')})`]
+      if (spatialPose.depth) parts.push(`translateZ(${px(spatialPose.depth)})`)
+      if (spatialPose.rotateX) parts.push(`rotateX(${number(spatialPose.rotateX)}deg)`)
+      if (spatialPose.rotateY) parts.push(`rotateY(${number(spatialPose.rotateY)}deg)`)
+      if (spatialPose.rotateZ) parts.push(`rotateZ(${number(spatialPose.rotateZ)}deg)`)
+      decl(`transform:${parts.join(' ')}`)
+      decl(`transform-origin:${number(spatialPose.origin[0] * 100)}% ${number(spatialPose.origin[1] * 100)}%`)
+      if (!spatialPose.backfaceVisible) decl('backface-visibility:hidden')
+    } else {
+      decl(`transform:matrix(${matrix.map(number).join(',')})`)
+    }
     if (rootSet.has(n.id)) { right = Math.max(right, n.transform[4] + n.width); bottom = Math.max(bottom, n.transform[5] + n.height) }
     if (n.clip) decl('overflow:hidden')
     if (n.blend !== 'normal' && n.blend !== 'pass-through') {

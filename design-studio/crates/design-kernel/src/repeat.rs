@@ -72,13 +72,15 @@ pub fn validate_document(d:&Document)->Result<(),String>{
             if n.mask || n.kind == "slice" {return Err("Masks and slices cannot own repeat transforms".into())}
             let mut power=Transform::default(); for _ in 0..r.count {check_transform(power.concat(n.transform))?;power=r.step().concat(power);}
         }
-        let m=m.checked_mul(n.repeat.as_ref().map_or(1,|r|r.count as usize)).ok_or("Repeat node budget")?;
-        *nodes=nodes.checked_add(m).ok_or("Repeat node budget")?;
-        if *nodes>MAX_NODES{return Err("Repeat scene exceeds 16384 nodes".into())}
-        let cost=serde_json::to_vec(n).map_err(|e|e.to_string())?.len()+512;
-        *bytes=bytes.checked_add(cost.checked_mul(m).ok_or("Repeat byte budget")?).ok_or("Repeat byte budget")?;
-        if *bytes>MAX_BYTES{return Err("Repeat scene exceeds 16 MiB".into())}
-        for c in &n.children {walk(d,c,m,depth+1,seen,nodes,bytes)?;} Ok(())
+        let next_m=m.checked_mul(n.repeat.as_ref().map_or(1,|r|r.count as usize)).ok_or("Repeat node budget")?;
+        if n.repeat.is_some() || m > 1 {
+            *nodes=nodes.checked_add(next_m).ok_or("Repeat node budget")?;
+            if *nodes>MAX_NODES{return Err("Repeat scene exceeds 16384 nodes".into())}
+            let cost=serde_json::to_vec(n).map_err(|e|e.to_string())?.len()+512;
+            *bytes=bytes.checked_add(cost.checked_mul(next_m).ok_or("Repeat byte budget")?).ok_or("Repeat byte budget")?;
+            if *bytes>MAX_BYTES{return Err("Repeat scene exceeds 16 MiB".into())}
+        }
+        for c in &n.children {walk(d,c,next_m,depth+1,seen,nodes,bytes)?;} Ok(())
     }
     for n in d.nodes.values().filter(|n| n.boolean_operation.is_some()) {
         let mut pending=n.children.clone();let mut seen=HashSet::new();
