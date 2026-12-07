@@ -159,7 +159,7 @@ fn real_stdio_corrupt_catalog_is_preserved_while_files_and_recovery_work() {
 
 #[tokio::test]
 async fn real_stdio_future_catalog_is_preserved_while_files_and_recovery_work() {
-    use sqlx::{Connection, Executor, sqlite::SqliteConnection};
+    use sqlx::{Connection, Executor, sqlite::{SqliteConnectOptions, SqliteConnection}};
     let root = std::env::temp_dir().join(format!("forma-degraded-future-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let root = root.canonicalize().unwrap();
@@ -168,7 +168,7 @@ async fn real_stdio_future_catalog_is_preserved_while_files_and_recovery_work() 
         .await
         .unwrap();
     catalog.close().await;
-    let mut connection = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+    let mut connection = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
         .await
         .unwrap();
     connection.execute("PRAGMA user_version=999").await.unwrap();
