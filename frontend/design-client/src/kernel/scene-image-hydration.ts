@@ -1,5 +1,5 @@
 import {sourceBitmapPayload} from './source-bitmap-loader'
-import {source_jpeg_srgb8} from '../generated/design-kernel/design_kernel'
+import {source_jpeg_srgb8, srgb8_band_window} from '../generated/design-kernel/design_kernel'
 import { DecodedImageCache, decodedImageScope, validDecodedImage, type DecodedImage, type DecodedImageOwner } from './decoded-image-cache'
 import { sceneIndex } from './gpu/scene-index'
 import type { GpuScene } from './gpu/types'
@@ -150,7 +150,21 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     return retained.owner
   })
   const windows=new Map<string,Map<string,string>>()
+  const grids=new Map<string,Map<string,string>>()
+  const uriIds=new Map<string,number>()
+  const bandUnsupported=new Set<string>()
+  let nextUriId=0
+  let nextGridId=0
   let windowScope=''
+  const scopeUriId=(scope:string,uri:string)=>{
+    if(windowScope!==scope){windows.clear();grids.clear();uriIds.clear();bandUnsupported.clear();windowScope=scope}
+    let id=uriIds.get(uri)
+    if(id===undefined){
+      if(uriIds.size>=64)uriIds.delete(uriIds.keys().next().value!)
+      id=++nextUriId;uriIds.set(uri,id)
+    }
+    return id
+  }
   const projectionIds = new WeakMap<Float32Array, number>()
   let nextProjectionId = 0
   const projectGaussian = (uri: string, pixels: Float32Array, output: Rect, parameters: string, project: () => Float32Array) => {
@@ -205,27 +219,76 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     const next=context()
     const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')}
     current();cache.begin(next.scope);uri=sourceBitmapPayload(uri)
-    if(windowScope!==next.scope){windows.clear();windowScope=next.scope}
+    const uriId=scopeUriId(next.scope,uri)
     let keys=windows.get(uri)
     if(!keys){if(windows.size>=64)windows.delete(windows.keys().next().value!);keys=new Map();windows.set(uri,keys)}
     const suffix=[window.x,window.y,window.w,window.h].join('/')
     let key=keys.get(suffix)
-    if(!key){if(keys.size>=64)keys.delete(keys.keys().next().value!);key='window:'+uri+'#'+suffix;keys.set(suffix,key)}
+    if(!key){if(keys.size>=64)keys.delete(keys.keys().next().value!);key='window:'+uriId+'#'+suffix;keys.set(suffix,key)}
     const cached=cache.get(next.scope,key)
     if(cached?.data instanceof Float32Array)return cached.data
     const full=cache.get(next.scope,'f:'+uri)
     let pixels:Float32Array|undefined
     if(full?.data instanceof Float32Array)
       pixels=copySourceWindow({width:full.width,height:full.height,pixels:full.data},window)
+    let bandUsed=false
     if(!pixels && uri.startsWith('data:image/png;base64,')){
-      try{
-        const rows=nativeImageRows(uri,next.settings,current)
+      const width=dims[0],height=dims[1]
+      // Size straight-sRGB8 bands to ~12-15% of the decoded cache so a full
+      // viewport of adjacent tile rows keeps all active bands resident without
+      // thrashing full PNG re-decodes across tile columns.
+      const maxBandPixels=Math.min(2_097_152,Math.floor((cache.limit*0.15)/4))
+      let bandRows=width>0?Math.min(height,Math.floor(maxBandPixels/width)):0
+      if(bandRows>=64 && bandRows<height)bandRows=Math.floor(bandRows/64)*64
+      const firstBand=bandRows>0?Math.floor(window.y/bandRows):0
+      const lastBand=bandRows>0?Math.floor((window.y+window.h-1)/bandRows):0
+      if(bandRows>0 && lastBand-firstBand<=3 && !bandUnsupported.has(uri)){
         try{
-          if(rows.width!==dims[0]||rows.height!==dims[1])throw Error('Source image dimensions changed')
-          pixels=rows.linearWindow(window.x,window.y,window.w,window.h)
-        }finally{rows.dispose()}
-      }catch(e){
-        if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+          const assembled=firstBand===lastBand?undefined:new Float32Array(window.w*window.h*4)
+          let outOffset=0,bandOk=true
+          for(let b=firstBand;b<=lastBand;b++){
+            const bandY=b*bandRows,bandH=Math.min(bandRows,height-bandY)
+            const bandKey=`png-band:${uriId}:${bandY}:${bandH}`
+            let bandEntry=cache.get(next.scope,bandKey)
+            let bandBytes=bandEntry?.data instanceof Uint8Array && bandEntry.width===width && bandEntry.height===bandH ? bandEntry.data : undefined
+            if(!bandBytes){
+              const rows=nativeImageRows(uri,next.settings,current)
+              try{
+                if(rows.width!==width||rows.height!==height)throw Error('Source image dimensions changed')
+                const decoded=rows.straightSrgb8Band(bandY,bandH)
+                if(!decoded.length){
+                  if(bandUnsupported.size>=64)bandUnsupported.delete(bandUnsupported.values().next().value!)
+                  bandUnsupported.add(uri);bandOk=false;break
+                }
+                if(decoded.length!==width*bandH*4)throw Error('Incomplete PNG band')
+                current()
+                cache.set(next.scope,bandKey,{width,height:bandH,data:decoded})
+                bandBytes=decoded
+              }finally{rows.dispose()}
+            }
+            const subY=Math.max(window.y,bandY)
+            const subEnd=Math.min(window.y+window.h,bandY+bandH)
+            const subH=subEnd-subY
+            const part=srgb8_band_window(bandBytes,width,bandH,window.x,subY-bandY,window.w,subH,next.settings)
+            if(assembled){assembled.set(part,outOffset);outOffset+=part.length}
+            else pixels=part
+          }
+          if(bandOk && assembled)pixels=assembled
+          if(bandOk && pixels)bandUsed=true
+        }catch(e){
+          if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+        }
+      }
+      if(!pixels){
+        try{
+          const rows=nativeImageRows(uri,next.settings,current)
+          try{
+            if(rows.width!==dims[0]||rows.height!==dims[1])throw Error('Source image dimensions changed')
+            pixels=rows.linearWindow(window.x,window.y,window.w,window.h)
+          }finally{rows.dispose()}
+        }catch(e){
+          if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+        }
       }
     }
     if(!pixels){
@@ -233,7 +296,56 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
       try{pixels=copySourceWindow(image,window)}finally{if('dispose' in image)image.dispose?.()}
     }
     current()
-    cache.set(next.scope,key,{width:window.w,height:window.h,data:pixels})
+    // Avoid letting large float32 windows (>1 MiB) evict the straight-sRGB8 PNG
+    // bands they were cheaply reconstructed from (~1ms vs ~400ms PNG re-decode).
+    if(!bandUsed || pixels.byteLength<=1_048_576){
+      cache.set(next.scope,key,{width:window.w,height:window.h,data:pixels})
+    }
+    return pixels
+  },sampleGrid:(uri:string,dims:readonly number[],xs:readonly number[],ys:readonly number[])=>{
+    const next=context()
+    const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')}
+    current();cache.begin(next.scope);uri=sourceBitmapPayload(uri)
+    const width=dims[0],height=dims[1],gw=xs.length,gh=ys.length
+    if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||
+        !gw||!gh||gw*gh>2_097_152)return
+    for(let i=0;i<gw;i++)if(!Number.isSafeInteger(xs[i])||xs[i]<0||xs[i]>=width)return
+    for(let i=0;i<gh;i++)if(!Number.isSafeInteger(ys[i])||ys[i]<0||ys[i]>=height)return
+    const uriId=scopeUriId(next.scope,uri)
+    let keys=grids.get(uri)
+    if(!keys){if(grids.size>=64)grids.delete(grids.keys().next().value!);keys=new Map();grids.set(uri,keys)}
+    const sig=`${xs.join(',')}|${ys.join(',')}`
+    let key=keys.get(sig)
+    if(!key){if(keys.size>=64)keys.delete(keys.keys().next().value!);key=`grid:${uriId}#${++nextGridId}`;keys.set(sig,key)}
+    const cached=cache.get(next.scope,key)
+    if(cached?.data instanceof Float32Array && cached.width===gw && cached.height===gh)return cached.data
+    const full=cache.get(next.scope,'f:'+uri)
+    let pixels:Float32Array|undefined
+    if(full?.data instanceof Float32Array && full.width===width && full.height===height){
+      pixels=new Float32Array(gw*gh*4)
+      for(let yi=0;yi<gh;yi++){
+        const srcRow=ys[yi]*width,dstRow=yi*gw
+        for(let xi=0;xi<gw;xi++){
+          const s=(srcRow+xs[xi])*4,d=(dstRow+xi)*4
+          pixels[d]=full.data[s];pixels[d+1]=full.data[s+1];pixels[d+2]=full.data[s+2];pixels[d+3]=full.data[s+3]
+        }
+      }
+    }else if(uri.startsWith('data:image/png;base64,')){
+      try{
+        const rows=nativeImageRows(uri,next.settings,current)
+        try{
+          if(rows.width!==width||rows.height!==height)throw Error('Source image dimensions changed')
+          const out=rows.linearGrid(Uint32Array.from(xs),Uint32Array.from(ys))
+          if(out.length!==gw*gh*4)throw Error('Incomplete PNG sparse grid')
+          pixels=out
+        }finally{rows.dispose()}
+      }catch(e){
+        if(!/unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit/i.test(String(e)))throw e
+      }
+    }
+    if(!pixels)return
+    current()
+    cache.set(next.scope,key,{width:gw,height:gh,data:pixels})
     return pixels
   }})
 }

@@ -377,9 +377,17 @@ impl Preparation {
             }
             "render_cpu_frame" | "render_linear" | "render_png" | "render_color_png" => {
                 let mut request: Value = serde_json::from_str(string(0)?).map_err(|e| e.to_string())?;
+                let nested_split = request.as_object_mut().and_then(|object| object.remove("gpuNestedSplit"));
                 let interval = request.as_object_mut().and_then(|object| object.remove("gpuSiblingInterval"));
                 let color_png = if method == "render_color_png" { Some(string(1)?) } else { None };
-                let rendered = if let Some(interval) = interval {
+                let rendered = if let Some(split) = nested_split {
+                    if interval.is_some() { return Err("Invalid nested split".into()); }
+                    let (target, part, exclude_above) = Engine::parse_nested_split_json(&split)?;
+                    let page = request.get("pageId").and_then(|v| v.as_str()).ok_or("Missing render page")?;
+                    let mut scoped = engine.snapshot_nested_split(page, &target, part, &exclude_above)?;
+                    let options = scoped.parse_options(request)?;
+                    encode_prepared_render(&mut scoped, method, &options, args.get(1), color_png)?
+                } else if let Some(interval) = interval {
                     let interval = interval.as_object().ok_or("Invalid sibling interval")?;
                     if interval.len() != 5 { return Err("Invalid sibling interval".into()); }
                     let parent = interval.get("parent").and_then(|v| v.as_str()).ok_or("Invalid sibling interval")?;

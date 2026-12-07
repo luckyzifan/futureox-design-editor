@@ -3029,6 +3029,17 @@ impl Engine {
     }
     pub(crate) fn compile_gpu_request_value(&mut self, mut value:serde_json::Value)->Result<GpuScene,String>{
         let object = value.as_object_mut().ok_or("Render options must be an object")?;
+        if let Some(split) = object.remove("gpuNestedSplit") {
+            if object.contains_key("gpuSiblingInterval") || object.contains_key("gpuRoots") || object.contains_key("gpuPoseLeaf")
+                || object.get("gpuNeutralPageGroup").is_some_and(|v| v == &serde_json::Value::Bool(true))
+            {
+                return Err("Invalid nested split".into());
+            }
+            let (target, part, exclude_above) = Engine::parse_nested_split_json(&split)?;
+            let page = object.get("pageId").and_then(|v| v.as_str()).ok_or("Missing render page")?;
+            let mut scoped = self.snapshot_nested_split(page, &target, part, &exclude_above)?;
+            return scoped.compile_gpu_request_value(value);
+        }
         if let Some(interval) = object.remove("gpuSiblingInterval") {
             let interval = interval.as_object().ok_or("Invalid sibling interval")?;
             if interval.len() != 5 || object.contains_key("gpuRoots") || object.contains_key("gpuPoseLeaf")

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_LEDGER_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Copy)]
 struct Entry { key: usize, value: usize }
-pub(super) struct Ledger { entries: BTreeMap<String, Entry>, bytes: usize, storage:usize }
-pub(super) struct Update { entries: Vec<(String, Option<Entry>)>, bytes: usize, storage:usize }
+pub(super) struct Ledger { entries: BTreeMap<String, Entry>, bytes: usize, pages_bytes: usize, storage:usize }
+pub(super) struct Update { entries: Vec<(String, Option<Entry>)>, bytes: usize, pages_bytes: usize, storage:usize }
 impl Update { pub(super) fn bytes(&self)->usize {self.bytes} }
 fn commas(count: usize) -> usize { count.saturating_sub(1) }
 fn overflow() -> String { "DOCUMENT_RESOURCE_LIMIT: serialized byte accounting overflow".into() }
@@ -23,21 +23,33 @@ impl Ledger {
         let estimate=doc.nodes.keys().try_fold(0usize,|sum,id|sum.checked_add(id.len())?.checked_add(256));
         if estimate.is_none_or(|bytes|bytes>MAX_LEDGER_BYTES) { return Ok(None); }
         let bytes=editing::serialized_size(doc).map_err(|e|e.to_string())?;
+        let pages_bytes=editing::serialized_size(&doc.pages).map_err(|e|e.to_string())?;
         let mut entries=BTreeMap::new();
         for (id,node) in &doc.nodes {
             entries.insert(id.clone(),Entry { key:editing::serialized_size(id).map_err(|e|e.to_string())?.checked_add(1).ok_or_else(overflow)?,
                 value:editing::serialized_size(node).map_err(|e|e.to_string())? });
         }
-        Ok(Some(Self { entries, bytes, storage:estimate.unwrap() }))
+        Ok(Some(Self { entries, bytes, pages_bytes, storage:estimate.unwrap() }))
     }
-    /// The caller owns a validated scoped plan: fields and all nodes outside
-    /// `affected` are unchanged. Count every affected node, including signed
-    /// zero changes that ordinary PartialEq would treat as equal.
+    /// The caller owns a validated scoped plan: fields (except `pages` when
+    /// `pages_changed` is true) and all nodes outside `affected` are unchanged.
+    /// Count every affected node, including signed zero changes that ordinary
+    /// PartialEq would treat as equal.
     pub(super) fn prepare(&self, doc: &Document, affected: &BTreeSet<String>) -> Result<Update, String> {
-        self.prepare_with_limit(doc,affected,crate::capacity::document_byte_limit())
+        self.prepare_with_pages(doc, affected, false)
     }
-    fn prepare_with_limit(&self,doc:&Document,affected:&BTreeSet<String>,limit:usize)->Result<Update,String>{
+    pub(super) fn prepare_with_pages(&self, doc: &Document, affected: &BTreeSet<String>, pages_changed: bool) -> Result<Update, String> {
+        self.prepare_with_limit(doc, affected, pages_changed, crate::capacity::document_byte_limit())
+    }
+    fn prepare_with_limit(&self,doc:&Document,affected:&BTreeSet<String>,pages_changed:bool,limit:usize)->Result<Update,String>{
         let mut bytes=self.bytes.checked_sub(commas(self.entries.len())).ok_or_else(overflow)?;
+        let pages_bytes = if pages_changed {
+            let next_pages = value_size(&doc.pages, limit)?;
+            bytes = bytes.checked_sub(self.pages_bytes).and_then(|n| n.checked_add(next_pages)).ok_or_else(overflow)?;
+            next_pages
+        } else {
+            self.pages_bytes
+        };
         let mut count=self.entries.len();let mut storage=self.storage;let mut entries=Vec::with_capacity(affected.len());
         for id in affected {
             let old=self.entries.get(id);
@@ -52,12 +64,12 @@ impl Ledger {
         bytes=bytes.checked_add(commas(count)).ok_or_else(overflow)?;
         if bytes>limit{return Err("DOCUMENT_RESOURCE_LIMIT: serialized document exceeds its exact byte allowance".into());}
         crate::capacity::check_document_bytes(bytes)?;
-        Ok(Update { entries,bytes,storage })
+        Ok(Update { entries,bytes,pages_bytes,storage })
     }
     pub(super) fn commit(&mut self, update:Update) -> bool {
         if update.storage>MAX_LEDGER_BYTES{return false;}
         for (id,entry) in update.entries {if let Some(entry)=entry {self.entries.insert(id,entry);}else{self.entries.remove(&id);}}
-        self.bytes=update.bytes;self.storage=update.storage;true
+        self.bytes=update.bytes;self.pages_bytes=update.pages_bytes;self.storage=update.storage;true
     }
     #[cfg(test)] pub(super) fn bytes(&self)->usize {self.bytes}
 }
@@ -88,8 +100,19 @@ mod tests {
         let ledger=Ledger::new(&doc).unwrap().unwrap();let before=ledger.bytes();
         doc.nodes.get_mut("a").unwrap().name="escaped \" 中文 😀".into();
         let expected=serde_json::to_vec(&doc).unwrap().len();let ids=BTreeSet::from(["a".into()]);
-        assert_eq!(ledger.prepare_with_limit(&doc,&ids,expected).unwrap().bytes(),expected);
-        assert!(ledger.prepare_with_limit(&doc,&ids,expected-1).err().unwrap().contains("DOCUMENT_RESOURCE_LIMIT"));
+        assert_eq!(ledger.prepare_with_limit(&doc,&ids,false,expected).unwrap().bytes(),expected);
+        assert!(ledger.prepare_with_limit(&doc,&ids,false,expected-1).err().unwrap().contains("DOCUMENT_RESOURCE_LIMIT"));
         assert_eq!(ledger.bytes(),before);
+    }
+    #[test]
+    fn page_children_reparent_tracks_exact_serialized_bytes() {
+        let mut doc:Document=serde_json::from_value(serde_json::json!({"schemaVersion":16,"id":"d","name":"ledger","pages":[{"id":"p","name":"p","children":["frame"],"background":"#fff"}],"nodes":{"frame":{"id":"frame","kind":"frame","width":100,"height":100,"children":["child"]},"child":{"id":"child","kind":"rectangle","width":10,"height":10}}})).unwrap();
+        let mut ledger=Ledger::new(&doc).unwrap().unwrap();
+        assert_eq!(ledger.bytes(),serde_json::to_vec(&doc).unwrap().len());
+        doc.nodes.get_mut("frame").unwrap().children.clear();
+        doc.pages[0].children.push("child".into());
+        let update=ledger.prepare_with_pages(&doc,&BTreeSet::from(["frame".into(),"child".into()]),true).unwrap();
+        assert!(ledger.commit(update));
+        assert_eq!(ledger.bytes(),serde_json::to_vec(&doc).unwrap().len());
     }
 }

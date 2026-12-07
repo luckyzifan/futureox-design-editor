@@ -83,6 +83,70 @@ impl Decoder {
         }
         self.reader.finish().map_err(|e|e.to_string())?;self.failed=false;Ok(pixels)
     }
+    /// Extract a bounded horizontal band `[y, y + h)` of straight sRGB8 RGBA
+    /// pixels while still validating the complete PNG stream, row filters, and
+    /// trailing CRCs. Returns an empty buffer for color-managed non-sRGB, ICC,
+    /// or 16-bit images so callers retain the full float decoder.
+    pub fn straight_srgb8_band(&mut self, y: u32, h: u32) -> Result<Vec<u8>, String> {
+        if self.failed || self.row != 0 {
+            return Err("PNG row decoder already consumed".into());
+        }
+        if h == 0
+            || y.checked_add(h).is_none_or(|end| end > self.height)
+            || u64::from(self.width) * u64::from(h) > 8_388_608
+        {
+            return Err("Invalid PNG row band".into());
+        }
+        if self.depth != png::BitDepth::Eight
+            || self.profile.is_some()
+            || self.space.is_some_and(|v| v != ColorSpace::Srgb)
+            || self.settings.is_some_and(|s| {
+                s.document_space != ColorSpace::Srgb
+                    || s.uses_encoded_p3()
+                    || !matches!(self.color, png::ColorType::Rgb | png::ColorType::Rgba)
+            })
+        {
+            return Ok(Vec::new());
+        }
+        self.failed = true;
+        let expected_row = self.width as usize * self.color.samples();
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(self.width as usize * h as usize * 4)
+            .map_err(|e| e.to_string())?;
+        let end = y + h;
+        while self.row < self.height {
+            let row = self.reader.next_row().map_err(|e| e.to_string())?.ok_or("Truncated PNG rows")?;
+            if row.data().len() != expected_row {
+                return Err("Unexpected PNG row width".into());
+            }
+            if self.row >= y && self.row < end {
+                match self.color {
+                    png::ColorType::Rgba => pixels.extend_from_slice(row.data()),
+                    png::ColorType::Rgb => {
+                        for p in row.data().chunks_exact(3) {
+                            pixels.extend_from_slice(&[p[0], p[1], p[2], 255]);
+                        }
+                    }
+                    png::ColorType::GrayscaleAlpha => {
+                        for p in row.data().chunks_exact(2) {
+                            pixels.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+                        }
+                    }
+                    png::ColorType::Grayscale => {
+                        for &v in row.data() {
+                            pixels.extend_from_slice(&[v, v, v, 255]);
+                        }
+                    }
+                    _ => return Err("Unsupported PNG source channels".into()),
+                }
+            }
+            self.row += 1;
+        }
+        self.reader.finish().map_err(|e| e.to_string())?;
+        self.failed = false;
+        Ok(pixels)
+    }
     pub fn next_rows(&mut self) -> Result<Vec<f32>, String> {
         if self.failed { return Err("PNG row decoder failed".into()); }
         if self.row == self.height { return Ok(Vec::new()); }
@@ -111,7 +175,7 @@ impl Decoder {
     /// undergo ICC conversion and premultiplication; row filters and CRCs
     /// are still checked through the final chunk.
     pub fn window(&mut self,x:u32,y:u32,w:u32,h:u32)->Result<Vec<f32>,String>{
-        if self.failed || self.row!=0 || w==0 || h==0 || u64::from(w)*u64::from(h)>524288 ||
+        if self.failed || self.row!=0 || w==0 || h==0 || u64::from(w)*u64::from(h)>2_097_152 ||
             x.checked_add(w).is_none_or(|v|v>self.width)||y.checked_add(h).is_none_or(|v|v>self.height){
             return Err("Invalid PNG sample window".into())
         }
@@ -127,6 +191,64 @@ impl Decoder {
         }
         self.reader.finish().map_err(|e|e.to_string())?;
         let pixels=self.convert(bytes,w,h)?;self.failed=false;Ok(pixels)
+    }
+    /// Extract an exact sparse `(xs, ys)` bilinear-tap grid from the validated
+    /// PNG stream while converting only the sampled texels, skipping float
+    /// conversion for unsampled pixels while still checking every row filter
+    /// and trailing CRC.
+    pub fn linear_grid(&mut self, xs: &[u32], ys: &[u32]) -> Result<Vec<f32>, String> {
+        let (gw, gh) = (xs.len(), ys.len());
+        if self.failed
+            || self.row != 0
+            || gw == 0
+            || gh == 0
+            || (gw as u64).checked_mul(gh as u64).is_none_or(|n| n > 2_097_152)
+            || gw > u32::MAX as usize
+            || gh > u32::MAX as usize
+            || xs.iter().any(|&x| x >= self.width)
+            || ys.iter().any(|&y| y >= self.height)
+        {
+            return Err("Invalid PNG sparse grid".into());
+        }
+        self.failed = true;
+        let step = self.color.samples() * if self.depth == png::BitDepth::Sixteen { 2 } else { 1 };
+        let stride = self.width as usize * step;
+        let row_bytes = gw.checked_mul(step).ok_or("PNG sparse grid overflow")?;
+        let total_bytes = row_bytes.checked_mul(gh).ok_or("PNG sparse grid overflow")?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(total_bytes).map_err(|e| e.to_string())?;
+        bytes.resize(total_bytes, 0);
+        let mut y_targets: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+        for (yi, &y) in ys.iter().enumerate() {
+            y_targets.entry(y).or_default().push(yi);
+        }
+        let mut filled = 0usize;
+        while self.row < self.height {
+            let row = self.reader.next_row().map_err(|e| e.to_string())?.ok_or("Truncated PNG rows")?;
+            let data = row.data();
+            if data.len() != stride {
+                return Err("Unexpected PNG row width".into());
+            }
+            if let Some(targets) = y_targets.get(&self.row) {
+                for &yi in targets {
+                    let dst_base = yi * row_bytes;
+                    for (xi, &x) in xs.iter().enumerate() {
+                        let src = x as usize * step;
+                        let dst = dst_base + xi * step;
+                        bytes[dst..dst + step].copy_from_slice(&data[src..src + step]);
+                    }
+                    filled += 1;
+                }
+            }
+            self.row += 1;
+        }
+        self.reader.finish().map_err(|e| e.to_string())?;
+        if filled != gh {
+            return Err("Incomplete PNG sparse grid".into());
+        }
+        let pixels = self.convert(bytes, gw as u32, gh as u32)?;
+        self.failed = false;
+        Ok(pixels)
     }
     fn convert(&mut self,bytes:Vec<u8>,width:u32,height:u32)->Result<Vec<f32>,String>{
         // Same integer-to-float conversion, color transform and premultiplication
@@ -252,6 +374,100 @@ pub fn straight_srgb8_table() -> Result<Vec<u8>, String> {
         .flatten()
         .flat_map(|c| c.to_le_bytes())
         .collect())
+}
+
+/// Convert a sub-window `[x..x+w, y_rel..y_rel+h)` from a validated straight
+/// sRGB8 RGBA band into the exact premultiplied linear/unmanaged float words
+/// produced by `Decoder::window`.
+pub fn srgb8_band_window(
+    band: &[u8],
+    band_width: u32,
+    band_height: u32,
+    x: u32,
+    y_rel: u32,
+    w: u32,
+    h: u32,
+    settings_json: &str,
+) -> Result<Vec<f32>, String> {
+    let settings: Option<ColorSettings> = serde_json::from_str(settings_json).map_err(|e| e.to_string())?;
+    if let Some(s) = settings {
+        s.validate()?;
+        if s.document_space != ColorSpace::Srgb || s.uses_encoded_p3() {
+            return Err("Band window conversion requires sRGB document settings".into());
+        }
+    }
+    if band_width == 0
+        || band_height == 0
+        || w == 0
+        || h == 0
+        || u64::from(w) * u64::from(h) > 2_097_152
+        || x.checked_add(w).is_none_or(|v| v > band_width)
+        || y_rel.checked_add(h).is_none_or(|v| v > band_height)
+    {
+        return Err("Invalid PNG band sample window".into());
+    }
+    let expected_len = (band_width as usize)
+        .checked_mul(band_height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("PNG band size overflow")?;
+    if band.len() != expected_len {
+        return Err("Unexpected PNG band byte length".into());
+    }
+    let out_floats = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("PNG window size overflow")?;
+    let stride = band_width as usize * 4;
+    let left = x as usize * 4;
+    let row_bytes = w as usize * 4;
+    if settings.is_none() {
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(out_floats).map_err(|e| e.to_string())?;
+        for row in y_rel..y_rel + h {
+            let start = row as usize * stride + left;
+            let slice = &band[start..start + row_bytes];
+            for sample in slice.chunks_exact(4) {
+                pixels.extend_from_slice(&image_color::premultiplied_srgb8([sample[0], sample[1], sample[2], sample[3]]).0);
+            }
+        }
+        return Ok(pixels);
+    }
+    let s = settings.unwrap();
+    if s == ColorSettings::default() {
+        let [rgb, alpha] = srgb8_channels();
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(out_floats).map_err(|e| e.to_string())?;
+        for row in y_rel..y_rel + h {
+            let start = row as usize * stride + left;
+            let slice = &band[start..start + row_bytes];
+            for sample in slice.chunks_exact(4) {
+                let p = Pixel::rgba(
+                    rgb[sample[0] as usize],
+                    rgb[sample[1] as usize],
+                    rgb[sample[2] as usize],
+                    alpha[sample[3] as usize],
+                );
+                pixels.extend_from_slice(&p.0);
+            }
+        }
+        return Ok(pixels);
+    }
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(out_floats).map_err(|e| e.to_string())?;
+    for row in y_rel..y_rel + h {
+        let start = row as usize * stride + left;
+        raw.extend_from_slice(&band[start..start + row_bytes]);
+    }
+    let mut image = image::DynamicImage::ImageRgba8(
+        image::ImageBuffer::from_raw(w, h, raw).ok_or("Invalid PNG band buffer")?,
+    )
+    .into_rgba32f();
+    let mut transform = image_color::WorkingTransform::new(s, None, None)?;
+    transform.apply(&mut image)?;
+    for p in image.pixels_mut() {
+        p.0 = Pixel::rgba(p[0], p[1], p[2], p[3]).0;
+    }
+    Ok(image.into_raw())
 }
 
 #[cfg(test)]
@@ -481,5 +697,73 @@ mod tests {
         let straight = Decoder::from_settings_json(&data, "null").unwrap().straight_srgb8().unwrap();
         assert_eq!(straight.len(), 8 * 4 * 4);
         assert!(Decoder::from_settings_json(&data, "null").unwrap().window(1, 1, 2, 2).is_ok());
+    }
+    #[test]
+    fn straight_srgb8_band_and_window_match_decoder_window_bits() {
+        for color in [
+            png::ColorType::Grayscale,
+            png::ColorType::GrayscaleAlpha,
+            png::ColorType::Rgb,
+            png::ColorType::Rgba,
+        ] {
+            let input = uri(31, 23, color);
+            for settings_json in ["null", &serde_json::to_string(&ColorSettings::default()).unwrap()] {
+                let reference = Decoder::from_settings_json(&input, settings_json)
+                    .unwrap()
+                    .window(5, 7, 13, 9)
+                    .unwrap();
+                let band = Decoder::from_settings_json(&input, settings_json)
+                    .unwrap()
+                    .straight_srgb8_band(4, 15)
+                    .unwrap();
+                if settings_json != "null" && !matches!(color, png::ColorType::Rgb | png::ColorType::Rgba) {
+                    assert!(band.is_empty());
+                    continue;
+                }
+                assert_eq!(band.len(), 31 * 15 * 4);
+                let actual = srgb8_band_window(&band, 31, 15, 5, 3, 13, 9, settings_json).unwrap();
+                assert_eq!(
+                    actual.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                    reference.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    #[test]
+    fn linear_grid_matches_next_rows_bits_with_duplicate_and_unsorted_taps() {
+        let xs = [0u32, 1, 1, 2, 19, 18, 30];
+        let ys = [22u32, 21, 5, 5, 6, 0];
+        for color in [
+            png::ColorType::Grayscale,
+            png::ColorType::GrayscaleAlpha,
+            png::ColorType::Rgb,
+            png::ColorType::Rgba,
+        ] {
+            let input = uri(31, 23, color);
+            for settings_json in ["null", &serde_json::to_string(&ColorSettings::default()).unwrap()] {
+                let mut full_dec = Decoder::from_settings_json(&input, settings_json).unwrap();
+                let mut full = Vec::new();
+                loop {
+                    let part = full_dec.next_rows().unwrap();
+                    if part.is_empty() { break; }
+                    full.extend(part);
+                }
+                let mut expected = Vec::with_capacity(xs.len() * ys.len() * 4);
+                for &y in &ys {
+                    for &x in &xs {
+                        let at = (y as usize * 31 + x as usize) * 4;
+                        expected.extend_from_slice(&full[at..at + 4]);
+                    }
+                }
+                let actual = Decoder::from_settings_json(&input, settings_json)
+                    .unwrap()
+                    .linear_grid(&xs, &ys)
+                    .unwrap();
+                assert_eq!(
+                    actual.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                    expected.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                );
+            }
+        }
     }
 }

@@ -232,3 +232,30 @@ test('native pose port shares the physical queue, ignores foreign replies and dr
   await expect(patch).resolves.toMatchObject({ value:'damage' })
   direct.port2.close()
 })
+
+test('direct canvas compile port routes canvas compile_gpu_packet and drains cancellation while sharing the physical queue', async () => {
+  const { client, server } = fixture(), direct = new MessageChannel()
+  const wait = (port: MessagePort) => new Promise<MessageEvent>(resolve => port.addEventListener('message', resolve, { once: true }))
+  server.start(); server.postMessage({ canvasCompilePort: direct.port1 }, [direct.port1]); direct.port2.start()
+  direct.port2.postMessage({ canvasCompileReady: true })
+  await vi.waitFor(() => expect(Reflect.get(client, 'canvasCompileReady')).toBe(true))
+  const compileMsg = wait(direct.port2)
+  const packet = client.request('canvas', 'compile_gpu_packet', ['{"width":514}', 3])
+  const envelope = (await compileMsg).data
+  expect(envelope).toMatchObject({ lane: 'canvas', method: 'compile_gpu_packet', args: ['{"width":514}', 3] })
+  const bytes = new Uint8Array([70, 71, 83, 67])
+  direct.port2.postMessage({ id: envelope.id, value: bytes }, [bytes.buffer])
+  expect((await packet).value).toEqual(new Uint8Array([70, 71, 83, 67]))
+  const controller = new AbortController(), cancelCompile = wait(direct.port2)
+  const aborted = expect(client.request('canvas', 'compile_gpu_packet', ['{}'], controller.signal)).rejects.toThrow('PREVIEW_CANCELLED')
+  const cancelId = (await cancelCompile).data.id, cancelMsg = wait(direct.port2)
+  controller.abort(); expect((await cancelMsg).data.cancel).toBe(cancelId); await aborted
+  direct.port2.postMessage({ id: cancelId, value: new Uint8Array([1]) })
+  const nonCompile = wait(server)
+  const statsReq = client.request('canvas', 'stats')
+  const statsEnv = (await nonCompile).data
+  expect(statsEnv.method).toBe('stats')
+  server.postMessage({ id: statsEnv.id, value: 42 })
+  expect((await statsReq).value).toBe(42)
+  direct.port2.close()
+})

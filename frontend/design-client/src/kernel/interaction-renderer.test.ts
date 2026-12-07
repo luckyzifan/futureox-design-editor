@@ -2167,3 +2167,157 @@ test('only an owner-valid capture-boundary rebase retains the old crop for bound
   expect(render).toHaveBeenCalledOnce();render.mockRestore()
  }
 })
+
+test('deeply nested selection uses 3-layer nestedSplit sprite and tracks rapid cross-frame reparenting without live recaptures', async () => {
+  const doc = blank()
+  const artboard = node('frame', 20, 30, 260, 200)
+  artboard.blend = 'normal'; artboard.clip = true
+  const other = node('frame', 340, 30, 180, 160)
+  other.blend = 'normal'; other.clip = true
+  const group = node('group', 10, 10, 180, 140)
+  group.blend = 'pass-through'
+  const underCard = node('frame', 0, 0, 120, 120)
+  underCard.blend = 'normal'
+  const underBlur = node('rectangle', 4, 4, 80, 80)
+  underBlur.effects = [effect('background-blur')]
+  underCard.children = [underBlur.id]
+  const target = node('rectangle', 40, 40, 50, 50)
+  const over = node('rectangle', 70, 30, 60, 60)
+  group.children = [underCard.id, target.id, over.id]
+  artboard.children = [group.id]
+  doc.nodes = Object.fromEntries([artboard, other, group, underCard, underBlur, target, over].map(n => [n.id, n]))
+  doc.pages[0].children = [artboard.id, other.id]
+  const shared = new KernelClient(), onPosePresented = vi.fn()
+  const owner = new InteractionRenderer(vi.fn(), shared); owners.push(owner)
+  try {
+    const view = { x: 0, y: 0, zoom: 1 }, size = { width: 800, height: 600 }
+    const props: InteractionProps = { document: doc, selection: [target.id], active: true, gestureKind: 'move',
+      epoch: 1, control: { current: null }, onReady: vi.fn(), onPosePresented }
+    owner.prepare(props, doc.pages[0].id, view, 2, 'analytic', 'webgpu', doc, size)
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(worker.jobs.length).toBeGreaterThan(i))
+      worker.jobs[i].resolve({ gpuTile: 810 + i, bytes: new Uint8Array() })
+    }
+    await vi.waitFor(() => expect(owner.ready).toBe(true))
+    expect(worker.jobs.map(j => j.options.gpuNestedSplit)).toEqual([
+      { target: target.id, part: 'below' },
+      { target: target.id, part: 'moving' },
+      { target: target.id, part: 'above' },
+    ])
+    expect(worker.jobs[0].options.transparent).toBe(false)
+    expect(worker.jobs[1].options.transparent).toBe(true)
+    expect(worker.jobs[2].options.transparent).toBe(true)
+
+    // Fractional drag inside original group translates sprite directly (0 new worker jobs).
+    expect(owner.control.apply(doc, { [target.id]: { transform: [1, 0, 0, 1, 65.25, 52.5] } })).toEqual({ x: 25.25, y: 12.5 })
+    expect(worker.jobs).toHaveLength(3)
+    const inParent = owner.items(view)!
+    expect(inParent[1].clip).toEqual({ left: 20, top: 30, width: 260, height: 200 })
+
+    // Rapid reparent out onto page root keeps sprite live with 0 live recaptures!
+    const onPage: typeof doc = {
+      ...doc,
+      pages: [{ ...doc.pages[0], children: [artboard.id, other.id, target.id] }],
+      nodes: {
+        ...doc.nodes,
+        [group.id]: { ...group, children: [underCard.id, over.id] },
+        [target.id]: { ...target, transform: [1, 0, 0, 1, 300, 110] },
+      },
+    }
+    owner.prepare({ ...props, document: onPage }, doc.pages[0].id, view, 2, 'analytic', 'webgpu', undefined, size)
+    expect(worker.jobs).toHaveLength(3)
+    const onPageItems = owner.items(view)!
+    expect(onPageItems[1].layer).toBe(3)
+    expect(onPageItems[1].clip).toBeUndefined()
+    // Further rapid movement on page updates offset and accepts presentation feedback with 0 recaptures.
+    expect(owner.control.apply(onPage, { [target.id]: { transform: [1, 0, 0, 1, 315, 125] } })).toEqual({ x: 15, y: 15 })
+    expect(worker.jobs).toHaveLength(3)
+    owner.acceptPresentedInput(owner.control.inputSequence!(), performance.now(), true, true, [810, 811, 812])
+    expect(onPosePresented).toHaveBeenCalled()
+
+    // Kill switch VITE_DESIGN_NESTED_SPLIT_DRAG='0' disables nestedSplit cleanly.
+    vi.stubEnv('VITE_DESIGN_NESTED_SPLIT_DRAG', '0')
+    const offOwner = new InteractionRenderer(vi.fn(), shared); owners.push(offOwner)
+    offOwner.prepare(props, doc.pages[0].id, view, 2, 'analytic', 'webgpu', doc, size)
+    expect(worker.jobs.at(-1).options.gpuNestedSplit).toBeUndefined()
+  } finally {
+    shared.dispose()
+  }
+})
+
+test('nestedSplit bakes disjoint Above backdrop-blur siblings into Below via excludeAbove and promotes when entered', async () => {
+  const doc = blank()
+  const artboard = node('frame', 0, 0, 800, 600); artboard.blend = 'normal'; artboard.clip = true
+  const group = node('group', 20, 20, 200, 120); group.blend = 'pass-through'
+  const under = node('rectangle', 0, 0, 40, 40)
+  const target = node('rectangle', 50, 20, 50, 40)
+  const over = node('rectangle', 90, 20, 40, 40)
+  group.children = [under.id, target.id, over.id]
+  const belowBlur = node('rectangle', 10, 10, 100, 60); belowBlur.blend = 'normal'
+  belowBlur.effects = [{ ...effect('background-blur'), radius: 4 }]
+  const farAboveBlur = node('rectangle', 40, 380, 220, 40); farAboveBlur.blend = 'normal'
+  farAboveBlur.effects = [{ ...effect('background-blur'), radius: 5 }]
+  // Label painted strictly AFTER farAboveBlur overlaps its halo and remains in Above.
+  const labelOverBlur = node('rectangle', 50, 385, 120, 24); labelOverBlur.blend = 'normal'
+  // Pass-through group with non-backdrop layer blur remains isolation-independent.
+  const blurredGroup = node('group', 300, 380, 80, 40); blurredGroup.blend = 'pass-through'
+  const blurredChild = node('rectangle', 0, 0, 80, 40); blurredChild.blend = 'pass-through'
+  blurredChild.effects = [{ ...effect('blur'), radius: 4 }]
+  blurredGroup.children = [blurredChild.id]
+  artboard.children = [belowBlur.id, group.id, farAboveBlur.id, labelOverBlur.id, blurredGroup.id]
+  doc.nodes = Object.fromEntries([artboard, belowBlur, group, under, target, over, farAboveBlur, labelOverBlur, blurredGroup, blurredChild].map(n => [n.id, n]))
+  doc.pages[0].children = [artboard.id]
+  const shared = new KernelClient()
+  const owner = new InteractionRenderer(vi.fn(), shared); owners.push(owner)
+  try {
+    const view = { x: 0, y: 0, zoom: 1 }, size = { width: 800, height: 600 }
+    const props: InteractionProps = {
+      document: doc, selection: [target.id], active: true, gestureKind: 'move',
+      epoch: 1, control: { current: null }, onReady: vi.fn(),
+    }
+    owner.prepare(props, doc.pages[0].id, view, 2, 'analytic', 'webgpu', doc, size)
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(worker.jobs.length).toBeGreaterThan(i))
+      worker.jobs[i].resolve({ gpuTile: 910 + i, bytes: new Uint8Array() })
+    }
+    await vi.waitFor(() => expect(owner.ready).toBe(true))
+    expect(worker.jobs.map(j => j.options.gpuNestedSplit)).toEqual([
+      { target: target.id, part: 'below', excludeAbove: [farAboveBlur.id] },
+      { target: target.id, part: 'moving', excludeAbove: [farAboveBlur.id] },
+      { target: target.id, part: 'above', excludeAbove: [farAboveBlur.id] },
+    ])
+    // Disjoint motion stays on 0-job GPU compositor translation.
+    expect(owner.control.apply(doc, { [target.id]: { transform: [1, 0, 0, 1, 80, 60] } })).toEqual({ x: 30, y: 40 })
+    expect(worker.jobs).toHaveLength(3)
+    // Moving into the farAboveBlur halo promotes cleanly to live exact backdrop rendering.
+    expect(owner.control.apply(doc, { [target.id]: { transform: [1, 0, 0, 1, 60, 360] } })).toEqual({ x: 10, y: 340 })
+    await vi.waitFor(() => expect(worker.jobs).toHaveLength(4))
+    expect(worker.jobs[3].options.gpuNestedSplit).toBeUndefined()
+  } finally {
+    shared.dispose()
+  }
+})
+
+test('deferredRetained idle lease re-plans retained layers when an active drag begins', async () => {
+  const doc = blank(), root = node('frame', 0, 0, 100, 80); root.blend = 'normal'
+  doc.nodes[root.id] = root; doc.pages[0].children = [root.id]
+  const shared = new KernelClient()
+  const owner = new InteractionRenderer(vi.fn(), shared, true); owners.push(owner)
+  try {
+    const view = { x: 0, y: 0, zoom: 1 }, size = { width: 800, height: 600 }
+    const base: InteractionProps = {
+      document: doc, selection: [root.id], active: false, gestureKind: 'move',
+      epoch: 1, control: { current: null }, onReady: vi.fn(),
+    }
+    // Idle prepare while canvas is still settling installs a deferred live lease without queuing work.
+    owner.prepare(base, doc.pages[0].id, view, 2, 'analytic', 'webgpu', undefined, size)
+    expect(worker.jobs).toHaveLength(0)
+    // Starting an actual drag promotes back to the retained layer plan instead of live repaint.
+    owner.prepare({ ...base, active: true }, doc.pages[0].id, view, 2, 'analytic', 'webgpu', undefined, size)
+    await vi.waitFor(() => expect(worker.jobs).toHaveLength(1))
+    expect(worker.jobs[0].options.gpuRoots).toEqual([root.id])
+    expect(worker.jobs[0].options.retainInteractionGraph).toBeUndefined()
+  } finally {
+    shared.dispose()
+  }
+})

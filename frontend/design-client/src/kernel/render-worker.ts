@@ -379,6 +379,7 @@ function progressiveBasis(kernel: RenderKernel, packet: CompiledScenePacket, dri
   return {owner,options,contract,node,lease:{},driver,scene}
 }
 const regionAdmissions = new Map<string, PreviewAdmission>()
+const wholeViewportBudgetRejected = new Set<string>()
 let fullDensityGaussianWindow = ''
 type TileRender = Awaited<ReturnType<typeof renderTiledPreview>>
 function backgroundTileResult(gpuTile:number,color:ColorSettings|undefined):TileRender {
@@ -402,6 +403,7 @@ function invalidateTileCache() {
   progressiveRepairBasis = undefined
   disposeRecentClippedPhases()
   regionAdmissions.clear()
+  wholeViewportBudgetRejected.clear()
   fullDensityGaussianWindow = ''
   cacheGeneration++
 }
@@ -416,6 +418,7 @@ function invalidateOwnerTileCache() {
   fullDensityGaussianWindow = ''
   // Admission heuristics are bounded separately and carry explicit owner keys.
   for (const key of regionAdmissions.keys()) if (key.startsWith(JSON.stringify(activeLane) + '/')) regionAdmissions.delete(key)
+  if (activeLane === 'canvas') wholeViewportBudgetRejected.clear()
   cacheGeneration++
 }
 
@@ -2296,7 +2299,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
 const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles,
-tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly,
+tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, ...renderOptions } = request.options
       if (synchronizeCanvasOnly !== undefined &&
           (synchronizeCanvasOnly !== true || channel !== 'canvas' || renderIntent !== 'canvas' ||
@@ -2332,11 +2335,12 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         !exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
       renderOptions.gpuPageBackground = channel === 'canvas' && !request.png && !request.readback
       const canvasTiles = channel === 'canvas' && !!tileViewport
+      const canvasPreview = channel === 'canvas' && livePreview === true
       const regionalGesture = channel === 'interaction' && renderIntent === 'preview' && livePreview === true &&
         allowsResidentSdr(executionPolicy) && (!!tileViewport || retainInteraction && interactionNative === true && !!renderOptions.captureViewport)
       const regionalAnalytic = canvasTiles && renderOptions.view.zoom >= 32 ||
         import.meta.env.VITE_DESIGN_RR_ANALYTIC_BOUNDS !== '0' && renderOptions.view.zoom >= 2 &&
-        (canvasTiles || regionalGesture)
+        (canvasTiles || canvasPreview || regionalGesture)
       renderOptions.gpuAnalyticRegions = (import.meta.env.VITE_DESIGN_ANALYTIC_REGIONS !== '0' && backend === 'webgpu' &&
         regionalAnalytic && renderOptions.rasterProfile === 'analytic' &&
         !executionPolicy.hdrCompositing && !request.referenceGpu && !request.png && !request.readback &&
@@ -3182,20 +3186,35 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             const focusCapture = renderOptions.gpuAnalyticRegions === true && !request.sourceSnapshot &&
               !!target && target.effects.some(effect => effect.visible && effect.zoomBlur && effect.zoomBlur.amount > 0) &&
               Math.max(renderOptions.width, renderOptions.height) <= 2048
-            if ((focusCapture || overviewBitmapCommit || import.meta.env.VITE_DESIGN_COMMIT_CAPTURE === '1' && translatedPageCommit) &&
+            const wholeViewportBudgetKey = wholeViewportCommit === true
+              ? JSON.stringify([laneState.documentGeneration, laneState.resourceGeneration, renderOptions.pageId,
+                  renderOptions.view.zoom, renderOptions.width, renderOptions.height, renderOptions.rasterProfile])
+              : ''
+            const wholeViewportCapture = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+              wholeViewportCommit === true && !request.sourceSnapshot && !focusCapture &&
+              !wholeViewportBudgetRejected.has(wholeViewportBudgetKey) &&
+              Number.isSafeInteger(renderOptions.width) && Number.isSafeInteger(renderOptions.height) &&
+              renderOptions.width >= 1 && renderOptions.height >= 1 &&
+              renderOptions.width <= 4096 && renderOptions.height <= 4096 &&
+              Number.isFinite(renderOptions.view.x) && Number.isFinite(renderOptions.view.y) &&
+              Number.isFinite(renderOptions.view.zoom) && renderOptions.view.zoom > 0
+            if ((wholeViewportCapture || focusCapture || overviewBitmapCommit || import.meta.env.VITE_DESIGN_COMMIT_CAPTURE === '1' && translatedPageCommit) &&
                 channel === 'canvas' && !tileViewport.length && renderIntent === 'canvas' && backend === 'webgpu' &&
-                displayFrame && !request.readback && !request.png && !exportFormat && !renderOptions.exportRegion &&
+                (wholeViewportCapture || !!displayFrame) && !request.readback && !request.png && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview &&
                 allowsResidentSdr(executionPolicy) && !canvasDisplayFilters && !previewDisplayFilters && !canvasMath &&
                 !canvasTentRadius && !canvasImageSource && !canvasMaterialSource && renderOptions.width * renderOptions.height <= 4_194_304) {
               const frame = displayFrame
-              const physical = { x: frame.view.x * frame.dpr, y: frame.view.y * frame.dpr, zoom: frame.view.zoom * frame.dpr }
+              const physical = wholeViewportCapture
+                ? { x: renderOptions.view.x, y: renderOptions.view.y, zoom: renderOptions.view.zoom }
+                : { x: frame!.view.x * frame!.dpr, y: frame!.view.y * frame!.dpr, zoom: frame!.view.zoom * frame!.dpr }
               const { width, height, view } = renderOptions
               const x = view.x - physical.x, y = view.y - physical.y
               const crop = { x: Math.round(x), y: Math.round(y), width, height }
-              if (view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
+              if (wholeViewportCapture ||
+                  (view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
                   Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) &&
-                  width === Math.ceil(frame.width * frame.dpr) && height === Math.ceil(frame.height * frame.dpr)) {
+                  width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
                 const regions = [crop]
                 if (focusCapture && width * height > 524288) {
                   const rows = Math.ceil(width * height / 1_750_000)
@@ -3227,13 +3246,15 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     const prepared = await ahead.take(index) ?? await prepare(region)
                     compileMs += prepared.compileMs
                     if (!current()) throw Error('PREVIEW_CANCELLED')
+                    reportWorkProgress(1)
                     const next = regions[index + 1]
                     if (next && kernel.canPrepareConcurrently) ahead.start(index + 1, () => prepare(next))
                     const scene = decodeScenePacket(prepared.packet)
                     if (focusCapture) scene.zoomFocusNode = zoomFocusCapture
                     const result = await renderTiledPreview(kernel, renderOptions, backend, color, settingsJson,
                       Math.max(region.width, region.height), region, scene, false, undefined, true, false, false,
-                      reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure)
+                      reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure,
+                      false, false, packetWait?.controller.signal, wholeViewportCapture)
                     rendered.push({ region, result, driver: gpu?.driver })
                     if (!current()) throw Error('PREVIEW_CANCELLED')
                     if (!result.gpuTile || rendered[0].driver !== gpu?.driver) throw Error('Exact commit capture unavailable')
@@ -3248,7 +3269,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
                       x: region.x - physical.x, y: region.y - physical.y, width: region.width, height: region.height,
                       zoom: physical.zoom, gutter: 0, committedViewport: true, viewportPreview: true, gpuTile: result.gpuTile, backend,
-                      description: focusCapture ? 'exact zoom focus viewport' : 'native commit viewport', cached: false } })
+                      description: focusCapture ? 'exact zoom focus viewport' : wholeViewportCapture ? 'exact whole viewport' : 'native commit viewport', cached: false } })
                   }
                   rendered.length = 0
                   self.postMessage({ id: request.id, backend, milliseconds: performance.now() - start, compileMs, loadMs,
@@ -3256,8 +3277,15 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   return
                 } catch (error) {
                   if (!previewCurrent() || String(error).includes('PREVIEW_CANCELLED')) throw error
-                  if (!isDisplayBudgetError(error) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) &&
-                      !/GPU surface budget exceeded|Exact commit capture unavailable|Invalid native capture/.test(String(error))) throw error
+                  const budgetFallback = isDisplayBudgetError(error) || isAnalyticProgramBudget(error) || isScenePathBudget(error) ||
+                    /GPU surface budget exceeded|GPU.*预算超限|Invalid GPU tile viewport|Exact commit capture unavailable|Invalid native capture/.test(String(error))
+                  if (!budgetFallback) throw error
+                  if (wholeViewportCapture && wholeViewportBudgetKey) {
+                    wholeViewportBudgetRejected.add(wholeViewportBudgetKey)
+                    if (wholeViewportBudgetRejected.size > 32) {
+                      wholeViewportBudgetRejected.delete(wholeViewportBudgetRejected.values().next().value!)
+                    }
+                  }
                 } finally {
                   await ahead.drain()
                   for (const { result, driver } of rendered) {
@@ -3440,7 +3468,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // batch still owns synchronization and previously drawn tiles.
               // Ordinary opening-zoom tiles keep their existing Fit handoff.
               const tilePreparation = cancelOversampledTile && kernel.canPrepareConcurrently &&
-                (tile.prefetch === true || tile.zoom > LOW_ZOOM_SAMPLING_LIMIT)
+                (tile.prefetch === true || retainCoverage || tile.zoom > LOW_ZOOM_SAMPLING_LIMIT)
                 ? { requestId: request.id, density: tile.zoom, prefetch: tile.prefetch === true, controller: new AbortController() } : undefined
               if (tilePreparation) canvasTilePreparations.add(tilePreparation)
               let packetOptions: string | undefined
@@ -4043,7 +4071,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           scene!.displayImageSource = canvasImageSource
           scene!.displayMaterialSource = canvasMaterialSource
           scene!.linearRetainedCapture=import.meta.env.VITE_DESIGN_LINEAR_RETAINED_CAPTURE==='1'&&channel==='interaction'&&
-            _interactionBranch===1&&(!!renderOptions.gpuRoots||!!renderOptions.gpuSiblingInterval)&&!request.png&&!request.readback&&!exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
+            _interactionBranch===1&&(!!renderOptions.gpuRoots||!!renderOptions.gpuSiblingInterval||!!renderOptions.gpuNestedSplit)&&!request.png&&!request.readback&&!exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
           stampDisplayTentRadius(scene!, canvasTentRadius, backend)
           scene!.sequentialDisplay = canvasSequentialDisplay && backend === 'webgpu'
           if (canvasViewportCapture && backend !== 'webgpu') throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED')
@@ -4631,6 +4659,7 @@ async function renderTiledPreview(
   sourceDetailTile=false,
   sourceImageDisplay=false,
   abortSignal?: AbortSignal,
+  singlePassResidentOnly = false,
 ) {
   const regionChannel=activeLane
   const tileCost = createTileCostDiagnostics(terminalDiagnostics.enabled)
@@ -4692,7 +4721,7 @@ async function renderTiledPreview(
   if (
     presentOnly && preparedScene && backend === 'webgpu' && !managedOutput && crop &&
     !options.pixelPreview && tileSide >= Math.max(crop.width, crop.height) &&
-    !(import.meta.env.DEV && forceFirstTileBudgetFailure) && !admission.shouldSplit(crop) &&
+    !(import.meta.env.DEV && forceFirstTileBudgetFailure) && (singlePassResidentOnly || !admission.shouldSplit(crop)) &&
     !sourceBandDefersWholePresent(sourceImageDisplay, crop.width, crop.height)
   ) {
     if (preparedScene.progressiveBlurRepair?.prepared) checkCurrent()
@@ -4787,9 +4816,13 @@ async function renderTiledPreview(
         if (residentTile) gpu?.driver.releasePresented?.([residentTile])
         residentTile = undefined
         if (String(error).includes('PREVIEW_CANCELLED') || isDisplayBudgetError(error)) throw error
-        presentationFailure = `GPU bitmap presentation fallback: ${String(error)}`
-        admission.observe(error,crop)
         const deviceLost = gpu?.driver.lost || /device lost|GPU device|has been lost|设备已丢失/i.test(String(error))
+        if (singlePassResidentOnly) {
+          if (deviceLost) await recoverTileFailure(error)
+          throw error
+        }
+        presentationFailure = `GPU bitmap presentation fallback: ${String(error)}`
+        if (!String(error).includes('(PNG source window)')) admission.observe(error,crop)
         await recoverTileFailure(error)
         if (deviceLost) throw error
       }

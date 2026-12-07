@@ -255,6 +255,8 @@ export type KernelOptions = {
   gpuRoots?: string[];
   /** Native render-only slice of one parent's children. Not document state. */
   gpuSiblingInterval?: import('./interaction-layers').SiblingInterval;
+  /** Native render-only 3-layer painter-order split at any clean ancestor depth. */
+  gpuNestedSplit?: import('./interaction-layers').NestedSplit;
   gpuNeutralPageGroup?: boolean;
   /** Overwritten by the worker's strict host experiment policy. */
   gpuGaussianRegions?: boolean
@@ -312,6 +314,8 @@ export type KernelOptions = {
   canonicalRepairTiles?: RasterTile[]
   /** Apply an empty canvas plan without producing a replacement viewport. */
   synchronizeCanvasOnly?: true
+  /** Attempt a single exact whole-viewport resident capture before tiled fallback. */
+  wholeViewportCommit?: boolean
   /** Optional bounded native display bands for one committed clipped drag. */
   clippedCommitTiles?: boolean
   /** Parallel original-index hints: holes, coarse coverage, sharp coverage. */
