@@ -1901,16 +1901,70 @@ export function ProgressiveSurfaceImpl(
         requestedDensity: view.zoom * dpr, sampledDensity: Math.min(...reused.map(tile => tile.zoom)),
         cacheHits: reused.length, cacheMisses: 0 })
     }
+    const atomicViewportRefine = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
+    const physW = Math.ceil(width * dpr), physH = Math.ceil(height * dpr)
+    const physicalCamera = { x: view.x * dpr, y: view.y * dpr, zoom: view.zoom * dpr }
+    // Unmanaged analytic pages with visible filtering effects rely on crop-anchored
+    // prefix-sum blur/shadow passes whose 1-LSB rounding and peak intermediate surfaces
+    // depend on the 512px tile lattice; keep them on atomic tiled refinement.
+    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !filteredContent
+    const wholeViewportCropX = renderCamera.x - physicalCamera.x
+    const wholeViewportCropY = renderCamera.y - physicalCamera.y
+    const wholeViewportCropAligned =
+      Number.isSafeInteger(Math.round(wholeViewportCropX)) &&
+      Number.isSafeInteger(Math.round(wholeViewportCropY)) &&
+      Math.abs(Math.round(wholeViewportCropX) - wholeViewportCropX) <= 1e-7 &&
+      Math.abs(Math.round(wholeViewportCropY) - wholeViewportCropY) <= 1e-7
+    const canWholeViewportRefineBase = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
+      wholeViewportExactEffects && wholeViewportCropAligned &&
+      residentDisplay && backend === 'webgpu' && !hdrCompositing &&
+      !navigationZoom.active && !cameraMoving && !zooming &&
+      !props.panGestureActive && !props.interaction?.active && !retainedEditViewport &&
+      !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
+      !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
+      phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
+      physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304
+    const matchingCommittedViewport = () => {
+      if (!canWholeViewportRefineBase || syncedDoc.current !== doc) return undefined
+      const device = previewDevice.current
+      if (device.client !== c || !device.key) return undefined
+      for (const tile of tileRef.current.values()) {
+        if (tile.committedViewport && tile.document === doc && tile.revision === contract.revision &&
+            tile.gpuTile !== undefined && Number.isSafeInteger(tile.gpuTile) && tile.gpuTile > 0 &&
+            ready.current.has(tile.key) && tile.zoom === physicalCamera.zoom && tile.gutter === 0 &&
+            tile.x === -physicalCamera.x && tile.y === -physicalCamera.y &&
+            tile.width === physW && tile.height === physH &&
+            (!tile.residentDevice || (tile.residentDevice.client === c && tile.residentDevice.key === device.key))) {
+          return tile
+        }
+      }
+      return undefined
+    }
     const request = async (plan: RasterTile[], preparePlan: RasterTile[],
       prefetch: { rim: RasterTile[]; cacheLimitSkipped: number; protect?: boolean }, bootstrapCoverage?: () => Promise<void>,
-focus?: SurfaceProps['overview'],
-      clippedCommit = false, deferPrefetch = false) => {
+      focus?: SurfaceProps['overview'],
+      clippedCommit = false, deferPrefetch = false, allowWholeViewport = false) => {
       const orderVisibleWork = (tiles: RasterTile[], priorities?: Map<RasterTile, import('./tile-cache').TileFillPriority>) => {
         const residents = [...tileRef.current.values()].filter(tile => tile.document === doc &&
           tile.revision === contract.revision && ready.current.has(tile.key))
         if (!focus) return prioritizeUncoveredTiles(tiles, residents, viewport, priorities)
         const { onScreen, offScreen } = prioritizeTileFill(tiles, focus)
         return prioritizeUncoveredTiles([...onScreen, ...offScreen], residents, focus, priorities)
+      }
+      const cachedWhole = allowWholeViewport && !focus && !clippedCommit ? matchingCommittedViewport() : undefined
+      if (cachedWhole && activePlan.current?.key === frameKey) {
+        const touched = new Map(tileRef.current)
+        touched.delete(cachedWhole.key)
+        touched.set(cachedWhole.key, cachedWhole)
+        tileRef.current = touched
+        desired.current = [cachedWhole.key]
+        activePlan.current.ids = new Set(desired.current)
+        protectedKeys.current = new Set(desired.current)
+        previewReuseSequence.current++
+        setTiles(touched)
+        setStats((s) => ({ ...s, hits: s.hits + 1, completeKey: frameKey, complete: true }))
+        commitRef.current()
+        return
       }
       protectedKeys.current = new Set([...plan, ...(prefetch.protect ? prefetch.rim : [])].map((t) => t.key))
       // Idle prefetch stays evictable. During pan, the bounded leading edge is
@@ -1946,6 +2000,88 @@ focus?: SurfaceProps['overview'],
         return
       }
       if (!missing.length) commitRef.current()
+      if (allowWholeViewport && canWholeViewportRefineBase && !focus && !clippedCommit &&
+          plan.length >= 4 && missing.length >= Math.max(4, Math.ceil(plan.length * 0.75)) &&
+          activePlan.current?.key === frameKey) {
+        const bufferedWhole: TileResult[] = []
+        let wholeResult: import('./client').KernelResult | undefined
+        try {
+          wholeResult = await mailbox.run(current, () => c.render(
+            doc,
+            {
+              pageId,
+              width: physW,
+              height: physH,
+              view: renderCamera,
+              transparent: false,
+              grid: props.grid, checkerboard: props.checkerboard,
+              pixelPreview: props.pixelPreview || undefined,
+              rasterProfile,
+              tileViewport: [],
+              wholeViewportCommit: true,
+              wholeViewportOrigin: { x: physicalCamera.x, y: physicalCamera.y },
+              renderIntent: 'canvas',
+              ...(props.presentationEpoch === undefined ? {} : {
+                tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
+              }),
+            },
+            false,
+            backend,
+            false,
+            false,
+            undefined,
+            tile => { bufferedWhole.push(tile) },
+          ))
+        } catch (error) {
+          for (const tile of bufferedWhole.splice(0)) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+          }
+          throw error
+        }
+        if (!current()) {
+          for (const tile of bufferedWhole.splice(0)) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+          }
+          return
+        }
+        if (wholeResult?.retainedCommit) {
+          const committedKeys = new Set<string>()
+          for (const tile of bufferedWhole.splice(0)) {
+            receive(tile, true)
+            if (tile.committedViewport) committedKeys.add(tile.key)
+          }
+          const committed = [...committedKeys].map(key => tileRef.current.get(key)).filter((tile): tile is PaintedTile =>
+            !!tile && tile.document === doc && tile.revision === contract.revision && tile.zoom >= detailLevel * .999)
+          if (committed.length === committedKeys.size && committed.length && tilesCoverBounds(committed, viewport) &&
+              activePlan.current?.key === frameKey) {
+            syncedDoc.current = doc
+            desired.current = committed.map(tile => tile.key)
+            activePlan.current.ids = new Set(desired.current)
+            protectedKeys.current = new Set(desired.current)
+            publishTileDeliveries()
+            setStats(s => ({
+              ...s,
+              ms: wholeResult!.milliseconds,
+              compileMs: wholeResult!.compileMs || 0,
+              graphMs: wholeResult!.graphMs || 0,
+              finishMs: wholeResult!.finishMs || 0,
+              checkpointMs: wholeResult!.checkpointMs || 0,
+              completeKey: frameKey,
+              complete: true,
+            }))
+            commitRef.current()
+            return
+          }
+          publishTileDeliveries()
+        } else {
+          for (const tile of bufferedWhole.splice(0)) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+          }
+        }
+      }
       const retryIncompleteFrame = () => {
         if (!sameContent() || latestContext.current.visible === false || latestContext.current.interaction?.active) return
         const live = activePlan.current
@@ -1966,6 +2102,9 @@ focus?: SurfaceProps['overview'],
         if (repair) repair.owner = repairOwner
         const ownsRepair = () => !!repair && sequentialRepair.current === repair && repair.owner === repairOwner && repairCurrent()
         let submittedRepair = false, completedRepair = false
+        let deferredVisibleDeliveries = false
+        const batchAtomicVisible = atomicViewportRefine && residentDisplay && !hdrCompositing &&
+          !prefetchOnly && !navigationZoom.active && !props.interaction?.active && chunk.length > 1
         let result: Awaited<ReturnType<typeof c.render>> | undefined
         try {
           result = await mailbox.run(repair ? ownsRepair : current, () => {
@@ -2003,7 +2142,18 @@ focus?: SurfaceProps['overview'],
             false,
             false,
             undefined,
-            receive,
+            batchAtomicVisible ? tile => {
+              const defer = !tile.prefetch && !tile.viewportPreview && !tile.committedViewport &&
+                Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 && (tile.bytes?.byteLength ?? 0) === 0
+              receive(tile, defer)
+              if (defer) {
+                deferredVisibleDeliveries = true
+                if (desired.current.length > 0 && desired.current.every(key => ready.current.has(key))) {
+                  deferredVisibleDeliveries = false
+                  publishTileDeliveries()
+                }
+              }
+            } : receive,
           )
           })
           completedRepair = true
@@ -2028,7 +2178,11 @@ focus?: SurfaceProps['overview'],
           }
           // Speculative rim tiles publish together. Settle their batched
           // deliveries before checking readiness or scheduling the next chunk.
-          if (sameContent() && deliveries.current.cancel) publishTileDeliveries()
+          if (sameContent() && (deliveries.current.cancel ||
+              (deferredVisibleDeliveries && (!current() || desired.current.every(key => ready.current.has(key)))))) {
+            deferredVisibleDeliveries = false
+            publishTileDeliveries()
+          }
         }
         // A late batch may have finished after the same camera was rescheduled.
         if (result && !prefetchOnly && !current()) retryIncompleteFrame()
@@ -2649,7 +2803,9 @@ focus?: SurfaceProps['overview'],
             primedFit = !!primePage && await primeFitViewport()
             if (!primedFit && current()) await fillOverview(true)
           }
-          if (!displayed && !navigationZoom.active && !cameraMoving) coldOverview = seed
+          // Never block settled zoom/pan/open behind a monolithic whole-page overview.
+          // Warm page coverage in background maintenance after visible exact pixels settle.
+          if (!navigationZoom.active) coldOverview = seed
           else try { await seed() }
           catch (error) { if (String(error).includes('PREVIEW_CANCELLED')) return }
           if (!current()) return
@@ -3167,6 +3323,8 @@ focus?: SurfaceProps['overview'],
         if (!props.progressiveBlurWarm) progressiveWarmAttempt.current = undefined
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
         const preflightCommit = matchedPreflight?.kind === 'commit' && !captureFocus && !warmCapture ? matchedPreflight : null
+        const canWholeViewportRefine = canWholeViewportRefineBase && !bands && !captureFocus && !warmCapture && !matchedPreflight && plan.length >= 4
+        let wholeViewportAttempted = false
         if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture || preflightCommit) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
           if (warmCapture) progressiveWarmAttempt.current = warmKey
@@ -3178,6 +3336,8 @@ focus?: SurfaceProps['overview'],
             rasterProfile === 'analytic' && !props.grid && !props.checkerboard && !props.pixelPreview &&
             !hdrCompositing && !props.animation && renderScale <= 64 && !bands && plan.length > 0 && plan.length <= 64
             ? plan : undefined
+          const syncWholeViewport = canWholeViewportRefine && !canLocalizedReuse && !preflightCommit
+          if (syncWholeViewport) wholeViewportAttempted = true
           let synchronized: import('./client').KernelResult
           try {
             synchronized = preflightCommit
@@ -3211,7 +3371,8 @@ focus?: SurfaceProps['overview'],
                   const job = c.render(doc, { pageId, width: Math.ceil(width * dpr), height: Math.ceil(height * dpr),
                     view: renderCamera, transparent: false, grid: props.grid, checkerboard: props.checkerboard,
                     pixelPreview: props.pixelPreview || undefined, rasterProfile, tileViewport: [],
-                    ...(inlineRepairTiles ? { canonicalRepairTiles: inlineRepairTiles } : {}),
+                    ...(inlineRepairTiles && !syncWholeViewport ? { canonicalRepairTiles: inlineRepairTiles } : {}),
+                    ...(syncWholeViewport ? { wholeViewportCommit: true, wholeViewportOrigin: { x: physicalCamera.x, y: physicalCamera.y } } : {}),
                     renderIntent: 'canvas',
                     ...(captureFocus && { zoomFocusCapture: captureFocus }),
                     ...(props.progressiveBlurRepair && { progressiveBlurRepair: true }),
@@ -3263,6 +3424,7 @@ focus?: SurfaceProps['overview'],
                 activePlan.current?.key === frameKey) {
               desired.current = committed.map(tile => tile.key)
               activePlan.current.ids = new Set(desired.current)
+              protectedKeys.current = new Set(desired.current)
               if (incomingSyncTiles.length) publishTileDeliveries()
               setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0,
                 graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
@@ -3335,7 +3497,7 @@ focus?: SurfaceProps['overview'],
           await finishingCoverage.done
           if (!current()) return
         }
-        const needsStartupPreviewNow = needsStartupPreview && !hasCurrentIntersectingTile()
+        const needsStartupPreviewNow = needsStartupPreview && !canWholeViewportRefine && !hasCurrentIntersectingTile()
         if (needsStartupPreviewNow && !pendingCoverage()) {
           startupPreviewAttempt.current = contract
           const ratio = navigationPreviewDensity(dpr, width, height), scale = view.zoom * ratio
@@ -3365,7 +3527,7 @@ focus?: SurfaceProps['overview'],
         // zoom-out viewport. Admit one bounded continuity capture at any zoom,
         // distinct from low-zoom LOD and final/native sampling policy. No retry
         // ladder progressively degrades it; exact repair follows immediately.
-        const continuityAllowed = !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
+        const continuityAllowed = !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
           !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.interaction?.active
         const previewDensity = navigationPreviewDensity(dpr, width, height)
         // Revealing a selection at the opening zoom already has a retained
@@ -3501,7 +3663,7 @@ focus?: SurfaceProps['overview'],
           }
         }
         if (!current()) return
-        const bootstrap = !coldOverview && !restoredCoversViewport && !primedFit && !sharpNavigation && !nativeVisibleTiles && !displayed && residentDisplay && !cameraDependent &&
+        const bootstrap = !canWholeViewportRefine && !coldOverview && !restoredCoversViewport && !primedFit && !sharpNavigation && !nativeVisibleTiles && !displayed && residentDisplay && !cameraDependent &&
           baseOverview && !pageFitsView && !props.interaction?.active && coverageBootstrap.current !== contract.revision ? async () => {
             try {
               await fillOverview()
@@ -3513,11 +3675,12 @@ focus?: SurfaceProps['overview'],
 // With page continuity already displayed, refine the content before
         // the empty pasteboard. This changes order only; every tile remains.
         await request(plan, fullPlan, prefetch, bootstrap,
-          reusePageOverview && pageFitsView ? extent : undefined, !!bands, !prefetch.protect && !boardRim.length)
+          reusePageOverview && pageFitsView ? extent : undefined, !!bands, !prefetch.protect && !boardRim.length,
+          canWholeViewportRefine && !wholeViewportAttempted)
         // A selected object is about to move (or is warming its live scene).
         // A monolithic overview tile cannot be preempted inside WASM, so do
         // not put it behind selection warm-up and ahead of the first pose.
-        if (!primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
+        if (!canWholeViewportRefine && !primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
             !props.interaction?.selection.length && current()) warmOverview()
         if (current()) {
           const nextComplete = desired.current.every((key) => ready.current.has(key))
@@ -3757,7 +3920,8 @@ focus?: SurfaceProps['overview'],
   const canRefine = !displayed || reusableFrame || fullPlanReady
   const startupPreview = !displayed && visible.some(tile => tile.viewportPreview &&
     tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key))
-  const partialDetail=progressiveNativeRepair&&residentDisplay&&reusableFrame&&currentPlan&&
+  const atomicViewportRefineRender = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
+  const partialDetail=progressiveNativeRepair&&(!atomicViewportRefineRender||navigationZoom.active)&&residentDisplay&&reusableFrame&&currentPlan&&
     !hdrCompositing&&!cameraDependent&&!props.grid&&!props.checkerboard&&!props.pixelPreview&&!props.interaction?.active&&syncedDoc.current===doc
   const partialFrame = (tile: PaintedTile, nativeDensity: boolean) => acceptFrameClarity({
     sampleRevision: tile.document === doc ? tile.revision : undefined,
@@ -3845,6 +4009,7 @@ focus?: SurfaceProps['overview'],
     // A whole-viewport preview has its own admission. A mismatched capture must
     // not sneak back in as underlay; ordinary world tiles are the coverage stack.
     const candidates = visible.filter(tile => !tile.viewportPreview && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
+      (!atomicViewportRefineRender || navigationZoom.active || !plan?.ids.has(tile.key)) &&
       tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
       tile.gpuTile !== undefined && (!tile.residentDevice ||
         tile.residentDevice.client === rasterClient && tile.residentDevice.key === device.key))

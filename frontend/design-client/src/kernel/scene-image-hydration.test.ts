@@ -449,3 +449,85 @@ test('a decoded plane that cannot fit the source cache skips the persistent key 
   await ordinary.hydration.hydrate(scene([source],true))
   expect(ordinary.persistence.key).toHaveBeenCalledOnce()
 })
+
+test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-profiled PNGs safely', () => {
+  const width = 96, height = 80
+  const rgba = new Uint8Array(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4
+      rgba[i] = (x * 7 + y * 3) & 255
+      rgba[i + 1] = (x * 11 + y * 13) & 255
+      rgba[i + 2] = (x * 17 + y * 5) & 255
+      rgba[i + 3] = (x + y) % 5 === 0 ? 0 : (x + y) % 7 === 0 ? 255 : ((x * 23 + y * 29) & 255)
+    }
+  }
+  const encodedWithIcc = encode_png_rgba(width, height, rgba)
+  // Strip iCCP chunk to produce an ordinary sRGB PNG alongside the ICC-profiled control.
+  const chunks: Uint8Array[] = [encodedWithIcc.subarray(0, 8)]
+  for (let off = 8; off + 8 <= encodedWithIcc.length;) {
+    const len = new DataView(encodedWithIcc.buffer, encodedWithIcc.byteOffset + off, 4).getUint32(0)
+    const type = String.fromCharCode(encodedWithIcc[off + 4], encodedWithIcc[off + 5], encodedWithIcc[off + 6], encodedWithIcc[off + 7])
+    const total = 12 + len
+    if (type !== 'iCCP') chunks.push(encodedWithIcc.subarray(off, off + total))
+    off += total
+  }
+  const plainPng = Buffer.concat(chunks)
+  const plainSource = 'data:image/png;base64,' + plainPng.toString('base64')
+  const iccSource = 'data:image/png;base64,' + Buffer.from(encodedWithIcc).toString('base64')
+  const persistence = { key: async () => undefined, read: async () => undefined, write: vi.fn() }
+  const engine = new VectorEngine()
+  try {
+    for (const managed of [false, true]) {
+      const doc = blank()
+      if (managed) {
+        doc.schemaVersion = 4
+        doc.colorManagement = defaultColorSettings()
+        doc.rasterProfile = 'figma'
+      }
+      engine.load_document(JSON.stringify(doc))
+      const settings = engine.color_settings()
+      const cache = new DecodedImageCache(4 * 1024 * 1024)
+      const context: ImageContext = { kernel: engine, settings, scope: `band-test:${managed}` }
+      const load = managedSceneImageLoader(cache, () => context, persistence)
+      // Plain sRGB PNG: caches 1 compact straight-sRGB8 band + 3 sampled windows (= 4 entries).
+      const w1 = load.sampleWindow!(plainSource, [width, height], { x: 4, y: 6, w: 24, h: 20 })
+      const w2 = load.sampleWindow!(plainSource, [width, height], { x: 32, y: 12, w: 30, h: 24 })
+      const w3 = load.sampleWindow!(plainSource, [width, height], { x: 8, y: 40, w: 40, h: 32 })
+      expect(cache.size).toBe(4)
+      expect(cache.bytes).toBeLessThan(width * height * 4 * 6)
+      const full = engine.image_linear(plainSource)
+      const checkWindow = (got: Float32Array, rect: { x: number; y: number; w: number; h: number }) => {
+        const expected = new Float32Array(rect.w * rect.h * 4)
+        for (let row = 0; row < rect.h; row++) {
+          const srcStart = ((rect.y + row) * width + rect.x) * 4
+          expected.set(full.subarray(srcStart, srcStart + rect.w * 4), row * rect.w * 4)
+        }
+        expect(new Uint32Array(got.buffer, got.byteOffset, got.length))
+          .toEqual(new Uint32Array(expected.buffer, expected.byteOffset, expected.length))
+      }
+      checkWindow(w1, { x: 4, y: 6, w: 24, h: 20 })
+      checkWindow(w2, { x: 32, y: 12, w: 30, h: 24 })
+      checkWindow(w3, { x: 8, y: 40, w: 40, h: 32 })
+      expect(load.sampleWindow!(plainSource, [width, height], { x: 4, y: 6, w: 24, h: 20 })).toBe(w1)
+
+      // Negative control: ICC-profiled PNG declines straight-sRGB8 band cache (only the 1 window is cached)
+      // and still matches authoritative full ICC linear decode bit-for-bit.
+      const iccCache = new DecodedImageCache(4 * 1024 * 1024)
+      const iccCtx: ImageContext = { kernel: engine, settings, scope: `icc-band-test:${managed}` }
+      const iccLoad = managedSceneImageLoader(iccCache, () => iccCtx, persistence)
+      const iccWin = iccLoad.sampleWindow!(iccSource, [width, height], { x: 4, y: 6, w: 24, h: 20 })
+      expect(iccCache.size).toBe(1)
+      const fullIcc = engine.image_linear(iccSource)
+      const expectedIcc = new Float32Array(24 * 20 * 4)
+      for (let row = 0; row < 20; row++) {
+        const srcStart = ((6 + row) * width + 4) * 4
+        expectedIcc.set(fullIcc.subarray(srcStart, srcStart + 24 * 4), row * 24 * 4)
+      }
+      expect(new Uint32Array(iccWin.buffer, iccWin.byteOffset, iccWin.length))
+        .toEqual(new Uint32Array(expectedIcc.buffer, expectedIcc.byteOffset, expectedIcc.length))
+    }
+  } finally {
+    engine.free()
+  }
+})

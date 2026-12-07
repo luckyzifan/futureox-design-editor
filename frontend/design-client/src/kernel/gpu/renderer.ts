@@ -11,7 +11,7 @@ import {denseBatch} from './dense-batch'
 import {gaussianRegionRects} from './gaussian-region'
 import {boxPrefixBandLines} from './box-prefix'
 import { POLICY1_BOX_PREFIX_MIN_RADIUS, PREFIX_MIN_RADIUS } from './prefix-band'
-import {boundedPngSourceWindow, copySourceWindow, linearSrgbWindow, magnifiedImageWindow, sourceImageWindow} from './source-image-window'
+import {copySourceWindow, linearSrgbWindow, magnifiedImageWindow, sourceImageWindow} from './source-image-window'
 import { linearImageDimensionsSupported } from './linear-image-rows'
 import {pngSourceDimensions,sourceBitmapDimensions} from '../image-row-source'
 import { canvasBlurSceneEligible } from './canvas-blur-filter'
@@ -909,6 +909,8 @@ export class GpuRenderer {
         this.release(owned)
         owned = mixed
       }
+      if (this.surfaceNeedsAdmission(owned.rect)) await this.reclaimForSurface(owned.rect)
+      this.checkFrameCurrent()
       const blurred = this.colorControls(owned, fx.colorControls, !this.scene.colorManagement)
       if (blurred !== owned) {
         this.release(owned)
@@ -3007,8 +3009,10 @@ export class GpuRenderer {
     const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
       new Uint32Array(dims),paint,sample,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
     const useBoundedPng=oversize&&displayWindow&&(!!sourceRef||uri.startsWith('data:image/png;base64,'))
+    const pngWindowBudget=Math.min(2_097_152,Math.floor(this.frameBudget/32))
     const window=useBoundedPng
-      ? boundedPngSourceWindow(axes,b,dims[0],dims[1],Math.floor(this.frameBudget/32),limit)
+      ? (sourceImageWindow(axes,b,dims[0],dims[1],256,pngWindowBudget,limit)
+        ??sourceImageWindow(axes,b,dims[0],dims[1],1,pngWindowBudget,limit))
       : sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
     if(!window){
       // At overview scales the required taps can be scattered across too
@@ -5931,9 +5935,13 @@ export class GpuRenderer {
           if (!background) break
           const filtered = await this.filterBackdropEffect(background, n, fx, cropped)
           const clampSdr = Boolean((fx.sketchBackdrop || fx.gradientBlur?.sketch) && !this.scene.colorManagement)
+          if (this.surfaceNeedsAdmission(filtered.rect)) await this.reclaimForSurface(filtered.rect)
+          this.checkFrameCurrent()
           background = this.colorControls(filtered, fx.colorControls, clampSdr)
           if (background !== filtered) this.release(filtered)
           if (fx.kind === 'glass' && !(n.glassShape && evaluatedGlass(fx))) {
+            if (this.surfaceNeedsAdmission(n.rect, 2)) await this.reclaimForSurface(n.rect, 2)
+            this.checkFrameCurrent()
             const geometry = this.run(23, n.rect, masks)
             const refracted = this.glass(background, geometry, n, fx, true)
             this.release(background, geometry)
@@ -6242,6 +6250,8 @@ export class GpuRenderer {
       const mask=await this.nodeMask(n,true)
       const layer=await this.paintLensForeground(n,mask,this.empty(n.rect))
       const old=targets[i]
+      if(this.surfaceNeedsAdmission(old.rect))await this.reclaimForSurface(old.rect)
+      this.checkFrameCurrent()
       try{targets[i]=this.merge(layer,old,'normal',1,clip?.[i])}finally{this.release(layer)}
     }
   }
@@ -6279,6 +6289,8 @@ export class GpuRenderer {
     this.backdropReads++
     const filtered = await this.filterBackdropEffect(background, n, fx, cropped)
     const clampSdr = Boolean((fx.sketchBackdrop || fx.gradientBlur?.sketch) && !this.scene.colorManagement)
+    if (this.surfaceNeedsAdmission(filtered.rect)) await this.reclaimForSurface(filtered.rect)
+    this.checkFrameCurrent()
     background = this.colorControls(filtered, fx.colorControls, clampSdr)
     if (background !== filtered) this.release(filtered)
     if (cropped) {
@@ -6295,6 +6307,9 @@ export class GpuRenderer {
       await this.reclaimScratch()
       this.sampleIndex = i
       const mask = ((pendingSurfaceAdmission = this.nodeMask(n, true), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+      const opticalCopies = n.glassShape && evaluatedGlass(fx) ? 2 : 1
+      if (this.surfaceNeedsAdmission(n.rect, opticalCopies)) await this.reclaimForSurface(n.rect, opticalCopies)
+      this.checkFrameCurrent()
       const optical = n.glassShape && evaluatedGlass(fx) ? this.glass(background, mask, n, fx, true, i) : undefined
       const empty = this.empty(n.rect)
       let layer = this.compose(optical || background, empty, 'normal', 1, mask)
@@ -6696,7 +6711,7 @@ export class GpuRenderer {
         this.used.add(borrowed.plane.texture); this.touch(borrowed.plane.texture)
         try {
           for (let sample = 0; sample < 4; sample++) {
-            await this.reclaimScratch()
+            await this.reclaimForSurface(targets[sample].rect)
             targets[sample] = this.merge(borrowed.plane, targets[sample], n.blend, n.opacity, clip?.[sample])
           }
           this.staticImageBlurHits++; this.staticImageBlurPixels += output.w * output.h
@@ -6986,7 +7001,7 @@ export class GpuRenderer {
     if (!resolved) return
     try {
       for (let sample = 0; sample < 4; sample++) {
-        await this.reclaimScratch()
+        await this.reclaimForSurface(targets[sample].rect)
         targets[sample] = this.merge(resolved, targets[sample], n.blend, n.opacity, clip?.[sample])
       }
       this.orderedEffectLayers++
@@ -8050,9 +8065,11 @@ export class GpuRenderer {
         const silhouette = cast === undefined ? resolved
           : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
         const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
+        const needsMorph = !spreadMesh && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n, fx)
+        if (needsMorph && this.surfaceNeedsAdmission(silhouette.rect, 2)) await this.reclaimForSurface(silhouette.rect, 2)
         const alpha = spreadMesh
           ? await this.spreadAlphaSurface(spreadMesh, n.rect)
-          : Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx)
+          : needsMorph
             ? this.morphology(
                 silhouette,
                 Math.round(Math.abs(fx.spread * sc)),
@@ -8084,15 +8101,24 @@ export class GpuRenderer {
             const fxBlend = fx.blend ?? 'normal'
             if (!fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && !separateShape && this.optimized && this.driver.managed && !this.driver.displayMath && this.driver.exactShadowOver &&
                 exactBlendLattice([n.rect, plane.rect, alphaSource.rect])) {
+              if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
+              this.checkFrameCurrent()
               next = this.shadow(plane, alphaSource, n, fx, true, singleCorner)
             } else {
+              const shadowCopies = separateOuterShadows ? 1 : 2
+              if (this.surfaceNeedsAdmission(n.rect, shadowCopies)) await this.reclaimForSurface(n.rect, shadowCopies)
+              this.checkFrameCurrent()
               const shadow = this.shadow(separateShape || fx.shadowKnockout ? shape : plane, alphaSource, n, fx)
               if (inner) {
+                if (this.surfaceNeedsAdmission(plane.rect)) await this.reclaimForSurface(plane.rect)
+                this.checkFrameCurrent()
                 next = this.compose(shadow, plane, fxBlend)
                 this.release(shadow)
               } else if (separateOuterShadows) {
                 next = shadow
               } else {
+                if (this.surfaceNeedsAdmission(shadow.rect)) await this.reclaimForSurface(shadow.rect)
+                this.checkFrameCurrent()
                 next = this.compose(plane, shadow)
                 this.release(shadow)
               }
@@ -8118,6 +8144,8 @@ export class GpuRenderer {
         for (const plane of planes) {
           let next = shared.get(plane.texture)
           if (!next) {
+            if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
+            this.checkFrameCurrent()
             next = procedural
               ? this.runCanvasTexture(n, fx, plane)
               : this.run(
@@ -9923,8 +9951,13 @@ export class GpuRenderer {
         : await this.interactionBackdropDisplay(n, backdrop, sigma)
       preAnalyticRaw = undefined
       const clampSdr = Boolean((background.sketchBackdrop || background.gradientBlur?.sketch) && !this.scene.colorManagement)
+      if (this.surfaceNeedsAdmission(raw.rect)) await this.reclaimForSurface(raw.rect)
+      this.checkFrameCurrent()
       const blur = this.colorControls(raw, background.colorControls, clampSdr)
       if (blur !== raw) this.release(raw)
+      const backdropCopies = background.kind === 'glass' ? 2 : 1
+      if (this.surfaceNeedsAdmission(layer.rect, backdropCopies)) await this.reclaimForSurface(layer.rect, backdropCopies)
+      this.checkFrameCurrent()
       if (background.kind === 'glass') {
         const optical = this.glass(blur, fill, n, background, true)
         const next = this.compose(optical, layer, 'normal', 1, fill)
@@ -10041,6 +10074,8 @@ export class GpuRenderer {
       if (fx.kind !== 'shadow' && fx.kind !== 'inner-shadow' && fx.kind !== 'glass' && fx.kind !== 'background-blur')
         releaseShadowBasis()
       if (fx.kind === 'color-controls') {
+        if (this.surfaceNeedsAdmission(layer.rect)) await this.reclaimForSurface(layer.rect)
+        this.checkFrameCurrent()
         const next = this.colorControls(layer, fx.colorControls)
         if (next !== layer) this.release(layer)
         layer = next
@@ -10069,7 +10104,9 @@ export class GpuRenderer {
         let alpha = shape
         if (!uniformAlpha && spreadMesh)
           alpha = await this.spreadAlphaSurface(spreadMesh, n.rect)
-        else if (!uniformAlpha && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx))
+        else if (!uniformAlpha && Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx)) {
+          if (this.surfaceNeedsAdmission(shape.rect, 2)) await this.reclaimForSurface(shape.rect, 2)
+          this.checkFrameCurrent()
           alpha = this.morphology(
             shape,
             Math.round(Math.abs(fx.spread * sc)),
@@ -10079,6 +10116,7 @@ export class GpuRenderer {
               n.fills[0].kind === 'solid' && n.fills[0].visible && n.fills[0].blend === 'normal' &&
               n.effects.filter(effect => effect.visible).length === 1,
           )
+        }
         const blur = uniformAlpha ? alpha : cast === undefined
           ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
           : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
@@ -10087,8 +10125,13 @@ export class GpuRenderer {
           !fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && (!inner || silhouette === layer) &&
           exactBlendLattice([n.rect, layer.rect, blur.rect]) &&
           (!inner || containsRect(n.rect, layer.rect) && containsRect(layer.rect, n.rect)) && this.boundedShadowLeaf(n, fx)
+        const shadowCopies = fused || separateOuterShadows ? 1 : 2
+        if (this.surfaceNeedsAdmission(n.rect, shadowCopies)) await this.reclaimForSurface(n.rect, shadowCopies)
+        this.checkFrameCurrent()
         const shadow = this.shadow(inner || fx.shadowKnockout ? silhouette : layer, blur, n, fx, fused, fused)
         if (inner) {
+          if (!fused && this.surfaceNeedsAdmission(layer.rect)) await this.reclaimForSurface(layer.rect)
+          this.checkFrameCurrent()
           const next = fused ? shadow : this.compose(shadow, layer, fxBlend)
           const retiring: Surface[] = fused ? [layer] : [layer, shadow]
           if (alpha !== shadowBasis) retiring.push(alpha)
@@ -10104,6 +10147,8 @@ export class GpuRenderer {
           if (blur !== alpha && blur !== shadowBasis && blur !== layer) retiring.push(blur)
           this.release(...retiring)
         } else {
+          if (!fused && this.surfaceNeedsAdmission(shadow.rect)) await this.reclaimForSurface(shadow.rect)
+          this.checkFrameCurrent()
           const next = fused ? shadow : this.compose(layer, shadow)
           const retiring: Surface[] = fused ? [layer] : [layer, shadow]
           if (alpha !== shadowBasis) retiring.push(alpha)
@@ -10115,6 +10160,8 @@ export class GpuRenderer {
       } else if (fx.kind === 'noise' || fx.kind === 'texture') {
         const procedural = this.canUseCanvasTexture(n, fx)
         const addresses = procedural ? undefined : this.textureGrid(n, fx)
+        if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
+        this.checkFrameCurrent()
         const next = procedural
           ? this.runCanvasTexture(n, fx, layer)
           : this.run(

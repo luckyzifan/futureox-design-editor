@@ -24,6 +24,7 @@ import {cpuTileBlitOrigin,pasteboardCoverageColor} from './cpu-tile-frame'
 import {SourceRenderWork} from './source-render-work'
 import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort} from './source-tile-retirement'
 import {SourceQualityLadder,sourceRasterLimit} from './source-quality-ladder'
+import {isCompilerSpatialBudget} from './preview-tiles'
 import { outwardInteractionScale } from './interaction-adaptive-density'
 import {useDevicePixelRatio} from './presentation'
 import type {ResidentAcknowledgement} from './resident-presentation'
@@ -483,7 +484,8 @@ export function NativeSourceSurface(props:Props){
         // A full-source viewport can take seconds to finish its exact tiles.
         // After input stops, keep replacing the coarse backing region by
         // region wherever the still-resident tiles cover the whole viewport.
-        const settledDetail=!moving&&exact&&refining&&!source.materialKeys&&!source.viewportSubset &&
+        const atomicViewportRefine=import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE!=='0'
+        const settledDetail=!atomicViewportRefine&&!moving&&exact&&refining&&!source.materialKeys&&!source.viewportSubset &&
           (zoomingIn||pipelineFullSource&&translationFollow)
         const wantSharper=(moving&&continuousZoom&&zoomingIn||settledDetail)&&backing&&bitmapContext&&!focal&&!planIsNative
         const promoted=wantSharper?(refining?sharperCoverageFrame(cache.values(),backingTiles,p.view,p):zoomInFramePastPlan(cache.values(),backingTiles,p.view,p,raster.scale)):undefined
@@ -668,9 +670,10 @@ export function NativeSourceSurface(props:Props){
       const decision=scheduleZoomRefine(facts,{
         measureStrip(){
           const strip=bitmapContext||renderExecutionPolicy.cpuOnly?panStripOverview(source.bounds,p.view,p):undefined
-          stripOverview=strip
           const tile=strip?.tiles[0]
-          return {hasStrip:!!tile,stripCached:!!tile&&cache.has(tile.key),pasteboard:!!tile&&viewportExtendsPastPage(source.bounds,p.view,p)}
+          if(!tile||skippedPrefetch.has(tile.key)){stripOverview=undefined;return {hasStrip:false,stripCached:false,pasteboard:false}}
+          stripOverview=strip
+          return {hasStrip:true,stripCached:cache.has(tile.key),pasteboard:viewportExtendsPastPage(source.bounds,p.view,p)}
         },
         outwardCover:()=>!!outwardCover(),
         overviewCandidates(kind){
@@ -753,14 +756,14 @@ export function NativeSourceSurface(props:Props){
             }
           }catch(error){
             if(work.controller.signal.aborted||String(error).includes('PREVIEW_CANCELLED'))continue
-            if(!optional&&sourceRasterLimit(error)&&batch.some(t=>t.width>514||t.height>514)&&qualityPose===poseKey()&&
+            if(!optional&&(sourceRasterLimit(error)||isCompilerSpatialBudget(error))&&batch.some(t=>t.width>514||t.height>514)&&qualityPose===poseKey()&&
                 planner.retryNativeCoverage(p.view,ratio,p.width,p.height)){
               work.controller.abort();schedulePaint();continue
             }
-            if(!optional && qualityPose===poseKey() && quality.rejected(raster.scale,error)){
+            if(!optional && decision.cohort!=='strip' && qualityPose===poseKey() && quality.rejected(raster.scale,error)){
               work.controller.abort();schedulePaint();continue
             }
-            if(optional&&/budget|memory|内存|表面.*超限/i.test(String(error))){
+            if((optional||decision.cohort==='strip')&&(/budget|memory|内存|表面.*超限/i.test(String(error))||isCompilerSpatialBudget(error))){
               for(const tile of batch)skippedPrefetch.add(tile.key)
               continue
             }

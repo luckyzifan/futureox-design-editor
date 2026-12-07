@@ -146,14 +146,14 @@ export function poseReplyPlan(reply) {
 /** MessagePortMain serializes the message before rejecting an ArrayBuffer
  * transfer list. Probe with one byte so a pose packet is never that discarded
  * copy. A port that cannot move buffers clones once; the source is then released. */
-function portMovesArrayBuffers(port) {
+function portMovesArrayBuffers(port, readyMessage = { terminalReady: true }) {
   const probe = new Uint8Array(1)
   try {
-    port.postMessage({ terminalReady: true }, [probe.buffer])
+    port.postMessage(readyMessage, [probe.buffer])
     return probe.byteLength === 0
   } catch (error) {
     if (!(error instanceof TypeError)) throw error
-    port.postMessage({ terminalReady: true })
+    port.postMessage(readyMessage)
     return false
   }
 }
@@ -248,10 +248,47 @@ export function bindCanvasPatchPort(port,worker,current,retire){
  port.start();port.postMessage({canvasPatchReady:true})
 }
 
+export function bindCanvasCompilePort(port,worker,current,retire){
+ let active=0,last=0,closed=false
+ let movesBuffers=false
+ const fatal=error=>{
+  if(!closed&&current())port.postMessage({fatal:String(error)})
+  closed=true;retire();port.close()
+ }
+ const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
+ port.on('message',async event=>{
+  const data=unwrap(event)
+  if(closed)return
+  if(!current()||worker.closed){fatal('Canvas compile preparation session closed');return}
+  if(data?.cancel!==undefined){if(active&&data.cancel===active)worker.cancel(active);return}
+  const {id,lane,method,args,cancellable,diagnostics}=data??{}
+  if(active||!Number.isSafeInteger(id)||id<=last||lane!=='canvas'||
+     method!=='compile_gpu_packet'||!Array.isArray(args)||typeof args[0]!=='string'||
+     (args.length!==1&&!(args.length===2&&(args[1]===2||args[1]===3)))){
+   port.postMessage({id,error:'Invalid canvas compile preparation request'});return
+  }
+  active=last=id
+  try{
+   if(diagnostics)port.postMessage({id,progress:{backendCode:2,boundaryCode:1}})
+   const reply=await worker.request({lane,method,args,
+    ...(diagnostics?{diagnostics:{...diagnostics,preparationId:id}}:{}),
+    ...(cancellable?{cancellationId:id}:{})})
+   if(!closed&&current()){
+    const plan=poseReplyPlan(reply)
+    const message={...plan.reply,id}
+    if(plan.transfers.length&&movesBuffers)port.postMessage(message,plan.transfers)
+    else{port.postMessage(message);releasePoseBuffers(plan.transfers)}
+   }
+  }catch(error){if(!closed&&current())fatal(error)}finally{active=0}
+ })
+ port.on('close',()=>{closed=true;if(active&&current())retire()})
+ port.start();movesBuffers=portMovesArrayBuffers(port,{canvasCompileReady:true})
+}
+
 export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps}){
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
  const close=worker=>{const done=worker.close();retiring.add(done);void done.finally(()=>retiring.delete(done));return done}
- const retireSession=s=>{s.terminal?.close();s.canvasPatch?.close();return close(s.worker)}
+ const retireSession=s=>{s.terminal?.close();s.canvasPatch?.close();s.canvasCompile?.close();return close(s.worker)}
  const retire=owner=>{for(const [id,s] of sessions)if(s.owner===owner){retireSession(s);sessions.delete(id)}const codec=codecs.get(owner);if(codec){codecs.delete(owner);close(codec)}}
  const observeOwner=event=>{
   const owner=event.sender.id
@@ -295,6 +332,15 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
   if(event.ports.length!==1||owned.canvasPatch){for(const port of event.ports)port.close();return}
   owned.canvasPatch=event.ports[0]
   bindCanvasPatchPort(owned.canvasPatch,owned.worker,()=>sessions.get(id)===owned,()=>{
+   if(sessions.get(id)===owned){sessions.delete(id);void retireSession(owned)}
+  })
+ })
+ ipcMain.on?.('native-preparation:canvas-compile-port',(event,id)=>{
+  let owned
+  try { owned=session(event,id) } catch { for(const port of event.ports)port.close();return }
+  if(event.ports.length!==1||owned.canvasCompile){for(const port of event.ports)port.close();return}
+  owned.canvasCompile=event.ports[0]
+  bindCanvasCompilePort(owned.canvasCompile,owned.worker,()=>sessions.get(id)===owned,()=>{
    if(sessions.get(id)===owned){sessions.delete(id);void retireSession(owned)}
   })
  })

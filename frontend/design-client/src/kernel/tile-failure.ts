@@ -1,12 +1,16 @@
+import { isCompilerSpatialBudget } from './preview-tiles'
+
 type FailedRenderer = { driver: { lost?: boolean; abortFrameAndReleaseFilterScratch?():Promise<void> }; dispose(): void }
 
 /** Working-surface pressure may be retried in smaller regions. A resident
  * display still owns textures on this device: retire only the failed frame's
- * commands/scratch, never the device containing the last complete picture. */
+ * commands/scratch, never the device containing the last complete picture.
+ * Pure CPU compiler admission failures never touch the GPU device. */
 export async function recoverFailedTileRenderer(error:unknown, renderer:FailedRenderer|undefined,
   invalidate:()=>void, hasResidentDisplay:boolean):Promise<boolean> {
   const message=String(error)
   const lost=renderer?.driver.lost||/device lost|GPU device|has been lost|设备已丢失/i.test(message)
+  if (!lost && isCompilerSpatialBudget(error)) return true
   const allocation=/^(?:Error: )?(?:GPU 表面内存预算超限|GPU surface budget exceeded)(?:$|\s|\()/.test(message)
   if(hasResidentDisplay&&renderer?.driver.abortFrameAndReleaseFilterScratch&&!lost&&allocation){
     try {await renderer.driver.abortFrameAndReleaseFilterScratch();return true}
@@ -27,7 +31,9 @@ export function retireFailedTileRenderer(
 ) {
   const message = String(error)
   const deviceLost = renderer?.driver.lost || /device lost|GPU device|has been lost|设备已丢失/i.test(message)
+  const compilerBudget = isCompilerSpatialBudget(error)
   const allocation = /^(?:Error: )?(?:GPU 表面内存预算超限|GPU surface budget exceeded)(?:$|\s|\()/.test(message)
+  if (!deviceLost && compilerBudget) return
   if (deviceLost || !allocation) invalidate()
   renderer?.dispose()
 }
