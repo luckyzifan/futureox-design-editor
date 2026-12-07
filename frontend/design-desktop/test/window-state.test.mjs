@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile, writeFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { fitWindowState, readWindowState, writeWindowState } from '../src/window-state.mjs'
+import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync } from '../src/window-state.mjs'
 
 const primary = { workArea: { x: 0, y: 25, width: 1440, height: 875 } }
 test('disconnected screens and small displays retain a visible usable window', () => {
@@ -106,4 +106,23 @@ test('only Sketch admits a compact window on a larger display', () => {
   const fitted = fitWindowState(saved, [small], small, { layout: 'sketch' })
   assert.deepEqual(fitted.bounds, small.workArea)
   assert.equal(fitted.minWidth, 760)
+})
+
+test('a synchronous write leaves the same durable window state and no temp file', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'fx window sync '))
+  try {
+    const filename = path.join(directory, 'window-state-v1.json')
+    const state = { version: 1, bounds: { x: 12, y: 34, width: 1100, height: 700 }, maximized: true, fullscreen: false, layout: 'sketch', layoutWidths: { sketch: 1100 } }
+    writeWindowStateSync(filename, state)
+    assert.deepEqual(await readWindowState(filename), {
+      version: 1, bounds: state.bounds, maximized: true, fullscreen: false, layout: 'sketch', layoutWidths: { sketch: 1100 },
+    })
+    writeWindowStateSync(filename, { version: 1, bounds: { x: 0, y: 0, width: 1000, height: 640 } })
+    assert.deepEqual((await readWindowState(filename)).bounds, { x: 0, y: 0, width: 1000, height: 640 })
+    assert.deepEqual(await readdir(directory), ['window-state-v1.json'])
+    assert.throws(() => writeWindowStateSync(filename, { version: 2, bounds: { x: 0, y: 0, width: 10, height: 10 } }), /Invalid window state/)
+    assert.throws(() => writeWindowStateSync(filename, { version: 1, bounds: { x: 0, y: 0, width: 0, height: 640 } }), /Invalid window state/)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
