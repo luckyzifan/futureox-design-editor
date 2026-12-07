@@ -1,0 +1,360 @@
+// Real Electron BrowserWindow end-to-end verification for expanded built-in fonts,
+// unified Figma & Sketch searchable font picker + style select, lazy font preview
+// loading, unused bundled font pruning, Undo/Redo font reactivation, immutable
+// design-app:// font caching, and native .fig / .sketch export + re-import parity.
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
+import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
+
+const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const repoRoot = path.resolve(desktopDir, '../..')
+
+await assertCurrentDesktopBuild(desktopDir)
+
+const requireClient = createRequire(path.join(repoRoot, 'frontend/design-client/package.json'))
+const requireDesktop = createRequire(path.join(desktopDir, 'package.json'))
+const { _electron: electron, expect } = requireClient('@playwright/test')
+const { unzipSync, inflateSync, strFromU8 } = requireClient('fflate')
+const { decodeBinarySchema, compileSchema } = requireClient('kiwi-schema')
+const electronBinary = requireDesktop('electron')
+
+async function armDownloadCapture(app, ext, destinationPath) {
+  await app.evaluate(
+    ({ session, BrowserWindow }, { ext, destinationPath }) => {
+      const win = BrowserWindow.getAllWindows().find((item) =>
+        item.webContents.getURL().startsWith('design-app://app/'),
+      )
+      if (!win) throw new Error('Design BrowserWindow missing')
+      const part = session.fromPartition('persist:forma-desktop')
+      const listener = (event, item, contents) => {
+        if (event.defaultPrevented || contents !== win.webContents) return
+        if (!item.getFilename().toLowerCase().endsWith(ext)) return
+        part.removeListener('will-download', listener)
+        item.setSavePath(destinationPath)
+      }
+      part.on('will-download', listener)
+    },
+    { ext, destinationPath },
+  )
+}
+
+function decodeFigTextNodes(figBytes) {
+  const entries = unzipSync(new Uint8Array(figBytes))
+  const canvas = Buffer.from(entries['canvas.fig'])
+  const end = 16 + canvas.readUInt32LE(12)
+  const schema = decodeBinarySchema(inflateSync(canvas.subarray(16, end)))
+  const codec = compileSchema(schema)
+  const msg = codec.decodeMessage(inflateSync(canvas.subarray(end + 4)))
+  return msg.nodeChanges.filter((n) => n.type === 'TEXT')
+}
+
+function firstTextNode(doc) {
+  return Object.values(doc?.nodes || {}).find((n) => n?.kind === 'text') ?? null
+}
+
+const scratch = await createTestScratch('fonts-ui-e2e-')
+let app
+const pageErrors = []
+const consoleErrors = []
+const fontResponses = []
+const checks = []
+
+try {
+  const profileDir = path.join(scratch.root, 'profile')
+  const exportsDir = path.join(scratch.root, 'exports')
+  await mkdir(profileDir, { recursive: true, mode: 0o700 })
+  await mkdir(exportsDir, { recursive: true, mode: 0o700 })
+
+  app = await electron.launch({
+    executablePath: electronBinary,
+    chromiumSandbox: true,
+    cwd: desktopDir,
+    args: [desktopDir, `--desktop-acceptance-profile=${profileDir}`],
+    env: scratch.environment(),
+    timeout: 60_000,
+  })
+  const page = await app.firstWindow({ timeout: 45_000 })
+  page.setDefaultTimeout(15_000)
+  page.on('pageerror', (err) => pageErrors.push(String(err)))
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text())
+  })
+  page.on('response', (res) => {
+    const url = res.url()
+    if (url.includes('/fonts/')) {
+      fontResponses.push({
+        url,
+        status: res.status(),
+        cacheControl: res.headers()['cache-control'] || '',
+      })
+    }
+  })
+
+  await page.waitForURL(/^design-app:/, { timeout: 45_000, waitUntil: 'domcontentloaded' })
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('design-app:'))
+    if (!win) throw new Error('Design window missing')
+    win.setContentSize(1440, 920)
+    win.webContents.setBackgroundThrottling(false)
+  })
+  await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 45_000 })
+
+  const readLatestDoc = () =>
+    page.evaluate(async () => {
+      const bridge = window.coreDesktop
+      const list = await bridge.workspace.list()
+      if (list.status !== 'ok' || !list.documents.length) return null
+      const latest = [...list.documents].sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      const opened = await bridge.workspace.open({ id: latest.id })
+      if (opened.status !== 'ok') return null
+      return JSON.parse(opened.documentJson)
+    })
+
+  const waitSaved = async (predicate) => {
+    await expect.poll(async () => {
+      const doc = await readLatestDoc()
+      return Boolean(doc && predicate(doc))
+    }, { timeout: 30_000 }).toBe(true)
+    return readLatestDoc()
+  }
+
+  const settle = async () => {
+    const { current } = await waitForNativeZoomFrame(page, { timeoutMs: 45_000 })
+    assertNativeZoomFrame(current)
+    expect(await page.locator('.kernel-status.error').allTextContents()).toEqual([])
+    await page.waitForTimeout(150)
+  }
+
+  const captureCanvasDigest = async () => {
+    const png = await page.getByTestId('canvas').screenshot({ animations: 'disabled' })
+    return createHash('sha256').update(png).digest('hex')
+  }
+
+  // 1) Launch fresh document from Home in Figma mode and author a real text layer via the T tool
+  await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 60_000 })
+  await page.locator('.local-home').getByRole('button', { name: 'Figma', exact: true }).click()
+  await page.getByTestId('home-new-design').click()
+  await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30_000 })
+  await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'figma')
+  await settle()
+
+  const canvas = page.getByTestId('canvas')
+  const box = await canvas.boundingBox()
+  assert.ok(box && box.width > 200 && box.height > 200, 'Canvas bounding box missing')
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5)
+  await page.keyboard.press('t')
+  await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.4)
+  await page.keyboard.type('Design Kernel AaBb 123')
+  await page.keyboard.press('Escape')
+
+  let doc = await waitSaved((d) => {
+    const t = firstTextNode(d)
+    return Boolean(t && t.text.includes('Design Kernel'))
+  })
+  const textId = firstTextNode(doc).id
+  await page.locator('.layer-row').first().click()
+  await expect(page.getByTestId('figma-font-picker-trigger')).toBeVisible({ timeout: 15_000 })
+
+  // Set larger font size (42) so font visual changes are prominent on canvas
+  const fontSizeInput = page.locator('input[aria-label="字号"], input[aria-label="Font size"]').first()
+  if (await fontSizeInput.isVisible().catch(() => false)) {
+    await fontSizeInput.fill('42')
+    await fontSizeInput.press('Enter')
+    await waitSaved((d) => d.nodes[textId]?.fontSize === 42)
+  }
+  await settle()
+
+  // Lazy-loading proof: NO newly bundled variable TTFs fetched before opening font picker
+  const eagerBundled = fontResponses.filter((r) =>
+    /\/fonts\/(?:jetbrainsmono|playfairdisplay|roboto|montserrat|plusjakartasans)\//i.test(r.url),
+  )
+  assert.deepEqual(eagerBundled, [], `Unexpected eager bundled font fetches: ${JSON.stringify(eagerBundled)}`)
+  checks.push('Step 1: fresh doc + real T-tool text authoring + lazy font loading verified (0 eager new TTFs)')
+
+  const defaultDigest = await captureCanvasDigest()
+
+  // 2) Figma mode: open searchable picker, verify Built-in tab, pick JetBrains Mono (newly bundled variable font)
+  await page.getByTestId('figma-font-picker-trigger').click()
+  const pickerDialog = page.getByRole('dialog', { name: '字体选择器' })
+  await expect(pickerDialog).toBeVisible()
+  await pickerDialog.getByRole('tab', { name: '内置', exact: true }).click()
+  const searchInput = pickerDialog.getByLabel('搜索字体', { exact: true })
+  await searchInput.fill('JetBrains')
+  const jbOption = pickerDialog.getByRole('option', { name: /JetBrains Mono/i }).first()
+  await expect(jbOption).toBeVisible()
+  await jbOption.click()
+
+  doc = await waitSaved((d) => {
+    const fid = d.nodes[textId]?.textStyle?.fontId
+    return Boolean(fid && fid !== 'default' && d.fonts?.[fid]?.family?.startsWith('JetBrains Mono'))
+  })
+  await settle()
+  const jbFontId = doc.nodes[textId].textStyle.fontId
+  const jbResp = fontResponses.find((r) => r.url.includes('/fonts/jetbrainsmono/') && r.status === 200)
+  assert.ok(jbResp, 'Expected HTTP 200 for /fonts/jetbrainsmono/')
+  const jbRegularDigest = await captureCanvasDigest()
+  assert.notEqual(jbRegularDigest, defaultDigest, 'Expected canvas pixels to change after applying JetBrains Mono')
+  checks.push('Step 2: Figma mode selected JetBrains Mono via searchable picker (HTTP 200 + visible pixel change)')
+
+  // 3) Switch style to Bold Italic (700 italic) via FigmaFontStyleSelect
+  const styleSelect = page.getByTestId('figma-font-style-select')
+  const boldItalicVal = await styleSelect.evaluate((el) => {
+    const opt = Array.from(el.options).find((o) => o.text.trim() === 'Bold Italic')
+    return opt?.value ?? ''
+  })
+  assert.ok(boldItalicVal, 'Expected Bold Italic option in FigmaFontStyleSelect for JetBrains Mono')
+  await styleSelect.selectOption(boldItalicVal)
+
+  doc = await waitSaved((d) => {
+    const ts = d.nodes[textId]?.textStyle
+    const fam = ts?.fontId ? d.fonts?.[ts.fontId]?.family ?? '' : ''
+    return ts?.weight === 700 && /JetBrains Mono.*Italic/i.test(fam)
+  })
+  await settle()
+  const jbItalicFontId = doc.nodes[textId].textStyle.fontId
+  assert.equal(doc.fonts?.[jbFontId], undefined, 'Expected regular JetBrains Mono pruned when switching to Italic face')
+  const jbBoldItalicDigest = await captureCanvasDigest()
+  assert.notEqual(jbBoldItalicDigest, jbRegularDigest, 'Expected canvas pixels to change for Bold Italic')
+  checks.push('Step 3: Figma mode switched JetBrains Mono to Bold Italic (700 + Italic face + visible pixel change)')
+
+  // 4) Switch to Playfair Display -> italic preserved + old bundled JetBrains Mono Italic pruned
+  await page.getByTestId('figma-font-picker-trigger').click()
+  await pickerDialog.getByRole('tab', { name: '内置', exact: true }).click()
+  await pickerDialog.getByLabel('搜索字体', { exact: true }).fill('Playfair')
+  const pfOption = pickerDialog.getByRole('option', { name: /Playfair Display/i }).first()
+  await expect(pfOption).toBeVisible()
+  await pfOption.click()
+
+  doc = await waitSaved((d) => {
+    const fid = d.nodes[textId]?.textStyle?.fontId
+    return Boolean(fid && d.fonts?.[fid]?.family?.startsWith('Playfair Display'))
+  })
+  await settle()
+  const pfFontId = doc.nodes[textId].textStyle.fontId
+  assert.match(doc.fonts?.[pfFontId]?.family ?? '', /Italic/i, 'Expected Italic face preserved across family switch')
+  assert.equal(doc.fonts?.[jbItalicFontId], undefined, 'Expected replaced bundled JetBrains Mono Italic font to be pruned')
+  assert.ok(fontResponses.some((r) => r.url.includes('/fonts/playfairdisplay/') && r.status === 200))
+  const pfDigest = await captureCanvasDigest()
+  assert.notEqual(pfDigest, jbBoldItalicDigest, 'Expected canvas pixels to change for Playfair Display')
+  checks.push('Step 4: Playfair Display preserved italic face, pruned unused JetBrains Mono, and updated canvas pixels')
+
+  // 5) Undo restores JetBrains Mono Italic cleanly in both persisted doc and kernel renderer
+  const modKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await page.getByTestId('canvas').focus()
+  await page.keyboard.press(`${modKey}+z`)
+  doc = await waitSaved((d) => {
+    const fid = d.nodes[textId]?.textStyle?.fontId
+    return Boolean(fid && d.fonts?.[fid]?.family?.startsWith('JetBrains Mono'))
+  })
+  await settle()
+  assert.equal(doc.fonts?.[pfFontId], undefined, 'Expected Playfair Display removed on undo')
+  checks.push('Step 5: Undo restored JetBrains Mono and re-activated kernel fonts cleanly (0 errors)')
+
+  // 6) Sketch mode: unified searchable FigmaFontPicker + FigmaFontStyleSelect
+  await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
+  await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'sketch')
+  await expect(page.getByTestId('figma-font-picker-trigger')).toBeVisible()
+  await expect(page.getByTestId('figma-font-style-select')).toBeVisible()
+
+  await page.getByTestId('figma-font-picker-trigger').click()
+  await pickerDialog.getByRole('tab', { name: '内置', exact: true }).click()
+  await pickerDialog.getByLabel('搜索字体', { exact: true }).fill('Roboto')
+  const robotoOption = pickerDialog.getByRole('option', { name: /Roboto\s+VF/i }).first()
+  await expect(robotoOption).toBeVisible()
+  await robotoOption.click()
+
+  doc = await waitSaved((d) => {
+    const fid = d.nodes[textId]?.textStyle?.fontId
+    return Boolean(fid && d.fonts?.[fid]?.family?.startsWith('Roboto'))
+  })
+  const mediumVal = await page.getByTestId('figma-font-style-select').evaluate((el) => {
+    const opt = Array.from(el.options).find((o) => o.text.trim() === 'Medium')
+    return opt?.value ?? ''
+  })
+  assert.ok(mediumVal, 'Expected Medium option for Roboto')
+  await page.getByTestId('figma-font-style-select').selectOption(mediumVal)
+  doc = await waitSaved((d) => {
+    const ts = d.nodes[textId]?.textStyle
+    const fam = ts?.fontId ? d.fonts?.[ts.fontId]?.family ?? '' : ''
+    return ts?.weight === 500 && /^Roboto\b/i.test(fam) && !/Italic/i.test(fam)
+  })
+  await settle()
+  const robotoResp = fontResponses.find((r) => r.url.includes('/fonts/roboto/') && r.status === 200)
+  assert.ok(robotoResp, 'Expected HTTP 200 for /fonts/roboto/')
+  checks.push('Step 6: Sketch mode unified picker + style select applied Roboto Medium (500) cleanly')
+
+  // Verify immutable cache header on versioned ?v= font preview fetch
+  const versionedResp = fontResponses.find((r) => /\/fonts\/.+\.ttf\?v=[0-9a-f]{64}$/i.test(r.url))
+  assert.ok(versionedResp, 'Expected at least one versioned ?v=<sha256> bundled font fetch')
+  assert.match(versionedResp.cacheControl, /immutable/i, `Expected immutable Cache-Control, got: ${versionedResp.cacheControl}`)
+  checks.push('Step 7: versioned /fonts/*.ttf?v=<sha256> served with immutable Cache-Control header')
+
+  // 8) Native .sketch and .fig export via real File menu + structural font parity + .fig re-import
+  const sketchOut = path.join(exportsDir, 'fonts-e2e.sketch')
+  await armDownloadCapture(app, '.sketch', sketchOut)
+  await page.locator('.editor-header button.brand').click()
+  await page.getByRole('button', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
+  await expect.poll(() => existsSync(sketchOut) && statSync(sketchOut).size > 1000, { timeout: 45_000 }).toBe(true)
+
+  const sketchEntries = unzipSync(await readFile(sketchOut))
+  const sketchDoc = JSON.parse(strFromU8(sketchEntries['document.json']))
+  const robotoRef = (sketchDoc.fontReferences || []).find((r) => r.fontFamilyName === 'Roboto')
+  assert.ok(robotoRef, `Expected Roboto fontReference in exported .sketch, got: ${JSON.stringify(sketchDoc.fontReferences)}`)
+
+  await page.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true }).click()
+  await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'figma')
+
+  const figOut = path.join(exportsDir, 'fonts-e2e.fig')
+  await armDownloadCapture(app, '.fig', figOut)
+  await page.locator('.editor-header button.brand').click()
+  await page.getByRole('button', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
+  await expect.poll(() => existsSync(figOut) && statSync(figOut).size > 1000, { timeout: 45_000 }).toBe(true)
+
+  const figTextNodes = decodeFigTextNodes(await readFile(figOut))
+  assert.equal(figTextNodes.length, 1)
+  assert.equal(figTextNodes[0].fontName.family, 'Roboto')
+  assert.equal(figTextNodes[0].fontName.style, 'Medium')
+  const wghtVar = (figTextNodes[0].fontVariations || []).find((v) => v.axisName === 'wght')
+  assert.ok(wghtVar && Math.abs(wghtVar.value - 500) < 0.5, `Expected wght=500 in exported .fig, got: ${JSON.stringify(figTextNodes[0].fontVariations)}`)
+
+  // Re-import exported .fig through real file input and confirm Roboto + weight 500 survives
+  const beforeReimportId = doc.id
+  await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(figOut)
+  const reimported = await waitSaved((d) => {
+    if (d.id === beforeReimportId) return false
+    const t = firstTextNode(d)
+    return Boolean(t && t.textStyle?.weight === 500 && d.fonts?.[t.textStyle.fontId]?.family?.startsWith('Roboto'))
+  })
+  await settle()
+  assert.ok(reimported)
+  checks.push('Step 8: Real .sketch (Roboto fontReference) & .fig (Roboto Medium + wght=500) export and .fig UI re-import verified')
+
+  const failedFonts = fontResponses.filter((r) => r.status !== 200)
+  assert.deepEqual(failedFonts, [], `Failed font fetches: ${JSON.stringify(failedFonts)}`)
+  assert.deepEqual(pageErrors, [], `Unexpected pageerrors: ${pageErrors.join('; ')}`)
+  assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
+
+  console.log(
+    JSON.stringify(
+      {
+        status: 'passed',
+        checksCount: checks.length,
+        checks,
+        fontRequests: fontResponses.length,
+        figExportBytes: statSync(figOut).size,
+        sketchExportBytes: statSync(sketchOut).size,
+      },
+      null,
+      2,
+    ),
+  )
+} finally {
+  await closeTestElectron(scratch, app)
+}

@@ -1,0 +1,54 @@
+{
+  "family": "Roboto Mono",
+  "version": "Version 3.001",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/robotomono",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/robotomono/OFL.txt",
+      "bytes": 4395,
+      "sha1": "d14d6672e51e0af6292e3a50e19f6f6747a58aef",
+      "sha256": "50ab8dd54680d3473f649c9db86fece88434d097c7834475c1c72d2f8c429215"
+    },
+    {
+      "file": "RobotoMono-Variable.ttf",
+      "upstreamFile": "RobotoMono[wght].ttf",
+      "style": "Regular",
+      "postscript": "RobotoMono-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          400.0,
+          700.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/robotomono/RobotoMono%5Bwght%5D.ttf",
+      "bytes": 183700,
+      "sha1": "52404673c66139115b2427d2fa02bbae722fe2ff",
+      "sha256": "66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b"
+    },
+    {
+      "file": "RobotoMono-Italic.ttf",
+      "upstreamFile": "RobotoMono-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "RobotoMono-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          400.0,
+          700.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/robotomono/RobotoMono-Italic%5Bwght%5D.ttf",
+      "bytes": 196792,
+      "sha1": "055c5e3497ffb70178c933455440b2a05688a522",
+      "sha256": "49ac343bb7b070071e53f0a8a501d68d140ed98ebd0a43b6b8fb96cf22f09ff7"
+    }
+  ]
+}

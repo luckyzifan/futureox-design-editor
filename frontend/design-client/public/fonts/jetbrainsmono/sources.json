@@ -1,0 +1,54 @@
+{
+  "family": "JetBrains Mono",
+  "version": "Version 2.211",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/jetbrainsmono",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/jetbrainsmono/OFL.txt",
+      "bytes": 4399,
+      "sha1": "ac0b4e9eac2171ebe70fab9abbc2294e0cd46944",
+      "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d"
+    },
+    {
+      "file": "JetBrainsMono-Variable.ttf",
+      "upstreamFile": "JetBrainsMono[wght].ttf",
+      "style": "Regular",
+      "postscript": "JetBrainsMono-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          400.0,
+          800.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+      "bytes": 187208,
+      "sha1": "bef242b36d905170007caed53cd6a07775dbfb82",
+      "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+    },
+    {
+      "file": "JetBrainsMono-Italic.ttf",
+      "upstreamFile": "JetBrainsMono-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "JetBrainsMono-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          400.0,
+          800.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/jetbrainsmono/JetBrainsMono-Italic%5Bwght%5D.ttf",
+      "bytes": 191556,
+      "sha1": "dfcdf096f4a0fc4759c4fee58b2033a46e994d38",
+      "sha256": "85ae2a5cd3f56baf1ce1c21a851322c58e3d8fbe8e8ad4a4d090a820dd7fe558"
+    }
+  ]
+}

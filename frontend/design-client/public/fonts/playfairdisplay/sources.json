@@ -1,0 +1,54 @@
+{
+  "family": "Playfair Display",
+  "version": "Version 1.203",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/playfairdisplay",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/playfairdisplay/OFL.txt",
+      "bytes": 4449,
+      "sha1": "e997375e22668c444135764f63ddae74fc617985",
+      "sha256": "566be814f8e96e93dfa16101331557eb6b5467e9e03f627c0910fe93ca12300e"
+    },
+    {
+      "file": "PlayfairDisplay-Variable.ttf",
+      "upstreamFile": "PlayfairDisplay[wght].ttf",
+      "style": "Regular",
+      "postscript": "PlayfairDisplay-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400.0,
+          400.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf",
+      "bytes": 300724,
+      "sha1": "a0e3babd3c318e1b14fd3e43b9570153a5b194fe",
+      "sha256": "c40f2293766a503bc70cce9e512ef844a4ccb7cbcde792fe2ea31d191917d8d6"
+    },
+    {
+      "file": "PlayfairDisplay-Italic.ttf",
+      "upstreamFile": "PlayfairDisplay-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "PlayfairDisplay-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400.0,
+          400.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf",
+      "bytes": 278688,
+      "sha1": "83a180802529fd1f7702f4e6308b87fdbd7b5a96",
+      "sha256": "a5e26dc5e2e77fb2803a0bf02fd4f81ee136ec8dea863ccdb0c59a263b21378b"
+    }
+  ]
+}

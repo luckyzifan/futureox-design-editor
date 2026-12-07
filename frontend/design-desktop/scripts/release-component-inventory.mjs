@@ -472,7 +472,7 @@ function buildJavaScript(root) {
   }
 }
 
-function fontLicense(relative) {
+function fontLicense(root, relative) {
   if (relative.startsWith('fonts/poppins/')) return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/poppins/OFL.txt' }
   if (relative.startsWith('fonts/inter/v3.19/')) return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/inter/v3.19/LICENSE.txt' }
   if (relative.startsWith('fonts/inter/')) return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/inter/LICENSE.txt' }
@@ -481,19 +481,26 @@ function fontLicense(relative) {
   if (relative === 'fonts/NotoSansSC.ttf' || relative === 'fonts/OFL.txt' || relative === 'fonts/source.json') {
     return { license: 'OFL-1.1', notice: 'frontend/design-client/public/fonts/OFL.txt' }
   }
+  const dir = path.posix.dirname(relative)
+  for (const [file, fallbackLicense] of [['OFL.txt', 'OFL-1.1'], ['LICENSE.txt', 'OFL-1.1'], ['COPYRIGHT.txt', 'Bitstream Vera']]) {
+    const noticeRel = `frontend/design-client/public/${dir}/${file}`
+    if (existsSync(path.join(root, noticeRel))) {
+      return { license: fallbackLicense, notice: noticeRel }
+    }
+  }
   return null
 }
 
 function sourceHashes(root) {
   const expected = new Map()
   const fontsRoot = path.join(root, 'frontend/design-client/public/fonts')
-  for (const manifestRelative of [
-    'poppins/sources.json',
-    'poppins/v2.000/sources.json',
-    'inter/sources.json',
-    'abeezee/sources.json',
-    'dejavu/sources.json',
-  ]) {
+  const manifests = existsSync(fontsRoot)
+    ? walk(fontsRoot)
+        .filter(file => path.basename(file) === 'sources.json')
+        .map(file => path.relative(fontsRoot, file).split(path.sep).join('/'))
+        .sort()
+    : []
+  for (const manifestRelative of manifests) {
     const manifestPath = path.join(fontsRoot, manifestRelative)
     if (!existsSync(manifestPath)) continue
     const prefix = `fonts/${path.posix.dirname(manifestRelative)}`
@@ -555,7 +562,7 @@ function buildFontsAndPublic(root) {
     const repoPath = `frontend/design-client/public/${relative}`
     const digest = sha256File(file)
     if (relative.startsWith('fonts/') && relative.endsWith('.ttf')) {
-      const terms = fontLicense(relative)
+      const terms = fontLicense(root, relative)
       const recorded = expected.get(relative)
       const notice = terms ? noticeRecord(root, terms.notice) : null
       const hashAgrees = recorded ? recorded.sha256 === digest : true

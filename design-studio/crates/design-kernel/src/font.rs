@@ -29,13 +29,7 @@ pub fn faces_json(bytes: &[u8]) -> Result<String, String> {
     let mut faces = Vec::new();
     for index in 0..count {
         let face = ttf_parser::Face::parse(bytes, index).map_err(|_| "Invalid font face")?;
-        let name = |id| {
-            face.names()
-                .into_iter()
-                .filter(|n| n.name_id == id)
-                .find_map(|n| n.to_string())
-                .unwrap_or_default()
-        };
+        let name = |id| face_name_value(&face, &[id]).unwrap_or_default();
         // Legacy name IDs stay in family/style so existing importers keep their
         // current identity. Typographic names, OS/2 weight and fvar axes are
         // additive: a variable file can be matched by wght instead of a static
@@ -338,6 +332,35 @@ struct FontData {
     bytes: Arc<Vec<u8>>,
     digest: [u8; 32],
     index: u32,
+    /// Original base64 payload from `FontResource::data` so repeated
+    /// `with_resources()` calls bypass multi-MB SHA-256 hashing.
+    source_b64: Option<Arc<str>>,
+    /// True when the face exposes an OpenType `fvar` table (variable font).
+    is_variable: bool,
+    /// True when the face's PostScript name starts with `"PingFangSC-"`.
+    is_pingfang_sc: bool,
+}
+impl FontData {
+    fn new(
+        bytes: Arc<Vec<u8>>,
+        digest: [u8; 32],
+        index: u32,
+        source_b64: Option<Arc<str>>,
+    ) -> Self {
+        let (is_variable, is_pingfang_sc) = ttf_parser::Face::parse(&bytes, index)
+            .ok()
+            .map_or((false, false), |face| {
+                (face.is_variable(), is_pingfang_sc(&face))
+            });
+        Self {
+            bytes,
+            digest,
+            index,
+            source_b64,
+            is_variable,
+            is_pingfang_sc,
+        }
+    }
 }
 
 /// Host-owned faces used only to resolve non-embedded Sketch source names.
@@ -386,7 +409,7 @@ fn ascii_mac_roman_name(name: ttf_parser::name::Name<'_>) -> Option<&str> {
     checked_face_name(std::str::from_utf8(name.name).ok()?)
 }
 
-fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
+pub(crate) fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
     for id in ids {
         let mut fallback = None;
         for name in face.names().into_iter().filter(|name| name.name_id == *id) {
@@ -652,12 +675,26 @@ fn sketch_source_names_by_node(document: &crate::scene::Document) -> BTreeMap<St
             }
         }
         for (id, source) in &system.font_sources {
-            if names.contains_key(id) || (source.style.is_none() && source.runs.is_empty()) {
+            if names.contains_key(id) {
+                continue;
+            }
+            let style = source
+                .style
+                .as_ref()
+                .filter(|name| !source.resolved.contains(name.as_str()))
+                .cloned();
+            let runs: BTreeMap<String, String> = source
+                .runs
+                .iter()
+                .filter(|(_, name)| !source.resolved.contains(name.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            if style.is_none() && runs.is_empty() {
                 continue;
             }
             names.insert(
                 id.clone(),
-                SketchSourceNames { style: source.style.clone(), runs: source.runs.clone(), fallbacks: Vec::new() },
+                SketchSourceNames { style, runs, fallbacks: Vec::new() },
             );
         }
     }
@@ -737,8 +774,8 @@ fn system_sketch_ui_face(id: &str) -> Option<&'static FontData> {
         let digest = Sha256::digest(&data).into();
         let bytes = Arc::new(data);
         Some([
-            FontData { bytes: bytes.clone(), digest, index: text },
-            FontData { bytes, digest, index: display },
+            FontData::new(bytes.clone(), digest, text, None),
+            FontData::new(bytes, digest, display, None),
         ])
     }).as_ref()?;
     Some(&faces[usize::from(id == SKETCH_UI_DISPLAY_ID)])
@@ -961,21 +998,21 @@ struct FontFaceCache {
 impl Default for FontFaceCache {
     fn default() -> Self {
         Self {
-            inner: crate::read_cache::ReadCache::new(128 * 1024 * 1024, 64),
+            inner: crate::read_cache::ReadCache::new(128 * 1024 * 1024, 128),
             builds: 0,
         }
     }
 }
 impl ParsedFontFace {
     fn residency_charge(&self) -> usize {
-        // Conservatively charge the *whole* byte owner per variation, even
-        // when several entries share it. rustybuzz 0.20.1 owns only lookup and
-        // subtable vectors beyond its inline face; ttf-parser tables are views.
-        // Include Vec growth slack and count repeated lookup offsets separately.
+        // Backing font bytes are shared via Arc<Vec<u8>> across variations of
+        // the same file; charge a bounded fraction of the shared backing bytes
+        // plus the full per-instance GSUB/GPOS lookup tables so multi-weight
+        // variable fonts (e.g. NotoSansSC + bundled families) stay resident
+        // without thrashing each other out of the 128 MiB cache.
         let face = self.borrow_face();
-        let mut bytes = self
-            .borrow_bytes()
-            .capacity()
+        let mut bytes = (self.borrow_bytes().capacity() / 8)
+            .max(64 * 1024)
             .saturating_add(std::mem::size_of::<rustybuzz::Face<'_>>() + 512)
             .saturating_add(self.borrow_key().axes.capacity() * 36);
         for table in [face.tables().gsub, face.tables().gpos]
@@ -1020,7 +1057,7 @@ struct ShapedRunCache {
 impl Default for ShapedRunCache {
     fn default() -> Self {
         Self {
-            inner: crate::read_cache::ReadCache::new(8 * 1024 * 1024, 1024),
+            inner: crate::read_cache::ReadCache::new(8 * 1024 * 1024, 4096),
             builds: 0,
         }
     }
@@ -1045,8 +1082,20 @@ struct ShapePlanCache {
 impl Default for ShapePlanCache {
     fn default() -> Self {
         Self {
-            inner: crate::read_cache::ReadCache::new(2 * 1024 * 1024, 32),
+            inner: crate::read_cache::ReadCache::new(8 * 1024 * 1024, 256),
             builds: 0,
+        }
+    }
+}
+/// Cached rich-text span outlines for `expand_rich_text`, sharing `Arc<Path>`
+/// across repeated document reloads when text and font inputs are unchanged.
+struct RichTextSpanCache {
+    inner: crate::read_cache::ReadCache<Vec<u8>, Vec<(Option<String>, Arc<Path>)>>,
+}
+impl Default for RichTextSpanCache {
+    fn default() -> Self {
+        Self {
+            inner: crate::read_cache::ReadCache::new(8 * 1024 * 1024, 512),
         }
     }
 }
@@ -1064,12 +1113,16 @@ impl Default for MeasureCache {
         }
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Fonts {
     data: Arc<Vec<u8>>,
     data_digest: [u8; 32],
+    default_is_variable: bool,
+    default_is_noto_sans_sc: bool,
+    default_is_pingfang_sc: bool,
     outlines: Arc<RwLock<crate::font_glyph_cache::Cache>>,
     text_paths: Arc<RwLock<crate::text_path_cache::Cache>>,
+    rich_text_spans: Arc<RwLock<RichTextSpanCache>>,
     faces: Arc<RwLock<FontFaceCache>>,
     shaped_runs: Arc<RwLock<ShapedRunCache>>,
     shape_plans: Arc<RwLock<ShapePlanCache>>,
@@ -1093,6 +1146,36 @@ pub struct Fonts {
     /// positions). At zoom 1 with an integer camera this is device-pixel
     /// quantisation, the crisp-text case Sketch presents at 100%.
     quantize_glyph_origins: bool,
+    /// Precomputed 32-byte SHA-256 stamp of font resources and measurement flags
+    /// so `measure_key` appends 32 bytes instead of serializing every font id.
+    resources_stamp: [u8; 32],
+}
+impl Default for Fonts {
+    fn default() -> Self {
+        let mut fonts = Self {
+            data: Default::default(),
+            data_digest: Default::default(),
+            default_is_variable: false,
+            default_is_noto_sans_sc: false,
+            default_is_pingfang_sc: false,
+            outlines: Default::default(),
+            text_paths: Default::default(),
+            rich_text_spans: Default::default(),
+            faces: Default::default(),
+            shaped_runs: Default::default(),
+            shape_plans: Default::default(),
+            measures: Default::default(),
+            named: Default::default(),
+            local: Default::default(),
+            local_source_fonts: false,
+            source_names: Default::default(),
+            local_sketch_ui: false,
+            quantize_glyph_origins: false,
+            resources_stamp: [0u8; 32],
+        };
+        fonts.refresh_resources_stamp();
+        fonts
+    }
 }
 /// Small immutable identity of the font inputs, independent of mutable caches.
 #[derive(Clone, PartialEq, Eq)]
@@ -1392,11 +1475,10 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
         .collect();
     for id in ids {
         let original = doc.nodes[&id].clone();
-        let layout =
-            fonts.node_outline_layout(&original, Some(original.width), OutlineOutput::Spans)?;
+        let cached_spans = fonts.node_rich_text_spans_shared(&original)?;
         let mut children = Vec::new();
-        for (i, span) in layout.spans.into_iter().enumerate() {
-            if span.outline.commands.is_empty() {
+        for (i, (color, outline)) in cached_spans.iter().enumerate() {
+            if outline.commands.is_empty() {
                 continue;
             }
             let mut n = original.clone();
@@ -1421,7 +1503,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
             n.constraints = None;
             n.text.clear();
             n.text_runs.clear();
-            n.derived_path = Some(Arc::new(span.outline));
+            n.derived_path = Some(Arc::clone(outline));
             n.network = Some(
                 (crate::scene::Network {
                     vertices: vec![],
@@ -1432,7 +1514,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
                 })
                 .into(),
             );
-            if let Some(color) = span.color {
+            if let Some(color) = color.clone() {
                 n.fills = vec![crate::scene::Paint {
                     id: String::new(),
                     kind: "solid".into(),
@@ -1949,18 +2031,61 @@ impl Fonts {
     pub fn new() -> Self {
         Self::default()
     }
+    fn clear_derived_path_caches(&mut self) {
+        self.text_paths = Default::default();
+        self.rich_text_spans = Default::default();
+    }
+    fn refresh_resources_stamp(&mut self) {
+        let mut hasher = Sha256::new();
+        let push_str = |h: &mut Sha256, value: &str| {
+            let len = u32::try_from(value.len()).unwrap_or(u32::MAX);
+            h.update(len.to_le_bytes());
+            h.update(value.as_bytes());
+        };
+        hasher.update(self.data_digest);
+        hasher.update([
+            u8::from(self.local_sketch_ui),
+            u8::from(self.local_source_fonts),
+            u8::from(self.quantize_glyph_origins),
+        ]);
+        for (id, font) in &self.named {
+            push_str(&mut hasher, id);
+            hasher.update(font.digest);
+            hasher.update(font.index.to_le_bytes());
+        }
+        hasher.update([0xff]);
+        for (id, font) in &self.local.faces {
+            push_str(&mut hasher, id);
+            hasher.update(font.digest);
+            hasher.update(font.index.to_le_bytes());
+        }
+        hasher.update([0xff]);
+        for id in &self.local.sketch_system_fallbacks {
+            push_str(&mut hasher, id);
+        }
+        self.resources_stamp = hasher.finalize().into();
+    }
+    fn font_is_pingfang_sc(&self, id: &str) -> bool {
+        if id == "default" {
+            self.default_is_pingfang_sc
+        } else {
+            self.shaping_face_data(id).is_some_and(|f| f.is_pingfang_sc)
+        }
+    }
     /// Enable locally owned UI glyphs for the native desktop rendering lanes.
     /// Portable, PDF embedding and ordinary authored font resources keep their
     /// existing font book. Missing system faces leave portable fallback active.
     pub fn enable_local_sketch_ui(&mut self) {
         self.local_sketch_ui = cfg!(target_os = "macos");
-        self.text_paths = Default::default();
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
     }
     /// Allow installed or host-supplied faces to satisfy `sketchSourceFonts`.
     /// The document and its portable font table are never modified.
     pub fn enable_local_source_fonts(&mut self) {
         self.local_source_fonts = true;
-        self.text_paths = Default::default();
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
     }
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn local_source_fonts_enabled(&self) -> bool {
@@ -1984,7 +2109,10 @@ impl Fonts {
     /// Toggle rendering-side glyph-origin quantisation (see the field
     /// documentation); layout and caret geometry never move.
     pub fn set_glyph_origin_quantization(&mut self, on: bool) {
-        self.quantize_glyph_origins = on;
+        if self.quantize_glyph_origins != on {
+            self.quantize_glyph_origins = on;
+            self.refresh_resources_stamp();
+        }
     }
     pub fn glyph_origin_quantization(&self) -> bool {
         self.quantize_glyph_origins
@@ -2011,9 +2139,18 @@ impl Fonts {
     }
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         check_font(data)?;
+        let (is_variable, noto, pingfang) = ttf_parser::Face::parse(data, 0)
+            .ok()
+            .map_or((false, false, false), |face| {
+                (face.is_variable(), is_noto_sans_sc(&face), is_pingfang_sc(&face))
+            });
         self.data = Arc::new(data.to_vec());
         self.data_digest = Sha256::digest(data).into();
-        self.text_paths = Default::default();
+        self.default_is_variable = is_variable;
+        self.default_is_noto_sans_sc = noto;
+        self.default_is_pingfang_sc = pingfang;
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
         Ok(())
     }
     /// Install one runtime-only host face. It is addressable by source name
@@ -2074,8 +2211,9 @@ impl Fonts {
             prepared.push((Arc::new(bytes), input.index, keys, input.sketch_system_fallback));
         }
         self.local = LocalFonts::default();
-        self.text_paths = Default::default();
+        self.clear_derived_path_caches();
         if prepared.is_empty() {
+            self.refresh_resources_stamp();
             return Ok(0);
         }
         self.local_source_fonts = true;
@@ -2086,6 +2224,7 @@ impl Fonts {
                 self.install_local_face(bytes, index, keys)?;
             }
         }
+        self.refresh_resources_stamp();
         Ok(self.local.faces.len())
     }
     fn install_sketch_system_fallback_face(
@@ -2093,8 +2232,11 @@ impl Fonts {
         bytes: Arc<Vec<u8>>,
         index: u32,
     ) -> Result<String, String> {
-        ttf_parser::Face::parse(&bytes, index)
-            .map_err(|_| format!("Font face {index} missing from host font"))?;
+        let (is_variable, pingfang) = {
+            let parsed = ttf_parser::Face::parse(&bytes, index)
+                .map_err(|_| format!("Font face {index} missing from host font"))?;
+            (parsed.is_variable(), is_pingfang_sc(&parsed))
+        };
         self.local_source_fonts = true;
         let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
         let id = host_font_id(digest, index);
@@ -2111,12 +2253,23 @@ impl Fonts {
                 return Err("Host fonts exceed their total byte budget".into());
             }
             self.local.total_bytes = total;
-            self.local.faces.insert(id.clone(), FontData { bytes, digest, index });
+            self.local.faces.insert(
+                id.clone(),
+                FontData {
+                    bytes,
+                    digest,
+                    index,
+                    source_b64: None,
+                    is_variable,
+                    is_pingfang_sc: pingfang,
+                },
+            );
         }
         if !self.local.sketch_system_fallbacks.iter().any(|existing| existing == &id) {
             self.local.sketch_system_fallbacks.push(id.clone());
         }
-        self.text_paths = Default::default();
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
         Ok(id)
     }
     fn install_local_face(
@@ -2135,7 +2288,8 @@ impl Fonts {
             for key in keys {
                 self.local.names.entry(key).or_insert_with(|| id.clone());
             }
-            self.text_paths = Default::default();
+            self.clear_derived_path_caches();
+            self.refresh_resources_stamp();
             return Ok(id);
         }
         if self.local.faces.len() >= MAX_HOST_FONTS {
@@ -2150,8 +2304,11 @@ impl Fonts {
             self.local.names.entry(key).or_insert_with(|| id.clone());
         }
         self.local.total_bytes = total;
-        self.local.faces.insert(id.clone(), FontData { bytes, digest, index });
-        self.text_paths = Default::default();
+        self.local
+            .faces
+            .insert(id.clone(), FontData::new(bytes, digest, index, None));
+        self.clear_derived_path_caches();
+        self.refresh_resources_stamp();
         Ok(id)
     }
     /// Copy this document's retained Sketch source names. When the set changes,
@@ -2164,12 +2321,13 @@ impl Fonts {
             return false;
         }
         self.source_names = names;
-        self.text_paths = Default::default();
+        self.clear_derived_path_caches();
         #[cfg(not(target_arch = "wasm32"))]
         if self.local_source_fonts {
             self.local = LocalFonts::default();
             let _ = self.resolve_sketch_source_fonts();
         }
+        self.refresh_resources_stamp();
         true
     }
     fn retained_source_font_names_all(&self) -> BTreeSet<String> {
@@ -2301,7 +2459,8 @@ impl Fonts {
                     self.local.total_bytes = self.local.total_bytes.saturating_sub(removed.bytes.len());
                 }
             }
-            self.text_paths = Default::default();
+            self.clear_derived_path_caches();
+            self.refresh_resources_stamp();
         }
         let names = self.retained_source_font_names();
         if names.is_empty() {
@@ -2411,11 +2570,18 @@ impl Fonts {
         if resources.len() > 32 {
             return Err("Document exceeds 32 fonts".into());
         }
+        if resources.is_empty() && self.named.is_empty() {
+            return Ok(self.clone());
+        }
         let mut next = Self {
             data: self.data.clone(),
             data_digest: self.data_digest,
+            default_is_variable: self.default_is_variable,
+            default_is_noto_sans_sc: self.default_is_noto_sans_sc,
+            default_is_pingfang_sc: self.default_is_pingfang_sc,
             outlines: self.outlines.clone(),
             text_paths: Default::default(),
+            rich_text_spans: Default::default(),
             faces: self.faces.clone(),
             shaped_runs: self.shaped_runs.clone(),
             shape_plans: self.shape_plans.clone(),
@@ -2426,8 +2592,10 @@ impl Fonts {
             source_names: self.source_names.clone(),
             local_sketch_ui: self.local_sketch_ui,
             quantize_glyph_origins: self.quantize_glyph_origins,
+            resources_stamp: self.resources_stamp,
         };
         let mut total = 0;
+        let mut unchanged = resources.len() == self.named.len();
         for (id, resource) in resources {
             if id == "default"
                 || id.starts_with('\0')
@@ -2437,35 +2605,55 @@ impl Fonts {
             {
                 return Err("Invalid font resource identity".into());
             }
-            let digest: [u8; 32] = Sha256::digest(resource.data.as_bytes()).into();
-            let font = if let Some(cached) = self
-                .named
-                .get(id)
-                .filter(|f| f.digest == digest && f.index == resource.index)
-            {
+            let cached_fast = self.named.get(id).filter(|f| {
+                f.index == resource.index
+                    && f.source_b64.as_ref().is_some_and(|b64| {
+                        Arc::ptr_eq(b64, &resource.data)
+                            || (b64.len() == resource.data.len()
+                                && b64.as_bytes() == resource.data.as_bytes())
+                    })
+            });
+            let font = if let Some(cached) = cached_fast {
                 cached.clone()
             } else {
-                if resource.data.len() > 28 * 1024 * 1024 {
-                    return Err("Font resource exceeds 20 MB decoded budget".into());
-                }
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(resource.data.as_bytes())
-                    .map_err(|_| "Invalid font base64")?;
-                if bytes.len() > 20 * 1024 * 1024 {
-                    return Err("Font resource exceeds 20 MB".into());
-                }
-                // Validate the exact face the index selects: a collection with
-                // a stale index must fail at install, not on first glyph.
-                if ttf_parser::Face::parse(&bytes, resource.index).is_err() {
-                    return Err(format!(
-                        "Font face {} missing from resource {id}",
-                        resource.index
-                    ));
-                }
-                FontData {
-                    bytes: Arc::new(bytes),
-                    digest,
-                    index: resource.index,
+                let digest: [u8; 32] = Sha256::digest(resource.data.as_bytes()).into();
+                if let Some(cached) = self
+                    .named
+                    .get(id)
+                    .filter(|f| f.digest == digest && f.index == resource.index)
+                {
+                    let mut reused = cached.clone();
+                    reused.source_b64 = Some(Arc::clone(&resource.data));
+                    reused
+                } else {
+                    unchanged = false;
+                    if resource.data.len() > 28 * 1024 * 1024 {
+                        return Err("Font resource exceeds 20 MB decoded budget".into());
+                    }
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(resource.data.as_bytes())
+                        .map_err(|_| "Invalid font base64")?;
+                    if bytes.len() > 20 * 1024 * 1024 {
+                        return Err("Font resource exceeds 20 MB".into());
+                    }
+                    // Validate the exact face the index selects: a collection with
+                    // a stale index must fail at install, not on first glyph.
+                    let parsed = ttf_parser::Face::parse(&bytes, resource.index).map_err(|_| {
+                        format!(
+                            "Font face {} missing from resource {id}",
+                            resource.index
+                        )
+                    })?;
+                    let is_variable = parsed.is_variable();
+                    let pingfang = is_pingfang_sc(&parsed);
+                    FontData {
+                        bytes: Arc::new(bytes),
+                        digest,
+                        index: resource.index,
+                        source_b64: Some(Arc::clone(&resource.data)),
+                        is_variable,
+                        is_pingfang_sc: pingfang,
+                    }
                 }
             };
             total += font.bytes.len();
@@ -2474,14 +2662,11 @@ impl Fonts {
             }
             next.named.insert(id.clone(), font);
         }
-        if next.named.len() == self.named.len()
-            && next.named.iter().all(|(id, font)| {
-                self.named
-                    .get(id)
-                    .is_some_and(|old| old.digest == font.digest && old.index == font.index)
-            })
-        {
+        if unchanged {
             next.text_paths = self.text_paths.clone();
+            next.rich_text_spans = self.rich_text_spans.clone();
+        } else {
+            next.refresh_resources_stamp();
         }
         Ok(next)
     }
@@ -2507,6 +2692,7 @@ impl Fonts {
         }
         let mut portable = self.clone();
         portable.local_source_fonts = false;
+        portable.refresh_resources_stamp();
         portable
     }
     fn face(&self, id: &str, weight: f32) -> Result<Arc<ParsedFontFace>, String> {
@@ -2525,21 +2711,28 @@ impl Fonts {
         weight: f32,
         extra: &[rustybuzz::Variation],
     ) -> Result<Arc<ParsedFontFace>, String> {
-        let (bytes, digest, index) = if id == "default" {
-            (&self.data, self.data_digest, 0)
+        let (bytes, digest, index, is_variable) = if id == "default" {
+            (&self.data, self.data_digest, 0, self.default_is_variable)
         } else {
             let font = self.shaping_face_data(id)
                 .ok_or_else(|| format!("Missing font resource: {id}"))?;
-            (&font.bytes, font.digest, font.index)
+            (&font.bytes, font.digest, font.index, font.is_variable)
         };
+        // Non-variable static faces ignore `set_variations`; canonicalize the
+        // key so all requested weights share one ParsedFontFace, ShapePlan, and
+        // ShapedRun without redundant parsing or cache eviction.
         let key = FontFaceKey {
             font: digest,
             index,
-            weight: weight.to_bits(),
-            axes: extra
-                .iter()
-                .map(|v| (v.tag.to_bytes(), v.value.to_bits()))
-                .collect(),
+            weight: if is_variable { weight.to_bits() } else { 0 },
+            axes: if is_variable {
+                extra
+                    .iter()
+                    .map(|v| (v.tag.to_bytes(), v.value.to_bits()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
         };
         if let Some(face) = self
             .faces
@@ -2556,12 +2749,15 @@ impl Fonts {
             face_builder: |bytes| {
                 let mut face = rustybuzz::Face::from_slice(bytes, index)
                     .ok_or_else(|| format!("Font must be loaded: {id}"))?;
-                let mut variations = vec![rustybuzz::Variation {
-                    tag: ttf_parser::Tag::from_bytes(b"wght"),
-                    value: weight,
-                }];
-                variations.extend_from_slice(extra);
-                face.set_variations(&variations);
+                if is_variable {
+                    let mut variations = Vec::with_capacity(1 + extra.len());
+                    variations.push(rustybuzz::Variation {
+                        tag: ttf_parser::Tag::from_bytes(b"wght"),
+                        value: weight,
+                    });
+                    variations.extend_from_slice(extra);
+                    face.set_variations(&variations);
+                }
                 Ok::<_, String>(face)
             },
         }
@@ -2717,30 +2913,7 @@ impl Fonts {
         serde_json::json!({"faces":faces,"runs":shapes,"plans":plans,"measures":measures})
     }
     fn append_measure_stamp(&self, key: &mut Vec<u8>) {
-        let push_str = |key: &mut Vec<u8>, value: &str| {
-            let len = u32::try_from(value.len()).unwrap_or(u32::MAX);
-            key.extend(len.to_le_bytes());
-            key.extend(value.as_bytes());
-        };
-        key.extend(self.data_digest);
-        key.push(u8::from(self.local_sketch_ui));
-        key.push(u8::from(self.local_source_fonts));
-        key.push(u8::from(self.quantize_glyph_origins));
-        for (id, font) in &self.named {
-            push_str(key, id);
-            key.extend(font.digest);
-            key.extend(font.index.to_le_bytes());
-        }
-        key.push(0xff);
-        for (id, font) in &self.local.faces {
-            push_str(key, id);
-            key.extend(font.digest);
-            key.extend(font.index.to_le_bytes());
-        }
-        key.push(0xff);
-        for id in &self.local.sketch_system_fallbacks {
-            push_str(key, id);
-        }
+        key.extend(self.resources_stamp);
     }
     fn measure_key(
         &self,
@@ -2831,37 +3004,48 @@ impl Fonts {
             Err(_) => serde_json::json!({"error":"Glyph cache poisoned"}),
         }
     }
+    #[cfg(test)]
     fn glyph_outline(&self, glyph: &Glyph) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
         self.outline_for_id(&glyph.font_id, glyph.id, glyph.weight, &glyph.vars)
     }
-    fn outline_for_id(&self, font_id: &str, glyph: u16, weight: f32, axes: &[rustybuzz::Variation])
-        -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
-        use crate::font_glyph_cache::{Key, Outline};
-        let digest = if font_id == "default" {
-            self.data_digest
+    fn outline_key_for_id(
+        &self,
+        font_id: &str,
+        glyph: u16,
+        weight: f32,
+        axes: &[rustybuzz::Variation],
+    ) -> Result<crate::font_glyph_cache::Key, String> {
+        let (digest, face, is_variable) = if font_id == "default" {
+            (self.data_digest, 0, self.default_is_variable)
         } else {
-            self.shaping_face_data(font_id)
-                .ok_or_else(|| format!("Missing font resource: {font_id}"))?
-                .digest
+            let data = self
+                .shaping_face_data(font_id)
+                .ok_or_else(|| format!("Missing font resource: {font_id}"))?;
+            (data.digest, data.index, data.is_variable)
         };
-        let key = Key {
+        Ok(crate::font_glyph_cache::Key {
             font: digest,
-            face: self.face_index(font_id),
+            face,
             glyph,
-            weight: weight.to_bits(),
-            axes: axes
-                .iter()
-                .map(|v| (v.tag.to_bytes(), v.value.to_bits()))
-                .collect(),
-        };
-        if let Some(outline) = self
-            .outlines
-            .read()
-            .map_err(|_| "Glyph cache poisoned")?
-            .get(&key)
-        {
-            return Ok(outline);
-        }
+            weight: if is_variable { weight.to_bits() } else { 0 },
+            axes: if is_variable {
+                axes.iter()
+                    .map(|v| (v.tag.to_bytes(), v.value.to_bits()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+    fn build_and_cache_outline(
+        &self,
+        key: crate::font_glyph_cache::Key,
+        font_id: &str,
+        glyph: u16,
+        weight: f32,
+        axes: &[rustybuzz::Variation],
+    ) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
+        use crate::font_glyph_cache::Outline;
         let face = self.face_with(font_id, weight, axes)?;
         let face = face.borrow_face();
         let mut outline = Outline {
@@ -2893,6 +3077,24 @@ impl Fonts {
             .map_err(|_| "Glyph cache poisoned")?
             .insert(key, outline))
     }
+    fn outline_for_id(
+        &self,
+        font_id: &str,
+        glyph: u16,
+        weight: f32,
+        axes: &[rustybuzz::Variation],
+    ) -> Result<Arc<crate::font_glyph_cache::Outline>, String> {
+        let key = self.outline_key_for_id(font_id, glyph, weight, axes)?;
+        if let Some(outline) = self
+            .outlines
+            .read()
+            .map_err(|_| "Glyph cache poisoned")?
+            .get(&key)
+        {
+            return Ok(outline);
+        }
+        self.build_and_cache_outline(key, font_id, glyph, weight, axes)
+    }
     /// Horizontal advance of `glyph` in font units, evaluated on the exact
     /// variation instance shaping used (weight plus style axes), so exported
     /// width tables agree with shaped advances on variable fonts. `None` when
@@ -2903,6 +3105,51 @@ impl Fonts {
             .ok()?;
         face.borrow_face()
             .glyph_hor_advance(ttf_parser::GlyphId(glyph.id))
+    }
+    /// Returns true when PDF 1.7 Type0/CIDFont text operators cannot reproduce
+    /// this glyph exactly (TTC collections, CFF2 outlines, non-default variable
+    /// font instances, or synthetic bold), requiring exact vector outline fallback.
+    pub(crate) fn glyph_needs_outline_for_pdf(&self, glyph: &Glyph) -> bool {
+        let Ok(bytes) = self.bytes(&glyph.font_id) else {
+            return true;
+        };
+        if bytes.starts_with(b"ttcf") {
+            return true;
+        }
+        let face_index = self.face_index(&glyph.font_id);
+        if face_index != 0 {
+            return true;
+        }
+        let Ok(face) = ttf_parser::Face::parse(bytes, 0) else {
+            return true;
+        };
+        if face.tables().cff2.is_some() {
+            return true;
+        }
+        if !glyph.vars.is_empty() {
+            return true;
+        }
+        let wght_axis = face
+            .variation_axes()
+            .into_iter()
+            .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"));
+        if let Some(axis) = wght_axis {
+            // The built-in NotoSansSC default face keeps CIDFont Type0 export at
+            // the standard 400 weight (contracted by pdf_export tests); any
+            // explicit non-default weight or non-default variable font instance
+            // falls back to outlines because PDF 1.7 FontFile2 ignores fvar.
+            let default_weight = if glyph.font_id == "default" {
+                400.
+            } else {
+                axis.def_value
+            };
+            if (glyph.weight - default_weight).abs() > 0.5 {
+                return true;
+            }
+            return false;
+        }
+        let face_weight = f32::from(face.weight().to_number());
+        self.synthetic_bold_delta(false, face_weight, glyph.weight, glyph.size) > 0.
     }
     pub fn path(&self, text: &str, size: f64) -> Result<Path, String> {
         Ok(self
@@ -2997,7 +3244,7 @@ impl Fonts {
         for (index, name) in &source.runs {
             let Ok(index) = index.parse::<usize>() else { continue };
             let Some(run) = runs.get(index) else { continue };
-            if run.font_id.as_deref().unwrap_or("default") != "default" {
+            if run.font_id.as_deref().unwrap_or(&style.font_id) != "default" {
                 continue;
             }
             if let Some(id) = self.local_face_id(name) {
@@ -3188,6 +3435,55 @@ impl Fonts {
             .insert(key, path);
         Ok(path)
     }
+    pub(crate) fn node_rich_text_spans_shared(
+        &self,
+        node: &Node,
+    ) -> Result<Arc<Vec<(Option<String>, Arc<Path>)>>, String> {
+        validate_node(node)?;
+        let host_faces = self.host_outline_token(node);
+        let key = serde_json::to_vec(&(
+            &node.text,
+            node.font_size.to_bits(),
+            node.width.to_bits(),
+            node.height.to_bits(),
+            &node.text_style,
+            &node.text_runs,
+            &node.text_path,
+            self.quantize_glyph_origins,
+            text_truncation_limit(node).map(f64::to_bits),
+            host_faces,
+        ))
+        .map_err(|e| e.to_string())?;
+        if let Some(hit) = self
+            .rich_text_spans
+            .read()
+            .map_err(|_| "Rich text span cache poisoned")?
+            .inner
+            .get(&key)
+        {
+            return Ok(hit);
+        }
+        let layout = self.node_outline_layout(node, Some(node.width), OutlineOutput::Spans)?;
+        let spans: Vec<(Option<String>, Arc<Path>)> = layout
+            .spans
+            .into_iter()
+            .map(|span| (span.color, Arc::new(span.outline)))
+            .collect();
+        let charge = 256
+            + key.len()
+            + spans
+                .iter()
+                .map(|(color, path)| {
+                    64 + color.as_ref().map_or(0, String::len)
+                        + path.commands.capacity() * std::mem::size_of::<Command>()
+                })
+                .sum::<usize>();
+        let mut cache = self
+            .rich_text_spans
+            .write()
+            .map_err(|_| "Rich text span cache poisoned")?;
+        Ok(cache.inner.insert(key, spans, charge))
+    }
     pub fn text_path_cache_stats(&self) -> serde_json::Value {
         match self.text_paths.read() {
             Ok(cache) => cache.stats(),
@@ -3206,7 +3502,11 @@ impl Fonts {
         let style = node.text_style.clone().unwrap_or_default();
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
-        let layout = self.node_layout(node, Some(node.width))?;
+        let layout = if node.text_path.is_none() {
+            self.node_measure(node, Some(node.width))?
+        } else {
+            self.node_layout(node, Some(node.width))?
+        };
         let line_index = layout
             .lines
             .partition_point(|l| l.end < utf16_offset)
@@ -3267,7 +3567,11 @@ impl Fonts {
         let style = node.text_style.clone().unwrap_or_default();
         let vertical = style.writing_mode == "vertical";
         let wrapped = vertical_wrap_engaged(&style, node);
-        let layout = self.node_layout(node, Some(node.width))?;
+        let layout = if node.text_path.is_none() {
+            self.node_measure(node, Some(node.width))?
+        } else {
+            self.node_layout(node, Some(node.width))?
+        };
         if layout.lines.is_empty() {
             return Ok(0);
         }
@@ -3363,9 +3667,11 @@ impl Fonts {
         // owning references. Persistent entries are keyed by bytes/index/axes,
         // so resource replacement and cloned snapshots cannot reuse stale faces.
         let mut coverage_faces = HashMap::new();
+        let mut chain: Vec<&str> =
+            Vec::with_capacity(style.fallbacks.len() + 2 + usize::from(self.local_sketch_ui));
         for range in visual {
             let rtl = levels[range.start].is_rtl();
-            let mut pieces: Vec<(usize, usize, String, f64, f32, Option<usize>)> = Vec::new();
+            let mut pieces: Vec<(usize, usize, &str, f64, f32, Option<usize>)> = Vec::new();
             for (offset, cluster) in text[range.clone()].grapheme_indices(true) {
                 let start = range.start + offset;
                 let position = utf16[base + start];
@@ -3380,11 +3686,11 @@ impl Fonts {
                     .unwrap_or(&style.font_id);
                 let size = run.and_then(|r| r.font_size).unwrap_or(size);
                 let weight = run.and_then(|r| r.weight).unwrap_or(style.weight);
-                let mut chosen = None;
+                let mut chosen: Option<&str> = None;
                 // The chain always ends at the embedded default font (the
                 // NotoSansSC resource the host installs): a Latin-only system
                 // font must still render CJK instead of failing the canvas.
-                let mut chain: Vec<&str> = Vec::with_capacity(style.fallbacks.len() + 2 + usize::from(self.local_sketch_ui));
+                chain.clear();
                 if self.local_sketch_ui && sketch_display_fallback && matches!(font_id, "" | "default") &&
                     style.fallbacks.is_empty() && features.is_empty() && variations.is_empty() &&
                     weight == 400. && cluster.chars().all(is_sketch_han) {
@@ -3403,11 +3709,11 @@ impl Fonts {
                 if !self.data.is_empty() && !chain.iter().any(|id| *id == "default") {
                     chain.push("default");
                 }
-                for id in &chain {
+                for &id in &chain {
                     // A resource that vanished from the document degrades to
                     // the next candidate; a genuinely unusable primary is
                     // reported by the shaping call below.
-                    let key = (*id, weight.to_bits());
+                    let key = (id, weight.to_bits());
                     if coverage_faces.len() >= 64 && !coverage_faces.contains_key(&key) {
                         coverage_faces.clear();
                     }
@@ -3423,7 +3729,7 @@ impl Fonts {
                             || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
                             || face.borrow_face().glyph_index(c).is_some()
                     }) {
-                        chosen = Some((*id).to_owned());
+                        chosen = Some(id);
                         break;
                     }
                 }
@@ -3431,7 +3737,7 @@ impl Fonts {
                 // shape it on the primary font anyway — uncovered code points
                 // become .notdef boxes exactly like a native text stack, and
                 // one stray character can no longer blank the whole render.
-                let id = chosen.unwrap_or_else(|| font_id.to_owned());
+                let id = chosen.unwrap_or(font_id);
                 if let Some(last) = pieces.last_mut().filter(|p| {
                     p.1 == start
                         && p.2 == id
@@ -3500,11 +3806,11 @@ impl Fonts {
                     }
                 };
                 let is_system_fallback =
-                    self.local.sketch_system_fallbacks.iter().any(|fb| fb == &id);
+                    self.local.sketch_system_fallbacks.iter().any(|fb| fb == id);
                 let mut system_variations: Option<Vec<rustybuzz::Variation>> = None;
                 if is_system_fallback
                     && !variations.iter().any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
-                    && let Ok(base_face) = self.face(&id, weight)
+                    && let Ok(base_face) = self.face(id, weight)
                     && let Some(opsz_axis) = base_face
                         .borrow_face()
                         .variation_axes()
@@ -3520,7 +3826,7 @@ impl Fonts {
                 }
                 let active_variations: &[rustybuzz::Variation] =
                     system_variations.as_deref().unwrap_or(variations);
-                let face = self.face_with(&id, weight, active_variations)?;
+                let face = self.face_with(id, weight, active_variations)?;
                 let em = f64::from(face.borrow_face().units_per_em());
                 let scale = size / em;
                 let mut buffer = rustybuzz::UnicodeBuffer::new();
@@ -3537,7 +3843,7 @@ impl Fonts {
                 let shaped = self.shape_run(&face, &text[start..end], features, buffer)?;
                 let system_pingfang_ui = is_system_fallback
                     && sketch_quartz_advances(style)
-                    && is_pingfang_sc(face.borrow_face());
+                    && self.font_is_pingfang_sc(id);
                 let system_aat_track_units = if is_system_fallback
                     && !system_pingfang_ui
                     && sketch_quartz_advances(style)
@@ -3569,8 +3875,8 @@ impl Fonts {
                     } else {
                         advance * scale
                     };
-                    if self.local_sketch_ui && matches!(id.as_str(), SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
-                        if let Some(advance) = self.outline_for_id(&id, glyph.glyph_id as u16, weight, active_variations)?.local_advance {
+                    if self.local_sketch_ui && matches!(id, SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
+                        if let Some(advance) = self.outline_for_id(id, glyph.glyph_id as u16, weight, active_variations)?.local_advance {
                             raw_advance = advance * scale;
                         }
                     }
@@ -3627,7 +3933,7 @@ impl Fonts {
                     glyphs.push(Glyph {
                         path_transform: None,
                         id: glyph.glyph_id as u16,
-                        font_id: id.clone(),
+                        font_id: id.to_owned(),
                         size,
                         weight,
                         cluster,
@@ -3857,9 +4163,7 @@ impl Fonts {
                 paragraph_at(p.start).and_then(TextParagraph::fixed_line_height) == first_line_height
             });
         let sketch_spacing = uniform_sketch_line_height || style.line_box_baseline == "sketch-font-leading";
-        let use_builtin_text_metrics = sketch_spacing && self.face("default", 400.).ok().is_some_and(|face| {
-            is_noto_sans_sc(face.borrow_face())
-        });
+        let use_builtin_text_metrics = sketch_spacing && self.default_is_noto_sans_sc;
         let sketch_display_fallback = use_builtin_text_metrics && style.writing_mode == "horizontal";
         // A paragraph is a list item when its own or the layer's list style says
         // so. Its marker is shaped like text and painted in a gutter before the
@@ -4241,12 +4545,34 @@ impl Fonts {
                     && use_sketch_ascender;
                 let mut leading = 0f64;
                 let sketch_line_metrics = sketch_quartz_advances(style);
+                let mut cached_metric_face: Option<(&str, u32, Arc<ParsedFontFace>, bool)> = None;
                 for glyph in metrics {
-                    let face = self.face(&glyph.font_id, glyph.weight)?;
-                    let face = face.borrow_face();
-                    let system_pingfang_ui = sketch_line_metrics
-                        && self.local.sketch_system_fallbacks.iter().any(|fb| fb == &glyph.font_id)
-                        && is_pingfang_sc(face);
+                    let weight_bits = glyph.weight.to_bits();
+                    let (face_arc, system_pingfang_ui) = match &cached_metric_face {
+                        Some((id, wb, face, pf))
+                            if *id == glyph.font_id.as_str() && *wb == weight_bits =>
+                        {
+                            (face, *pf)
+                        }
+                        _ => {
+                            let face = self.face(&glyph.font_id, glyph.weight)?;
+                            let pf = sketch_line_metrics
+                                && self
+                                    .local
+                                    .sketch_system_fallbacks
+                                    .iter()
+                                    .any(|fb| fb == &glyph.font_id)
+                                && self.font_is_pingfang_sc(&glyph.font_id);
+                            let entry = cached_metric_face.insert((
+                                glyph.font_id.as_str(),
+                                weight_bits,
+                                face,
+                                pf,
+                            ));
+                            (&entry.2, entry.3)
+                        }
+                    };
+                    let face = face_arc.borrow_face();
                     if use_sketch_leading && !system_pingfang_ui {
                         leading = leading.max(f64::from(face.line_gap()) * glyph.size / f64::from(face.units_per_em()));
                     }
@@ -4533,20 +4859,39 @@ impl Fonts {
         }
         let mut path = Path::default();
         let mut spans: Vec<TextSpan> = Vec::new();
+        let mut total_commands = 0usize;
         let figma_decoration = uses_figma_line_metrics(style);
         let mut underline_cache: Option<(String, u32, u64, f64, f64)> = None;
+        let mut outline_guard = if !matches!(output, OutlineOutput::None | OutlineOutput::Measurement) {
+            Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?)
+        } else {
+            None
+        };
         for glyph in glyphs
             .iter_mut()
             .chain(list_marker_glyphs.iter_mut())
             .filter(|_| !matches!(output, OutlineOutput::None | OutlineOutput::Measurement))
         {
-            let run = runs
-                .iter()
-                .find(|r| r.start <= glyph.cluster && glyph.cluster < r.end);
+            let run = run_covering(runs, glyph.cluster);
             let color = run.and_then(|r| r.color.clone());
             let link = run.and_then(|r| r.link.clone());
             let mut outline = Path::default();
-            let glyph_outline = self.glyph_outline(glyph)?;
+            let outline_key =
+                self.outline_key_for_id(&glyph.font_id, glyph.id, glyph.weight, &glyph.vars)?;
+            let glyph_outline = if let Some(hit) = outline_guard.as_ref().and_then(|g| g.get(&outline_key)) {
+                hit
+            } else {
+                drop(outline_guard.take());
+                let built = self.build_and_cache_outline(
+                    outline_key,
+                    &glyph.font_id,
+                    glyph.id,
+                    glyph.weight,
+                    &glyph.vars,
+                )?;
+                outline_guard = Some(self.outlines.read().map_err(|_| "Glyph cache poisoned")?);
+                built
+            };
             // Static faces without a `wght` axis ignore weight shaping
             // entirely; synthesize bold with the classic four-way sub-pixel
             // outline smear (QuickDraw fake bold). Advances stay shaped, so
@@ -4645,10 +4990,13 @@ impl Fonts {
             } else if let Some(matrix) = glyph.path_transform {
                 crate::text_path::transform_outline(&mut outline, matrix);
             }
+            total_commands = total_commands.saturating_add(outline.commands.len());
             if output == OutlineOutput::Geometry {
                 path.commands.extend(outline.commands);
             } else {
-                path.commands.extend(outline.commands.clone());
+                if output != OutlineOutput::Spans {
+                    path.commands.extend(outline.commands.clone());
+                }
                 if let Some(span) = spans
                     .last_mut()
                     .filter(|s| s.color == color && s.link == link)
@@ -4663,10 +5011,11 @@ impl Fonts {
                     });
                 }
             }
-            if path.commands.len() > 2_000_000 {
+            if total_commands > 2_000_000 {
                 return Err("Text outline work budget exceeded".into());
             }
         }
+        drop(outline_guard);
         Ok(TextLayout {
             spans: spans
                 .into_iter()

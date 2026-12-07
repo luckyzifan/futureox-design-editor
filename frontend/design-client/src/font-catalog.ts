@@ -22,6 +22,8 @@ export const BUNDLED_NOTO_SANS_SC = Object.freeze({
 
 const cjk = (family: string, scripts: readonly FontScript[], aliases: readonly string[] = [], substitutes: readonly string[] = ['Noto Sans SC']): CatalogFamily =>
   ({ family, aliases, scripts, category: 'cjk', substitutes })
+const bundled = (family: string, aliases: readonly string[] = []): CatalogFamily =>
+  ({ family, aliases, scripts: ['latin'], category: 'bundled', substitutes: [] })
 const web = (family: string, aliases: readonly string[] = []): CatalogFamily =>
   ({ family, aliases, scripts: ['latin'], category: 'web', substitutes: [] })
 const system = (family: string, aliases: readonly string[] = [], substitutes: readonly string[] = []): CatalogFamily =>
@@ -31,6 +33,8 @@ export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
   { family: 'Noto Sans SC', aliases: ['Noto Sans CJK SC', 'Source Han Sans SC', '思源黑体', '思源黑体 SC', 'NotoSansSC'], scripts: ['sc', 'latin'], category: 'bundled', substitutes: [] },
   { family: 'Poppins', aliases: ['Poppins-Regular'], scripts: ['latin'], category: 'bundled', substitutes: [] },
   { family: 'ABeeZee', aliases: ['ABeeZee-Regular'], scripts: ['latin'], category: 'bundled', substitutes: [] },
+  bundled('DejaVu Sans', ['DejaVuSans']),
+  bundled('DejaVu Serif', ['DejaVuSerif']),
   cjk('Noto Sans TC', ['tc', 'latin'], ['Noto Sans CJK TC', 'Source Han Sans TC', 'Source Han Sans HC', '思源黑体 TC']),
   cjk('Noto Sans HK', ['tc', 'latin'], ['Noto Sans CJK HK', 'Source Han Sans HK']),
   cjk('Noto Sans JP', ['jp', 'latin'], ['Noto Sans CJK JP', 'Source Han Sans JP', '思源黑体 JP']),
@@ -70,29 +74,33 @@ export const FONT_CATALOG: readonly CatalogFamily[] = Object.freeze([
   cjk('WenQuanYi Zen Hei', ['sc', 'latin'], ['文泉驿正黑']),
   cjk('Droid Sans Fallback', ['sc', 'tc', 'jp', 'kr', 'latin'], ['DroidSansFallback']),
   { family: 'Inter', aliases: ['Inter-Regular', 'Inter Variable'], scripts: ['latin'], category: 'bundled', substitutes: [] },
-  web('Roboto'),
-  web('Open Sans'),
+  bundled('Roboto', ['Roboto-Regular']),
+  bundled('Open Sans', ['OpenSans']),
   web('Lato'),
-  web('Montserrat'),
-  web('Nunito'),
-  web('Source Sans 3', ['Source Sans Pro', 'Source Sans']),
+  bundled('Montserrat', ['Montserrat-Thin']),
+  bundled('Nunito', ['Nunito-ExtraLight']),
+  bundled('Source Sans 3', ['Source Sans Pro', 'Source Sans', 'SourceSans3']),
   web('Noto Sans'),
   web('Noto Serif'),
-  web('Work Sans'),
-  web('DM Sans'),
-  web('Manrope'),
+  bundled('Work Sans', ['WorkSans']),
+  bundled('DM Sans', ['DMSans']),
+  bundled('Plus Jakarta Sans', ['PlusJakartaSans']),
+  bundled('Manrope'),
   web('PT Sans'),
   web('PT Serif'),
   web('IBM Plex Sans'),
-  web('Oswald'),
-  web('Raleway'),
+  bundled('Oswald'),
+  bundled('Raleway'),
+  bundled('Playfair Display', ['PlayfairDisplay']),
+  bundled('Lora'),
   web('Merriweather'),
   web('Ubuntu'),
   web('Rubik'),
   web('Mulish'),
   web('Karla'),
   web('Fira Sans'),
-  web('JetBrains Mono'),
+  bundled('JetBrains Mono', ['JetBrainsMono']),
+  bundled('Roboto Mono', ['RobotoMono']),
   web('Source Code Pro'),
   system('Arial', ['Arial MT', 'ArialMT'], ['Arimo']),
   system('Helvetica'),
@@ -199,17 +207,29 @@ function styleTail(name: string, label: string): string | undefined {
   return name.slice(nameIndex).replace(/^[\s_-]+/, '')
 }
 
-export function catalogEntryFor(name: string): { entry: CatalogFamily; style: string } | undefined {
-  let best: { entry: CatalogFamily; style: string; length: number } | undefined
+const CATALOG_EXACT_INDEX: ReadonlyMap<string, CatalogFamily> = (() => {
+  const index = new Map<string, CatalogFamily>()
   for (const entry of FONT_CATALOG) {
     for (const label of [entry.family, ...entry.aliases]) {
-      const tail = styleTail(name, label)
-      if (tail === undefined) continue
-      const length = norm(label).length
-      if (!best || length > best.length) best = { entry, style: tail, length }
+      const key = norm(label)
+      if (!index.has(key)) index.set(key, entry)
     }
   }
-  return best ? { entry: best.entry, style: best.style } : undefined
+  return index
+})()
+
+const CATALOG_PREFIX_TABLE: ReadonlyArray<readonly [CatalogFamily, string, number]> = FONT_CATALOG
+  .flatMap(entry => [entry.family, ...entry.aliases].map(label => [entry, label, norm(label).length] as const))
+  .sort((a, b) => b[2] - a[2])
+
+export function catalogEntryFor(name: string): { entry: CatalogFamily; style: string } | undefined {
+  const exact = CATALOG_EXACT_INDEX.get(norm(name))
+  if (exact) return { entry: exact, style: '' }
+  for (const [entry, label] of CATALOG_PREFIX_TABLE) {
+    const tail = styleTail(name, label)
+    if (tail !== undefined) return { entry, style: tail }
+  }
+  return undefined
 }
 
 function findExact<T extends FontFaceInfo>(name: string, fonts: readonly T[]): T | undefined {

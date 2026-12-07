@@ -359,3 +359,97 @@ test('CanvasTextEditor rich-text floating toolbar opens unified font picker with
   document.body.append(shell)
   expect(dom.window.getComputedStyle(header).paddingLeft).toBe('80px')
 })
+
+test('Sketch mode shares unified font picker, loads previews lazily on open, exposes expanded variable families, and prunes replaced bundled fonts', async () => {
+  const createdFontFaces: Array<{ family: string; source: string }> = []
+  const addedFontFaces: unknown[] = []
+  class MockFontFace {
+    family: string
+    source: string
+    constructor(family: string, source: string) {
+      this.family = family
+      this.source = source
+      createdFontFaces.push({ family, source })
+    }
+    async load() {
+      return this
+    }
+  }
+  vi.stubGlobal('FontFace', MockFontFace)
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: { add: (face: unknown) => { addedFontFaces.push(face) } },
+  })
+  const origFetch = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const parsed = new URL(url, 'https://design.invalid/')
+    if (parsed.pathname.startsWith('/fonts/')) {
+      const bytes = new Uint8Array(readFileSync(new URL(`../public${parsed.pathname}`, import.meta.url)))
+      return new Response(bytes, { status: 200, headers: { 'Content-Length': String(bytes.byteLength) } })
+    }
+    return origFetch(input, init)
+  })
+
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  const doc = blank('Sketch Unified Font Picker')
+  const t = node('text', 20, 20, 220, 40)
+  t.text = 'Sketch Typography'
+  t.textStyle = { ...defaultTextStyle(), fontId: 'default', weight: 400 }
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const editor = new Editor(doc)
+  editor.select([t.id])
+  editors.push(editor)
+
+  function LiveSketchInspector() {
+    const snap = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+    return <TextStylePanel editor={editor} ids={[t.id]} node={snap.doc.nodes[t.id]} />
+  }
+
+  await act(async () => root.render(<LiveSketchInspector />))
+
+  // Sketch mode renders the unified searchable font picker and style/weight selector
+  const trigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
+  expect(trigger).toBeTruthy()
+  expect(mount.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')).toBeTruthy()
+  // Lazy previews: zero bundled FontFace registrations before the picker is opened
+  expect(createdFontFaces).toHaveLength(0)
+
+  // Open picker -> bundled previews register lazily with immutable ?v=<sha> URLs
+  await act(async () => trigger.click())
+  await settle(() => !!document.querySelector('[data-testid="figma-font-popover"]'))
+  expect(createdFontFaces.length).toBeGreaterThan(0)
+  expect(createdFontFaces.some((f) => f.source.includes('?v='))).toBe(true)
+
+  const popover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
+  const search = popover.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
+  typeInput(search, 'Roboto')
+  const robotoItem = [...popover.querySelectorAll<HTMLButtonElement>('.figma-font-item')].find(
+    (btn) => btn.textContent?.includes('Roboto') && !btn.textContent?.includes('Mono'),
+  )!
+  expect(robotoItem).toBeTruthy()
+  await act(async () => robotoItem.click())
+  await settle(() => !document.querySelector('[data-testid="figma-font-popover"]') && editor.state.doc.nodes[t.id].textStyle?.fontId !== 'default')
+
+  const robotoId = editor.state.doc.nodes[t.id].textStyle!.fontId
+  expect(editor.state.doc.fonts?.[robotoId]?.postscript).toBe('Roboto-Regular')
+  // Variable font exposes full Figma/Sketch weight + italic presets
+  const styleSelect = mount.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')!
+  const styleLabels = [...styleSelect.querySelectorAll('option')].map((o) => o.textContent)
+  expect(styleLabels).toEqual(expect.arrayContaining(['Thin', 'Regular', 'Medium', 'SemiBold', 'Bold', 'Black', 'Italic', 'Bold Italic']))
+
+  // Switch to JetBrains Mono -> previously attached unused Roboto bundled font is pruned automatically
+  await act(async () => trigger.click())
+  await settle(() => !!document.querySelector('[data-testid="figma-font-popover"]'))
+  const search2 = document.querySelector<HTMLInputElement>('[data-testid="figma-font-popover"] input[aria-label="搜索字体"]')!
+  typeInput(search2, 'JetBrains')
+  const jbItem = document.querySelector<HTMLButtonElement>('[data-testid="figma-font-popover"] .figma-font-item')!
+  await act(async () => jbItem.click())
+  await settle(() => !document.querySelector('[data-testid="figma-font-popover"]') && editor.state.doc.nodes[t.id].textStyle?.fontId !== robotoId)
+
+  const jbId = editor.state.doc.nodes[t.id].textStyle!.fontId
+  expect(editor.state.doc.fonts?.[jbId]?.postscript).toBe('JetBrainsMono-Regular')
+  expect(editor.state.doc.fonts?.[robotoId]).toBeUndefined()
+  expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(1)
+})

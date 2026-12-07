@@ -1,0 +1,54 @@
+{
+  "family": "Nunito",
+  "version": "Version 3.602",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/nunito",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/nunito/OFL.txt",
+      "bytes": 4385,
+      "sha1": "ea1d3dd9f212f4cdc16caa33faa6ebe48860a8c4",
+      "sha256": "580df76c95a1ec5ab878ceb25bb3d85c6a076804e9c970c8c6972aea775fdf65"
+    },
+    {
+      "file": "Nunito-Variable.ttf",
+      "upstreamFile": "Nunito[wght].ttf",
+      "style": "Regular",
+      "postscript": "Nunito-ExtraLight",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          200.0,
+          1000.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/nunito/Nunito%5Bwght%5D.ttf",
+      "bytes": 276932,
+      "sha1": "3aff2b496d7aa7ad6fe47df4413e31674533c0b8",
+      "sha256": "bb55a5ca5c2042335b3991af27c4d0705d0ef41cac6164ac737fd8f2a1e85207"
+    },
+    {
+      "file": "Nunito-Italic.ttf",
+      "upstreamFile": "Nunito-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Nunito-ExtraLightItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          200.0,
+          1000.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/nunito/Nunito-Italic%5Bwght%5D.ttf",
+      "bytes": 281832,
+      "sha1": "3f81c2024fc121cd65758e6ffb89380fb9b2f14a",
+      "sha256": "b520cc871868b0acfca1beda875df7f4a44ebce914f8a89f83977fc9c09529c8"
+    }
+  ]
+}

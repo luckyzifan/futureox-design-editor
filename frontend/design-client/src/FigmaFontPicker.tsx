@@ -16,6 +16,7 @@ import type { Editor } from './engine'
 import {
   activeDigestSourceFontKey,
   buildUnifiedFontFamilies,
+  ensureBundledFamilyPreviews,
   ensureLiveFontPreviews,
   familyPreviewCssStack,
   filterUnifiedFontFamilies,
@@ -136,10 +137,6 @@ export function useUnifiedFontCatalog(params: {
     void epoch
     return readCachedLocalFonts(native)
   }, [native, epoch])
-
-  useEffect(() => {
-    ensureLiveFontPreviews(params.docFonts, params.draftFonts)
-  }, [params.docFonts, params.draftFonts])
 
   const digestActiveKey = activeDigestSourceFontKey(params.activeFontId)
   const families = useMemo(
@@ -278,6 +275,14 @@ export function FigmaFontPicker({
     () => filtered.slice(0, visibleLimit),
     [filtered, visibleLimit],
   )
+
+  // Load CSS @font-face previews lazily only when the font picker popover is actually open,
+  // avoiding startup decode/network overhead across all 21+ bundled families on app boot.
+  useEffect(() => {
+    if (!open) return
+    ensureLiveFontPreviews(docFonts, draftFonts)
+    ensureBundledFamilyPreviews(visibleFamilies)
+  }, [open, docFonts, draftFonts, visibleFamilies])
 
   const loadLocalCatalog = useCallback(
     async (forceRefresh = false) => {
@@ -444,16 +449,33 @@ export function FigmaFontPicker({
 
   const handleListKeyDown = (event: ReactKeyboardEvent) => {
     if (event.nativeEvent.isComposing) return
+    const moveHighlight = (nextIndex: number) => {
+      const clamped = Math.max(0, Math.min(filtered.length - 1, nextIndex))
+      if (clamped >= visibleLimit - 4) setVisibleLimit((limit) => Math.max(limit, clamped + RENDER_STEP_COUNT))
+      setHighlightIndex(clamped)
+      requestAnimationFrame(() => {
+        const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[clamped + (allowInherit && !query && tab === 'all' && onSelectInherit ? 1 : 0)]
+        option?.scrollIntoView?.({ block: 'nearest' })
+      })
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      setHighlightIndex((prev) => {
-        const next = Math.min(filtered.length - 1, prev + 1)
-        if (next >= visibleLimit - 4) setVisibleLimit((limit) => limit + RENDER_STEP_COUNT)
-        return Math.max(0, next)
-      })
+      moveHighlight(highlightIndex + 1)
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
-      setHighlightIndex((prev) => Math.max(0, prev - 1))
+      moveHighlight(highlightIndex - 1)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      moveHighlight(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      moveHighlight(filtered.length - 1)
+    } else if (event.key === 'PageDown') {
+      event.preventDefault()
+      moveHighlight(highlightIndex + 8)
+    } else if (event.key === 'PageUp') {
+      event.preventDefault()
+      moveHighlight(highlightIndex - 8)
     } else if (event.key === 'Enter') {
       const target = filtered[highlightIndex]
       if (target) {

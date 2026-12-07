@@ -19,6 +19,30 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const FIG_KIWI_VERSION: u32 = 106;
 
+fn fig_style_name(weight: f32, italic: bool) -> &'static str {
+    let w = if weight.is_finite() { weight } else { 400. };
+    match (w, italic) {
+        (w, false) if w < 150. => "Thin",
+        (w, true) if w < 150. => "Thin Italic",
+        (w, false) if w < 250. => "Extra Light",
+        (w, true) if w < 250. => "Extra Light Italic",
+        (w, false) if w < 350. => "Light",
+        (w, true) if w < 350. => "Light Italic",
+        (w, false) if w < 450. => "Regular",
+        (w, true) if w < 450. => "Italic",
+        (w, false) if w < 550. => "Medium",
+        (w, true) if w < 550. => "Medium Italic",
+        (w, false) if w < 650. => "Semi Bold",
+        (w, true) if w < 650. => "Semi Bold Italic",
+        (w, false) if w < 750. => "Bold",
+        (w, true) if w < 750. => "Bold Italic",
+        (w, false) if w < 850. => "Extra Bold",
+        (w, true) if w < 850. => "Extra Bold Italic",
+        (_, false) => "Black",
+        (_, true) => "Black Italic",
+    }
+}
+
 // Layer defaults and TextData.styleOverrideTable entries are both
 // NodeChange messages, with the same FontVariation[] field.
 fn font_variations(axes: &[crate::font::TextVariation], weight: Option<(usize, f32)>) -> Result<Value, Error> {
@@ -577,6 +601,7 @@ struct FigExporter<'a> {
     used_guids: HashSet<(u32, u32)>,
     next_local_by_session: HashMap<u32, u32>,
     font_names: HashMap<String, Option<super::face::Name>>,
+    font_has_wght: HashMap<String, bool>,
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
     omitted_preset_formats: BTreeSet<String>,
@@ -595,6 +620,7 @@ impl<'a> FigExporter<'a> {
             used_guids: HashSet::from([(0, 0)]),
             next_local_by_session: HashMap::new(),
             font_names: HashMap::new(),
+            font_has_wght: HashMap::new(),
             images: BTreeMap::new(),
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
@@ -1567,33 +1593,115 @@ impl<'a> FigExporter<'a> {
         Ok(())
     }
 
-    fn selected_face(&mut self, id: &str, source: Option<&super::face::Name>, fallback: &str) -> super::face::Name {
+    fn font_has_wght(&mut self, id: &str) -> bool {
+        if let Some(&cached) = self.font_has_wght.get(id) {
+            return cached;
+        }
+        let has_wght = self
+            .doc
+            .fonts
+            .get(id)
+            .and_then(|resource| {
+                let b64 = resource.data.rsplit(',').next()?;
+                let bytes = BASE64.decode(b64).ok()?;
+                let face = ttf_parser::Face::parse(&bytes, resource.index).ok()?;
+                Some(
+                    face.variation_axes()
+                        .into_iter()
+                        .any(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght")),
+                )
+            })
+            .unwrap_or(false);
+        self.font_has_wght.insert(id.to_owned(), has_wght);
+        has_wght
+    }
+
+    fn selected_face(
+        &mut self,
+        id: &str,
+        source: Option<&super::face::Name>,
+        source_hint: Option<&str>,
+        weight: f32,
+        italic: bool,
+    ) -> super::face::Name {
         use super::face::Name;
+        let fallback_style = fig_style_name(weight, italic);
         if let Some(resource) = self.doc.fonts.get(id) {
-            let face = self.font_names.entry(id.to_owned()).or_insert_with(|| Name::resource(resource));
+            let has_wght = self.font_has_wght(id);
+            let face = self
+                .font_names
+                .entry(id.to_owned())
+                .or_insert_with(|| Name::resource(resource));
             if let Some(face) = face {
                 // A named instance and the variable font's default instance
                 // can share a PostScript name. Keep the attested source
                 // style only for the same family and physical face.
-                if let Some(original) = source.filter(|n| n.family == face.family &&
-                    ((!n.postscript.is_empty() && n.postscript == face.postscript) ||
-                        (n.postscript.is_empty() && n.style == face.style))) {
+                if let Some(original) = source.filter(|n| {
+                    n.family == face.family
+                        && ((!n.postscript.is_empty() && n.postscript == face.postscript)
+                            || (n.postscript.is_empty() && n.style == face.style))
+                }) {
                     return original.clone();
                 }
-                return face.clone();
+                let mut resolved = face.clone();
+                if has_wght {
+                    let is_italic = italic || super::style_italic(&resolved.style);
+                    resolved.style = fig_style_name(weight, is_italic).into();
+                }
+                return resolved;
             }
         }
-        if id == "default" && let Some(name) = source {
-            return name.clone();
+        if id == "default" {
+            if let Some(name) = source {
+                return name.clone();
+            }
+            if let Some(hint) = source_hint.filter(|s| {
+                !s.trim().is_empty() && s.len() <= 200 && !s.chars().any(char::is_control)
+            }) {
+                let hint_italic = italic || super::style_italic(hint);
+                let hint_weight = if (weight - 400.).abs() <= 0.5 {
+                    hint.rsplit_once('-')
+                        .and_then(|(_, suffix)| super::style_weight(suffix))
+                        .unwrap_or(weight)
+                } else {
+                    weight
+                };
+                let hint_style = fig_style_name(hint_weight, hint_italic);
+                let family = hint.split('-').next().filter(|f| !f.trim().is_empty()).unwrap_or(hint);
+                let candidate = Name {
+                    family: family.trim().to_owned(),
+                    style: hint_style.into(),
+                    postscript: if hint.contains(' ') { String::new() } else { hint.to_owned() },
+                };
+                if candidate.valid() {
+                    return candidate;
+                }
+            }
         }
-        Name::fallback(fallback)
+        Name::fallback(fallback_style)
     }
 
     fn encode_text_fields(&mut self, n: &Node, m: &mut Map<String, Value>) -> Result<(), Error> {
         let style = n.text_style.as_deref().cloned().unwrap_or_default();
-        let font_style = if style.weight >= 600. { "Bold" } else { "Regular" };
-        let weights = super::weight::WeightSlots::read(self.doc,n);
-        let base = self.selected_face(&style.font_id, weights.names.layer.as_ref(), font_style);
+        let weights = super::weight::WeightSlots::read(self.doc, n);
+        let retained_source = crate::interop::sketch_binding(self.doc, n, "sketchSourceFonts")
+            .and_then(|s| serde_json::from_str::<crate::design_system::FontSource>(s).ok());
+        let font_source = self
+            .doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.font_sources.get(&n.id))
+            .or(retained_source.as_ref());
+        let layer_hint = font_source
+            .and_then(|s| s.style.as_deref())
+            .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
+        let base = self.selected_face(
+            &style.font_id,
+            weights.names.layer.as_ref(),
+            layer_hint,
+            style.weight,
+            false,
+        );
         m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         let h_align = match style.align.as_str() {
@@ -1663,7 +1771,15 @@ impl<'a> FigExporter<'a> {
             m.insert("listSpacing".into(), json!(spacing));
         }
         encode_open_type(&style.features, m);
-        let weight = weights.layer.filter(|_|n.text_style.is_some()).map(|i|(i,style.weight));
+        let base_has_wght = self.font_has_wght(&style.font_id);
+        let weight = weights
+            .layer
+            .filter(|_| n.text_style.is_some())
+            .map(|i| (i, style.weight))
+            .or_else(|| {
+                (n.text_style.is_some() && base_has_wght)
+                    .then_some((style.variations.len(), style.weight))
+            });
         if weight.is_some() || !style.variations.is_empty() {
             m.insert("fontVariations".into(), font_variations(&style.variations, weight)?);
         }
@@ -1686,7 +1802,13 @@ impl<'a> FigExporter<'a> {
                 }
                 let mut entry = Map::new();
                 entry.insert("styleID".into(), json!(style_id));
-                let weight = weights.position(run).zip(run.weight);
+                let id = run.font_id.as_deref().unwrap_or(&style.font_id);
+                let run_has_wght = self.font_has_wght(id);
+                let weight = weights.position(run).zip(run.weight).or_else(|| {
+                    run.weight
+                        .filter(|_| run_has_wght)
+                        .map(|w| (run.variations.as_deref().unwrap_or(&style.variations).len(), w))
+                });
                 if weight.is_some() || run.variations.is_some() {
                     let axes = run.variations.as_deref().unwrap_or(&style.variations);
                     entry.insert("fontVariations".into(), font_variations(axes, weight)?);
@@ -1695,7 +1817,10 @@ impl<'a> FigExporter<'a> {
                     entry.insert("fontSize".into(), json!(sz));
                 }
                 let original = weights.names.range(run);
-                let id = run.font_id.as_deref().unwrap_or(&style.font_id);
+                let run_hint = font_source
+                    .and_then(|s| s.runs.get(&ri.to_string()))
+                    .map(String::as_str)
+                    .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
                 // With an attested base, a clear or an explicit numeric axis
                 // needs no new FontName. Keep an absent override inherited.
                 let inherits = original.is_none() && weights.names.layer.is_some()
@@ -1703,17 +1828,12 @@ impl<'a> FigExporter<'a> {
                     (weight.is_some() || run.weight.is_none() ||
                         run.weight == super::style_weight(&base.style));
                 if !inherits && (original.is_some() || run.font_id.is_some() || run.weight.is_some() || run.italic) {
-                    let bold = run.weight.unwrap_or(style.weight) >= 600.;
-                    let fstyle = match (bold, run.italic) {
-                        (true, true) => "Bold Italic",
-                        (true, false) => "Bold",
-                        (false, true) => "Italic",
-                        (false, false) => "Regular",
-                    };
+                    let run_weight = run.weight.unwrap_or(style.weight);
+                    let fstyle = fig_style_name(run_weight, run.italic);
                     let name = if original.is_none() && id == style.font_id && weights.names.layer.is_some() {
                         super::face::Name { family: base.family.clone(), style: fstyle.into(), postscript:String::new() }
                     } else {
-                        self.selected_face(id, original, fstyle)
+                        self.selected_face(id, original, run_hint, run_weight, run.italic)
                     };
                     entry.insert("fontName".into(), json!(name));
                 }

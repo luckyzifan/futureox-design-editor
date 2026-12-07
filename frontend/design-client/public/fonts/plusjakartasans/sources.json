@@ -1,0 +1,54 @@
+{
+  "family": "Plus Jakarta Sans",
+  "version": "Version 2.071;gftools[0.9.30]",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/plusjakartasans",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/plusjakartasans/OFL.txt",
+      "bytes": 4402,
+      "sha1": "06a13446af986261b9604de9c012035fd95b193d",
+      "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99"
+    },
+    {
+      "file": "PlusJakartaSans-Variable.ttf",
+      "upstreamFile": "PlusJakartaSans[wght].ttf",
+      "style": "Regular",
+      "postscript": "PlusJakartaSans-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          400.0,
+          800.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf",
+      "bytes": 176288,
+      "sha1": "c1944a75be1fe04f2484038968cfa7b08383ed31",
+      "sha256": "89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8"
+    },
+    {
+      "file": "PlusJakartaSans-Italic.ttf",
+      "upstreamFile": "PlusJakartaSans-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "PlusJakartaSans-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          400.0,
+          800.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/plusjakartasans/PlusJakartaSans-Italic%5Bwght%5D.ttf",
+      "bytes": 183188,
+      "sha1": "d88be0965c903c33b25f9af85c3d7f169945ae96",
+      "sha256": "9529eb888668b6a3c6dd75b6341a2fc5263fb6c9e788822e6117c29dd9e8b115"
+    }
+  ]
+}

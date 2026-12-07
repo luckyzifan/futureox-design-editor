@@ -25,11 +25,7 @@ fn decode(data: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 fn face_name(face: &ttf_parser::Face<'_>, name_id: u16) -> Option<String> {
-    face.names()
-        .into_iter()
-        .filter(|n| n.name_id == name_id)
-        .find_map(|n| n.to_string())
-        .filter(|s| !s.is_empty())
+    crate::font::face_name_value(face, &[name_id])
 }
 fn check_embedding(face: &ttf_parser::Face<'_>) -> Result<(), Error> {
     if face.tables().os2.is_some()
@@ -77,12 +73,14 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
             .unwrap_or_else(|| font.family.clone());
         let hash = Sha1::digest(&bytes);
         let hex = format!("{hash:x}");
+        let mut duplicate_ref = false;
         if let Some(previous) = names.insert(name.clone(), (hex.clone(), font.index)) {
             if previous != (hex.clone(), font.index) {
                 return Err(invalid(format!(
                     "Conflicting embedded fonts share Sketch PostScript name `{name}`"
                 )));
             }
+            duplicate_ref = true;
         }
         // A collection must carry all its data; no subsetting or license-table removal.
         // Check every face because all of them are transmitted in the collection.
@@ -100,10 +98,20 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
         } else {
             "ttf"
         };
-        refs.push(json!({"_class":"fontReference", "fontFamilyName":font.family,
-            "fontFileName":format!("{hex}.{suffix}"),"options":0,"postscriptNames":[name],
-            "fontData":{"_class":"MSJSONOriginalDataReference","_ref_class":"MSFontData",
-                "_ref":format!("fonts/{hex}"),"data":{"_data":STANDARD.encode(&bytes)},"sha1":{"_data":STANDARD.encode(hash)}}}));
+        let family_name = crate::font::face_name_value(
+            &face,
+            &[
+                ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+                ttf_parser::name_id::FAMILY,
+            ],
+        )
+        .unwrap_or_else(|| font.family.clone());
+        if !duplicate_ref {
+            refs.push(json!({"_class":"fontReference", "fontFamilyName":family_name,
+                "fontFileName":format!("{hex}.{suffix}"),"options":0,"postscriptNames":[name],
+                "fontData":{"_class":"MSJSONOriginalDataReference","_ref_class":"MSFontData",
+                    "_ref":format!("fonts/{hex}"),"data":{"_data":STANDARD.encode(&bytes)},"sha1":{"_data":STANDARD.encode(hash)}}}));
+        }
         identities.push(json!({"sha1":hex,"id":id,"index":font.index,"family":font.family,"postscript":font.postscript,"name":name}));
     }
     if let Some(value) = doc.design_system.as_ref().and_then(|s| s.sketch_containers.get("nonEmbeddedFontReferences")) {
@@ -201,12 +209,24 @@ pub(crate) fn import_fonts(
                 "Sketch embedded font SHA-1 does not match its bytes",
             ));
         }
-        let native = identities
-            .and_then(|v| v.get(position))
-            .filter(|v| v["sha1"] == hex);
         let postscript_names = reference["postscriptNames"]
             .as_array()
             .ok_or_else(|| invalid("Sketch font postscriptNames must be an array"))?;
+        let native = identities
+            .and_then(|v| v.get(position))
+            .filter(|v| v["sha1"] == hex)
+            .or_else(|| {
+                identities.and_then(|list| {
+                    list.iter().find(|v| {
+                        v["sha1"] == hex
+                            && v["name"].as_str().is_some_and(|n| {
+                                postscript_names
+                                    .iter()
+                                    .any(|ps| ps.as_str() == Some(n))
+                            })
+                    })
+                })
+            });
         let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
         // A native identity selects the exact collection face. External Sketch
         // references can expose several faces from a single embedded collection.

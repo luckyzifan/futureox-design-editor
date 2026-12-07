@@ -1,3 +1,4 @@
+import { isBundledTypeface } from './bundled-import-fonts'
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -127,6 +128,47 @@ function resolveWholeLayerSourceFonts(doc: DesignDocument, node: DesignNode) {
 export type FontEditResult = { status: 'committed' | 'unchanged' | 'blocked' | 'rejected'; changedNodes: number; changedReferences: number; visitedNodes: number; visitedRuns: number; skippedLocked: number; skippedLinked: number; inherited: number; message: string }
 const emptyResult = (message: string): FontEditResult => ({ status: 'blocked', changedNodes: 0, changedReferences: 0, visitedNodes: 0, visitedRuns: 0, skippedLocked: 0, skippedLinked: 0, inherited: 0, message })
 
+function isFontReferencedInDocument(doc: DesignDocument, fontId: string): boolean {
+  for (const node of Object.values(doc.nodes)) {
+    if (node.textStyle?.fontId === fontId) return true
+    if (node.textStyle?.fallbacks?.includes(fontId)) return true
+    if (node.textRuns?.some(run => run.fontId === fontId)) return true
+    if (node.instance?.overrides) {
+      for (const override of Object.values(node.instance.overrides)) {
+        const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
+        if (ts?.fontId === fontId || ts?.fallbacks?.includes(fontId)) return true
+        const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
+        if (runs?.some(run => run?.fontId === fontId)) return true
+      }
+    }
+  }
+  for (const style of Object.values(doc.designSystem?.styles ?? {})) {
+    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') continue
+    const ts = style.value as { fontId?: string; fallbacks?: string[] }
+    if (ts.fontId === fontId) return true
+    if (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId)) return true
+  }
+  const sourceLayouts = doc.designSystem?.sketchContainers?.textSourceLayouts as Record<string, { instances?: Record<string, { fontId?: string }> }> | undefined
+  if (sourceLayouts) {
+    for (const entry of Object.values(sourceLayouts)) {
+      if (entry?.instances && Object.values(entry.instances).some(inst => inst?.fontId === fontId)) return true
+    }
+  }
+  return false
+}
+
+function pruneReplacedBundledFonts(doc: DesignDocument, candidates: ReadonlySet<string>, keepId: string) {
+  if (!doc.fonts || !candidates.size) return
+  let next: DesignDocument['fonts'] | undefined
+  for (const id of candidates) {
+    if (id === keepId || !isBundledTypeface(id) || !Object.hasOwn(doc.fonts, id)) continue
+    if (isFontReferencedInDocument(doc, id)) continue
+    next ??= { ...doc.fonts }
+    delete next[id]
+  }
+  if (next) doc.fonts = Object.keys(next).length ? next : undefined
+}
+
 /** Whole-layer application intentionally clears only run font overrides. */
 export function applySelectionFont(editor: Editor, ids: readonly string[], fontId: string, options: FontEditOptions = {}, resource?: FontResource): FontEditResult {
   if (!commitPendingEdits(editor)) return emptyResult(editor.state.message)
@@ -135,6 +177,14 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
   if (!targets.targets.length) return emptyResult('请选择文字图层')
   let changedNodes = 0, changedReferences = 0, visitedRuns = 0
   const change = editor.change('应用所选文字字体', doc => {
+    const replacedBundled = new Set<string>()
+    for (const { id } of targets.targets) {
+      const n = doc.nodes[id]
+      if (n.textStyle?.fontId && isBundledTypeface(n.textStyle.fontId)) replacedBundled.add(n.textStyle.fontId)
+      for (const run of n.textRuns || []) {
+        if (run.fontId && isBundledTypeface(run.fontId)) replacedBundled.add(run.fontId)
+      }
+    }
     if (options.extraResources) {
       for (const item of options.extraResources) {
         doc.fonts = withFontResource(doc.fonts, item.id, item.resource)
@@ -165,6 +215,7 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
         if (nextWeight !== undefined) delete run.weight
       }
     }
+    pruneReplacedBundledFonts(doc, replacedBundled, fontId)
   }, undefined, targets.targets.map(target => target.id))
   return { ...targets, status: change?.status === 'rejected' ? 'rejected' : change?.status === 'committed' ? 'committed' : 'unchanged', changedNodes, changedReferences, visitedRuns,
     message: change?.status === 'rejected' ? change.message : `已应用 ${changedNodes} 个文字图层` }

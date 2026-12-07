@@ -394,7 +394,11 @@ fn write_text_operators(
     let portable = fonts.portable_text();
     let fonts = &portable;
     let layout = fonts.node_layout(node, Some(node.width))?;
-    if layout.glyphs.iter().any(|g| g.path_transform.is_some()) {
+    if layout
+        .glyphs
+        .iter()
+        .any(|g| g.path_transform.is_some() || fonts.glyph_needs_outline_for_pdf(g))
+    {
         return Ok(false);
     }
     // Glyph ids and per-instance advances grouped per font resource.
@@ -967,9 +971,20 @@ struct Pdf {
     shading_list: Vec<(String, usize)>,
     images: BTreeMap<String, (String, u32, u32)>,
     image_list: Vec<(String, usize)>,
-    fonts: BTreeMap<String, String>,
+    fonts: BTreeMap<String, usize>,
+    font_records: Vec<PdfFontRecord>,
     font_list: Vec<(String, usize)>,
     icc_spaces: BTreeMap<Vec<u8>, usize>,
+}
+
+struct PdfFontRecord {
+    name: String,
+    base: String,
+    cff: bool,
+    upem: f64,
+    descriptor_number: usize,
+    descendant_number: usize,
+    widths: BTreeMap<u16, u32>,
 }
 
 impl Pdf {
@@ -987,6 +1002,7 @@ impl Pdf {
             images: BTreeMap::new(),
             image_list: Vec::new(),
             fonts: BTreeMap::new(),
+            font_records: Vec::new(),
             font_list: Vec::new(),
             icc_spaces: BTreeMap::new(),
         }
@@ -1196,8 +1212,12 @@ impl Pdf {
         id: &str,
         widths: &BTreeMap<u16, u32>,
     ) -> Result<String, String> {
-        if let Some(name) = self.fonts.get(id) {
-            return Ok(name.clone());
+        if let Some(&record_index) = self.fonts.get(id) {
+            let record = &mut self.font_records[record_index];
+            for (&gid, &advance) in widths {
+                record.widths.entry(gid).or_insert(advance);
+            }
+            return Ok(record.name.clone());
         }
         let face =
             ttf_parser::Face::parse(bytes, 0).map_err(|_| format!("Corrupt font resource {id}"))?;
@@ -1205,23 +1225,6 @@ impl Pdf {
         // Font-unit metrics rescale into glyph space (1000 units per em).
         let glyph_units = |value: f64| (value * 1000. / upem).round() as i64;
         let base = postscript_name(&face, id);
-        // Consecutive glyph runs share one `gid [w ...]` entry.
-        let gids: Vec<u16> = widths.keys().copied().collect();
-        let mut w = String::from("/W [");
-        let mut index = 0;
-        while index < gids.len() {
-            let mut end = index;
-            while end + 1 < gids.len() && gids[end + 1] == gids[end] + 1 {
-                end += 1;
-            }
-            let _ = write!(w, " {} [", gids[index]);
-            for gid in &gids[index..=end] {
-                let _ = write!(w, " {}", glyph_units(f64::from(widths[gid])));
-            }
-            w.push_str(" ]");
-            index = end + 1;
-        }
-        w.push(']');
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
         let cff = face.tables().cff.is_some();
         let file_dictionary = if cff {
@@ -1246,8 +1249,8 @@ impl Pdf {
             .tables()
             .post
             .map_or(0., |post| f64::from(post.italic_angle));
-        // Symbolic (4) plus italic (64) when the face says so.
-        let flags = 4 | (u32::from(face.is_italic()) * 64);
+        // Symbolic (4) plus italic (64) when the face says so (italic or oblique).
+        let flags = 4 | (u32::from(face.is_italic() || face.is_oblique()) * 64);
         let cap = face
             .tables()
             .os2
@@ -1266,18 +1269,26 @@ impl Pdf {
             if cff { 3 } else { 2 },
         );
         let descriptor_number = self.add_object(descriptor.into_bytes());
-        let descendant = format!(
-            "<< /Type/Font/Subtype/CIDFontType{}/BaseFont/{base}/CIDSystemInfo <</Registry (Adobe)/Ordering (Identity)/Supplement 0>>/FontDescriptor {descriptor_number} 0 R/DW 1000 {w}{} >>",
-            if cff { 0 } else { 2 },
-            if cff { "" } else { "/CIDToGIDMap/Identity" },
-        );
-        let descendant_number = self.add_object(descendant.into_bytes());
+        // Reserve the CIDFont descendant object now; its /W width table is
+        // serialized in `Pdf::finish` after every text node on the page has
+        // merged its glyph advances.
+        let descendant_number = self.add_object(Vec::new());
         let type0 = format!(
             "<< /Type/Font/Subtype/Type0/BaseFont/{base}/Encoding/Identity-H/DescendantFonts [{descendant_number} 0 R] >>"
         );
         let type0_number = self.add_object(type0.into_bytes());
         let name = format!("/F{}", self.font_list.len());
-        self.fonts.insert(id.to_owned(), name.clone());
+        let record_index = self.font_records.len();
+        self.font_records.push(PdfFontRecord {
+            name: name.clone(),
+            base,
+            cff,
+            upem,
+            descriptor_number,
+            descendant_number,
+            widths: widths.clone(),
+        });
+        self.fonts.insert(id.to_owned(), record_index);
         self.font_list.push((name.clone(), type0_number));
         Ok(name)
     }
@@ -1305,6 +1316,33 @@ impl Pdf {
     }
 
     fn finish(mut self, width: f64, height: f64) -> Result<Vec<u8>, String> {
+        for record in &self.font_records {
+            let glyph_units = |value: f64| (value * 1000. / record.upem).round() as i64;
+            let gids: Vec<u16> = record.widths.keys().copied().collect();
+            let mut w = String::from("/W [");
+            let mut index = 0;
+            while index < gids.len() {
+                let mut end = index;
+                while end + 1 < gids.len() && gids[end + 1] == gids[end] + 1 {
+                    end += 1;
+                }
+                let _ = write!(w, " {} [", gids[index]);
+                for gid in &gids[index..=end] {
+                    let _ = write!(w, " {}", glyph_units(f64::from(record.widths[gid])));
+                }
+                w.push_str(" ]");
+                index = end + 1;
+            }
+            w.push(']');
+            let descendant = format!(
+                "<< /Type/Font/Subtype/CIDFontType{}/BaseFont/{}/CIDSystemInfo <</Registry (Adobe)/Ordering (Identity)/Supplement 0>>/FontDescriptor {} 0 R/DW 1000 {w}{} >>",
+                if record.cff { 0 } else { 2 },
+                record.base,
+                record.descriptor_number,
+                if record.cff { "" } else { "/CIDToGIDMap/Identity" },
+            );
+            self.objects[record.descendant_number - 5] = descendant.into_bytes();
+        }
         let space = self.working_color_space()?;
         let resources = self.resource_dictionary(&space, None);
         // Calculate blend functions before the reader converts to the
@@ -1362,13 +1400,7 @@ impl Pdf {
 /// PostScript name of a face sanitized into a PDF name token; falls back to
 /// a stable name derived from the font resource id.
 fn postscript_name(face: &ttf_parser::Face, id: &str) -> String {
-    let raw = face
-        .names()
-        .into_iter()
-        .find(|name| {
-            name.name_id == ttf_parser::name::name_id::POST_SCRIPT_NAME && name.is_unicode()
-        })
-        .and_then(|name| name.to_string())
+    let raw = crate::font::face_name_value(face, &[ttf_parser::name::name_id::POST_SCRIPT_NAME])
         .unwrap_or_else(|| format!("Font{id}"));
     let sanitized: String = raw
         .chars()
