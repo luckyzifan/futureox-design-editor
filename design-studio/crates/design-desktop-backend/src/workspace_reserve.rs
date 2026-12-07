@@ -144,7 +144,7 @@ pub(super) fn replenish(database: &Path) -> bool {
         let _ = fs::remove_file(&staging);
         return false;
     }
-    let linked = crate::storage::publish_new_file(&staging, &path);
+    let linked = fs::hard_link(&staging, &path);
     let _ = fs::remove_file(&staging);
     if linked.is_err() {
         return false;

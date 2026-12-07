@@ -33,12 +33,11 @@ fn sync_directory(parent: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        // Windows exposes no directory handle flush through std and this crate
-        // forbids unsafe. Publication already used an atomic hard link, so make
-        // the directory flush best-effort instead of reporting every save as
-        // unconfirmed.
         let _ = parent;
-        Ok(())
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "directory flush is unavailable on this platform",
+        ))
     }
 }
 pub(crate) fn save_new(
@@ -120,9 +119,8 @@ fn save_with_hooks(
     before_publish()?;
     cancelled(cancel)?;
     // std::fs::rename can overwrite a racing target. A same-directory hard link
-    // is atomic create-if-absent; FAT/exFAT/SMB fall back to a create_new
-    // reservation plus rename so saves still succeed without hard links.
-    crate::storage::publish_new_file(&temp.0, path).map_err(
+    // is atomic create-if-absent; unsupported filesystems fail without fallback.
+    fs::hard_link(&temp.0, path).map_err(
         |_| "Sketch destination appeared or atomic publication failed; existing file retained",
     )?;
     let cleanup = fs::remove_file(&temp.0);

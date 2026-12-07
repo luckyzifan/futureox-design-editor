@@ -12,7 +12,7 @@ use base64::Engine as _;
 use futureox_design_desktop_backend::{Backend, BackendError, protocol, workspace::WorkspaceStore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, Executor, sqlite::{SqliteConnectOptions, SqliteConnection}};
+use sqlx::{Connection, Executor, sqlite::SqliteConnection};
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Cursor, Write},
@@ -178,7 +178,7 @@ impl TestWorkspace {
     }
 
     async fn sqlite_conn(&self) -> SqliteConnection {
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&self.db()))
+        SqliteConnection::connect(&format!("sqlite://{}", self.db().display()))
             .await
             .unwrap()
     }
@@ -614,7 +614,7 @@ async fn subprocess_sigkill_mid_autosave_reopens_last_cas_revision_and_cleans_st
                     .unwrap();
                 rt.block_on(async move {
                     let mut conn =
-                        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&lock_db))
+                        SqliteConnection::connect(&format!("sqlite://{}", lock_db.display()))
                             .await
                             .unwrap();
                     conn.execute("BEGIN IMMEDIATE").await.unwrap();
@@ -752,7 +752,7 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
     let hot_db = hot_dir.join("workspace.sqlite3");
     fs::copy(ws.db(), &hot_db).unwrap();
     {
-        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&hot_db))
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", hot_db.display()))
             .await
             .unwrap();
         conn.execute("PRAGMA journal_mode=DELETE").await.unwrap();
@@ -813,7 +813,7 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
     let wal_db = wal_dir.join("workspace.sqlite3");
     fs::copy(ws.db(), &wal_db).unwrap();
     {
-        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&wal_db))
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", wal_db.display()))
             .await
             .unwrap();
         conn.execute("PRAGMA journal_mode=WAL").await.unwrap();
@@ -1070,7 +1070,7 @@ async fn sqlite_quota_exhaustion_and_storage_full_report_507_preserve_revision_a
     let quota_v1_db = ws.root.join("quota-v1.sqlite3");
     File::create(&quota_v1_db).unwrap();
     {
-        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&quota_v1_db))
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", quota_v1_db.display()))
             .await
             .unwrap();
         for sql in [

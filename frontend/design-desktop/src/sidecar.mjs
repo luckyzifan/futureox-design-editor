@@ -344,15 +344,30 @@ export class Sidecar extends EventEmitter {
     if (this.closed) return Promise.resolve(true)
     this.termination = (async () => {
       if (this.platform === 'win32' && Number.isInteger(this.child.pid)) {
-        await this.killTree(this.child.pid)
+        if (!this.exited) await this.killTree(this.child.pid)
         if (await this.waitForExit(2_000)) return true
         if (!this.exited) this.child.kill('SIGKILL')
         return await this.waitForExit(2_000)
       }
       if (!this.exited) this.child.kill('SIGTERM')
-      if (await this.waitForExit(1_000)) return true
+      let timer
+      const exited = await Promise.race([
+        this.exitPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), 1_000)
+        }),
+      ])
+      clearTimeout(timer)
+      if (exited) return true
       if (!this.exited) this.child.kill('SIGKILL')
-      return await this.waitForExit(2_000)
+      const reaped = await Promise.race([
+        this.exitPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), 2_000)
+        }),
+      ])
+      clearTimeout(timer)
+      return reaped
     })()
     return this.termination
   }

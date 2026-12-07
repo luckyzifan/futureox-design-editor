@@ -1426,7 +1426,7 @@ fn promote_synced_journal_next(
     if fs::rename(&next_path, &published).is_err() {
         return Ok(None);
     }
-    let _ = crate::storage::sync_directory(directory);
+    let _ = File::open(directory).and_then(|file| file.sync_all());
     Ok(Some(session))
 }
 

@@ -4,7 +4,7 @@
 use futureox_design_desktop_backend::{Backend, workspace::WorkspaceStore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, Executor, sqlite::{SqliteConnectOptions, SqliteConnection}};
+use sqlx::{Connection, Executor, sqlite::SqliteConnection};
 use std::{
     fs,
     path::PathBuf,
@@ -37,7 +37,7 @@ impl Fixture {
         self.0.join("workspace.sqlite3")
     }
     async fn connection(&self) -> SqliteConnection {
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&self.db()))
+        SqliteConnection::connect(&format!("sqlite://{}", self.db().display()))
             .await
             .unwrap()
     }
@@ -374,9 +374,10 @@ async fn autosave_recovery_killed_process_reopens_last_commit() {
                 .build()
                 .unwrap();
             runtime.block_on(async move {
-                let mut connection = SqliteConnection::connect_with(
-                    &SqliteConnectOptions::new().filename(&locked_db),
-                )
+                let mut connection = SqliteConnection::connect(&format!(
+                    "sqlite://{}",
+                    locked_db.display()
+                ))
                 .await
                 .unwrap();
                 connection.execute("BEGIN IMMEDIATE").await.unwrap();
@@ -682,7 +683,7 @@ mod signed_package_sidecar {
     use super::{Fixture, ID, document, sha256};
     use futureox_design_desktop_backend::workspace::WorkspaceStore;
     use serde_json::{Value, json};
-    use sqlx::{Connection, Executor, sqlite::{SqliteConnectOptions, SqliteConnection}};
+    use sqlx::{Connection, Executor, sqlite::SqliteConnection};
     use std::{
         fs,
         io::{BufRead, BufReader, Write},
@@ -866,7 +867,7 @@ mod signed_package_sidecar {
             .unwrap();
         runtime.block_on(async {
             let mut connection =
-                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+                SqliteConnection::connect(&format!("sqlite://{}", database.display()))
                     .await
                     .unwrap();
             connection.execute(statement).await.unwrap();
@@ -881,7 +882,7 @@ mod signed_package_sidecar {
             .unwrap();
         runtime.block_on(async {
             let mut connection =
-                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&database))
+                SqliteConnection::connect(&format!("sqlite://{}", database.display()))
                     .await
                     .unwrap();
             let value = sqlx::query_scalar::<_, i64>(statement)

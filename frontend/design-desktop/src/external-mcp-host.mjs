@@ -17,21 +17,6 @@ const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo)(?:$|[_-])/i
 const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_-])/i
 
-// .cmd/.bat files are not executable images on Windows and require cmd.exe.
-const WINDOWS_BATCH_RE = /\.(cmd|bat)$/i
-function cmdQuote(value) {
-  const text = String(value)
-  return /[\s"&|<>^]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-function spawnTarget(command, args) {
-  if (process.platform !== 'win32' || !WINDOWS_BATCH_RE.test(command)) return { command, args, options: {} }
-  return {
-    command: process.env.ComSpec || 'cmd.exe',
-    args: ['/d', '/s', '/c', `"${[command, ...args].map(cmdQuote).join(' ')}"`],
-    options: { windowsVerbatimArguments: true },
-  }
-}
-
 /** Conservative MCP tool danger classification (nomi-ai inferToolDanger pattern). */
 export function inferToolDanger(tool) {
   const ann = tool?.annotations
@@ -197,12 +182,9 @@ function createStdioClient(entry, baseEnv = process.env) {
 
   return {
     async connect() {
-      const target = spawnTarget(entry.command, entry.args || [])
-      proc = spawn(target.command, target.args, {
+      proc = spawn(entry.command, entry.args || [], {
         env: { ...baseEnv, ...(entry.env || {}) },
         stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        ...target.options,
       })
       let stderr = ''
       proc.on('error', err => {

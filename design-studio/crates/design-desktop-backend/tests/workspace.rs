@@ -1,6 +1,6 @@
 use futureox_design_desktop_backend::{Backend, protocol, workspace::WorkspaceStore};
 use serde_json::{Value, json};
-use sqlx::{Connection, Executor, sqlite::{SqliteConnectOptions, SqliteConnection}};
+use sqlx::{Connection, Executor, sqlite::SqliteConnection};
 use std::{
     fs,
     path::PathBuf,
@@ -26,7 +26,7 @@ impl Fixture {
         self.0.join("workspace.sqlite3")
     }
     async fn connection(&self) -> SqliteConnection {
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&self.db()))
+        SqliteConnection::connect(&format!("sqlite://{}", self.db().display()))
             .await
             .unwrap()
     }
@@ -380,7 +380,7 @@ async fn future_corrupt_and_unrelated_databases_are_retained_without_reset() {
     assert_eq!(fs::read(&broken).unwrap(), b"retained invalid database");
     let unrelated = f.0.join("unrelated.sqlite3");
     fs::write(&unrelated, []).unwrap();
-    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&unrelated))
+    let mut conn = SqliteConnection::connect(&format!("sqlite://{}", unrelated.display()))
         .await
         .unwrap();
     conn.execute("CREATE TABLE keep_me(value TEXT)")
