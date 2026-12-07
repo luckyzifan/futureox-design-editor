@@ -52,10 +52,8 @@ pub struct RenderFeatureFlags {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn default_worker_limit() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(8)
+    // One shared count for every native CPU fan-out (see `parallelism`).
+    crate::parallelism::workers()
 }
 
 /// One tile the renderer wants rasterised: level index, world-anchored

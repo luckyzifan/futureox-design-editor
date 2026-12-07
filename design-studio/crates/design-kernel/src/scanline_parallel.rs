@@ -52,10 +52,9 @@ pub(crate) fn workers() -> usize {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .clamp(1, 4)
+        // The shared kernel count. `map_rows` narrows it to whole bands of
+        // `MIN_ROWS` rows so a short region does not pay a thread per 10 rows.
+        crate::parallelism::workers()
     }
 }
 
@@ -89,7 +88,7 @@ where
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let worker_count = workers().min(height);
+        let worker_count = workers().min(height / MIN_ROWS as usize).max(1).min(height);
         let band_rows = height.div_ceil(worker_count);
         let mut failure: Option<E> = None;
         let f = &f;

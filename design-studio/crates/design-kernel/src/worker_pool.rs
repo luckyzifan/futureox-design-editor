@@ -15,8 +15,6 @@ use std::{
     time::Duration,
 };
 
-const MAX_POOL_WORKERS: usize = 7;
-
 struct BatchJob {
     id: u64,
     total: usize,
@@ -46,18 +44,20 @@ pub fn global() -> &'static WorkerPool {
 }
 
 impl WorkerPool {
+    /// The process-wide pool: one helper per available core beyond the caller.
+    /// The count comes from [`crate::parallelism`], so the pool, the tile
+    /// rasteriser and the scanline painter split work the same way.
     pub fn from_available_parallelism() -> Self {
-        let total = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
         // Caller participates directly in draining each batch, so N-1 parked
-        // helpers yield up to 8 concurrent threads without oversubscribing.
-        let helpers = total.saturating_sub(1).min(MAX_POOL_WORKERS);
+        // helpers yield N concurrent threads without oversubscribing.
+        let helpers = crate::parallelism::workers().saturating_sub(1);
         Self::new(helpers)
     }
 
     pub fn new(worker_count: usize) -> Self {
-        let worker_count = worker_count.min(MAX_POOL_WORKERS);
+        // An explicit request (tests, diagnostics) is honoured up to the same
+        // sanity bound; it never silently spawns an unbounded thread set.
+        let worker_count = worker_count.min(crate::parallelism::MAX_WORKERS);
         let queue = Arc::new((
             Mutex::new(QueueState {
                 shutdown: false,
@@ -87,7 +87,8 @@ impl WorkerPool {
         self.worker_count
     }
 
-    /// Total concurrent participants including the calling thread (`1..=8`).
+    /// Total concurrent participants including the calling thread
+    /// (`1..=crate::parallelism::MAX_WORKERS + 1`).
     pub fn concurrency(&self) -> usize {
         self.worker_count + 1
     }
