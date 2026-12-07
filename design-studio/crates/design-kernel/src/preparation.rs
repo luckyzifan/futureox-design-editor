@@ -54,6 +54,32 @@ fn bitmap_rotation_patch(engine: &Engine, value: &str) -> Result<crate::editing:
     node.transform = transform;
     Ok(crate::editing::DocumentPatch { nodes: BTreeMap::from([(id, Some(node))]), fields: Default::default() })
 }
+
+fn transform_only_patch(engine: &Engine, value: &str) -> Result<crate::editing::DocumentPatch, String> {
+    use std::collections::BTreeMap;
+    if value.len() > 65536 { return Err("Transform-only patch exceeds budget".into()); }
+    let transforms: BTreeMap<String, crate::math::Transform> = serde_json::from_str(value)
+        .map_err(|error| format!("Invalid transform-only patch: {error}"))?;
+    if transforms.is_empty() || transforms.len() > 16 {
+        return Err("Transform-only patch must affect 1 to 16 nodes".into());
+    }
+    let doc = engine.authored_document().ok_or("Missing transform-only document")?;
+    let mut nodes = BTreeMap::new();
+    let mut changed = false;
+    for (id, transform) in transforms {
+        let mut node = doc.nodes.get(&id).ok_or("Missing transform-only node")?.clone();
+        if !transform.0.iter().all(|value| value.is_finite()) {
+            return Err("Invalid transform-only patch".into());
+        }
+        if node.transform.0.iter().zip(&transform.0).any(|(a, b)| a.to_bits() != b.to_bits()) {
+            changed = true;
+        }
+        node.transform = transform;
+        nodes.insert(id, Some(node));
+    }
+    if !changed { return Err("Invalid transform-only patch".into()); }
+    Ok(crate::editing::DocumentPatch { nodes, fields: Default::default() })
+}
 fn session_owner() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     format!("{}-{}-{}", std::process::id(),
@@ -186,7 +212,7 @@ impl Preparation {
         }
         if method == "preparation_capabilities_v1" {
             return Ok(Reply { metadata: json!({"value":{"protocol":1,"emptyDeltaDerivation":true,"guardedPatchReceiptV1":true,
-                "bitmapRotationPatch":true,"nativeSourceSnapshot":cfg!(not(target_arch="wasm32"))}}), bytes: Vec::new() });
+                "bitmapRotationPatch":true,"transformOnlyPatch":true,"nativeSourceSnapshot":cfg!(not(target_arch="wasm32"))}}), bytes: Vec::new() });
         }
         if method == "derive_document_v1" { return self.derive(index, args); }
         if method == "reset_interaction_document" {
@@ -200,17 +226,19 @@ impl Preparation {
             return Ok(Reply { metadata: json!({"stateReceipt":null}), bytes: Vec::new() });
         }
         let mut bitmap_rotation = false;
+        let mut transform_only = false;
         let mut analytic_display_scale = None;
         if method == "apply_document_patch_with_damage" && args.len() > 1 {
             let options = args[1].as_object().ok_or("PATCH_GUARD_SCHEMA")?;
             bitmap_rotation = index == 0 && options.get("bitmapRotation").and_then(Value::as_bool) == Some(true);
+            transform_only = index == 0 && !bitmap_rotation && options.get("transformOnly").and_then(Value::as_bool) == Some(true);
             if index == 0 && !bitmap_rotation {
                 analytic_display_scale = options.get("analyticDisplayDamage").and_then(Value::as_f64)
                     .filter(|scale| (0.5 ..=64.).contains(scale));
             }
             let receipt = options.get("expectedBaseReceipt");
             if args.len() != 2 || options.is_empty() ||
-                options.len() != usize::from(bitmap_rotation) + usize::from(receipt.is_some()) + usize::from(analytic_display_scale.is_some())
+                options.len() != usize::from(bitmap_rotation) + usize::from(transform_only) + usize::from(receipt.is_some()) + usize::from(analytic_display_scale.is_some())
             {
                 return Err("PATCH_GUARD_SCHEMA".into());
             }
@@ -297,6 +325,7 @@ impl Preparation {
             "apply_document_patch_with_damage" => {
                 lane.source = None; lane.reusable = false;
                 let patch = if bitmap_rotation { bitmap_rotation_patch(engine, string(0)?)? }
+                    else if transform_only { transform_only_patch(engine, string(0)?)? }
                     else { serde_json::from_str(string(0)?).map_err(|e|format!("Invalid patch: {e}"))? };
                 let mut display_damage = None;
                 let damage = engine.apply_document_patch_with_display_damage(
@@ -837,6 +866,41 @@ mod tests {
         assert_eq!(compact.request("canvas", "render_png", &[json!(settings.to_string())]).unwrap().bytes,
             reference.request("canvas", "render_png", &[json!(settings.to_string())]).unwrap().bytes);
         assert_eq!(compact.request("canvas", "apply_document_patch_with_damage", &[json!(bitmap), guard]).err().unwrap(), "STALE_BASE");
+    }
+
+    #[test]
+    fn compact_transform_only_patch_handles_translation_and_matches_authored_patch() {
+        let mut pixels = Vec::new();
+        let image = image::RgbaImage::from_fn(8, 4, |x, y| image::Rgba([x as u8 * 20, y as u8 * 40, 45, 255]));
+        image.write_to(&mut std::io::Cursor::new(&mut pixels), image::ImageFormat::Png).unwrap();
+        let uri = format!("data:image/png;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pixels));
+        let mut base = document();
+        base["nodes"]["r"]["fills"] = json!([{"kind":"image","color":"#ffffff","image":uri}]);
+        let mut reference = session();
+        let mut compact = session();
+        for lane in [&mut reference, &mut compact] {
+            lane.request("canvas", "load_document", &[json!(base.to_string())]).unwrap();
+        }
+        let original_receipt = compact.lanes[0].receipt.clone().unwrap();
+        let translated = json!([1.0, 0.0, 0.0, 1.0, 24.5, -11.25]);
+        let mut changed = base["nodes"]["r"].clone();
+        changed["transform"] = translated.clone();
+        let ordinary = json!({"nodes":{"r":changed},"fields":{}}).to_string();
+        let compact_wire = json!({"r":translated}).to_string();
+        let guard = json!({"transformOnly":true,"expectedBaseReceipt":original_receipt});
+        let expected = reference.request("canvas", "apply_document_patch_with_damage", &[json!(ordinary)]).unwrap();
+        let actual = compact.request("canvas", "apply_document_patch_with_damage", &[json!(compact_wire), guard.clone()]).unwrap();
+        assert_eq!(actual.metadata["value"], expected.metadata["value"]);
+        assert_eq!(serde_json::to_value(compact.lanes[0].engine.authored_document()).unwrap(),
+            serde_json::to_value(reference.lanes[0].engine.authored_document()).unwrap());
+        let settings = json!({"pageId":"p","width":64,"height":64,"view":{"x":0,"y":0,"zoom":1}});
+        assert_eq!(compact.request("canvas", "render_png", &[json!(settings.to_string())]).unwrap().bytes,
+            reference.request("canvas", "render_png", &[json!(settings.to_string())]).unwrap().bytes);
+        assert_eq!(compact.request("canvas", "apply_document_patch_with_damage", &[json!(compact_wire), guard]).err().unwrap(), "STALE_BASE");
+        // No-op transform and combined bitmapRotation + transformOnly are rejected.
+        let current_receipt = compact.lanes[0].receipt.clone().unwrap();
+        assert!(compact.request("canvas", "apply_document_patch_with_damage",
+            &[json!(compact_wire), json!({"transformOnly":true,"expectedBaseReceipt":current_receipt})]).is_err());
     }
 
     #[test]

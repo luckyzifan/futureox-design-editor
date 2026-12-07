@@ -373,7 +373,7 @@ pub struct Node {
     pub points: usize,
     #[serde(default = "half")]
     pub inner_radius: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<std::sync::Arc<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_geometry: Option<std::sync::Arc<crate::vector_geometry::VectorGeometry>>,
@@ -466,7 +466,7 @@ pub struct Paint {
     pub angle: f64,
     #[serde(default)]
     pub stops: Vec<Stop>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Immutable image payloads are shared by authored/resolved snapshots.
     /// Replacing a paint replaces this owner; JSON/FD still contain the exact
     /// original string. No lossy interning or resource identity substitution.
@@ -2677,5 +2677,25 @@ mod storage_layout_tests {
         let points = &flat[0].points;
         assert!(points.iter().any(|point| point.x < 8. && point.y < 8.));
         assert!(points.iter().all(|point| point.x > 1. || point.y > 1.));
+    }
+    #[test]
+    fn node_network_and_paint_image_omit_none_and_roundtrip_explicit_null() {
+        let mut node = crate::facet::sample_node("n", "rectangle");
+        node.network = None;
+        node.fills = vec![serde_json::from_value(serde_json::json!({
+            "kind": "solid", "color": "#112233", "image": null
+        })).unwrap()];
+        let serialized: serde_json::Value = serde_json::to_value(&node).unwrap();
+        assert!(serialized.get("network").is_none(), "None network must be omitted");
+        assert!(serialized["fills"][0].get("image").is_none(), "None paint image must be omitted");
+        let parsed: Node = serde_json::from_value(serde_json::json!({
+            "id": "n", "kind": "rectangle", "width": 10, "height": 10, "network": null,
+            "fills": [{"kind": "solid", "color": "#112233", "image": null}]
+        })).unwrap();
+        assert!(parsed.network.is_none());
+        assert!(parsed.fills[0].image.is_none());
+        node.fills[0].image = Some(std::sync::Arc::from("data:image/png;base64,AA=="));
+        let with_image: serde_json::Value = serde_json::to_value(&node).unwrap();
+        assert_eq!(with_image["fills"][0]["image"], "data:image/png;base64,AA==");
     }
 }

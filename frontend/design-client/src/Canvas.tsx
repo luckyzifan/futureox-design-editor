@@ -1004,6 +1004,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const queuedMove = useRef<{ event: React.PointerEvent; at: number } | null>(null)
   const moveFrame = useRef<number | null>(null)
+  const liveRotationFrame = useRef<number | null>(null)
+  const liveRotationPending = useRef<Parameters<Editor['setLiveRotation']>[0] | undefined>(undefined)
+  const rotationHintRef = useRef<HTMLDivElement | null>(null)
   const moveCallback = useRef<(event: CanvasPointerInput) => void>(() => {})
   const endCallback = useRef<(event: CanvasPointerInput) => void>(() => {})
   const queuedInputAt = useRef(0)
@@ -1012,12 +1015,60 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     recoveringMouseCapture.current?.abort()
     recoveringMouseCapture.current = undefined
   }
+  const cancelLiveRotationFrame = () => {
+    if (liveRotationFrame.current !== null) cancelAnimationFrame(liveRotationFrame.current)
+    liveRotationFrame.current = null
+    liveRotationPending.current = undefined
+  }
+  const hideRotationHint = () => {
+    const el = rotationHintRef.current
+    if (el) { el.remove(); rotationHintRef.current = null }
+  }
+  const updateRotationHint = (screen: Point, degrees: number | undefined) => {
+    if (degrees === undefined || !host.current) { hideRotationHint(); return }
+    const existing = host.current.querySelector('[data-testid="rotation-feedback"]')
+    if (existing && existing !== rotationHintRef.current) { hideRotationHint(); return }
+    let el = rotationHintRef.current
+    if (!el || !el.isConnected || el.parentElement !== host.current) {
+      el?.remove()
+      el = host.current.ownerDocument.createElement('div')
+      el.className = 'canvas-rotation-hint'
+      el.setAttribute('role', 'status')
+      el.dataset.testid = 'rotation-feedback'
+      host.current.append(el)
+      rotationHintRef.current = el
+    }
+    el.style.left = `${screen.x + 18}px`
+    el.style.top = `${screen.y + 18}px`
+    const text = formatAngleDegrees(degrees)
+    if (el.textContent !== text) el.textContent = text
+  }
+  const coalesceLiveRotation = (next: Parameters<Editor['setLiveRotation']>[0], immediate = false) => {
+    if (immediate) {
+      cancelLiveRotationFrame()
+      editor.setLiveRotation(next)
+      return
+    }
+    if (liveRotationFrame.current === null) {
+      editor.setLiveRotation(next)
+      liveRotationFrame.current = requestAnimationFrame(() => {
+        liveRotationFrame.current = null
+        const pending = liveRotationPending.current
+        liveRotationPending.current = undefined
+        if (pending !== undefined && drag.current?.kind === 'rotate') editor.setLiveRotation(pending)
+      })
+      return
+    }
+    liveRotationPending.current = next
+  }
   const cancelQueuedMove = () => {
     if (moveFrame.current !== null) cancelAnimationFrame(moveFrame.current)
     moveFrame.current = null; queuedMove.current = null; queuedInputAt.current = 0
   }
   useEffect(() => editor.subscribe(() => {
     if (!editor.interactionActive) {
+      cancelLiveRotationFrame()
+      hideRotationHint()
       editor.setLiveRotation(null)
       editor.setLiveBlur(null)
     }
@@ -1031,11 +1082,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
       // The replacement document owns its own transaction. Retire only the
       // obsolete pointer/preview owner, never cancel the new editor state.
-      cancelQueuedMove(); drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); cancelLiveRotationFrame(); hideRotationHint(); drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
-    return () => { cancelQueuedMove(); clearMouseCaptureRecovery() }
+    return () => { cancelQueuedMove(); cancelLiveRotationFrame(); hideRotationHint(); clearMouseCaptureRecovery() }
   }, [editor, editor.sessionGeneration, state.page])
   const queuePointerMove = (event: React.PointerEvent) => actionTrace.cpu.run(CpuStage.pointerQueue, () => queuePointerMoveImpl(event), drag.current?.actionToken)
   const queuePointerMoveImpl = (event: React.PointerEvent) => {
@@ -1044,9 +1095,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // These previews are functions of the captured gesture baseline and latest
     // pointer. Pen construction (vertex without a node), freehand and utility
     // tools accumulate samples and must continue receiving every input event.
-    // Rotate is applied in this event. A frame queue left the right-hand angle
-    // on an older sample, then pointer-up snapped it to the pointer.
-    const latestOnly = active && (['move','pan','resize','scale','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
+    // Rotate also coalesces per animation frame; pointerup synchronously flushes
+    // the exact release position while DOM follow/angle readout update immediately.
+    const latestOnly = active && (['move','pan','resize','scale','rotate','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
       active.kind === 'vertex' && !!active.node)
     if (!hover && !latestOnly) { moveCallback.current(event); return }
     if (active && event.pointerId !== active.pointerId) return
@@ -1063,12 +1114,20 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       editor.parentMap().get(active.ids[0]) === editor.state.page &&
       ['move', 'rotate', 'scale', 'resize'].includes(active.kind)
     const leafPixels = !!active && active.kind === 'move' && active.ids.length === 1 && !!active.leafFollow
-    if (active && !active.duplicating && (pageRootFollow || leafPixels)) {
+    const rotateFeedback = !!active && active.kind === 'rotate'
+    if (active && !active.duplicating && (pageRootFollow || leafPixels || rotateFeedback)) {
       try {
         const screen = screenPoint(event)
         const at = screenToWorld(active.view, screen)
         const visual = gestureVisualMatrix(active, event, at, screen)
-        if (visual) placeGestureFollow(active, visual.matrix, screen, visual.degrees)
+        if (visual) {
+          if (rotateFeedback) active.rotationDegrees = visual.degrees
+          if (pageRootFollow || leafPixels) placeGestureFollow(active, visual.matrix, screen, visual.degrees)
+          if (rotateFeedback) {
+            publishRotation(active, visual.matrix)
+            updateRotationHint(screen, active.rotationDegrees)
+          }
+        }
       } catch { /* Follow is a preview. The gesture itself still runs below. */ }
     }
     if (active && !event.altKey && !active.duplicating && active.kind === 'move' && active.groupFollow) {
@@ -3249,7 +3308,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
       d.kind !== 'scale' && editor.state.snapPixels]
   }
-  function publishRotation(d: Drag, transform: Matrix) {
+  function publishRotation(d: Drag, transform: Matrix, immediate = false) {
     const parents = editor.parentMap()
     const textById: Record<string, string> = {}
     for (const id of d.ids) {
@@ -3264,7 +3323,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // #18 already reports the local clockwise angle. Do not negate it: after
     // that change, figmaRotationDegrees and rotationDegrees share a sign.
     d.rotationDegrees = shared ?? d.rotationDegrees
-    editor.setLiveRotation({ session: d.session, page: d.page, documentId: editor.state.doc.id, textById })
+    coalesceLiveRotation({ session: d.session, page: d.page, documentId: editor.state.doc.id, textById }, immediate)
   }
   function ensureGuideIndex(d: Drag) {
     const targetKey = d.ids.join(',')
@@ -3620,6 +3679,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         },
       })
       if (!mounted) return
+      hideRotationHint()
       gestureFollow.current = layer = mounted
     }
     layer.place(matrix, screen, degrees)
@@ -3660,9 +3720,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     cursorPoint.current = p
     // Plain hover is represented by the editor's stable hit id. Only tools
     // that draw a pointer-position overlay need a React coordinate update.
-    // Rotation used to republish the whole canvas on every sample so the degree
-    // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    // Rotation updates its floating angle badge directly in the DOM instead of
+    // re-rendering the entire Canvas component on every pointermove.
+    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -4013,6 +4073,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (d.kind === 'rotate') publishRotation(d, transform)
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
+    if (d.kind === 'rotate') updateRotationHint(pointerScreen, d.rotationDegrees)
     const parents = d.kind === 'move' && d.sourceParents || editor.parentMap(),
       basePatches: Record<string, Partial<DesignNode>> = {}
     for (const id of d.ids) {
@@ -4115,6 +4176,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     clearMouseCaptureRecovery()
     desktopPet.stopNavigation()
     cancelQueuedMove()
+    cancelLiveRotationFrame()
+    hideRotationHint()
     if (draft.kind === 'pivot' && draft.originalPivot) setOrigin(draft.originalPivot)
     flushView()
     editor.cancel()
@@ -4213,12 +4276,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (e.pointerId !== d.pointerId) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
-      cancelQueuedMove(); drag.current = null; pendingBoardMove.current = null
+      cancelQueuedMove(); cancelLiveRotationFrame(); hideRotationHint(); drag.current = null; pendingBoardMove.current = null
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }
+    const hadQueuedRotate = d.kind === 'rotate' && queuedMove.current !== null
     cancelQueuedMove()
+    cancelLiveRotationFrame()
     const release = screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
     const suppressReleaseRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && d.kind === 'move' && !!d.moved
     if (suppressReleaseRepaint) gpuMove.current?.setReleasingForCommit?.(true)
@@ -4231,7 +4296,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)
       const skipUnchangedMove = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         d.kind === 'move' && !!d.moved && release.x === last.x && release.y === last.y && !changedModifiers
-      if (d.kind !== 'create' && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
+      if (d.kind !== 'create' && !skipUnchangedMove && (d.kind === 'move' || hadQueuedRotate || release.x !== last.x || release.y !== last.y ||
         (changedModifiers && d.sampledMovement))) move(e)
       if (d.kind==='move' && import.meta.env.VITE_DESIGN_CLIPPED_EARLY_RELEASE === '1')
         gpuMove.current?.prioritizeClippedRelease?.()
@@ -4255,6 +4320,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     flushView()
     if(d.sourceTap && distance(release,d.screen)<=3)onSelectSourcePoint?.(screenToWorld(d.view,release))
     drag.current = null
+    cancelLiveRotationFrame()
+    hideRotationHint()
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
       host.current.releasePointerCapture(e.pointerId)
@@ -4902,11 +4969,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           <p><span style={{ background: colorPick.color }} />{colorPick.label}</p>
           <p>{chromeCopy.eyedropperSample}</p>
         </div>
-      </div>}
-      {drag.current?.kind==='rotate' && drag.current.rotationDegrees!==undefined && cursor && <div
-        className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"
-        style={{left:cursor.x*zoom+displayView.x+18,top:cursor.y*zoom+displayView.y+18}}>
-        {formatAngleDegrees(drag.current.rotationDegrees)}
       </div>}
       {contextMenu && <CanvasContextMenu editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}

@@ -271,3 +271,67 @@ test('optional sequential display rejection keeps an acknowledged canvas but not
     f.ack(five, receipt('recovered')); f.finish(five); await recovery
   } finally { f.client.dispose() }
 })
+
+test('translating a large inline-image background layer sends compact transformOnly wire and renews deriveFrom receipt', async () => {
+  const f = await fixture()
+  const bg = node('rectangle', 0, 0, 1920, 1080)
+  bg.fills = [{ kind: 'image', color: '#ffffff', opacity: 1, visible: true, image: 'data:image/png;base64,' + 'A'.repeat(200_000) } as any]
+  f.document.nodes[bg.id] = bg
+  f.document.pages[0].children = [bg.id]
+  try {
+    const first = f.render(), one = await f.next(1); f.ack(one, receipt('base-1')); f.finish(one); await first
+    const nativeCallsBefore = f.native.request.mock.calls.length
+
+    // Commit a pure translation of the large background image
+    const translated = { ...f.document, nodes: { ...f.document.nodes, [bg.id]: { ...bg, transform: [1, 0, 0, 1, 48, -16] as [number, number, number, number, number, number] } } }
+    const commit = f.render(translated), two = await f.next(2)
+    expect(two.transformOnly).toBe(true)
+    expect(two.bitmapRotation).toBeUndefined()
+    expect(two.patchBaseReceipt).toEqual(receipt('base-1'))
+    expect(two.document).toBeUndefined()
+    expect(two.documentPatch.length).toBeLessThan(256)
+    expect(JSON.parse(two.documentPatch)).toEqual({ [bg.id]: [1, 0, 0, 1, 48, -16] })
+    // Must not bounce a 200 KiB patch through native serializer
+    expect(f.native.request).toHaveBeenCalledTimes(nativeCallsBefore)
+
+    f.ack(two, receipt('base-2')); f.finish(two); await commit
+
+    // Subsequent drag must still derive from the renewed receipt without full serialization
+    const drag = f.render(translated, { interactionChannel: true }), three = await f.next(3)
+    expect(three.deriveFrom).toEqual(receipt('base-2'))
+    expect(three.document).toBeUndefined()
+    expect(three.documentPatch).toBeUndefined()
+    expect(f.native.request).toHaveBeenCalledTimes(nativeCallsBefore)
+    f.ack(three, null); f.finish(three); await drag
+  } finally { f.client.dispose() }
+})
+
+test('small interaction patches serialize inline without bouncing through native serializer while large inline payloads stay off-thread', async () => {
+  const f = await fixture()
+  const small = node('rectangle', 0, 0, 100, 80)
+  const heavy = node('rectangle', 200, 0, 800, 600)
+  heavy.fills = [{ kind: 'image', color: '#ffffff', opacity: 1, visible: true, image: 'data:image/png;base64,' + 'B'.repeat(80_000) } as any]
+  f.document.nodes[small.id] = small
+  f.document.nodes[heavy.id] = heavy
+  f.document.pages[0].children = [small.id, heavy.id]
+  try {
+    const first = f.render(f.document, { interactionChannel: true }), one = await f.next(1)
+    f.ack(one, receipt('i-1')); f.finish(one); await first
+    const nativeCallsAfterLoad = f.native.request.mock.calls.length
+
+    // Non-transform small edit on interaction channel -> inline JSON, zero native serializer round-trip
+    const smallEdit = { ...f.document, nodes: { ...f.document.nodes, [small.id]: { ...small, opacity: 0.5 } } }
+    const second = f.render(smallEdit, { interactionChannel: true }), two = await f.next(2)
+    expect(two.documentPatch).toBeTruthy()
+    expect(f.native.request).toHaveBeenCalledTimes(nativeCallsAfterLoad)
+    f.ack(two, null); f.finish(two); await second
+
+    // Non-transform edit on heavy inline-payload node -> offloaded to native serializer
+    const heavyEdit = { ...smallEdit, nodes: { ...smallEdit.nodes, [heavy.id]: { ...heavy, opacity: 0.7 } } }
+    const third = f.render(heavyEdit, { interactionChannel: true }), three = await f.next(3)
+    expect(third).toBeTruthy()
+    expect(three.documentPatch).toBeTruthy()
+    expect(f.native.request).toHaveBeenCalledTimes(nativeCallsAfterLoad + 1)
+    f.ack(three, null); f.finish(three); await third
+  } finally { f.client.dispose() }
+})

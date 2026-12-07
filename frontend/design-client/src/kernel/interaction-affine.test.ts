@@ -105,6 +105,38 @@ test('affine UI admission falls back for derived/layout constraints instead of f
  delete f.selected.bindings;f.selected.constraints={horizontal:'center',vertical:'center'} as any;expect(interactionAffineEligible(plan)).toBe(false)
 })
 
+test('InteractionAffinePlan scopes repeat/connector checks to moved subtree and allows non-transform bindings and styleRefs', () => {
+ const f = fixture()
+ // Unrelated repeat and connector elsewhere on the page must not block affine rotation of selected.
+ const otherA = node('rectangle', 500, 0, 40, 40), otherB = node('rectangle', 600, 0, 40, 40)
+ const unrelatedRepeat = node('frame', 700, 0, 80, 80)
+ unrelatedRepeat.repeat = { columns: 2, rows: 1, gapX: 8, gapY: 8 } as any
+ const unrelatedConnector = node('vector', 500, 20, 100, 10)
+ unrelatedConnector.connector = { from: { point: { x: 0, y: 0 }, nodeId: otherA.id }, to: { point: { x: 100, y: 0 }, nodeId: otherB.id }, style: 'straight', startArrow: 'none', endArrow: 'none' } as any
+ // Non-transform bindings, styleRefs, and variableModes on parent/selected must not block affine rotation.
+ f.parent.styleRefs = { fill: 'style-1' } as any
+ f.parent.variableModes = { collectionA: 'mode-1' } as any
+ f.selected.bindings = { opacity: 'var-opacity', 'fills.0.color': 'var-fill' } as any
+ for (const item of [otherA, otherB, unrelatedRepeat, unrelatedConnector]) {
+  f.document.nodes[item.id] = item
+  f.document.pages[0].children.push(item.id)
+ }
+ const plan = { document: f.document, pageId: f.document.pages[0].id, ids: [f.selected.id], layers: [] }
+ expect(interactionAffineEligible(plan)).toBe(true)
+ const pose = { [f.selected.id]: { transform: [0, 1, -1, 0, 50, 15] as Matrix } }
+ expect(new InteractionAffinePlan(plan).accepts(pose)).toBe(true)
+
+ // A connector attached to the moved node MUST still block.
+ unrelatedConnector.connector = { from: { point: { x: 0, y: 0 }, nodeId: f.selected.id }, to: { point: { x: 100, y: 0 }, nodeId: otherB.id }, style: 'straight', startArrow: 'none', endArrow: 'none' } as any
+ expect(interactionAffineEligible(plan)).toBe(false)
+ unrelatedConnector.connector = { from: { point: { x: 0, y: 0 }, nodeId: otherA.id }, to: { point: { x: 100, y: 0 }, nodeId: otherB.id }, style: 'straight', startArrow: 'none', endArrow: 'none' } as any
+ expect(interactionAffineEligible(plan)).toBe(true)
+
+ // A geometry/transform binding on the moved node MUST still block.
+ f.selected.bindings = { transform: 'var-transform' } as any
+ expect(interactionAffineEligible(plan)).toBe(false)
+})
+
 test('affine constraint admission checks each proposed position, including rounding, references and signed zero',()=>{
  const f=fixture()
  f.parent.width=1e7

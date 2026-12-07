@@ -5,7 +5,7 @@ import { FrameMeasurements } from './frame-measurements'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
-import { bitmapRotationPatch } from './interaction-patch-transforms'
+import { bitmapRotationPatch, hasLargeInlinePayload, transformOnlyPatch } from './interaction-patch-transforms'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
 import type { PreparationStateReceiptV1 } from './preparation-state'
@@ -1016,6 +1016,7 @@ export class KernelClient {
         let localFonts: string | undefined
         let patch: string | undefined
         let bitmapRotation = false
+        let transformOnly = false
         let deriveFrom: PreparationStateReceiptV1 | undefined
         let derivedTransforms:Record<string,import('../model').Matrix>|undefined
         let patchBaseReceipt: PreparationStateReceiptV1 | undefined
@@ -1050,6 +1051,14 @@ export class KernelClient {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
               bitmapRotation = !!bitmap
+              const compactTransform = !bitmap && !interaction && !png && !readback &&
+                !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
+                (options.renderIntent === 'canvas' || options.synchronizeCanvasOnly === true ||
+                  Object.values(transition.patch.nodes).some(node => hasLargeInlinePayload(node ?? undefined))) &&
+                transformOnlyPatch(snapshot, transition.patch)
+              transformOnly = !!compactTransform
+              const patchedNodes = Object.values(transition.patch.nodes)
+              const hasLargeNode = patchedNodes.some(node => hasLargeInlinePayload(node ?? undefined))
               // Small certified leaf writes use the same JSON codec without
               // waiting for the native serializer's separate IPC turn.
               const inlineHistory = import.meta.env.VITE_DESIGN_NATIVE_HISTORY_INLINE_PATCH !== '0' &&
@@ -1061,10 +1070,15 @@ export class KernelClient {
                 options.renderIntent === 'canvas' && options.tileViewport?.length === 0 &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
                 supportsExactTransformPatch(snapshot,transition.patch)
-              const inline = !interaction && !!nativeSerializer && Object.keys(transition.patch.nodes).length === 1 &&
-                (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
-              patch = bitmap ? JSON.stringify(bitmap) : inline && boundedPatchWire(inline)
-                ? inline : nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
+              const inlineInteraction = interaction && Object.keys(transition.patch.fields).length === 0 &&
+                patchedNodes.length > 0 && patchedNodes.length <= 16
+              const inline = !bitmap && !compactTransform && !!nativeSerializer && !hasLargeNode &&
+                (inlineInteraction || (!interaction && patchedNodes.length === 1 && (inlineHistory || inlineRelease)))
+                ? JSON.stringify(transition.patch) : undefined
+              patch = bitmap ? JSON.stringify(bitmap)
+                : compactTransform ? JSON.stringify(compactTransform)
+                : inline && boundedPatchWire(inline) ? inline
+                : nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
           } else serialized = currentPreparedDocumentJson(document) ??
@@ -1124,6 +1138,7 @@ export class KernelClient {
             patchBaseReceipt,
             documentPatch: patch,
             ...(bitmapRotation ? { bitmapRotation: true } : {}),
+            ...(transformOnly ? { transformOnly: true } : {}),
             baseDocumentRevision,
             documentRevision: revision,
             channel: interaction ? 'interaction' : 'canvas',

@@ -28,8 +28,20 @@ fn endpoint_in_transformed_subtree(start:&str,patched:&BTreeSet<&str>,parents:&B
         match parents.get(&id){Some(parent)=>id.clone_from(parent),None=>return false}
     }
 }
-fn blocks_scoped_patch(n:&Node)->bool{
- n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||!n.bindings.is_empty()||!n.style_refs.is_empty()||!n.variable_modes.is_empty()||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())||n.component.as_ref().is_some_and(|c|!c.properties.is_empty()||!c.slots.is_empty())
+pub(crate) fn has_blocking_transform_binding(n:&Node)->bool{
+ n.bindings.keys().any(|key|matches!(key.as_str(),"transform"|"width"|"height"|"sketchSmartLayout"|"sketchLegacyConstraints"|"sketchFixedUnpinnedAxes"|"sketchModernLayout"|"sketchSourceTransform")||key.starts_with("transform.")||key.starts_with("layout.")||key.starts_with("sizing."))
+}
+fn is_transform_only_node(old:&Node,next:&Node)->bool{
+ if old.transform==next.transform{return true}
+ let mut candidate=old.clone();candidate.transform=next.transform;candidate==*next
+}
+fn blocks_scoped_patch(n:&Node,transform_only:bool)->bool{
+ let design_system_blocked=if transform_only && n.component.is_none() && !n.component_set && n.instance.is_none() && n.instance_origin.is_none(){
+  has_blocking_transform_binding(n)
+ }else{
+  !n.bindings.is_empty()||!n.style_refs.is_empty()||!n.variable_modes.is_empty()
+ };
+ n.connector.is_some()||n.text_path.is_some()||n.repeat.is_some()||n.board.as_ref().is_some_and(|b|b.kind=="code-block")||design_system_blocked||n.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())||n.component.as_ref().is_some_and(|c|!c.properties.is_empty()||!c.slots.is_empty())
 }
 pub(crate) fn plan(before:&Document,after:&Document)->Result<Option<Plan>,String>{
  let patch=DocumentPatch::between(before,after).map_err(|e|e.to_string())?;
@@ -37,11 +49,13 @@ pub(crate) fn plan(before:&Document,after:&Document)->Result<Option<Plan>,String
 }
 fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String>{
  if !patch.fields.is_empty()||!before.animations.is_empty()||patch.nodes.len()>4096{return Ok(None)}
+ let mut transform_only=!patch.nodes.is_empty();
  for(id,next)in &patch.nodes{let(Some(old),Some(next))=(before.nodes.get(id),next)else{return Ok(None)};
   // Clearing a mode map removes the selection the scoped gate looks for, but
   // descendants were already resolved under it. Rebuild them on the full path.
   if old.variable_modes!=next.variable_modes{return Ok(None)}
   if old.kind!=next.kind||old.component!=next.component||old.component_set!=next.component_set||old.component_key!=next.component_key||old.instance_origin!=next.instance_origin{return Ok(None)}
+  if transform_only && !is_transform_only_node(old,next){transform_only=false;}
  }
  let next=|id:&str|patch.nodes.get(id).and_then(Option::as_ref).unwrap_or(&before.nodes[id]);
  let parent=parents(before);
@@ -49,7 +63,7 @@ fn plan_patch(before:&Document,patch:&DocumentPatch)->Result<Option<Plan>,String
  // transformed subtree does: a parent pose moves every descendant, and a wire
  // aimed at one of them is not described by the patched id list. Patched nodes
  // and their ancestors keep the previous dependency gate.
- for id in patch.nodes.keys(){if ancestors(id,&parent).iter().any(|id|blocks_scoped_patch(next(id))){return Ok(None)}}
+ for id in patch.nodes.keys(){if ancestors(id,&parent).iter().any(|id|blocks_scoped_patch(next(id),transform_only)){return Ok(None)}}
  let patched:BTreeSet<&str>=patch.nodes.keys().map(String::as_str).collect();
  if connector_targets_transformed_subtree(before,&patched,&parent){return Ok(None)}
  // An ordinary reparent/reorder affects both complete original root islands.

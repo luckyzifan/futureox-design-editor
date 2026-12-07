@@ -241,13 +241,16 @@ export class RenderKernel {
     }finally{this.pendingMutations--}
   }
   async apply_document_patch_with_damage(value: string, expectedBaseReceipt?: PreparationStateReceiptV1,
-    expandedBitmapPatch?: DocumentPatch, requestAnalyticScale?: number) {
+    expandedBitmapPatch?: DocumentPatch, requestAnalyticScale?: number, compactMode: 'bitmapRotation' | 'transformOnly' = 'bitmapRotation') {
     if (expectedBaseReceipt && !await this.supportsAcknowledgedPatches()) throw Error('PATCH_GUARD_UNSUPPORTED')
-    const compact = !!expandedBitmapPatch && !!await this.preparation?.supportsBitmapRotationPatch()
+    const compact = !!expandedBitmapPatch && !!(compactMode === 'transformOnly'
+      ? await this.preparation?.supportsTransformOnlyPatch()
+      : await this.preparation?.supportsBitmapRotationPatch())
     const patch = expandedBitmapPatch && !compact ? JSON.stringify(expandedBitmapPatch) : value
-    const analyticDisplayDamage = !expandedBitmapPatch && requestAnalyticScale !== undefined &&
+    const analyticDisplayDamage = (!expandedBitmapPatch || compactMode === 'transformOnly') && requestAnalyticScale !== undefined &&
       !!await this.preparation?.supportsBitmapRotationPatch() ? requestAnalyticScale : undefined
-    const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}), ...(compact ? { bitmapRotation: true } : {}),
+    const options = { ...(expectedBaseReceipt ? { expectedBaseReceipt } : {}),
+      ...(compact ? (compactMode === 'transformOnly' ? { transformOnly: true } : { bitmapRotation: true }) : {}),
       ...(analyticDisplayDamage ? { analyticDisplayDamage } : {}) }
     const previousPixelOwner=this.contentOwner
     this.contentOwner={}; this.revision++; this.pendingMutations++; this.pendingPackets.clear(); this.resources.invalidate()

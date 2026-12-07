@@ -3955,7 +3955,19 @@ impl Engine {
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
         if pose_leaf.is_none() {
-            let policy=serde_json::to_string(&(options,viewport,extent,emission_guard,regional_foreground,backdrop_chain,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_foreground_tile,uniform_shadow_tiles)).map_err(|e|e.to_string())?;
+            let policy = fragments::FragmentPolicyKey::from_parts(
+                options,
+                viewport,
+                extent,
+                emission_guard,
+                regional_foreground,
+                backdrop_chain,
+                gaussian_regions,
+                gaussian_reduction,
+                source_filter_fields,
+                analytic_foreground_tile,
+                uniform_shadow_tiles,
+            );
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
         let fragment_targets=if retain_fragments {page.children.iter().flat_map(|id|{

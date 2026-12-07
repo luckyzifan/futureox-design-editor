@@ -254,3 +254,43 @@ test('a dragged child of a page frame is composited between its siblings and cli
   frame.effects = [effect('blur')]
   expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])).toBeNull()
 })
+
+test('sibling-interval planning scopes paintIndependent so isolated sibling background-blur does not disable retained layers and clips stationary bounds to frame', () => {
+  const doc = blank(), frame = node('frame', 100, 100, 300, 200)
+  frame.clip = true
+  // A large background layer overhanging the frame + a moving layer + a blend=normal sibling card containing an internal background-blur child.
+  const bg = node('rectangle', -500, -500, 2000, 2000)
+  const moved = node('rectangle', 20, 20, 80, 80)
+  const card = node('frame', 150, 20, 100, 100)
+  card.blend = 'normal'
+  const cardGlass = node('rectangle', 10, 10, 40, 40)
+  cardGlass.effects = [effect('background-blur')]
+  card.children = [cardGlass.id]
+  // Unrelated artboard elsewhere on the page with its own background-blur
+  const otherBoard = node('frame', 800, 100, 200, 200)
+  otherBoard.blend = 'normal'
+  const otherGlass = node('rectangle', 10, 10, 40, 40)
+  otherGlass.effects = [effect('background-blur')]
+  otherBoard.children = [otherGlass.id]
+
+  frame.children = [bg.id, moved.id, card.id]
+  for (const item of [frame, bg, moved, card, cardGlass, otherBoard, otherGlass]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id, otherBoard.id]
+
+  const plan = planInteractionLayers(doc, doc.pages[0].id, [moved.id])!
+  expect(plan).not.toBeNull()
+  expect(plan.layers.find(layer => layer.moving === moved.id)?.interval).toMatchObject({ parent: frame.id, start: 1, end: 2 })
+  // Stationary `below` interval containing oversized `bg` must be clipped to frame bounds (100,100,300,200), not 2000x2000!
+  const below = plan.layers[0]
+  expect(below.interval).toMatchObject({ parent: frame.id, start: 0, end: 1, clipChildren: true })
+  expect(below.bounds).toEqual({ x: 100, y: 100, width: 300, height: 200 })
+
+  // If the sibling card is pass-through (so its child background-blur samples outside the card), decline safely.
+  card.blend = 'pass-through'
+  expect(planInteractionLayers(doc, doc.pages[0].id, [moved.id])).toBeNull()
+
+  // Direct background-blur on a sibling also declines safely.
+  card.blend = 'normal'
+  card.effects = [effect('background-blur')]
+  expect(planInteractionLayers(doc, doc.pages[0].id, [moved.id])).toBeNull()
+})

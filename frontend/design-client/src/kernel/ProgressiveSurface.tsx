@@ -787,7 +787,8 @@ export function ProgressiveSurfaceImpl(
     lodSnapshots.beginRevision(contract.revision)
   }, [contract.revision, lodSnapshots])
   const detailLevel = view.zoom * dpr
-  const requestedView = props.requestedView || view
+  const rawRequestedView = props.requestedView || view
+  const requestedView = useMemo(() => rawRequestedView, [rawRequestedView.x, rawRequestedView.y, rawRequestedView.zoom])
   const backing = nativePageBacking.current
   const fit = backing?.fit
   const atRequestedCamera = (camera: CanvasCamera) =>
@@ -942,12 +943,15 @@ export function ProgressiveSurfaceImpl(
   sequentialGoal.current = JSON.stringify([frameKey, zooming])
   if (navigationTiming.current.key !== frameKey)
     navigationTiming.current = { key: frameKey, started: performance.now() }
-  const compositeOwner: CompositeCacheOwner & { displayBudget: number; residencyBudget: number; displayed: DisplayFrame | null } = {
+  const previewDeviceKey = previewDevice.current.client === client.current ? previewDevice.current.key : undefined
+  const compositeOwner = useMemo<CompositeCacheOwner & { displayBudget: number; residencyBudget: number; displayed: DisplayFrame | null }>(() => ({
     document: doc, revision: contract.revision, pageId,
     epoch: props.presentationEpoch || 0, backend, client: client.current, resident: residentDisplay,
-    deviceKey: previewDevice.current.client === client.current ? previewDevice.current.key : undefined,
+    deviceKey: previewDeviceKey,
     visible: props.visible !== false && !props.paused,
-    view: { ...requestedView }, width, height, dpr, displayBudget, residencyBudget, displayed }
+    view: { ...requestedView }, width, height, dpr, displayBudget, residencyBudget, displayed,
+  }), [doc, contract.revision, pageId, props.presentationEpoch, backend, rasterClient, residentDisplay,
+    previewDeviceKey, props.visible, props.paused, requestedView, width, height, dpr, displayBudget, residencyBudget, displayed])
   const phaseExact = canvasRasterPhaseMatches(view, dpr, renderScale, renderPhase)
   // Screen-ready is the shared receipt. Navigation, the document object and
   // the render camera catching the requested camera stay this surface's own
@@ -3852,11 +3856,19 @@ export function ProgressiveSurfaceImpl(
     props.panGestureActive, props.interaction?.active, props.interactionPreview, props.animation, props.paused, props.visible,
     tiles, displayBudget, doc, trimTileHistory])
   // Cached canvases stay mounted offscreen, so a revisit does not repaint pixels.
-  const activeResidents = [...new Set([...tiles.values(), ...(displayed?.residents.values() || [])])]
-  const inactiveResidents = pageOwner.current.document === doc && pageOwner.current.scope === pageScope
-    ? pageResidency.values() : []
-  const inactiveSet = new Set(inactiveResidents)
-  const visible = [...new Set([...activeResidents, ...inactiveResidents])]
+  const pageResidencyOwns = pageOwner.current.document === doc && pageOwner.current.scope === pageScope
+  const pageResidencyStamp = `${pageResidency.size}:${pageResidency.bytes}:${pageResidency.evictions}`
+  const { activeResidents, inactiveResidents, inactiveSet, visible } = useMemo(() => {
+    const active = [...new Set([...tiles.values(), ...(displayed?.residents.values() || [])])]
+    const inactive = pageResidencyOwns ? pageResidency.values() : []
+    return {
+      activeResidents: active,
+      inactiveResidents: inactive,
+      inactiveSet: new Set(inactive),
+      visible: [...new Set([...active, ...inactive])],
+    }
+  }, [tiles, displayed, pageResidencyOwns, pageResidency, pageResidencyStamp])
+  const editHistoryFrameValue = editHistoryFrame.current?.frame
   useLayoutEffect(() => {
     const history = editHistoryFrame.current?.frame
     if (history && (estimatedTileResidencyBytes([...inactiveResidents, ...history.residents.values()]) > pageResidency.limit ||
@@ -3865,7 +3877,7 @@ export function ProgressiveSurfaceImpl(
     if (pageResidency.trim(pageResidency.limit, inactive =>
       estimatedTileResidencyBytes([...activeResidents, ...inactive]) > residencyBudget))
       setTiles(new Map(tileRef.current))
-  })
+  }, [activeResidents, inactiveResidents, editHistoryFrameValue, pageResidency, residencyBudget])
   useLayoutEffect(() => {
     // Child layout effects have already queued their new display frame. Keep
     // both rendered residents and deliveries newer than this React render.
@@ -3873,228 +3885,273 @@ export function ProgressiveSurfaceImpl(
       [...visible, ...tileRef.current.values(), ...(editHistoryFrame.current?.frame.residents.values() || [])].map(tile => tile.gpuTile),
     )
     if (retired.length) client.current?.releasePresented(retired)
-  })
+  }, [visible, tiles, editHistoryFrameValue])
   const plan = activePlan.current
   const currentPlan = !!plan && plan.key === frameKey && plan.document === doc &&
     plan.pageId === pageId && plan.epoch === (props.presentationEpoch || 0)
+  const readySize = ready.current.size
+  const isSyncedDoc = syncedDoc.current === doc
+  const currentCoverageGeneration = coverageGeneration.current
+  const planKey = plan?.key
+  const planIdsSize = plan?.ids.size ?? 0
   // Publish the target lattice together, including on camera-only changes.
-  const fullPlanReady = currentPlan && !!plan?.ids.size && [...plan.ids].every(key=>ready.current.has(key)) && syncedDoc.current===doc
+  const fullPlanReady = currentPlan && !!plan?.ids.size && [...plan.ids].every(key=>ready.current.has(key)) && isSyncedDoc
   // A clipped edit replaces only part of the viewport. Its unaffected pixels
   // still belong to the last exact frame at this camera, even when a cached
   // continuity image also covers the screen.
   const keepEditBase = residentDisplay && (props.interaction?.active || props.interactionPreview) &&
     displayed && !displayed.preview && (reusableFrame || retainedEditViewport) &&
     displayed.view.x === requestedView.x && displayed.view.y === requestedView.y && displayed.view.zoom === requestedView.zoom
-  // A viewport preview is an atomic replacement only when it is the first
-  // picture or the previous picture is another revision. Same-revision
-  // residents and partial sharp regions stay in this composite. An exact
-  // sample must not become the only image and then hand the old frame back
-  // on the next wheel tick. Import-ready is not displayed, and geometric
-  // coverage is not quality.
-  const previewCandidate = (tile: PaintedTile, exact: boolean) => {
-    const capture = tile.previewSource, device = previewDevice.current
-    if (!(residentDisplay && !hdrCompositing && !fullPlanReady && !keepEditBase &&
-      (!displayed || !reusableFrame || navigationZoom.active) && props.visible !== false && !props.paused && !navigationZoom.suspended)) return false
-    if (!(tile.viewportPreview && tile.backend === 'webgpu' && tileRef.current.get(tile.key) === tile &&
-      tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
-      Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 && capture?.contract === contract &&
-      capture.generation === coverageGeneration.current && capture.client === client.current &&
-      device.client === capture.client && (!capture.device || capture.device === device.key) &&
-      capture.width === width && capture.height === height && capture.dpr === dpr &&
-      capture.precision === previewPrecision && capture.profile === rasterProfile)) return false
-    if (exact) return Object.is(capture.view.x, requestedView.x) && Object.is(capture.view.y, requestedView.y) &&
-      Object.is(capture.view.zoom, requestedView.zoom) && navigationHasCoverage([tile], requestedView, width, height)
-    return tileIntersectsView(tile, requestedView, { width, height })
-  }
-  const previewReplacement = [...visible].reverse().find(tile => previewCandidate(tile, true))
-  const heldPreviews = visible.filter(tile => previewCandidate(tile, false))
-  const replacementFrame: DisplayFrame | undefined = previewReplacement ? {
-    preview: true, key: `preview-frame:${contract.revision}:${previewReplacement.serial}`,
-    revision: contract.revision, document: doc, view: { ...requestedView }, dpr, width, height,
-    rasterScale: previewReplacement.zoom, samplingDensity: previewReplacement.zoom / requestedView.zoom,
-    samplingMode: 'native', pageId, epoch: props.presentationEpoch || 0,
-    grid: false, pixelPreview: props.pixelPreview, rasterProfile: props.rasterProfile,
-    managed: false, computeBackend: backend, displayCapability,
-    ids: new Set([previewReplacement.key]), residents: new Map([[previewReplacement.key, previewReplacement]]),
-  } : undefined
-  const canRefine = !displayed || reusableFrame || fullPlanReady
-  const startupPreview = !displayed && visible.some(tile => tile.viewportPreview &&
-    tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key))
-  const atomicViewportRefineRender = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
-  const partialDetail=progressiveNativeRepair&&(!atomicViewportRefineRender||navigationZoom.active)&&residentDisplay&&reusableFrame&&currentPlan&&
-    !hdrCompositing&&!cameraDependent&&!props.grid&&!props.checkerboard&&!props.pixelPreview&&!props.interaction?.active&&syncedDoc.current===doc
-  const partialFrame = (tile: PaintedTile, nativeDensity: boolean) => acceptFrameClarity({
-    sampleRevision: tile.document === doc ? tile.revision : undefined,
-    demandRevision: contract.revision,
-    sampleCamera: requestedView,
-    demandCamera: requestedView,
-    nativeDensity,
-    nativePhase: tileHasNativePhase(tile, requestedView, dpr),
-    coverage: 'partial',
-    generation: 1,
-    acceptedGeneration: 1,
-  }).partialSharp
-  const clippedTranslationItems = fullPlanReady && clippedBoard &&
-      clippedBoardSource(clippedBoard, {view: requestedView, width, height, dpr})
-    ? visible.filter(tile => {
-      if (tileRef.current.get(tile.key) !== tile || tile.document !== doc || tile.revision !== contract.revision ||
-          !ready.current.has(tile.key) || !tile.gpuTile || tile.viewportPreview ||
-          !tileOnBoardLattice(tile, requestedView, dpr) || tile.residentDevice &&
-          (tile.residentDevice.client !== rasterClient || tile.residentDevice.key !== previewDevice.current.key)) return false
-      if (plan?.ids.has(tile.key)) return true
-      const pad = TILE_SIDE / (2 * dpr)
-      return tile.prefetch && tileIntersectsView(tile,
-        { ...requestedView, x: requestedView.x + pad, y: requestedView.y + pad },
-        { width: width + 2 * pad, height: height + 2 * pad })
-    }).map(tile => ({tile,active:true,layer:0}))
-    : undefined
-  const fineTile = (tile: PaintedTile) => tileRef.current.get(tile.key) === tile &&
-    (fullPlanReady||partialDetail&&partialFrame(tile, tile.zoom>=detailLevel)&&
-      !!tile.gpuTile&&previewDevice.current.client===rasterClient&&!!previewDevice.current.key&&
-      (!tile.residentDevice||tile.residentDevice.client===rasterClient&&tile.residentDevice.key===previewDevice.current.key))&&
-    !!plan?.ids.has(tile.key) && ready.current.has(tile.key) &&
-    (syncedDoc.current === doc || tile.document === doc)
-  // A lower-density preview may also hand off as a whole viewport. A cache
-  // hit or a single LOD tile does not authorize a patchwork over the backing.
-  const coarse = !fullPlanReady && !keepEditBase && canRefine && lodActive ? visible.filter(tile =>
-    !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile && tile.lod === true &&
-    tile.document === doc && tile.revision === contract.revision && tile.zoom === lodScale &&
-    ready.current.has(tile.key) && tileIntersectsView(tile,requestedView,{width,height})) : []
-  const coarseCohort = coarse.length && navigationHasCoverage(coarse, requestedView, width, height)
-    ? new Set(coarse) : undefined
-  const previews = !fullPlanReady && !keepEditBase && !coarseCohort && canRefine ? visible.filter(tile =>
-    !inactiveSet.has(tile) && (!plan?.ids.has(tile.key) || tile.viewportPreview) && tileRef.current.get(tile.key) === tile &&
-    tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
-    tileIntersectsView(tile, requestedView, { width, height })).reverse() : []
-  // A whole capture from the previous camera can still be projected during a
-  // reversal. Keep that single image while a wider replacement is uploading.
-  const cachedViewport = previews.find(tile => navigationHasCoverage([tile], requestedView, width, height)) ??
-    (!displayed ? previews.find(tile => tile.viewportPreview) : undefined)
-  const cachedPreviewTile = (tile: PaintedTile) => tile === cachedViewport
-  // A full coarse cohort still has to cover before it replaces a retained frame.
-  // Until that frame exists, an intersecting coarse tile follows the requested
-  // camera instead of dropping its placement. The bucket scale is the cached
-  // preview density; dynamic LOD can stay at the exact density while that
-  // exact frame is still pending.
-  const coarseBucket = lodBucketScale(detailLevel)
-  const coarsePreview = !coarseCohort && !displayed && !cachedViewport && !previewReplacement &&
-    !fullPlanReady && canRefine && !sharpNavigation && !gestureHeadroom && !nativeVisibleTiles
-    ? visible.filter(tile => {
-        const bucket = tile.zoom === coarseBucket && coarseBucket < detailLevel
-        const scheduled = lodActive && tile.zoom === lodScale
-        return (bucket || scheduled) && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
-          tile.lod === true && tile.document === doc && tile.revision === contract.revision &&
-          ready.current.has(tile.key) && tileIntersectsView(tile, requestedView, { width, height })
-      }) : []
-  const coarsePreviewSet = new Set(coarsePreview)
-  const coarseTile = (tile: PaintedTile) => !!coarseCohort?.has(tile) || coarsePreviewSet.has(tile)
-  const baseTile = (tile: PaintedTile) => !fullPlanReady && !coarseCohort && !cachedViewport &&
-    displayed?.residents.get(tile.key) === tile
-  // A covering viewport preview used to clear this flag and take the whole
-  // frame. The published residents are still the picture; the preview may
-  // only fill what they do not paint.
-  const displayedResident = (tile: PaintedTile) => !fullPlanReady && !coarseCohort && !inactiveSet.has(tile) &&
-    displayed?.residents.get(tile.key) === tile && !tile.viewportPreview
-  // The previous frame is one camera. Zoom-out and a pan during zoom expose
-  // world the frame does not own. Ready overview and coarser tiles already in
-  // memory paint those pixels in the same present; they are not a new density.
-  const continuityPlan = (() => {
-    const none = { tiles: [] as PaintedTile[], sharper: [] as PaintedTile[] }
-    if (fullPlanReady || !residentDisplay) return none
-    const shown = visible.filter(tile => !inactiveSet.has(tile) && (fineTile(tile) || baseTile(tile) || displayedResident(tile) || coarseTile(tile) || cachedPreviewTile(tile)))
-    const world = { x: -requestedView.x / requestedView.zoom, y: -requestedView.y / requestedView.zoom,
-      width: width / requestedView.zoom, height: height / requestedView.zoom }
-    const device = previewDevice.current
-    if (device.client !== rasterClient || !device.key) return none
-    // A whole-viewport preview has its own admission. A mismatched capture must
-    // not sneak back in as underlay; ordinary world tiles are the coverage stack.
-    const candidates = visible.filter(tile => !tile.viewportPreview && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
-      (!atomicViewportRefineRender || navigationZoom.active || !plan?.ids.has(tile.key)) &&
-      tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
-      tile.gpuTile !== undefined && (!tile.residentDevice ||
-        tile.residentDevice.client === rasterClient && tile.residentDevice.key === device.key))
-    const zoomingOut = !!displayed && requestedView.zoom < displayed.view.zoom
-    // During a reversal the last exact camera can still be farther in than
-    // the live one. Keep the outward coverage fallback, but let ready sharper
-    // residents replace that fallback while the actual input moves inward.
-    const zoomingIn = progressiveNativeRepair && navigationZoom.active &&
-      navigationZoom.zoomingIn && !cameraDependent && !props.panGestureActive
-    // Publish ready screen-density regions during zoom-in, including the first
-    // small step over a retained frame. Zoom-out keeps its coverage path.
-    const size = { width, height, dpr: progressiveNativeRepair &&
-      (navigationZoom.active || !!displayed && requestedView.zoom > displayed.view.zoom) && !cameraDependent ? dpr : undefined }
-    if (tilesCoverBounds(shown, world)) {
-      if (zoomingOut && !zoomingIn) return none
-      const sharper = selectSharperCoverage(candidates, requestedView, size, shown)
-      return { tiles: sharper, sharper }
+  const prevCompositeItemsRef = useRef<{ tile: PaintedTile; gutter: number; active: boolean; layer: number }[]>([])
+  const prevClippedTranslationRef = useRef<{ tile: PaintedTile; active: boolean; layer: number }[] | undefined>(undefined)
+  const prevTranslationItemsRef = useRef<{ tile: PaintedTile; active: boolean; layer: number }[]>([])
+  const prevOverviewTilesRef = useRef<PaintedTile[]>([])
+  const {
+    previewReplacement,
+    replacementFrame,
+    startupPreview,
+    clippedTranslationItems,
+    previewRole,
+    compositeItems,
+    translationItems,
+    lodVisibleCount,
+    fineVisibleCount,
+    cachedPreviewCount,
+    baseVisibleCount,
+    continuityUnderlay,
+    cachedPreviewTile,
+    fineTile,
+    baseTile,
+    coarseTile,
+    sharperKeys,
+  } = (() => {
+    // A viewport preview is an atomic replacement only when it is the first
+    // picture or the previous picture is another revision. Same-revision
+    // residents and partial sharp regions stay in this composite. An exact
+    // sample must not become the only image and then hand the old frame back
+    // on the next wheel tick. Import-ready is not displayed, and geometric
+    // coverage is not quality.
+    const previewCandidate = (tile: PaintedTile, exact: boolean) => {
+      const capture = tile.previewSource, device = previewDevice.current
+      if (!(residentDisplay && !hdrCompositing && !fullPlanReady && !keepEditBase &&
+        (!displayed || !reusableFrame || navigationZoom.active) && props.visible !== false && !props.paused && !navigationZoom.suspended)) return false
+      if (!(tile.viewportPreview && tile.backend === 'webgpu' && tileRef.current.get(tile.key) === tile &&
+        tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
+        Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 && capture?.contract === contract &&
+        capture.generation === currentCoverageGeneration && capture.client === client.current &&
+        device.client === capture.client && (!capture.device || capture.device === device.key) &&
+        capture.width === width && capture.height === height && capture.dpr === dpr &&
+        capture.precision === previewPrecision && capture.profile === rasterProfile)) return false
+      if (exact) return Object.is(capture.view.x, requestedView.x) && Object.is(capture.view.y, requestedView.y) &&
+        Object.is(capture.view.zoom, requestedView.zoom) && navigationHasCoverage([tile], requestedView, width, height)
+      return tileIntersectsView(tile, requestedView, { width, height })
     }
-    const under = selectCoverageUnderlay(candidates, requestedView, size, shown, 24, zoomingOut)
-    if (zoomingOut && !zoomingIn) return { tiles: under, sharper: [] as PaintedTile[] }
-    const sharper = selectSharperCoverage(candidates, requestedView, size, [...shown, ...under], 24 - under.length)
-    return { tiles: [...under, ...sharper], sharper }
-  })()
-  const continuityUnderlay = continuityPlan.tiles
-  const continuityKeys = new Set(continuityUnderlay.map(tile => tile.key))
-  const sharperKeys = new Set(continuityPlan.sharper.map(tile => tile.key))
-  const previewTile = previewReplacement ?? heldPreviews[heldPreviews.length - 1]
-  const stackShows = (tile: PaintedTile) => !inactiveSet.has(tile) && !heldPreviews.includes(tile) &&
-    (fineTile(tile) || displayedResident(tile) || baseTile(tile) || coarseTile(tile) || cachedPreviewTile(tile) || continuityKeys.has(tile.key))
-  const sameRevisionShown = previewTile ? visible.filter(tile => stackShows(tile) && !tile.viewportPreview &&
-    !previewUnderlayHides(tile, previewTile)) : []
-  const shownZoom = sameRevisionShown.reduce((max, tile) => Math.max(max, tile.zoom), 0)
-  const previewRole = viewportPreviewRole({
-    preview: !!previewTile,
-    exact: !!previewReplacement && previewTile === previewReplacement,
-    foreignShown: !!previewTile && visible.some(tile => stackShows(tile) && previewUnderlayHides(tile, previewTile)),
-    sameRevisionDetail: sameRevisionShown.length,
-    sharperThanShown: shownZoom > 0 && !!previewTile && previewTile.zoom > shownZoom &&
-      !previewCameraScaleWithinLimit(shownZoom, previewTile.zoom),
-  })
-  const keepShownPreview = previewRole === 'under' || previewRole === 'above'
-  // One frame description owns both actual composition and cache-use proof.
-  // Intersecting history that contributes no physical fragment stays evictable.
-  const panMarginActive = !!props.panGestureActive && singleCanvas && residentDisplay && fullPlanReady &&
-    !hdrCompositing && !cameraDependent && !props.interaction?.active && syncedDoc.current === doc &&
-    previewDevice.current.client === rasterClient && !!previewDevice.current.key
-  const compositeItems = visible.map(tile => {
-    // A different revision still starts from a cleared target. Same-revision
-    // detail stays above a hole-filling preview, or under a strictly finer one.
-    if (previewRole === 'exclusive') return { tile, gutter: tile.gutter ?? 1, active: tile === previewReplacement, layer: 2 }
-    if (keepShownPreview && previewTile && previewUnderlayHides(tile, previewTile))
-      return { tile, gutter: tile.gutter ?? 1, active: false, layer: 0 }
-    const fine = !inactiveSet.has(tile) && fineTile(tile), base = !inactiveSet.has(tile) && baseTile(tile),
-      coarse = !inactiveSet.has(tile) && coarseTile(tile), cached = !inactiveSet.has(tile) && cachedPreviewTile(tile),
-      continuity = continuityKeys.has(tile.key)
-    const panMargin = !fine && panMarginActive && tileRef.current.get(tile.key) === tile &&
+    const previewReplacement = [...visible].reverse().find(tile => previewCandidate(tile, true))
+    const heldPreviews = visible.filter(tile => previewCandidate(tile, false))
+    const replacementFrame: DisplayFrame | undefined = previewReplacement ? {
+      preview: true, key: `preview-frame:${contract.revision}:${previewReplacement.serial}`,
+      revision: contract.revision, document: doc, view: { ...requestedView }, dpr, width, height,
+      rasterScale: previewReplacement.zoom, samplingDensity: previewReplacement.zoom / requestedView.zoom,
+      samplingMode: 'native', pageId, epoch: props.presentationEpoch || 0,
+      grid: false, pixelPreview: props.pixelPreview, rasterProfile: props.rasterProfile,
+      managed: false, computeBackend: backend, displayCapability,
+      ids: new Set([previewReplacement.key]), residents: new Map([[previewReplacement.key, previewReplacement]]),
+    } : undefined
+    const canRefine = !displayed || reusableFrame || fullPlanReady
+    const startupPreview = !displayed && visible.some(tile => tile.viewportPreview &&
+      tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key))
+    const atomicViewportRefineRender = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
+    const partialDetail=progressiveNativeRepair&&(!atomicViewportRefineRender||navigationZoom.active)&&residentDisplay&&reusableFrame&&currentPlan&&
+      !hdrCompositing&&!cameraDependent&&!props.grid&&!props.checkerboard&&!props.pixelPreview&&!props.interaction?.active&&isSyncedDoc
+    const partialFrame = (tile: PaintedTile, nativeDensity: boolean) => acceptFrameClarity({
+      sampleRevision: tile.document === doc ? tile.revision : undefined,
+      demandRevision: contract.revision,
+      sampleCamera: requestedView,
+      demandCamera: requestedView,
+      nativeDensity,
+      nativePhase: tileHasNativePhase(tile, requestedView, dpr),
+      coverage: 'partial',
+      generation: 1,
+      acceptedGeneration: 1,
+    }).partialSharp
+    const nextClippedTranslation = fullPlanReady && clippedBoard &&
+        clippedBoardSource(clippedBoard, {view: requestedView, width, height, dpr})
+      ? visible.filter(tile => {
+        if (tileRef.current.get(tile.key) !== tile || tile.document !== doc || tile.revision !== contract.revision ||
+            !ready.current.has(tile.key) || !tile.gpuTile || tile.viewportPreview ||
+            !tileOnBoardLattice(tile, requestedView, dpr) || tile.residentDevice &&
+            (tile.residentDevice.client !== rasterClient || tile.residentDevice.key !== previewDevice.current.key)) return false
+        if (plan?.ids.has(tile.key)) return true
+        const pad = TILE_SIDE / (2 * dpr)
+        return tile.prefetch && tileIntersectsView(tile,
+          { ...requestedView, x: requestedView.x + pad, y: requestedView.y + pad },
+          { width: width + 2 * pad, height: height + 2 * pad })
+      }).map(tile => ({tile,active:true,layer:0}))
+      : undefined
+    const prevClipped = prevClippedTranslationRef.current
+    const clippedTranslationItems = nextClippedTranslation && prevClipped &&
+        nextClippedTranslation.length === prevClipped.length &&
+        nextClippedTranslation.every((item, i) => item.tile === prevClipped[i].tile)
+      ? prevClipped : nextClippedTranslation
+    prevClippedTranslationRef.current = clippedTranslationItems
+    const fineTile = (tile: PaintedTile) => tileRef.current.get(tile.key) === tile &&
+      (fullPlanReady||partialDetail&&partialFrame(tile, tile.zoom>=detailLevel)&&
+        !!tile.gpuTile&&previewDevice.current.client===rasterClient&&!!previewDevice.current.key&&
+        (!tile.residentDevice||tile.residentDevice.client===rasterClient&&tile.residentDevice.key===previewDevice.current.key))&&
+      !!plan?.ids.has(tile.key) && ready.current.has(tile.key) &&
+      (isSyncedDoc || tile.document === doc)
+    // A lower-density preview may also hand off as a whole viewport. A cache
+    // hit or a single LOD tile does not authorize a patchwork over the backing.
+    const coarse = !fullPlanReady && !keepEditBase && canRefine && lodActive ? visible.filter(tile =>
+      !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile && tile.lod === true &&
+      tile.document === doc && tile.revision === contract.revision && tile.zoom === lodScale &&
+      ready.current.has(tile.key) && tileIntersectsView(tile,requestedView,{width,height})) : []
+    const coarseCohort = coarse.length && navigationHasCoverage(coarse, requestedView, width, height)
+      ? new Set(coarse) : undefined
+    const previews = !fullPlanReady && !keepEditBase && !coarseCohort && canRefine ? visible.filter(tile =>
+      !inactiveSet.has(tile) && (!plan?.ids.has(tile.key) || tile.viewportPreview) && tileRef.current.get(tile.key) === tile &&
       tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
-      !!tile.gpuTile && !tile.viewportPreview && !tile.lod && tile.zoom === detailLevel &&
-      tileHasNativePhase(tile, requestedView, dpr) &&
-      (!tile.residentDevice || tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key) &&
-      tileIntersectsView(tile, { ...requestedView, x: requestedView.x + 112, y: requestedView.y + 48 }, { width: width + 224, height: height + 96 })
-    const held = keepShownPreview ? heldPreviews.find(item => item === tile) : undefined
-    const previewAbove = !!held && shownZoom > 0 && held.zoom > shownZoom && !previewCameraScaleWithinLimit(shownZoom, held.zoom)
-    const previewUnder = !!held && !previewAbove
-    const residentKept = keepShownPreview && displayedResident(tile)
-    let layer = previewUnder ? 0 : progressiveTileLayer({ fine: fine || panMargin, cached: cached || residentKept, coarse, refining: !complete && canRefine, cameraDependent,
-      nativeDensity: tile.zoom >= requestedView.zoom * dpr,
-      nativePhase:tileHasNativePhase(tile,requestedView,dpr),
-      sameContent: tile.document === doc && tile.revision === contract.revision,
-      sharperThanPreview: sharperKeys.has(tile.key) || previewAbove })
-    if (keepShownPreview && !previewAbove && !previewUnder && layer < 1) layer = 1
-    return { tile, gutter: tile.gutter ?? 1, active: fine || panMargin || base || coarse || cached || continuity || previewAbove || previewUnder || residentKept, layer }
-  })
-  useLayoutEffect(() => {
-    // Publish owner, camera, items and budget atomically after child layout
-    // queued this exact frame. An interrupted render cannot replace only its
-    // owner and make a still-displayed hole-filling source look unused.
-    compositeCacheFrame.commit(compositeOwner, !singleCanvas ? null : !residentDisplay
-      ? { ...compositeOwner, items: compositeItems } : undefined)
-  })
-  const lodVisibleCount = visible.filter((tile) => coarseTile(tile) && ready.current.has(tile.key)).length
-  const fineVisibleCount = visible.filter((tile) => fineTile(tile) &&
-    tileIntersectsView(tile, requestedView, { width, height })).length
-  const cachedPreviewCount = visible.filter(cachedPreviewTile).length
-  const baseVisibleCount = visible.filter((tile) => displayed?.residents.get(tile.key) === tile).length
+      tileIntersectsView(tile, requestedView, { width, height })).reverse() : []
+    // A whole capture from the previous camera can still be projected during a
+    // reversal. Keep that single image while a wider replacement is uploading.
+    const cachedViewport = previews.find(tile => navigationHasCoverage([tile], requestedView, width, height)) ??
+      (!displayed ? previews.find(tile => tile.viewportPreview) : undefined)
+    const cachedPreviewTile = (tile: PaintedTile) => tile === cachedViewport
+    const coarseBucket = lodBucketScale(detailLevel)
+    const coarsePreview = !coarseCohort && !displayed && !cachedViewport && !previewReplacement &&
+      !fullPlanReady && canRefine && !sharpNavigation && !gestureHeadroom && !nativeVisibleTiles
+      ? visible.filter(tile => {
+          const bucket = tile.zoom === coarseBucket && coarseBucket < detailLevel
+          const scheduled = lodActive && tile.zoom === lodScale
+          return (bucket || scheduled) && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
+            tile.lod === true && tile.document === doc && tile.revision === contract.revision &&
+            ready.current.has(tile.key) && tileIntersectsView(tile, requestedView, { width, height })
+        }) : []
+    const coarsePreviewSet = new Set(coarsePreview)
+    const coarseTile = (tile: PaintedTile) => !!coarseCohort?.has(tile) || coarsePreviewSet.has(tile)
+    const baseTile = (tile: PaintedTile) => !fullPlanReady && !coarseCohort && !cachedViewport &&
+      displayed?.residents.get(tile.key) === tile
+    const displayedResident = (tile: PaintedTile) => !fullPlanReady && !coarseCohort && !inactiveSet.has(tile) &&
+      displayed?.residents.get(tile.key) === tile && !tile.viewportPreview
+    const continuityPlan = (() => {
+      const none = { tiles: [] as PaintedTile[], sharper: [] as PaintedTile[] }
+      if (fullPlanReady || !residentDisplay) return none
+      const shown = visible.filter(tile => !inactiveSet.has(tile) && (fineTile(tile) || baseTile(tile) || displayedResident(tile) || coarseTile(tile) || cachedPreviewTile(tile)))
+      const world = { x: -requestedView.x / requestedView.zoom, y: -requestedView.y / requestedView.zoom,
+        width: width / requestedView.zoom, height: height / requestedView.zoom }
+      const device = previewDevice.current
+      if (device.client !== rasterClient || !device.key) return none
+      const candidates = visible.filter(tile => !tile.viewportPreview && !inactiveSet.has(tile) && tileRef.current.get(tile.key) === tile &&
+        (!atomicViewportRefineRender || navigationZoom.active || !plan?.ids.has(tile.key)) &&
+        tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
+        tile.gpuTile !== undefined && (!tile.residentDevice ||
+          tile.residentDevice.client === rasterClient && tile.residentDevice.key === device.key))
+      const zoomingOut = !!displayed && requestedView.zoom < displayed.view.zoom
+      const zoomingIn = progressiveNativeRepair && navigationZoom.active &&
+        navigationZoom.zoomingIn && !cameraDependent && !props.panGestureActive
+      const size = { width, height, dpr: progressiveNativeRepair &&
+        (navigationZoom.active || !!displayed && requestedView.zoom > displayed.view.zoom) && !cameraDependent ? dpr : undefined }
+      if (tilesCoverBounds(shown, world)) {
+        if (zoomingOut && !zoomingIn) return none
+        const sharper = selectSharperCoverage(candidates, requestedView, size, shown)
+        return { tiles: sharper, sharper }
+      }
+      const under = selectCoverageUnderlay(candidates, requestedView, size, shown, 24, zoomingOut)
+      if (zoomingOut && !zoomingIn) return { tiles: under, sharper: [] as PaintedTile[] }
+      const sharper = selectSharperCoverage(candidates, requestedView, size, [...shown, ...under], 24 - under.length)
+      return { tiles: [...under, ...sharper], sharper }
+    })()
+    const continuityUnderlay = continuityPlan.tiles
+    const continuityKeys = new Set(continuityUnderlay.map(tile => tile.key))
+    const sharperKeys = new Set(continuityPlan.sharper.map(tile => tile.key))
+    const previewTile = previewReplacement ?? heldPreviews[heldPreviews.length - 1]
+    const stackShows = (tile: PaintedTile) => !inactiveSet.has(tile) && !heldPreviews.includes(tile) &&
+      (fineTile(tile) || displayedResident(tile) || baseTile(tile) || coarseTile(tile) || cachedPreviewTile(tile) || continuityKeys.has(tile.key))
+    const sameRevisionShown = previewTile ? visible.filter(tile => stackShows(tile) && !tile.viewportPreview &&
+      !previewUnderlayHides(tile, previewTile)) : []
+    const shownZoom = sameRevisionShown.reduce((max, tile) => Math.max(max, tile.zoom), 0)
+    const previewRole = viewportPreviewRole({
+      preview: !!previewTile,
+      exact: !!previewReplacement && previewTile === previewReplacement,
+      foreignShown: !!previewTile && visible.some(tile => stackShows(tile) && previewUnderlayHides(tile, previewTile)),
+      sameRevisionDetail: sameRevisionShown.length,
+      sharperThanShown: shownZoom > 0 && !!previewTile && previewTile.zoom > shownZoom &&
+        !previewCameraScaleWithinLimit(shownZoom, previewTile.zoom),
+    })
+    const keepShownPreview = previewRole === 'under' || previewRole === 'above'
+    const panMarginActive = !!props.panGestureActive && singleCanvas && residentDisplay && fullPlanReady &&
+      !hdrCompositing && !cameraDependent && !props.interaction?.active && isSyncedDoc &&
+      previewDevice.current.client === rasterClient && !!previewDevice.current.key
+    const nextCompositeItems = visible.map(tile => {
+      if (previewRole === 'exclusive') return { tile, gutter: tile.gutter ?? 1, active: tile === previewReplacement, layer: 2 }
+      if (keepShownPreview && previewTile && previewUnderlayHides(tile, previewTile))
+        return { tile, gutter: tile.gutter ?? 1, active: false, layer: 0 }
+      const fine = !inactiveSet.has(tile) && fineTile(tile), base = !inactiveSet.has(tile) && baseTile(tile),
+        coarse = !inactiveSet.has(tile) && coarseTile(tile), cached = !inactiveSet.has(tile) && cachedPreviewTile(tile),
+        continuity = continuityKeys.has(tile.key)
+      const panMargin = !fine && panMarginActive && tileRef.current.get(tile.key) === tile &&
+        tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
+        !!tile.gpuTile && !tile.viewportPreview && !tile.lod && tile.zoom === detailLevel &&
+        tileHasNativePhase(tile, requestedView, dpr) &&
+        (!tile.residentDevice || tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key) &&
+        tileIntersectsView(tile, { ...requestedView, x: requestedView.x + 112, y: requestedView.y + 48 }, { width: width + 224, height: height + 96 })
+      const held = keepShownPreview ? heldPreviews.find(item => item === tile) : undefined
+      const previewAbove = !!held && shownZoom > 0 && held.zoom > shownZoom && !previewCameraScaleWithinLimit(shownZoom, held.zoom)
+      const previewUnder = !!held && !previewAbove
+      const residentKept = keepShownPreview && displayedResident(tile)
+      let layer = previewUnder ? 0 : progressiveTileLayer({ fine: fine || panMargin, cached: cached || residentKept, coarse, refining: !complete && canRefine, cameraDependent,
+        nativeDensity: tile.zoom >= requestedView.zoom * dpr,
+        nativePhase:tileHasNativePhase(tile,requestedView,dpr),
+        sameContent: tile.document === doc && tile.revision === contract.revision,
+        sharperThanPreview: sharperKeys.has(tile.key) || previewAbove })
+      if (keepShownPreview && !previewAbove && !previewUnder && layer < 1) layer = 1
+      return { tile, gutter: tile.gutter ?? 1, active: fine || panMargin || base || coarse || cached || continuity || previewAbove || previewUnder || residentKept, layer }
+    })
+    const prevComposite = prevCompositeItemsRef.current
+    const compositeItems = nextCompositeItems.length === prevComposite.length &&
+        nextCompositeItems.every((item, i) => item.tile === prevComposite[i].tile &&
+          item.gutter === prevComposite[i].gutter && item.active === prevComposite[i].active &&
+          item.layer === prevComposite[i].layer)
+      ? prevComposite : nextCompositeItems
+    prevCompositeItemsRef.current = compositeItems
+    const nextTranslationItems = visible.filter(tile => isSyncedDoc && ready.current.has(tile.key) &&
+      partialFrame(tile, tile.zoom === detailLevel) &&
+      (!fullPlanReady || props.interaction?.active || !plan || plan.ids.has(tile.key)))
+      .map(tile => ({ tile, active: true, layer: 0 }))
+    const prevTranslation = prevTranslationItemsRef.current
+    const translationItems = nextTranslationItems.length === prevTranslation.length &&
+        nextTranslationItems.every((item, i) => item.tile === prevTranslation[i].tile)
+      ? prevTranslation : nextTranslationItems
+    prevTranslationItemsRef.current = translationItems
+    const lodVisibleCount = visible.filter((tile) => coarseTile(tile) && ready.current.has(tile.key)).length
+    const fineVisibleCount = visible.filter((tile) => fineTile(tile) &&
+      tileIntersectsView(tile, requestedView, { width, height })).length
+    const cachedPreviewCount = visible.filter(cachedPreviewTile).length
+    const baseVisibleCount = visible.filter((tile) => displayed?.residents.get(tile.key) === tile).length
+    return {
+      previewReplacement, replacementFrame, startupPreview, clippedTranslationItems,
+      previewRole, compositeItems, translationItems, lodVisibleCount, fineVisibleCount,
+      cachedPreviewCount, baseVisibleCount, continuityUnderlay, cachedPreviewTile,
+      fineTile, baseTile, coarseTile, sharperKeys,
+    }
+  })()
+  const backingKeys = !fitHistoryPending ? backing?.keys : undefined
+  const overviewTiles = (() => {
+    const next = [...new Set([...overviewKeys.current, ...(backingKeys || [])])].flatMap(key => {
+      const tile = tileRef.current.get(key)
+      return tile && tile.document === doc && tile.revision === contract.revision && ready.current.has(key) &&
+        previewDevice.current.client === rasterClient && !!previewDevice.current.key &&
+        (!tile.residentDevice || tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key) ? [tile] : []
+    })
+    const prev = prevOverviewTilesRef.current
+    const stable = next.length === prev.length && next.every((tile, i) => tile === prev[i]) ? prev : next
+    prevOverviewTilesRef.current = stable
+    return stable
+  })()
+  const surfaceInteraction = useMemo(
+    () => navigationZoom.active ? undefined : props.interaction ? { ...props.interaction, navigating: cameraMoving } : undefined,
+    [navigationZoom.active, props.interaction, cameraMoving],
+  )
   // Camera reprojection is a CSS placement of already-sampled pixels: it does
   // not depend on the frame matching the requested document contract. Without
   // the base-resident term, any edit/resize/dpr change froze the published
@@ -4140,13 +4197,22 @@ export function ProgressiveSurfaceImpl(
   const placementView = displayed?.view || view
   const cameraTransform = frameTransform(requestedView, placementView)
   const previewCameraOk = previewCameraScaleWithinLimit(placementView.zoom, requestedView.zoom)
-  const presentation = visual ? {
+  const presentation = useMemo(() => visual ? {
     view: previewPresentation ? requestedView : visual.view,
     document: visual.document, pageId: visual.pageId, epoch: visual.epoch,
     width: visual.width, height: visual.height, pixelRatio: visual.dpr, managed: visual.managed,
     grid: visual.grid, checkerboard: visual.checkerboard, pixelPreview: visual.pixelPreview, rasterProfile: visual.rasterProfile,
     displayCapability: visual.displayCapability, computeBackend: visual.computeBackend, preview: previewPresentation,
-  } : null
+  } : null, [visual, previewPresentation, requestedView])
+  useLayoutEffect(() => {
+    // Publish owner, camera, items and budget atomically after child layout
+    // queued this exact frame. An interrupted render cannot replace only its
+    // owner and make a still-displayed hole-filling source look unused.
+    compositeCacheFrame.commit(compositeOwner, !singleCanvas ? null : !residentDisplay
+      ? { ...compositeOwner, items: compositeItems } : undefined)
+  }, [compositeCacheFrame, compositeOwner, singleCanvas, residentDisplay, compositeItems,
+    translationItems, clippedTranslationItems, surfaceInteraction, props.overlay,
+    props.panGestureActive, props.progressiveBlurDragActive, previewReuseSequence.current, presentation])
   const observeBacking = (frame: PresentedFrame | null | undefined) => {
     if (!frame || frame.document.id !== doc.id || frame.computeBackend && frame.computeBackend !== backend ||
         !presentationMatches(frame, { document:frame.document, pageId, epoch:props.presentationEpoch || 0,
@@ -4311,12 +4377,7 @@ export function ProgressiveSurfaceImpl(
           view={requestedView} width={width} height={height} dpr={dpr} retainedZoom={displayed?.view.zoom}
           presentation={presentation}
           overview={props.overview}
-          overviewTiles={[...new Set([...overviewKeys.current,...(!fitHistoryPending ? backing?.keys || [] : [])])].flatMap(key=>{
-            const tile=tileRef.current.get(key)
-            return tile && tile.document===doc && tile.revision===contract.revision && ready.current.has(key) &&
-              previewDevice.current.client===rasterClient && !!previewDevice.current.key &&
-              (!tile.residentDevice || tile.residentDevice.client===rasterClient && tile.residentDevice.key===previewDevice.current.key) ? [tile] : []
-          })}
+          overviewTiles={overviewTiles}
           allowPanPreview={import.meta.env.VITE_DESIGN_PAN_PRESENT_PREVIEW!=='0'}
           preserveZoomBasis={props.interaction?.figmaBoardPreview}
           zoomInputActive={navigationGesture.active}
@@ -4326,12 +4387,9 @@ export function ProgressiveSurfaceImpl(
           terminalQuality={complete ? { qualitySequence: terminalQualityState.current.sequence,
             qualityRevision: contract.revision, pageToken: diagnosticPage.current.token } : undefined}
           overlay={props.overlay}
-          sourceDocument={doc} presentationEpoch={props.presentationEpoch} contentRevision={contract.revision} translationItems={visible.filter(tile=>syncedDoc.current===doc&&ready.current.has(tile.key)&&
-            partialFrame(tile, tile.zoom===detailLevel)&&
-            (!fullPlanReady||props.interaction?.active||!plan||plan.ids.has(tile.key)))
-            .map(tile=>({tile,active:true,layer:0}))} clippedTranslationItems={clippedTranslationItems}
+          sourceDocument={doc} presentationEpoch={props.presentationEpoch} contentRevision={contract.revision} translationItems={translationItems} clippedTranslationItems={clippedTranslationItems}
           allowPageTranslation={!props.grid&&!props.checkerboard&&!props.pixelPreview}
-          interaction={navigationZoom.active ? undefined : props.interaction?{...props.interaction,navigating:cameraMoving}:undefined} pageId={pageId} rasterProfile={rasterProfile} backend={backend}
+          interaction={surfaceInteraction} pageId={pageId} rasterProfile={rasterProfile} backend={backend}
           settledDocument={fullPlanReady ? doc : undefined}
           onPresented={(frame,source,device?: ViewportPreviewDevice)=>{
             observeBacking(source)

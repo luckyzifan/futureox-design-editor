@@ -15,7 +15,9 @@ parentPort.on('message',message=>{
   if(message.args.length!==1)throw Error('Invalid document codec request')
   let value
   if(message.method==='serialize'){
-   assertDocumentSerialization(message.args[0])
+   const serializedBytes=Number.isSafeInteger(message.validatedBytes)&&message.validatedBytes>=0
+    ?message.validatedBytes:assertDocumentSerialization(message.args[0])
+   if(serializedBytes>LIMIT)throw Error('Document exceeds the available working-memory allowance')
    value=JSON.stringify(message.args[0])
    if(typeof value!=='string'||Buffer.byteLength(value)>LIMIT)throw Error('Document exceeds the available working-memory allowance')
   }else if(message.method==='serialize_delta'){

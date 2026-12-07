@@ -209,7 +209,7 @@ impl Transform {
         ((s + (s * s - 4. * det * det).max(0.).sqrt()) * 0.5).sqrt()
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,

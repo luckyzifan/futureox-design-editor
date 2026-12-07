@@ -3187,3 +3187,23 @@ test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/f
     view: { x: 0, y: 0, zoom: 2 },
   })
 })
+
+test('ProgressiveSurface memoizes compositeItems, translationItems, overviewTiles, view, and presentation across unrelated re-renders', () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: false, desktopDisplay: false })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 1
+  const h = harness(true)
+  const opts = { backend: 'webgpu' as const, width: 1024, height: 512, view: { x: 0, y: 0, zoom: 4 }, grid: false }
+  const first = surfaceParts(h.render(opts))
+  // Re-render with fresh view object of identical values and an unrelated prop change (selection/overlay)
+  const second = surfaceParts(h.render({ ...opts, view: { x: 0, y: 0, zoom: 4 } }))
+  expect(second.compositor.props.items).toBe(first.compositor.props.items)
+  expect(second.compositor.props.translationItems).toBe(first.compositor.props.translationItems)
+  expect(second.compositor.props.clippedTranslationItems).toBe(first.compositor.props.clippedTranslationItems)
+  expect(second.compositor.props.overviewTiles).toBe(first.compositor.props.overviewTiles)
+  expect(second.compositor.props.view).toBe(first.compositor.props.view)
+  expect(second.compositor.props.presentation).toBe(first.compositor.props.presentation)
+})

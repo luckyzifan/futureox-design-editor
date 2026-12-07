@@ -132,6 +132,7 @@ test('host admission rejects before posting a clone and releases exactly once af
  })
  const call=()=>owner.request({lane:'canvas',method:'serialize',args:['x'.repeat(50)]})
  const first=call();assert.equal(messages.length,1);assert.equal(admission.bytes,Buffer.byteLength(JSON.stringify(messages[0])))
+ assert.equal(messages[0].validatedBytes, Buffer.byteLength(JSON.stringify('x'.repeat(50))))
  await assert.rejects(call(),/budget exceeded/);assert.equal(messages.length,1)
  const pending=owner.pending.get(1);clearTimeout(pending.timer);owner.pending.delete(1)
  owner.release(pending.release);owner.release(pending.release);pending.resolve({value:'ok'})
@@ -426,6 +427,7 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: [123] },
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { unknownKey: true }] },
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { bitmapRotation: 'yes' }] },
+      { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { transformOnly: 'yes' }] },
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', { analyticDisplayDamage: 0 }] },
       { id: 1, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}', {}, 'extra'] },
     ]) {
@@ -435,11 +437,11 @@ test('canvas patch port admits only single-flight monotonic canvas patch calls a
     }
     assert.equal(requestedCount, 0)
 
-    // Admit valid single-flight canvas patch with valid options and reject concurrent or non-monotonic IDs.
+    // Admit valid single-flight canvas patch with valid options (including transformOnly) and reject concurrent or non-monotonic IDs.
     const started = new Promise(resolve => { onRequested = resolve })
     port2.postMessage({
       id: 2, lane: 'canvas', method: 'apply_document_patch_with_damage',
-      args: ['{"fields":{},"nodes":{}}', { expectedBaseReceipt: 'r1', bitmapRotation: false, analyticDisplayDamage: 1 }],
+      args: ['{"fields":{},"nodes":{}}', { expectedBaseReceipt: 'r1', bitmapRotation: false, transformOnly: true, analyticDisplayDamage: 1 }],
     })
     await started
     port2.postMessage({ id: 3, lane: 'canvas', method: 'apply_document_patch_with_damage', args: ['{}'] })

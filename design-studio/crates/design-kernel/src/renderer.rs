@@ -1863,10 +1863,35 @@ impl Engine {
         if index.has_repeats || index.has_spatial { return false; }
         if self.layout_dirty || self.animation_base.is_some() || self.animation_sample.is_some()
             || !source.animations.is_empty() || !patch.fields.is_empty() || patch.nodes.is_empty()
-            || index.has_connectors || index.has_instance_slots { return false; }
+            || index.has_instance_slots { return false; }
         let parents = &index.parents;
+        if index.has_connectors {
+            let targets_patched = |target: &str| {
+                patch.nodes.contains_key(target)
+                    || parents.ancestors(target).any(|anc| patch.nodes.contains_key(anc))
+            };
+            if source.nodes.values().any(|node| node.connector.as_ref().is_some_and(|connector| {
+                connector.from.node_id.as_deref().is_some_and(&targets_patched)
+                    || connector.to.node_id.as_deref().is_some_and(&targets_patched)
+            })) {
+                return false;
+            }
+        }
+        let subtree_has_auto_corners = |root: &str| -> bool {
+            if source.schema_version < 38 { return false; }
+            let mut stack = vec![root];
+            let mut seen = HashSet::new();
+            while let Some(id) = stack.pop() {
+                if !seen.insert(id) { continue; }
+                let Some(node) = source.nodes.get(id) else { continue; };
+                if node.auto_corners { return true; }
+                for child in &node.children { stack.push(child.as_str()); }
+            }
+            false
+        };
         patch.nodes.iter().all(|(id, next)| {
             let (Some(old), Some(next), Some(derived)) = (source.nodes.get(id), next, resolved.nodes.get(id)) else { return false; };
+            if subtree_has_auto_corners(id) { return false; }
             let changes_linear_transform = old.transform.0[..4] != next.transform.0[..4];
             if index.in_sketch_mask_chain(id) &&
                 !crate::sketch_masks::stable_consumer_translation(source, parents, patch) &&
@@ -1898,13 +1923,15 @@ impl Engine {
                 let top_level_instance = id == old.id
                     && node.instance.as_ref().is_some_and(|spec| spec.slot_contents.is_empty())
                     && node.instance_origin.is_none() && node.component.is_none() && !node.component_set
-                    && node.component_key.is_none() && node.style_refs.is_empty()
+                    && node.component_key.is_none()
+                    && !crate::component_updates::has_blocking_transform_binding(node)
                     && node.boolean_operation.is_none() && node.repeat.is_none() && node.connector.is_none();
                 let derived = &resolved.nodes[id];
                 let boolean_size_mismatch = node.boolean_operation.is_some()
                     && (node.width.to_bits() != derived.width.to_bits() || node.height.to_bits() != derived.height.to_bits());
                 if node.component.is_some()
                     || node.component_set || node.instance_origin.is_some() || node.component_key.is_some()
+                    || node.connector.is_some()
                     || (node.instance.is_some() && !top_level_instance)
                     || (!checked_boolean && ancestor_boolean)
                     || boolean_size_mismatch { return false; }

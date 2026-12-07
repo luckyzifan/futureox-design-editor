@@ -34,6 +34,19 @@ export function isBitmapPoseLayer(node: DesignNode | undefined): boolean {
     node.effects.every(effect => !effect.visible || effect.kind === 'color-controls')
 }
 
+/** True when serializing the full node body would likely carry a large inline
+ * media or vector payload (e.g. a multi-MB base64 background image fill). */
+export function hasLargeInlinePayload(node: DesignNode | undefined): boolean {
+  if (!node) return false
+  if (node.fills.some(fill => (typeof fill.image === 'string' && fill.image.length > 1024) ||
+      (typeof fill.video === 'string' && fill.video.length > 1024))) return true
+  if (node.strokes.some(stroke => (typeof stroke.paint.image === 'string' && stroke.paint.image.length > 1024) ||
+      (typeof stroke.paint.video === 'string' && stroke.paint.video.length > 1024))) return true
+  if ((node.network?.vertices.length ?? 0) > 64) return true
+  if (((node.vectorGeometry?.fill.length ?? 0) + (node.vectorGeometry?.stroke?.length ?? 0)) > 256) return true
+  return false
+}
+
 export function bitmapRotationPatch(before: DesignDocument, patch: DocumentPatch) {
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1 || !supportsExactTransformPatch(before, patch)) return
@@ -52,6 +65,41 @@ export function expandBitmapRotationPatch(before: DesignDocument | undefined, tr
       !transform.every(Number.isFinite) || transform.slice(0, 4).every((value, i) => Object.is(value, old.transform[i])))
     throw Error('Invalid bitmap rotation patch')
   return { nodes: { [id]: { ...old, transform: transform as Matrix } }, fields: {} }
+}
+
+/** Generalized compact transform-only patch (translations, rotations, scales)
+ * for 1..=16 nodes, avoiding multi-MB base64/geometry serialization on commit
+ * so the wire stays bounded under MAX_PATCH_UTF8_BYTES and renews receipts. */
+export function transformOnlyPatch(before: DesignDocument, patch: DocumentPatch): Record<string, Matrix> | undefined {
+  const ids = Object.keys(patch.nodes)
+  if (!ids.length || ids.length > 16 || !supportsExactTransformPatch(before, patch)) return
+  const transforms: Record<string, Matrix> = {}
+  let changed = false
+  for (const id of ids) {
+    const old = before.nodes[id], next = patch.nodes[id]
+    if (!old || !next) return
+    if (next.transform.some((value, i) => !Object.is(value, old.transform[i]))) changed = true
+    transforms[id] = next.transform
+  }
+  return changed ? transforms : undefined
+}
+
+export function expandTransformOnlyPatch(before: DesignDocument | undefined, transforms: unknown): DocumentPatch {
+  if (!before || !transforms || typeof transforms !== 'object' || Array.isArray(transforms)) throw Error('Invalid transform-only patch')
+  const entries = Object.entries(transforms)
+  if (!entries.length || entries.length > 16) throw Error('Invalid transform-only patch')
+  const nodes: Record<string, DesignNode> = {}
+  let changed = false
+  for (const [id, transform] of entries) {
+    if (['__proto__', 'constructor', 'prototype'].includes(id)) throw Error('Invalid transform-only patch')
+    const old = Object.hasOwn(before.nodes, id) ? before.nodes[id] : undefined
+    if (!old || !Array.isArray(transform) || transform.length !== 6 || !transform.every(Number.isFinite))
+      throw Error('Invalid transform-only patch')
+    if (transform.some((value, i) => !Object.is(value, old.transform[i]))) changed = true
+    nodes[id] = { ...old, transform: transform as Matrix }
+  }
+  if (!changed) throw Error('Invalid transform-only patch')
+  return { nodes, fields: {} }
 }
 
 /** Only an authored translation, with its source paint and parent graph

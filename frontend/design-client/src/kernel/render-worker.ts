@@ -73,7 +73,8 @@ import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
-import { expandBitmapRotationPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
+import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
+import { hasEligibleGestureSoftEffect } from './gesture-soft-effects'
 import { capturePoseOrigins, captureTranslationBasis, residentPoseShift } from './gpu/resident-pose-origin'
 import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
@@ -646,6 +647,7 @@ type BitmapCommit = {
 }
 type CanvasCommit = {
   id: number; source: SynchronizedAuthoredProof; baseRevision: number; wire: string; analyticZoom: number | undefined
+  patch?: DocumentPatch; transformOnly?: boolean
   prepared?: Promise<{ kernel: RenderKernel; priorPixelOwner: object; damage: PromiseSettledResult<string> } | undefined>
 }
 let pendingBitmapCommit: BitmapCommit | undefined
@@ -662,7 +664,9 @@ function prepareCanvasCommit() {
         canvas.deferredInteractionDocument || !samePreparationReceipt(kernel.preparationStateReceipt, commit.source.receipt)) return
     const priorPixelOwner = kernel.contentIdentity
     try {
-      const value = await kernel.apply_document_patch_with_damage(commit.wire, commit.source.receipt, undefined, commit.analyticZoom)
+      const value = commit.transformOnly
+        ? await kernel.apply_document_patch_with_damage(commit.wire, commit.source.receipt, commit.patch, commit.analyticZoom, 'transformOnly')
+        : await kernel.apply_document_patch_with_damage(commit.wire, commit.source.receipt, undefined, commit.analyticZoom)
       return { kernel, priorPixelOwner, damage: { status: 'fulfilled' as const, value } }
     } catch (reason) {
       return { kernel, priorPixelOwner, damage: { status: 'rejected' as const, reason } }
@@ -1469,7 +1473,8 @@ const terminal = pose.terminal && terminalOptions
           next={...(splicedLeaf ? compiled : preparePreviewSelection(compiled,session.scene.interactionSelection||[])),
             interactionLocalFootprint:session.scene.interactionLocalFootprint,
             interactionFixedMask:session.scene.interactionFixedMask,
-            gestureSoftEffects:session.softEffectPreview === true && !pose.terminal,
+            gestureSoftEffects:session.softEffectPreview === true && !pose.terminal &&
+              hasEligibleGestureSoftEffect(compiled, session.scene.interactionSelection, window, !!session.scene.interactionLocalFootprint),
             interactionSelection:session.scene.interactionSelection,interactionRetained:true,nativeInteraction:true,
             interactionLease:session.scene.interactionLease,interactionWindow:window,
             floatCompositing:session.scene.floatCompositing,pairedDisplayFilters:session.scene.pairedDisplayFilters,
@@ -1509,7 +1514,8 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
         // canonical raster can supply exact texels to the canvas damage lane.
         if(bitmapRepairScene && pose.terminal) next={...next,nodes:bitmapRepairScene.nodes,
           interactionRetained:false,nativeInteraction:false,repairOutput:true}
-        next.gestureSoftEffects = session.softEffectPreview === true && !pose.terminal
+        next.gestureSoftEffects = session.softEffectPreview === true && !pose.terminal &&
+          hasEligibleGestureSoftEffect(next, next.interactionSelection, next.interactionWindow, !!next.interactionLocalFootprint)
         next.skipInteractionCacheFill = session.firstInputWithoutCache && !pose.terminal &&
           next.nativeInteraction && next.interactionLocalFootprint && !next.gestureSoftEffects
         const releaseFrame = clippedTranslation && !movedForCoverage && sameDisplay
@@ -2159,10 +2165,13 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         const analytic = import.meta.env.VITE_DESIGN_TIGHT_OPTICAL_TILE_DAMAGE !== '0' &&
           request.options.rasterProfile === 'analytic' && typeof zoom === 'number' && zoom >= .5 && zoom <= 2 &&
           policy?.desktopFullMath === true && reqBackend === 'webgpu' && !policy.hdrCompositing && !request.referenceGpu
+        const transformOnly = request.transformOnly === true
+        const patch = transformOnly ? expandTransformOnlyPatch(proof.document, JSON.parse(request.documentPatch)) : undefined
         pendingCanvasCommit = {
           id: request.id, source: proof, wire: request.documentPatch,
           baseRevision: request.baseDocumentRevision,
           analyticZoom: analytic ? zoom : undefined,
+          ...(transformOnly ? { patch, transformOnly: true } : {}),
         }
         prepareCanvasCommit()
       } catch { /* The ordinary worker queue still validates and handles the edit. */ }
@@ -2596,13 +2605,16 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         if (request.baseDocumentRevision !== laneState.loadedRevision)
           throw new Error('文档补丁版本未同步，请重试当前画布')
         const bitmapRotation = channel==='canvas' && request.bitmapRotation === true
+        const transformOnly = channel==='canvas' && !bitmapRotation && request.transformOnly === true
         const prepared = bitmapRotation ? await bitmapCommit?.prepared : await canvasCommit?.prepared
         const preparedSource = bitmapRotation ? bitmapCommit?.source : canvasCommit?.source
         if (prepared && (prepared.kernel !== kernel || predecessor !== preparedSource ||
             actualBefore !== preparedSource?.document)) throw Error('STALE_AUTHORED_PATCH_BASE')
-        const patch = (bitmapRotation ? bitmapCommit?.patch : undefined) ?? failureAttempt(4, () => {
+        const patch = (bitmapRotation ? bitmapCommit?.patch : transformOnly ? canvasCommit?.patch : undefined) ?? failureAttempt(4, () => {
           const value = JSON.parse(request.documentPatch)
-          return bitmapRotation ? expandBitmapRotationPatch(laneState.interactionDocument, value) : value as DocumentPatch
+          return bitmapRotation ? expandBitmapRotationPatch(laneState.interactionDocument, value)
+            : transformOnly ? expandTransformOnlyPatch(laneState.interactionDocument, value)
+            : value as DocumentPatch
         })
         if (laneState.interactionDocument) {
           const next = failureAttempt(4, () => applyDocumentPatch(laneState.interactionDocument!, patch))
@@ -2664,7 +2676,13 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           !renderOptions.exportRegion && !renderOptions.animation
         const applyPatch = async () => {
           if (prepared?.damage.status === 'rejected') throw prepared.damage.reason
-          return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(request.documentPatch,
+          if (prepared?.damage.value !== undefined) return prepared.damage.value
+          if (transformOnly) {
+            return kernel.apply_document_patch_with_damage(request.documentPatch,
+              canGuard ? request.patchBaseReceipt : undefined, patch,
+              requestAnalyticDamage ? renderOptions.view.zoom : undefined, 'transformOnly')
+          }
+          return kernel.apply_document_patch_with_damage(request.documentPatch,
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }
@@ -4065,8 +4083,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             livePreview === true && renderIntent === 'preview' && backend === 'webgpu' &&
             !executionPolicy.hdrCompositing && !request.readback && !request.png && !exportFormat &&
             !renderOptions.exportRegion && !renderOptions.pixelPreview && !scene!.softwareRaster &&
-            !!scene!.interactionSelection?.some(id => scene!.nodes[id]?.effects.some(fx =>
-              fx.visible && !fx.gradientBlur && ['inner-shadow', 'shadow', 'blur', 'gaussian-blur'].includes(fx.kind)))
+            hasEligibleGestureSoftEffect(scene!, scene!.interactionSelection, retainedScene ? interactionWindow : undefined, retainedScene && interactionLocalFootprint === true)
           scene!.interactionLocalFootprint = retainedScene && interactionLocalFootprint === true
           scene!.interactionFixedMask = retainedScene && channel === 'interaction' && interactionFixedMask === true &&
             interactionNative === true && interactionAffine === true && interactionWindowFixed === true &&
@@ -4168,7 +4185,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 poseSession={pageId:renderOptions.pageId,canvasOwner,controller:new AbortController(),slot,document:laneState.interactionDocument,baseDocument:laneState.interactionDocument,origins,clippedBoard,
                 vectorTranslationBasis,
                 affineContentRoot: MOTION_AFFINE_PREVIEW && interactionNative
-                  ? affineContentRoot(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? []) : undefined,
+                  ? affineContentRoot(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? [], scene!) : undefined,
                 retainedBoardStandby:interactionRetainedBoardStandby === true,
                 firstInputWithoutCache:import.meta.env.VITE_DESIGN_FIRST_INPUT_NATIVE_RASTER !== '0' && interactionColdBootstrap === true,
                 baseFill:interactionBaseFill,softEffectPreview,scene:scene!,native:interactionNative===true,affine:interactionAffine===true,window:interactionWindow,fixedWindow:interactionWindowFixed===true,options,terminalOptions,stopped:false,

@@ -47,24 +47,66 @@ export type MotionAffineAdmission = {
 }
 export type MotionTranslationAdmission = MotionAffineAdmission & { pureTranslation: boolean }
 /** The cached slot contains the whole capture. Moving it is valid only when
- * its visible content belongs to the selected root and does not sample a
- * stationary backdrop. Check the immutable source once when opening the slot. */
-export function affineContentRoot(document: DesignDocument, pageId: string, selection: readonly string[]) {
+ * its visible content belongs strictly to the selected target and does not
+ * sample a stationary backdrop. When a compiled capture scene is supplied,
+ * offscreen sibling artboards culled from `compiledScene.nodes` do not block
+ * reprojection of the single visible root or an isolated transparent-ancestor
+ * layer. Check the immutable source once when opening the slot. */
+export function affineContentRoot(
+  document: DesignDocument,
+  pageId: string,
+  selection: readonly string[],
+  compiledScene?: { nodes: Readonly<Record<string, unknown>> },
+) {
   if (selection.length !== 1) return
   const page = document.pages.find(candidate => candidate.id === pageId)
-  const root = selection[0]
-  if (!page?.children.includes(root) || !document.nodes[root]?.visible ||
-      page.children.some(id => id !== root && document.nodes[id]?.visible)) return
-  const pending = [root]
-  while (pending.length) {
-    const node = document.nodes[pending.pop()!]
-    if (!node) return
-    if (!node.visible) continue
-    if (!effectsAreKnown(node.effects) ||
-        node.effects.some(effect => effect.visible && (effect.kind === 'glass' || effect.kind === 'background-blur'))) return
-    for (const child of node.children) pending.push(child)
+  const target = selection[0]
+  const node = document.nodes[target]
+  if (!page || !node?.visible) return
+  const allowedIds = new Set<string>()
+  const isPageRoot = page.children.includes(target)
+  if (isPageRoot) {
+    if (!compiledScene && page.children.some(id => id !== target && document.nodes[id]?.visible)) return
+  } else {
+    if (!compiledScene) return
+    const parents = new Map<string, string>()
+    for (const candidate of Object.values(document.nodes)) {
+      for (const child of candidate.children) parents.set(child, candidate.id)
+    }
+    let current = parents.get(target)
+    let reachedRoot = false
+    const seen = new Set<string>([target])
+    while (current) {
+      if (seen.has(current)) return
+      seen.add(current)
+      const anc = document.nodes[current]
+      if (!anc?.visible || anc.clip || anc.mask || anc.maskType || anc.maskChain ||
+          anc.fills.some(fill => fill.visible) || anc.strokes.some(stroke => stroke.visible) ||
+          anc.effects.some(effect => effect.visible)) return
+      allowedIds.add(current)
+      if (page.children.includes(current)) { reachedRoot = true; break }
+      current = parents.get(current)
+    }
+    if (!reachedRoot) return
   }
-  return root
+  const pending = [target]
+  while (pending.length) {
+    const id = pending.pop()!
+    if (allowedIds.has(id)) return
+    allowedIds.add(id)
+    const current = document.nodes[id]
+    if (!current) return
+    if (!current.visible) continue
+    if (!effectsAreKnown(current.effects) ||
+        current.effects.some(effect => effect.visible && (effect.kind === 'glass' || effect.kind === 'background-blur'))) return
+    for (const child of current.children) pending.push(child)
+  }
+  if (compiledScene) {
+    const compiledIds = Object.keys(compiledScene.nodes)
+    if (!Object.hasOwn(compiledScene.nodes, target)) return
+    if (compiledIds.some(id => !allowedIds.has(id))) return
+  }
+  return target
 }
 function motionCaptureReprojectable(input: MotionAffineAdmission, gesture: boolean) {
   const session = input.session, scene = input.scene

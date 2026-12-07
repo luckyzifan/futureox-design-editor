@@ -8348,7 +8348,7 @@ export class GpuRenderer {
     const output = !backdrop?.gradientBlur && import.meta.env.VITE_DESIGN_EXACT_CLAMP_PREFIX === '1' && this.optimized &&
       this.driver.name === 'webgpu' && this.driver.managed && this.driver.copyRegion &&
       this.scene.integratedBlur && !this.displayFilterActive(radius) && radius > 0 && radius <= 2048 &&
-      !this.scene.interactionRetained && !this.interactionCapturing && backdropFilterRegion(input.rect, node.backdropOutputBox)
+      !this.interactionCapturing && backdropFilterRegion(input.rect, node.backdropOutputBox)
     if (!output || !this.driver.copyRegion)
       {
         const wide = await this.blurDisplayBackdropBands(input, sigma, node, true)
@@ -10308,7 +10308,7 @@ export class GpuRenderer {
     // Gaussian marker 2 is unchanged and keeps its float selector.
     const exactPolicyOneBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output &&
       scene.coherentSamples === false && !scene.colorManagement && !scene.integratedBlur &&
-      (!scene.interactionRetained || analyticPoseDemand && !!this.poseDemand) && !scene.resolve && !scene.presentation && !scene.softwareRaster &&
+      !scene.resolve && !scene.presentation && !scene.softwareRaster &&
       Object.values(scene.nodes).some(node => node.effects.some(effect =>
         effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow' ||
           effect.kind === 'blur' || effect.kind === 'background-blur') &&

@@ -47,6 +47,33 @@ test('only an isolated moving root can reproject the cached capture', () => {
   expect(motionAffineEligible(admission({ scene: { checkerboard: true } }))).toBe(false)
 })
 
+test('affineContentRoot admits a single visible root on multi-artboard pages when sibling roots are offscreen-culled', () => {
+  const doc = blank(), page = doc.pages[0]
+  const boardA = node('frame', 0, 0, 200, 200), childA = node('rectangle', 10, 10, 40, 40)
+  const boardB = node('frame', 2000, 0, 200, 200)
+  boardA.children = [childA.id]
+  doc.nodes = { [boardA.id]: boardA, [childA.id]: childA, [boardB.id]: boardB }
+  page.children = [boardA.id, boardB.id]
+
+  // Without compiledScene, conservative behavior declines multi-artboard pages.
+  expect(affineContentRoot(doc, page.id, [boardA.id])).toBeUndefined()
+
+  // With compiledScene where boardB is culled (absent from compiledScene.nodes), boardA is admitted.
+  const culledScene = { nodes: { [boardA.id]: {}, [childA.id]: {} } } as any
+  expect(affineContentRoot(doc, page.id, [boardA.id], culledScene)).toBe(boardA.id)
+
+  // If boardB IS present in compiledScene.nodes, decline so boardB never rotates with boardA.
+  const bothVisibleScene = { nodes: { [boardA.id]: {}, [childA.id]: {}, [boardB.id]: {} } } as any
+  expect(affineContentRoot(doc, page.id, [boardA.id], bothVisibleScene)).toBeUndefined()
+
+  // Isolated child inside a transparent unclipped unpainted wrapper frame with no other compiled nodes -> admitted.
+  boardA.fills = []; boardA.strokes = []; boardA.effects = []; boardA.clip = false
+  expect(affineContentRoot(doc, page.id, [childA.id], culledScene)).toBe(childA.id)
+  // Once parent clips or paints, decline so parent paint/clip isn't rotated with child.
+  boardA.clip = true
+  expect(affineContentRoot(doc, page.id, [childA.id], culledScene)).toBeUndefined()
+})
+
 test('a pure translation of the isolated capture is admitted and a resize is not', () => {
   const base = admission({
     transforms: { 'node-1': [1, 0, 0, 1, 12, -4] },

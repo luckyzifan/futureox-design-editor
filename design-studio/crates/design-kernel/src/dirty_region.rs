@@ -543,7 +543,7 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
             if n.mask || n.effects.iter().any(|e| e.visible) || n.boolean_operation.is_some() {
                 return None;
             }
-            if has_blurs && (n.layout.is_some()
+            if has_blurs && (n.layout.as_deref().is_some_and(|l| l.mode != crate::layout::Flow::None)
                 || n.sizing.as_ref().is_some_and(|s| matches!(s.width, crate::layout::SizeMode::Hug)
                     || matches!(s.height, crate::layout::SizeMode::Hug))
                 || doc.mask_child(n).is_some())
@@ -840,7 +840,7 @@ fn patch_damage_impl(
             let Some(node) = doc.nodes.get(node_id) else {
                 return true;
             };
-            if node.layout.is_some()
+            if node.layout.as_deref().is_some_and(|l| l.mode != crate::layout::Flow::None)
                 || node.sizing.as_ref().is_some_and(|s| {
                     matches!(s.width, crate::layout::SizeMode::Hug)
                         || matches!(s.height, crate::layout::SizeMode::Hug)
@@ -2043,7 +2043,7 @@ fn accumulate<'a>(
         && doc
             .nodes
             .get(*parent)
-            .is_some_and(|node| node.layout.is_some())
+            .is_some_and(|node| node.layout.as_deref().is_some_and(|l| l.mode != crate::layout::Flow::None))
     {
         let Some(bounds) = cached_subtree_bounds(doc, parents, parent, fonts, cache) else {
             return false;
@@ -3601,5 +3601,32 @@ mod parent_map_reuse_tests {
         assert!(!crate::render_index::RenderIndex::preserved_by(&doc,&crate::editing::DocumentPatch::between(&doc,&noisy).unwrap()));
         let noisy_idx=crate::render_index::RenderIndex::new(&noisy);
         assert!(resolved_leaf_pose_damage_indexed(&noisy,&noisy_idx,&BTreeMap::from([("leaf".into(),moved_t)]),&fonts).is_none());
+    }
+    #[test] fn flow_none_layout_does_not_escalate_damage_to_full(){
+        let mut doc:Document=serde_json::from_value(json!({
+            "schemaVersion":20,"id":"d","name":"flow-none",
+            "pages":[{"id":"p","name":"p","children":["board"],"background":"#ffffff"}],
+            "nodes":{
+                "board":{"id":"board","kind":"frame","width":800,"height":600,"layout":{"mode":"none"},"children":["leaf","blur"]},
+                "leaf":{"id":"leaf","kind":"rectangle","width":40,"height":40,"transform":[1,0,0,1,20,20],"fills":[{"kind":"solid","color":"#ff0000"}]},
+                "blur":{"id":"blur","kind":"rectangle","width":80,"height":80,"transform":[1,0,0,1,400,400],"fills":[{"kind":"solid","color":"#00000033"}],"effects":[{"kind":"background-blur","radius":10,"visible":true,"color":"#000000"}]}
+            }
+        })).unwrap();
+        let fonts=Fonts::new();
+        let moved_t=Transform([1.,0.,0.,1.,60.,50.]);
+        let mut after=doc.clone();
+        after.nodes.get_mut("leaf").unwrap().transform=moved_t;
+        let p=crate::editing::DocumentPatch::between(&doc,&after).unwrap();
+        let damage=patch_damage_with_fonts(&doc,&after,&p,&fonts);
+        assert!(!damage.full,"Flow::None ancestor layout must keep bounded local damage");
+        let index=crate::render_index::RenderIndex::new(&doc);
+        let fast=resolved_leaf_pose_damage_indexed(&doc,&index,&BTreeMap::from([("leaf".into(),moved_t)]),&fonts);
+        assert!(fast.is_some(),"Flow::None ancestor layout with blurs must stay on indexed pose damage");
+        // Flow::Horizontal ancestor still escalates to full damage.
+        doc.nodes.get_mut("board").unwrap().layout=Some(serde_json::from_value(json!({"mode":"horizontal"})).unwrap());
+        let mut after_flow=doc.clone();
+        after_flow.nodes.get_mut("leaf").unwrap().transform=moved_t;
+        let p_flow=crate::editing::DocumentPatch::between(&doc,&after_flow).unwrap();
+        assert!(patch_damage_with_fonts(&doc,&after_flow,&p_flow,&fonts).full);
     }
 }

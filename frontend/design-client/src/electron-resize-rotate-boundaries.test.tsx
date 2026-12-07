@@ -436,6 +436,40 @@ test('T02 right-hand angle is clockwise-positive and shows two decimals before p
   expect(selectionMetric(editor.state.doc.nodes[n.id], 'rotation', editor.state.doc)).toBeCloseTo(30, 6)
 })
 
+test('T02 rapid rotate pointermove events coalesce via rAF and flush exact final angle on pointerup', async () => {
+  const frame = node('frame', 40, 40, 260, 180)
+  const child = node('rectangle', 50, 40, 100, 60)
+  frame.children = [child.id]
+  await render([frame, child], [frame.id])
+  await act(async () => editor.select([child.id]))
+  const setLiveSpy = vi.spyOn(editor, 'setLiveRotation')
+  const center = { x: 40 + 50 + 50, y: 40 + 40 + 30 }
+  const handle = mount.querySelector('[data-testid="rotate-corner-1"]')!
+  const start = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  const p15 = turn(start, center, 15)
+  const p30 = turn(start, center, 30)
+  const p45 = turn(start, center, 45)
+
+  await at('pointerdown', start, handle)
+  // Multiple raw pointermoves within the same animation frame before rAF fires:
+  await at('pointermove', p15)
+  await at('pointermove', p30)
+  await at('pointermove', p45)
+
+  // Leading-edge call fired once immediately; subsequent intra-frame moves coalesced into rAF!
+  expect(setLiveSpy.mock.calls.length).toBeLessThanOrEqual(2)
+  // Floating DOM badge updates directly to latest angle (45.00) without waiting for React state re-render.
+  const hint = mount.querySelector('[data-testid="rotation-feedback"]')
+  expect(hint).toBeTruthy()
+  expect(hint!.textContent).toBe('45.00')
+
+  // Pointerup without flushing rAF must flush the exact queued final angle (45°) synchronously!
+  await at('pointerup', p45)
+  expect(selectionMetric(editor.state.doc.nodes[child.id], 'rotation', editor.state.doc)).toBeCloseTo(45, 6)
+  // Feedback badge hides after gesture ends.
+  expect(mount.querySelector('[data-testid="rotation-feedback"]')).toBeNull()
+})
+
 async function renderSpatialLayer(shared = false, kind: 'rectangle' | 'frame' = 'rectangle') {
   const frame = node('frame', 30, -12, 300, 200), shape = node(kind, 60, 80, 100, 60)
   frame.clip = false

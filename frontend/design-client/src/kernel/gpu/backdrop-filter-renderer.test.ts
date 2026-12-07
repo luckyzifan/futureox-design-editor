@@ -43,7 +43,17 @@ test('cancellation after an awaited admission encodes no stale next strip and re
   expect(f.driver.destroy).not.toHaveBeenCalled()
   expect(f.renderer.backdropRegionBuilds).toBe(0)
 })
-test.each(['disabled','no-certificate','invalid-phase','interaction'] as const)('unsupported %s retains old exact full-capture path',async kind=>{
+test('exact backdrop region also runs during interactionRetained when backdropOutputBox is valid', async () => {
+  const f = fixture()
+  f.renderer.scene.interactionRetained = true
+  const result = await f.run()
+  expect(result.rect).toEqual({ x: -4.8828125, y: 964.162109375, w: 73, h: 64 })
+  expect(f.renderer.backdropConsumptionRect(f.node, result)).toEqual({ x: -2, y: 958, w: 68, h: 68 })
+  expect(f.renderer.blur).not.toHaveBeenCalled()
+  expect(f.renderer.backdropRegionBuilds).toBe(1)
+  f.renderer.release(result)
+})
+test.each(['disabled','no-certificate','invalid-phase','capturing'] as const)('unsupported %s retains old exact full-capture path',async kind=>{
   const f=fixture()
   if(kind==='disabled')vi.stubEnv('VITE_DESIGN_EXACT_CLAMP_PREFIX','0')
   if(kind==='no-certificate')delete f.node.backdropOutputBox
@@ -51,7 +61,7 @@ test.each(['disabled','no-certificate','invalid-phase','interaction'] as const)(
     f.input.rect.x=-9280.606143;f.input.rect.w=16000
     f.node.backdropOutputBox=[-1280,958,64,68]
   }
-  if(kind==='interaction')f.renderer.scene.interactionRetained=true
+  if(kind==='capturing')f.renderer.interactionCapturing=true
   await expect(f.run()).rejects.toThrow('old-full-capture')
   expect(f.renderer.exactTentAxis).not.toHaveBeenCalled()
   expect(f.driver.copyRegion).not.toHaveBeenCalled()

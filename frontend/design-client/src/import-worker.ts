@@ -195,7 +195,8 @@ async function prepareResult(result: ImportedDesign, requested: DocumentPreparat
   const runtime = documentPreparationRuntime()
   if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('文档准备内核资源身份不匹配')
   const { createImportedCopy } = await import('./import-identity')
-  const copy = createImportedCopy(result.document)
+  const { stripDocumentNullOptionals } = await import('./document-patch')
+  const copy = stripDocumentNullOptionals(createImportedCopy(result.document))
   if (discArtifact) {
     // The cache contains the exact post-layout JSON from this producer.
     // A new document ID still requires fresh TS and kernel admission.

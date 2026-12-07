@@ -1488,3 +1488,39 @@ fn rigid_hug_text_leaf_pose_preserves_anchor_shift_and_matches_fresh_engine() {
         assert_eq!(engine.render(&options).unwrap(), fresh_undo.render(&options).unwrap());
     }
 }
+
+#[test]
+fn can_retain_pose_scopes_connectors_to_edited_subtree() {
+    let mut doc = serde_json::json!({
+        "schemaVersion": 21, "id": "connector-pose", "name": "connector pose",
+        "pages": [{"id": "p", "name": "p", "children": ["free", "anchor", "wire"], "background": "#ffffff"}],
+        "nodes": {
+            "free": {"id": "free", "kind": "rectangle", "width": 40, "height": 30,
+                "transform": [1, 0, 0, 1, 10, 10], "fills": [{"kind": "solid", "color": "#ff3344"}]},
+            "anchor": {"id": "anchor", "kind": "rectangle", "width": 40, "height": 30,
+                "transform": [1, 0, 0, 1, 100, 10], "fills": [{"kind": "solid", "color": "#3366ff"}]},
+            "wire": {"id": "wire", "kind": "vector", "width": 60, "height": 10,
+                "connector": {"from": {"point": {"x": 0, "y": 0}, "nodeId": "anchor", "anchor": {"x": 0.5, "y": 0.5}},
+                    "to": {"point": {"x": 180, "y": 80}}, "style": "straight"}}
+        }
+    });
+    let options = RenderOptions {
+        animation: None, page_id: "p".into(), width: 220, height: 120,
+        view: View { x: 0., y: 0., zoom: 1. }, transparent: false, grid: false,
+        pixel_preview: None, raster_profile: crate::fidelity::RasterProfile::Analytic,
+        interactive_effects: false, checkerboard: false,
+    };
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let _ = engine.compile_gpu(&options).unwrap();
+    // Rotating an unrelated node must retain pose and match a fresh compile.
+    let rot = Transform([0.8, 0.6, -0.6, 0.8, 25., 18.]);
+    assert!(engine.apply_interaction_transforms(&std::collections::BTreeMap::from([("free".into(), rot)])).unwrap());
+    doc["nodes"]["free"]["transform"] = serde_json::json!(rot.0);
+    let mut fresh = Engine::new();
+    fresh.load_document(&doc.to_string()).unwrap();
+    assert_eq!(engine.render(&options).unwrap(), fresh.render(&options).unwrap());
+    // Moving the connector's attached anchor node must decline pose retention.
+    let moved_anchor = Transform([1., 0., 0., 1., 120., 25.]);
+    assert!(!engine.apply_interaction_transforms(&std::collections::BTreeMap::from([("anchor".into(), moved_anchor)])).unwrap());
+}

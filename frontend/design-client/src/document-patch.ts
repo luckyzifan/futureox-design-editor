@@ -280,6 +280,20 @@ export function nodeFromKernel(n: DesignNode): DesignNode {
   }
   return result
 }
+/** Copy-on-write normalization of explicit null optional fields on every node
+ * so imported/opened snapshots match `nodeFromKernel` and keep `deriveFrom`
+ * acknowledged property-patch renewal alive across edits. */
+export function stripDocumentNullOptionals(doc: DesignDocument): DesignDocument {
+  let nodes: DesignDocument['nodes'] | undefined
+  for (const [id, node] of Object.entries(doc.nodes)) {
+    const cleaned = nodeFromKernel(node)
+    if (cleaned !== node) {
+      nodes ??= { ...doc.nodes }
+      nodes[id] = cleaned
+    }
+  }
+  return nodes ? { ...doc, nodes } : doc
+}
 export function applyDocumentPatch(doc: DesignDocument, patch: DocumentPatch): DesignDocument {
   const ids = Object.keys(patch.nodes)
   const next = { ...doc, nodes: ids.length ? { ...doc.nodes } : doc.nodes }

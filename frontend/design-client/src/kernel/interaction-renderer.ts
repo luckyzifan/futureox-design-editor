@@ -186,8 +186,15 @@ export class InteractionRenderer {
   }
   private layersFit(plan: InteractionPlan, viewZoom: number, dpr: number) {
     if (allowsReducedSampling(viewZoom)) return true
-    const limit = 8_388_608 / Math.max(1, plan.layers.length)
-    return !plan.layers.some(layer => layer.bounds.width * layer.bounds.height * (viewZoom * dpr) ** 2 > limit)
+    const scale = viewZoom * dpr
+    let totalPixels = 0
+    for (const layer of plan.layers) {
+      const width = layer.bounds.width * scale, height = layer.bounds.height * scale
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width > 8192 || height > 8192) return false
+      totalPixels += width * height
+      if (totalPixels > 8_388_608) return false
+    }
+    return true
   }
   private settledViewport?: { document:DesignDocument; pageId:string; epoch:number;
     view:CanvasCamera; width:number; height:number; dpr:number; profile:KernelOptions['rasterProfile']; backend:BackendPreference }
@@ -1058,8 +1065,7 @@ export class InteractionRenderer {
           width:size.width/view.zoom+2*pad,height:size.height/view.zoom+2*pad}
         let plan=this.layerPlanner.plan(props.document,pageId,props.selection,capture,
           {neutralPageGroup:true,scene:props.scene,epoch:props.epoch})
-        if(plan&&!allowsReducedSampling(view.zoom)&&plan.layers.some(layer=>
-          layer.bounds.width*layer.bounds.height*(view.zoom*dpr)**2>8_388_608/Math.max(1,plan!.layers.length)))plan=null
+        if(plan&&!this.layersFit(plan,view.zoom,dpr))plan=null
         cached={viewportRevision:this.viewportRevision,plan};this.neutralPageCandidates.set(idle,cached)
       }
       if(cached.plan){
@@ -1422,13 +1428,13 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       try {
         // 8M pixels across all intervals; replacement may temporarily retain
         // another set. This is separate from the viewport tile budget.
-        const pixelsPerLayer = 8_388_608 / Math.max(1, plan.layers.length)
+        const totalWorldArea = plan.layers.reduce((sum, item) => sum + Math.max(1, item.bounds.width * item.bounds.height), 0)
+        const budgetScale = Math.sqrt(8_388_608 / Math.max(1, totalWorldArea))
         for (const [index, layer] of plan.layers.entries()) {
           if (!current()) return
           const b = layer.bounds
           const reduced=allowsReducedSampling(view.zoom)
-          let scale = reduced ? Math.min(view.zoom * dpr, 8192 / Math.max(b.width, b.height),
-            Math.sqrt(pixelsPerLayer / Math.max(1, b.width * b.height))) : view.zoom*dpr
+          let scale = reduced ? Math.min(view.zoom * dpr, 8192 / Math.max(b.width, b.height), budgetScale) : view.zoom*dpr
           const targetScale=scale
           let phaseX=0,phaseY=0
           let width = 1, height = 1, originX = 0, originY = 0, result: KernelResult | undefined

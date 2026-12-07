@@ -266,6 +266,39 @@ function axisAlignedParent(matrix: Matrix, width: number, height: number): Bound
   return { x: matrix[4], y: matrix[5], width: width * matrix[0], height: height * matrix[3] }
 }
 
+function subtreeEffectsKnown(document: DesignDocument, id: string, seen = new Set<string>()): boolean {
+  if (seen.has(id) || seen.size > 4096) return false
+  seen.add(id)
+  const n = document.nodes[id]
+  if (!n?.visible) return true
+  if (!effectsAreKnown(n.effects)) return false
+  return n.children.every(child => subtreeEffectsKnown(document, child, seen))
+}
+
+/** True when a subtree is isolated from external backdrops. A `blend === 'normal'`
+ * container isolates its own internal background-blur/glass/blend descendants,
+ * so an unrelated frame with background-blur elsewhere on the page does not
+ * disable retained sibling-interval layers for another frame. */
+function rootIndependent(document: DesignDocument, id: string, seen = new Set<string>()): boolean {
+  if (seen.has(id) || seen.size > 4096) return false
+  seen.add(id)
+  const n = document.nodes[id]
+  if (!n?.visible) return true
+  if (!effectsAreKnown(n.effects) || n.mask || n.maskType || n.maskChain ||
+      n.effects.some(e => e.visible && (e.kind === 'background-blur' || e.kind === 'glass'))) return false
+  if (n.blend === 'normal') return subtreeEffectsKnown(document, id)
+  return n.blend === 'pass-through' && n.opacity === 1 && !n.clip && !n.effects.some(e => e.visible) &&
+    [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)].every(p => !p.visible || p.blend === 'normal') &&
+    n.children.every(child => rootIndependent(document, child, seen))
+}
+
+function intersectBounds(a: Bounds, b: Bounds): Bounds | null {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null
+}
+
 function paintIndependent(document: DesignDocument, id: string, seen = new Set<string>()): boolean {
   if (seen.has(id) || seen.size > 4096) return false
   seen.add(id)
@@ -323,7 +356,9 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
   if (!frame) return null
   if (parent.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType) ||
       page.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType)) return null
-  if (!page.children.every(child => paintIndependent(document, child)) || !paintIndependent(document, id)) return null
+  if (!paintIndependent(document, id) ||
+      !parent.children.every(child => child === id || rootIndependent(document, child)) ||
+      !page.children.every(root => root === parentId || rootIndependent(document, root))) return null
   const byId = new Map(entries.map(item => [item.id, item]))
   const boundsFor = (childIds: readonly string[], includeFrame: boolean) => {
     const childSet = new Set(childIds)
@@ -337,8 +372,12 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
   const interval = (start: number, end: number, paintParent: boolean, clipChildren: boolean, moving?: string, clip?: Bounds): InteractionLayer | null => {
     const roots = parent.children.slice(start, end).filter(child => document.nodes[child]?.visible)
     if (!roots.length && !paintParent) return null
-    const bounds = boundsFor(roots, paintParent)
+    let bounds = boundsFor(roots, paintParent)
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
+    if (!moving && parent.clip && clipChildren) {
+      bounds = intersectBounds(bounds, frame)
+      if (!bounds) return null
+    }
     return {
       document, roots: roots.length ? roots : [parentId], bounds, ...(moving ? { moving } : {}), ...(clip ? { clip } : {}),
       interval: { parent: parentId, start, end, paintParent, clipChildren },
@@ -532,6 +571,29 @@ export function interactionAffineEligible(plan: InteractionPlan): boolean {
   return new InteractionAffinePlan(plan).accepts(Object.fromEntries(plan.ids.map(id=>[id,{transform:plan.document.nodes[id]?.transform}])))
 }
 
+function hasGeometryOrTransformBinding(bindings: Record<string, string> | undefined): boolean {
+  if (!bindings) return false
+  for (const key of Object.keys(bindings)) {
+    if (key === 'transform' || key.startsWith('transform.') ||
+        key === 'width' || key === 'height' ||
+        key.startsWith('sizing.') || key.startsWith('layout.') ||
+        key.startsWith('sketch')) return true
+  }
+  return false
+}
+
+function endpointInSelectedSubtree(start: string | undefined, selected: ReadonlySet<string>, parents: ReadonlyMap<string, string>): boolean {
+  let current = start
+  const seen = new Set<string>()
+  while (current) {
+    if (selected.has(current)) return true
+    if (seen.has(current)) return true
+    seen.add(current)
+    current = parents.get(current)
+  }
+  return false
+}
+
 /** One immutable resident source owns this admission. Every affine pose still
  * rechecks the constraint arithmetic at its proposed position; an admitted
  * previous pose cannot certify the next one. Native repeats its own checks. */
@@ -540,17 +602,20 @@ export class InteractionAffinePlan {
   private constraints?:TranslationPreviewPlan
   constructor(readonly plan:InteractionPlan){
   const document = plan.document, nodes = Object.values(document.nodes)
-  if (document.animations?.length || nodes.some(node => node.repeat || node.connector)) return
+  if (document.animations?.length) return
   const parents = new Map<string, string>()
   for (const node of nodes) for (const child of node.children) parents.set(child, node.id)
   const selected = new Set(plan.ids);let constrained=false
+  for (const node of nodes) {
+    if (node.connector && (endpointInSelectedSubtree(node.connector.from?.nodeId, selected, parents) ||
+        endpointInSelectedSubtree(node.connector.to?.nodeId, selected, parents))) return
+  }
   for (const id of selected) {
     let current: string | undefined = id
     while (current) {
       const node = document.nodes[current]
       if (!node || node.instance || node.instanceOrigin || node.component || node.componentSet || node.componentKey ||
-          node.booleanOperation || Object.keys(node.bindings || {}).length || Object.keys(node.variableModes || {}).length ||
-          Object.keys(node.styleRefs || {}).length ||
+          node.booleanOperation || node.repeat || node.connector || hasGeometryOrTransformBinding(node.bindings) ||
           current !== id && (selected.has(current) || node.layout && node.layout.mode !== 'none' ||
             node.sizing?.width === 'hug' || node.sizing?.height === 'hug')) return
       constrained ||= !!node.constraints

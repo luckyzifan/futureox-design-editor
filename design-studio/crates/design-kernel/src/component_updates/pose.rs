@@ -5,16 +5,17 @@ use crate::{editing::DocumentPatch, layout::{self,Flow,SizeMode}, scene::{Docume
 
 fn dependency_free(n:&Node)->bool {
     n.component.is_none() && !n.component_set && n.component_key.is_none() && n.instance.is_none() &&
-        n.instance_origin.is_none() && n.boolean_operation.is_none() && n.bindings.is_empty() &&
-        n.style_refs.is_empty() && n.variable_modes.is_empty() && n.repeat.is_none() &&
+        n.instance_origin.is_none() && n.boolean_operation.is_none() &&
+        !super::has_blocking_transform_binding(n) && !n.auto_corners && n.repeat.is_none() &&
         n.text_path.is_none() && n.connector.is_none() && n.board.is_none() &&
         n.vector_brush.is_none() && n.path_offset==0.
 }
 fn ordinary(doc:&Document,n:&Node)->bool {
     dependency_free(n) &&
+        !n.graphic &&
         !crate::sketch_smart_layout::has_model(doc, n) &&
         n.layout.as_ref().is_none_or(|l|l.mode==Flow::None) &&
-        n.sizing.as_ref().is_none_or(|s|s.width==SizeMode::Fixed&&s.height==SizeMode::Fixed)
+        n.sizing.as_ref().is_none_or(|s|s.width==SizeMode::Fixed&&s.height==SizeMode::Fixed&&!s.has_relative_sizing())
 }
 /// Placement of a component, not a generated layer inside one. Child geometry
 /// is already resident. A later rigid edit does not change the component id,
@@ -23,10 +24,21 @@ fn ordinary(doc:&Document,n:&Node)->bool {
 fn top_level_instance(n:&Node)->bool {
     n.instance.as_ref().is_some_and(|spec| spec.slot_contents.is_empty())
         && n.instance_origin.is_none() && n.component.is_none() && !n.component_set
-        && n.component_key.is_none() && n.boolean_operation.is_none() && n.bindings.is_empty()
-        && n.style_refs.is_empty() && n.variable_modes.is_empty() && n.repeat.is_none()
+        && n.component_key.is_none() && n.boolean_operation.is_none()
+        && !super::has_blocking_transform_binding(n) && !n.auto_corners && n.repeat.is_none()
         && n.text_path.is_none() && n.connector.is_none() && n.board.is_none()
         && n.vector_brush.is_none() && n.path_offset==0.
+}
+fn subtree_has_auto_corners(doc:&Document, root:&str)->bool {
+    let mut stack=vec![root];
+    let mut seen=std::collections::HashSet::new();
+    while let Some(id)=stack.pop() {
+        if !seen.insert(id) { continue; }
+        let Some(node)=doc.nodes.get(id) else { continue; };
+        if node.auto_corners { return true; }
+        for child in &node.children { stack.push(child.as_str()); }
+    }
+    false
 }
 /// The moved node may keep children, effects, masks and its own flow. Those do
 /// not rewrite its transform when width and height stay put. Ancestors still
@@ -46,14 +58,16 @@ fn transform_only(old:&Node,next:&Node)->Result<bool,String> {
     Ok(serde_json::to_vec(&candidate).map_err(|e|e.to_string())?==serde_json::to_vec(next).map_err(|e|e.to_string())?)
 }
 pub(super) fn eligible(doc:&Document,patch:&DocumentPatch)->Result<bool,String> {
-    // New schemas must explicitly extend this proof. Changing dimensions,
-    // topology, or a dependency that full resolution would rewrite still
-    // retains the authoritative resolver. An unrelated connector, text path,
-    // repeat, board, mask or slot does not.
-    if doc.schema_version>21 || !patch.fields.is_empty() || patch.nodes.is_empty() || patch.nodes.len()>16 ||
+    // Explicit feature-based checks across modern schemas: changing dimensions,
+    // topology, auto-corners, graphic ancestors, or a dependency that full
+    // resolution would rewrite still retains the authoritative resolver.
+    // An unrelated connector, text path, repeat, board, mask or slot does not.
+    if !patch.fields.is_empty() || patch.nodes.is_empty() || patch.nodes.len()>16 ||
         !doc.animations.is_empty() || doc.prototype.is_some() {return Ok(false)}
     for(id,next)in &patch.nodes {
         let (Some(old),Some(next))=(doc.nodes.get(id),next)else{return Ok(false)};
+        if next.sizing.as_ref().is_some_and(crate::layout::Sizing::has_relative_sizing) ||
+            subtree_has_auto_corners(doc, id) {return Ok(false)}
         let rigid_text_leaf = old.kind=="text" && old.children.is_empty() &&
             old.transform.0[..4].iter().zip(next.transform.0).all(|(a,b)|a.to_bits()==b.to_bits()) &&
             old.layout.as_ref().is_none_or(|l|l.mode==Flow::None) &&
@@ -153,7 +167,11 @@ mod tests {
                     assert!(eligible(&doc,&patch(n)).unwrap(),"unrelated text path");
                     continue
                 }
-                _=>doc.schema_version=22,
+                _=>{
+                    doc.schema_version=38;
+                    doc.nodes.get_mut("mask").unwrap().auto_corners=true;
+                    n.auto_corners=true;
+                }
             }
             assert!(!eligible(&doc,&patch(n)).unwrap(),"case {case}");
         }
@@ -393,5 +411,63 @@ mod tests {
         let mut rotated = moved;
         rotated.transform = Transform([0.8, 0.6, -0.6, 0.8, 100., 80.]);
         assert!(!eligible(state.document.as_ref().unwrap(), &patch(rotated)).unwrap());
+    }
+    #[test]
+    fn modern_schema_with_unmodified_style_refs_modes_and_non_transform_bindings_uses_pose() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 38, "id": "modern-pose", "name": "modern schema pose",
+            "designSystem": {
+                "collections": {"c": {"name": "Theme", "modes": ["light", "dark"], "defaultMode": "light"}},
+                "variables": {
+                    "vColor": {"name": "fill", "collection": "c", "kind": "color", "values": {"light": "#336699", "dark": "#993366"}},
+                    "vWidth": {"name": "w", "collection": "c", "kind": "number", "values": {"light": 120, "dark": 140}}
+                },
+                "activeModes": {"c": "light"},
+                "styles": {
+                    "sFill": {"name": "Brand", "kind": "paint", "value": [{"kind": "solid", "color": "#224488"}]}
+                },
+                "libraries": {}
+            },
+            "pages": [{"id": "p", "name": "page", "children": ["board"], "background": "#ffffff"}],
+            "nodes": {
+                "board": {"id": "board", "kind": "frame", "width": 400, "height": 300,
+                    "variableModes": {"c": "dark"}, "styleRefs": {"fills": "sFill"}, "children": ["card", "boundW"]},
+                "card": {"id": "card", "kind": "rectangle", "width": 80, "height": 60,
+                    "transform": [1, 0, 0, 1, 20, 30], "fills": [{"kind": "solid", "color": "#000000"}],
+                    "bindings": {"fills.0.color": "vColor"}, "styleRefs": {"fills": "sFill"}},
+                "boundW": {"id": "boundW", "kind": "rectangle", "width": 120, "height": 40,
+                    "transform": [1, 0, 0, 1, 10, 100], "bindings": {"width": "vWidth"}}
+            }
+        })).unwrap();
+        let fonts = Fonts::new();
+        let mut state = State::default();
+        state.full(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap();
+        let base = state.document.as_ref().unwrap().clone();
+        let mut rotated = base.nodes["card"].clone();
+        rotated.transform = Transform([0.8, 0.6, -0.6, 0.8, 45., 55.]);
+        let mut oracle = base.clone();
+        oracle.nodes.insert("card".into(), rotated.clone());
+        resolve_full(&mut oracle, &fonts).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(
+            &state.patch_pose(&serde_json::to_string(&patch(rotated.clone())).unwrap(), state.receipt, &fonts).unwrap()
+        ).unwrap();
+        assert_eq!(reply["stats"]["pose"], true, "schema 38 + unmodified style_refs/variable_modes/color bindings must use pose");
+        assert_eq!(reply["nodes"], json!({}));
+        assert_eq!(serde_json::to_vec(state.document.as_ref().unwrap()).unwrap(), serde_json::to_vec(&oracle).unwrap());
+        // Scoped patch path (allow_pose=false) must also admit transform-only edit on styled node.
+        let mut moved_again = state.document.as_ref().unwrap().nodes["card"].clone();
+        moved_again.transform = Transform([1., 0., 0., 1., 60., 70.]);
+        let mut oracle2 = state.document.as_ref().unwrap().clone();
+        oracle2.nodes.insert("card".into(), moved_again.clone());
+        resolve_full(&mut oracle2, &fonts).unwrap();
+        let scoped_reply: serde_json::Value = serde_json::from_str(
+            &state.patch(&serde_json::to_string(&patch(moved_again)).unwrap(), state.receipt, &fonts).unwrap()
+        ).unwrap();
+        assert_eq!(scoped_reply["stats"]["scoped"], true);
+        assert_eq!(serde_json::to_vec(state.document.as_ref().unwrap()).unwrap(), serde_json::to_vec(&oracle2).unwrap());
+        // Width/geometry bindings must still decline pose.
+        let mut moved_w = state.document.as_ref().unwrap().nodes["boundW"].clone();
+        moved_w.transform.0[4] += 10.;
+        assert!(!eligible(state.document.as_ref().unwrap(), &patch(moved_w)).unwrap());
     }
 }

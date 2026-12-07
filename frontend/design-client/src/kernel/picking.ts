@@ -1,5 +1,5 @@
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
-import { documentPatch, documentTransitionNodeIds, equalValue, peekChangedNodes } from '../document-patch'
+import { documentPatch, documentTransitionNodeIds, equalValue, peekChangedNodes, stripDocumentNullOptionals } from '../document-patch'
 import {
   noise_fill_preset_json,
   hit_test_json,
@@ -322,21 +322,22 @@ export function prepareDocumentJsonForEditing(source: string, captureValidatedJs
   return prepareAdmittedDocument(admitDocumentJsonSync(source, syntaxFailureAttempt), captureValidatedJson)
 }
 function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?: (json: string) => void): DesignDocument {
-  let designSystem = original.designSystem
+  const normalized = stripDocumentNullOptionals(original)
+  let designSystem = normalized.designSystem
   const containers = designSystem?.sketchContainers
   const index = containers?.currentPageIndex
   if (designSystem && containers && typeof containers.sketchCurrentPageId !== 'string' &&
-      typeof index === 'number' && Number.isSafeInteger(index) && original.pages[index]) {
+      typeof index === 'number' && Number.isSafeInteger(index) && normalized.pages[index]) {
     // Older saves only have an ordinal. Bind it to the original page before
     // an editor or automation can reorder the page list.
-    designSystem = { ...designSystem, sketchContainers: { ...containers, sketchCurrentPageId: original.pages[index].id } }
+    designSystem = { ...designSystem, sketchContainers: { ...containers, sketchCurrentPageId: normalized.pages[index].id } }
   }
-  const prepared = documentStage(DocumentStage.layout, () => kernelLayout({
-    ...original,
+  const prepared = stripDocumentNullOptionals(documentStage(DocumentStage.layout, () => kernelLayout({
+    ...normalized,
     ...(designSystem ? { designSystem } : {}),
-    schemaVersion: Math.max(2, original.schemaVersion) as DesignDocument['schemaVersion'],
-    rasterProfile: original.rasterProfile || (original.colorManagement ? 'figma' : 'analytic'),
-  }))
+    schemaVersion: Math.max(2, normalized.schemaVersion) as DesignDocument['schemaVersion'],
+    rasterProfile: normalized.rasterProfile || (normalized.colorManagement ? 'figma' : 'analytic'),
+  })))
   // Reject an invalid derived offset before adopting a persisted/imported scene.
   // Otherwise the first synchronous bounds/selection query can tear down React.
   documentStage(DocumentStage.derivedValidation, () => {

@@ -65,12 +65,28 @@ export class NativePreparation {
   const input=request.diagnostics
   const diagnostic=this.diagnostics.enabled&&input&&Number.isSafeInteger(input.originChannelId)&&input.originChannelId>=0&&input.originChannelId<=0xffffffffffff&&Number.isSafeInteger(input.requestId)&&input.requestId>=0&&Number.isSafeInteger(input.preparationId)&&input.preparationId>0
    ?{originChannelId:input.originChannelId,requestId:input.requestId,preparationId:input.preparationId}:undefined
-  const message={id,lane:request.lane,method:request.method,args:request.args,...(sourceBitmaps?{sourceBitmaps}:{}),...(diagnostic?{diagnostics:true}:{})}
-  let release
+  const wireRequest={id,lane:request.lane,method:request.method,args:request.args,...(sourceBitmaps?{sourceBitmaps}:{})}
+  let message,release
   try{
-   // Count the complete posted envelope, including ID and diagnostic flag,
-   // before serializing or cloning, across every preparation/codec session.
-   const bytes=assertDocumentSerialization(message,DOCUMENT_TRANSFER_BYTES)
+   // Count the complete posted envelope once in the trusted host before
+   // cloning, passing validatedBytes so the worker does not re-walk it.
+   let wireBytes,validatedBytes
+   if(request.method==='serialize'){
+    if(request.args.length===1&&request.args[0]!==undefined){
+     const argBytes=assertDocumentSerialization(request.args[0],DOCUMENT_TRANSFER_BYTES)
+     const shellBytes=assertDocumentSerialization({...wireRequest,args:[]},DOCUMENT_TRANSFER_BYTES)
+     wireBytes=shellBytes+argBytes
+     validatedBytes=argBytes
+    }else{
+     wireBytes=assertDocumentSerialization(wireRequest,DOCUMENT_TRANSFER_BYTES)
+    }
+   }else{
+    wireBytes=assertDocumentSerialization(wireRequest,DOCUMENT_TRANSFER_BYTES)
+    validatedBytes=wireBytes
+   }
+   const bytes=wireBytes+(diagnostic?19:0)+(validatedBytes!==undefined?18+String(validatedBytes).length:0)
+   if(!Number.isSafeInteger(bytes)||bytes>DOCUMENT_TRANSFER_BYTES)throw Error('Document exceeds the available working-memory allowance')
+   message={...wireRequest,...(diagnostic?{diagnostics:true}:{}),...(validatedBytes!==undefined?{validatedBytes}:{})}
    release=this.admission.reserve(bytes)
   }catch(error){return Promise.reject(error)}
   this.reservations.add(release)
@@ -209,11 +225,12 @@ export function bindPosePreparationPort(port,worker,current,retire){
  * ordinary calls without stalling behind main-thread UI rendering. */
 function validCanvasPatchOptions(value) {
  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
- const allowed = new Set(['expectedBaseReceipt', 'bitmapRotation', 'analyticDisplayDamage'])
+ const allowed = new Set(['expectedBaseReceipt', 'bitmapRotation', 'transformOnly', 'analyticDisplayDamage'])
  for (const key of Object.keys(value)) {
   if (!allowed.has(key)) return false
  }
  if (Object.hasOwn(value, 'bitmapRotation') && typeof value.bitmapRotation !== 'boolean') return false
+ if (Object.hasOwn(value, 'transformOnly') && typeof value.transformOnly !== 'boolean') return false
  if (Object.hasOwn(value, 'analyticDisplayDamage') &&
      (typeof value.analyticDisplayDamage !== 'number' || !Number.isFinite(value.analyticDisplayDamage) || value.analyticDisplayDamage <= 0)) return false
  return true

@@ -531,7 +531,7 @@ pub fn resolve_software_sample_planes_2x(
     out
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum RasterProfile {
     #[default]

@@ -9,22 +9,91 @@ struct Fragment {
     bounds: Rect,
     bytes: usize,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct FragmentPolicyKey {
+    pub(super) animation: Option<(String, u64)>,
+    pub(super) page_id: String,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) view_x: u64,
+    pub(super) view_y: u64,
+    pub(super) view_zoom: u64,
+    pub(super) transparent: bool,
+    pub(super) grid: bool,
+    pub(super) pixel_preview: Option<u8>,
+    pub(super) raster_profile: crate::fidelity::RasterProfile,
+    pub(super) interactive_effects: bool,
+    pub(super) checkerboard: bool,
+    pub(super) viewport: Rect,
+    pub(super) extent: Rect,
+    pub(super) emission_guard: (i32, i32, u32, u32),
+    pub(super) regional_foreground: bool,
+    pub(super) backdrop_chain: bool,
+    pub(super) gaussian_regions: bool,
+    pub(super) gaussian_reduction: u32,
+    pub(super) source_filter_fields: bool,
+    pub(super) analytic_foreground_tile: bool,
+    pub(super) uniform_shadow_tiles: bool,
+}
+impl FragmentPolicyKey {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_parts(
+        options: &RenderOptions,
+        viewport: Rect,
+        extent: Rect,
+        emission_guard: (i32, i32, u32, u32),
+        regional_foreground: bool,
+        backdrop_chain: bool,
+        gaussian_regions: bool,
+        gaussian_reduction: u32,
+        source_filter_fields: bool,
+        analytic_foreground_tile: bool,
+        uniform_shadow_tiles: bool,
+    ) -> Self {
+        Self {
+            animation: options.animation.as_ref().map(|sample| (sample.clip_id.clone(), sample.time_ms.to_bits())),
+            page_id: options.page_id.clone(),
+            width: options.width,
+            height: options.height,
+            view_x: options.view.x.to_bits(),
+            view_y: options.view.y.to_bits(),
+            view_zoom: options.view.zoom.to_bits(),
+            transparent: options.transparent,
+            grid: options.grid,
+            pixel_preview: options.pixel_preview,
+            raster_profile: options.raster_profile,
+            interactive_effects: options.interactive_effects,
+            checkerboard: options.checkerboard,
+            viewport,
+            extent,
+            emission_guard,
+            regional_foreground,
+            backdrop_chain,
+            gaussian_regions,
+            gaussian_reduction,
+            source_filter_fields,
+            analytic_foreground_tile,
+            uniform_shadow_tiles,
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct FragmentCache {
     entries: HashMap<String, Arc<Fragment>>,
-    policy: String,
+    policy: Option<FragmentPolicyKey>,
     active_bytes: usize,
-    tiles: std::collections::VecDeque<(String, HashMap<String, Arc<Fragment>>, usize)>,
+    tiles: std::collections::VecDeque<(FragmentPolicyKey, HashMap<String, Arc<Fragment>>, usize)>,
     retain_tiles: bool,
     pub(super) bytes: usize,
     pub(super) hits: u64,
     pub(super) builds: u64,
 }
 impl FragmentCache {
-    pub(super) fn select(&mut self, policy: String, enabled: bool, retain_tiles: bool) {
-        if enabled && self.policy == policy && self.retain_tiles == retain_tiles { return; }
-        if self.retain_tiles && !self.entries.is_empty() {
-            let previous = std::mem::take(&mut self.policy);
+    pub(super) fn select(&mut self, policy: FragmentPolicyKey, enabled: bool, retain_tiles: bool) {
+        if enabled && self.policy.as_ref() == Some(&policy) && self.retain_tiles == retain_tiles { return; }
+        if self.retain_tiles && !self.entries.is_empty()
+            && let Some(previous) = self.policy.take()
+        {
             let entries = std::mem::take(&mut self.entries);
             let bytes = std::mem::take(&mut self.active_bytes);
             self.tiles.push_back((previous, entries, bytes));
@@ -45,7 +114,7 @@ impl FragmentCache {
             if let Some((_, _, bytes)) = self.tiles.pop_front() { self.bytes -= bytes; }
         }
         self.retain_tiles = retain_tiles && enabled;
-        self.policy = policy;
+        self.policy = Some(policy);
     }
     fn allowance(&self) -> usize {
         let limit = ProgramCache::LIMIT / if self.retain_tiles { 16 } else { 4 };
@@ -301,5 +370,51 @@ impl Compiler<'_> {
         let active=engine.camera_prepare.as_ref().unwrap();
         assert!(active.fragments.hits>=2);
         assert!(active.fragments.bytes+active.programs.bytes<=ProgramCache::LIMIT);
+    }
+
+    #[test]
+    fn fragment_policy_key_distinguishes_every_policy_axis_and_matches_identical_inputs() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let hash_of = |key: &FragmentPolicyKey| {
+            let mut hasher = DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        };
+        let base_options = RenderOptions {
+            animation: None,
+            page_id: "p".into(),
+            width: 256,
+            height: 256,
+            view: crate::renderer::View { x: 0.0, y: 0.0, zoom: 1.0 },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            raster_profile: crate::fidelity::RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        };
+        let vp = Rect::new(0, 0, 256, 256);
+        let ext = Rect::new(0, 0, 256, 256);
+        let guard = (0, 0, 256, 256);
+        let base = FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, false, 0, false, false, false);
+        let same = FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, false, 0, false, false, false);
+        assert_eq!(base, same);
+        assert_eq!(hash_of(&base), hash_of(&same));
+        // Signed zero in view must be distinguished just like serde_json.
+        let mut neg_zero = base_options.clone();
+        neg_zero.view.x = -0.0;
+        assert_ne!(base, FragmentPolicyKey::from_parts(&neg_zero, vp, ext, guard, false, false, false, 0, false, false, false));
+        // Every policy flag and rect must produce a distinct key.
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, Rect::new(1, 0, 256, 256), ext, guard, false, false, false, 0, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, Rect::new(0, 0, 128, 256), guard, false, false, false, 0, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, (1, 0, 256, 256), false, false, false, 0, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, true, false, false, 0, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, true, false, 0, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, true, 0, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, false, 2, false, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, false, 0, true, false, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, false, 0, false, true, false));
+        assert_ne!(base, FragmentPolicyKey::from_parts(&base_options, vp, ext, guard, false, false, false, 0, false, false, true));
     }
 }
