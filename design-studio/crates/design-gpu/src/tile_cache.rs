@@ -49,8 +49,8 @@
 //! still retained after it is presented. A resampled crop is never inserted
 //! into this direct-viewport cache.
 use crate::device::{
-    MAX_COMMANDS, MAX_SCENE_CURVE_WORDS, MAX_SCENE_NODES, NativeGpu, RenderedFrame,
-    SCENE_WORK_BUDGET_ERROR, present_bytes,
+    MAX_COMMANDS, MAX_READBACK_BATCH_BYTES, MAX_SCENE_CURVE_WORDS, MAX_SCENE_NODES, NativeGpu,
+    ReadbackBatch, RenderedFrame, SCENE_WORK_BUDGET_ERROR, present_bytes, readback_stride,
 };
 use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::gpu::{GpuNode, GpuScene};
@@ -720,6 +720,36 @@ fn compile_partition_crop(
     engine.compile_gpu_request(&request.to_string())
 }
 
+/// Split the dirty list into staging groups that each fit the readback batch
+/// budget. Group size tracks the padded slot bytes, so the staging buffer
+/// never grows with the viewport; the tile order (and therefore the byte
+/// layout of every tile) is untouched.
+fn readback_groups(
+    dirty: &[(Tile, Key)],
+    bytes_per_pixel: u32,
+) -> Result<Vec<std::ops::Range<usize>>, String> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0u64;
+    for (index, (tile, _)) in dirty.iter().enumerate() {
+        let slot =
+            u64::from(readback_stride(tile.rect.w, bytes_per_pixel)) * u64::from(tile.rect.h);
+        if slot > MAX_READBACK_BATCH_BYTES {
+            return Err("GPU readback staging exceeds its batch budget".into());
+        }
+        if bytes + slot > MAX_READBACK_BATCH_BYTES {
+            groups.push(start..index);
+            start = index;
+            bytes = 0;
+        }
+        bytes += slot;
+    }
+    if start < dirty.len() {
+        groups.push(start..dirty.len());
+    }
+    Ok(groups)
+}
+
 #[derive(Default)]
 struct FrameTotals {
     remaining_commands: Option<usize>,
@@ -1385,7 +1415,11 @@ impl TileCache {
             )?
         } else {
             // Compose stale tiles through cropped command scenes, then
-            // stitch them with the cached presented bytes.
+            // stitch them with the cached presented bytes. All copies of one
+            // staging group land in a single buffer and are mapped once, so a
+            // partial edit pays one completion wait for the whole group
+            // instead of one per dirty tile. Bytes are unchanged: every copy
+            // reads the same texture rectangle with the same padded stride.
             self.stats.tiles_rendered = dirty.len();
             let reads = if partitioned && !dirty.is_empty() {
                 partition_backdrop_reads(scene)?
@@ -1408,23 +1442,40 @@ impl TileCache {
                         .fold(dirty[0].0.rect, |acc, (tile, _)| acc.union(tile.rect)),
                 )
             });
-            for (tile, _) in &dirty {
-                let compile_started = Instant::now();
-                let tile_scene = if partitioned {
-                    compile_partition_crop(engine, options, compile_region(tile.rect), prepare)?
-                } else {
-                    engine.compile_gpu_region(options, tile.rect, prepare)?
-                };
-                self.stats.compile_ms += compile_started.elapsed().as_secs_f64() * 1000.;
-                let raw = self.compose_and_read(gpu, &tile_scene, tile.rect, &mut totals)?;
-                let presented = present_bytes(
-                    raw,
-                    tile_scene.float_compositing,
-                    tile_scene.color_management,
-                    tile_scene.software_raster,
-                    false,
-                )?;
-                fresh.insert((tile.col, tile.row), presented);
+            let bytes_per_pixel = if scene.float_compositing { 16 } else { 4 };
+            for group in readback_groups(&dirty, bytes_per_pixel)? {
+                let group = &dirty[group];
+                let rects: Vec<Rect> = group.iter().map(|(tile, _)| tile.rect).collect();
+                let batch = gpu.begin_readback(&rects, bytes_per_pixel)?;
+                let mut presentation = Vec::with_capacity(rects.len());
+                for (slot, (tile, _)) in group.iter().enumerate() {
+                    let compile_started = Instant::now();
+                    let tile_scene = if partitioned {
+                        compile_partition_crop(engine, options, compile_region(tile.rect), prepare)?
+                    } else {
+                        engine.compile_gpu_region(options, tile.rect, prepare)?
+                    };
+                    self.stats.compile_ms += compile_started.elapsed().as_secs_f64() * 1000.;
+                    self.compose_and_copy(gpu, &tile_scene, tile.rect, &batch, slot, &mut totals)?;
+                    presentation.push((
+                        tile_scene.float_compositing,
+                        tile_scene.color_management,
+                        tile_scene.software_raster,
+                    ));
+                }
+                let read_started = Instant::now();
+                let read = gpu.finish_readback(batch);
+                totals.readback_ms += read_started.elapsed().as_secs_f64() * 1000.;
+                let raws = read?;
+                if raws.len() != presentation.len() {
+                    return Err("GPU readback batch returned a different tile count".into());
+                }
+                for (((tile, _), raw), (floating, color, software_raster)) in
+                    group.iter().zip(raws).zip(presentation)
+                {
+                    let presented = present_bytes(raw, floating, color, software_raster, false)?;
+                    fresh.insert((tile.col, tile.row), presented);
+                }
             }
             let assembled = self.assemble(
                 &tiles,
@@ -1508,6 +1559,40 @@ impl TileCache {
         Ok(raw)
     }
 
+    /// Compose one cropped command scene and record its readback into a shared
+    /// batch slot instead of waiting for it immediately. The caller polls once
+    /// for the whole group, so composition of later tiles overlaps the copies
+    /// already queued for earlier ones.
+    fn compose_and_copy(
+        &mut self,
+        gpu: &mut NativeGpu,
+        scene: &GpuScene,
+        region: Rect,
+        batch: &ReadbackBatch,
+        slot: usize,
+        totals: &mut FrameTotals,
+    ) -> Result<(), String> {
+        let render_started = Instant::now();
+        let (mut frame, output, _, _) = match totals.remaining_commands {
+            Some(remaining) => gpu.compose_with_command_limit(scene, remaining)?,
+            None => gpu.compose(scene)?,
+        };
+        let copy = frame.copy_rect_to(output, region, batch, slot);
+        let encode_ms = render_started.elapsed().as_secs_f64() * 1000.;
+        let stats = frame.stats();
+        drop(frame);
+        copy?;
+        gpu.check_public_errors()?;
+        if let Some(remaining) = &mut totals.remaining_commands {
+            *remaining -= stats.commands;
+        }
+        totals.draw_calls += stats.draw_calls;
+        totals.submissions += stats.submissions;
+        totals.peak_bytes = totals.peak_bytes.max(stats.peak_texture_bytes);
+        totals.encode_ms += encode_ms;
+        Ok(())
+    }
+
     /// Stitch cached and freshly presented tiles into frame buffers.
     fn assemble(
         &self,
@@ -1588,6 +1673,54 @@ mod tests {
         }))
         .unwrap();
         engine.compile_gpu(&options).unwrap()
+    }
+
+    #[test]
+    fn readback_groups_bound_the_staging_buffer() {
+        let side = TILE_SIZE as u32;
+        let dirty: Vec<(Tile, Key)> = (0..40)
+            .map(|index| {
+                (
+                    Tile {
+                        col: index % 8,
+                        row: index / 8,
+                        rect: Rect::new(0, 0, side, side),
+                    },
+                    [0u8; 32],
+                )
+            })
+            .collect();
+        // One 512x512 RGBA tile is 1 MiB, so the 32 MiB batch holds 32 of them.
+        let groups = readback_groups(&dirty, 4).unwrap();
+        assert_eq!(groups, vec![0..32, 32..40]);
+        assert_eq!(groups.iter().map(|g| g.len()).sum::<usize>(), dirty.len());
+        // Every tile is served exactly once, in order: the group split never
+        // reorders or drops a readback.
+        assert_eq!(
+            groups.iter().flat_map(|g| g.clone()).collect::<Vec<_>>(),
+            (0..dirty.len()).collect::<Vec<_>>()
+        );
+        // Small edge tiles all fit one group, and an empty run needs none.
+        let edges: Vec<(Tile, Key)> = vec![
+            (
+                Tile {
+                    col: 0,
+                    row: 0,
+                    rect: Rect::new(0, 0, 3, 7),
+                },
+                [1u8; 32],
+            ),
+            (
+                Tile {
+                    col: 1,
+                    row: 0,
+                    rect: Rect::new(3, 0, 1, 1),
+                },
+                [2u8; 32],
+            ),
+        ];
+        assert_eq!(readback_groups(&edges, 16).unwrap(), vec![0..2]);
+        assert!(readback_groups(&[], 4).unwrap().is_empty());
     }
 
     #[test]
