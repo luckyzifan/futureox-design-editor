@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { MAX_FRAME_BYTES } from './security.mjs'
@@ -8,6 +8,21 @@ import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 
 function failure(code, message) {
   return Object.assign(new Error(message), { code })
+}
+
+// Windows has no signal delivery: child.kill() terminates only the direct
+// child, so descendants (agent, ffmpeg) can outlive it. taskkill /T walks the
+// tree while the parent still anchors it. Output is discarded; failures are
+// non-fatal because the parent signal remains the final fallback.
+function killProcessTree(pid) {
+  return new Promise((resolve) => {
+    const root = process.env.SystemRoot || process.env.windir
+    const executable = root ? `${root}\\System32\\taskkill.exe` : 'taskkill'
+    execFile(executable, ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      timeout: 3_000,
+    }, () => resolve())
+  })
 }
 
 /** Bounded NDJSON, no shell, sockets or renderer-selected executable. No automatic write retries. */
@@ -44,8 +59,10 @@ for(const method of ['large.open','large.apply','large.commitCanvas','large.scen
 const largeDocumentJobs = new Set(['large.open','large.export','large.project','large.scene','large.canvasLayout','large.canvasSnapshot','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo'])
 
 export class Sidecar extends EventEmitter {
-  constructor(executable, recoveryDir, { timeoutMs = 30_000, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null } = {}) {
+  constructor(executable, recoveryDir, { timeoutMs = 30_000, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
     super()
+    this.platform = platform
+    this.killTree = killTree
     if (!Number.isSafeInteger(maxPendingBytes) || maxPendingBytes < 1 || maxPendingBytes > MAX_PENDING_BYTES)
       throw new TypeError('Invalid aggregate request byte limit')
     this.queueTimeoutMs = Math.max(timeoutMs, queueTimeoutMs)
@@ -312,10 +329,26 @@ export class Sidecar extends EventEmitter {
     this.emit('unavailable', error)
   }
 
+  waitForExit(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), ms)
+      this.exitPromise.then(() => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    })
+  }
+
   terminate() {
     if (this.termination) return this.termination
     if (this.closed) return Promise.resolve(true)
     this.termination = (async () => {
+      if (this.platform === 'win32' && Number.isInteger(this.child.pid)) {
+        if (!this.exited) await this.killTree(this.child.pid)
+        if (await this.waitForExit(2_000)) return true
+        if (!this.exited) this.child.kill('SIGKILL')
+        return await this.waitForExit(2_000)
+      }
       if (!this.exited) this.child.kill('SIGTERM')
       let timer
       const exited = await Promise.race([

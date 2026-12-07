@@ -1,0 +1,39 @@
+# Keep binary assets byte-exact across platforms.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.wasm binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.7z binary
+*.exe binary
+*.dll binary
+*.node binary
+*.pdb binary
+*.lib binary
+*.a binary
+*.so binary
+*.dylib binary
+*.sketch binary
+*.fig binary
+*.pdf binary
+*.pfx binary
+*.p12 binary
+*.keystore binary
+
+# Sources that must stay byte-exact for their own toolchains.
+*.patch text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.nsi text eol=crlf

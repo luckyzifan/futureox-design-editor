@@ -14,6 +14,9 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+# Windows executables carry .exe; the fallback path below is used when the tool
+# is not on PATH, so it has to name the real file on this host.
+EXE = '.exe' if os.name == 'nt' else ''
 
 
 def _uleb(data, offset):
@@ -93,8 +96,10 @@ def reject_unisolated_experiment(args):
 
 def build(args):
     reject_unisolated_experiment(args)
-    binder = _tool('WASM_BINDGEN', 'wasm-bindgen', str(ROOT / '.local/design-tools/bin/wasm-bindgen'))
-    optimizer = _tool('WASM_OPT', 'wasm-opt') if args.wasm_opt else None
+    tools_bin = ROOT / '.local/design-tools/bin'
+    binder = _tool('WASM_BINDGEN', 'wasm-bindgen', str(tools_bin / f'wasm-bindgen{EXE}'))
+    optimizer_fallback = str(tools_bin / 'wasm-opt.exe') if os.name == 'nt' else None
+    optimizer = _tool('WASM_OPT', 'wasm-opt', optimizer_fallback) if args.wasm_opt else None
     env = build_environment(args.simd)
     target = Path(env['CARGO_TARGET_DIR']).resolve() if env.get('CARGO_TARGET_DIR') else ROOT / 'design-studio/target'
     profile_dir = 'debug' if args.profile == 'dev' else args.profile

@@ -7,7 +7,9 @@ import {createRequire} from 'node:module'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {assertCurrentDesktopBuild} from './build-inputs.mjs'
-assert.equal(process.platform,'darwin','This physical-footprint check targets macOS')
+import { requirePlatform } from './lib/runner-platform.mjs'
+requirePlatform(import.meta.url, ['darwin'],
+  'It measures the macOS physical footprint with ps and Python ctypes; Windows process accounting is covered by the sidecar lifecycle suites')
 const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 const require=createRequire(path.join(desktop,'../design-client/package.json'))
 const {_electron,expect}=require('@playwright/test')

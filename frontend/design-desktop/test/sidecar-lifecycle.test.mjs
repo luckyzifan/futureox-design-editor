@@ -26,8 +26,16 @@ await test('real owned child ignoring SIGTERM is terminated by bounded SIGKILL a
     const started = performance.now()
     assert.equal(await backend.stop(), true)
     const elapsed = performance.now() - started
-    assert.ok(elapsed >= 900 && elapsed < 4500, `SIGKILL/reap elapsed ${elapsed} ms`)
-    assert.equal(backend.child.signalCode, 'SIGKILL')
+    // Windows has no signal delivery: termination goes through taskkill /T,
+    // so there is no SIGKILL grace window and the child reports an exit code.
+    // The bound covers the 3 s taskkill timeout plus a forced-kill fallback;
+    // spawning taskkill can be slow under parallel test load.
+    if (process.platform === 'win32') {
+      assert.ok(elapsed < 8_000, `tree kill/reap elapsed ${elapsed} ms`)
+    } else {
+      assert.ok(elapsed >= 900 && elapsed < 4500, `SIGKILL/reap elapsed ${elapsed} ms`)
+      assert.equal(backend.child.signalCode, 'SIGKILL')
+    }
     assert.throws(
       () => process.kill(ready.pid, 0),
       (error) => error.code === 'ESRCH',
@@ -57,7 +65,7 @@ await test('real stalled child times out, rejects pending work, refuses later wo
     assert.equal(backend.pending.size, 0)
     await assert.rejects(backend.request('health'), (error) => error.code === 'BACKEND_UNAVAILABLE')
     assert.equal(await backend.stop(), true)
-    assert.equal(backend.child.signalCode, 'SIGKILL')
+    if (process.platform !== 'win32') assert.equal(backend.child.signalCode, 'SIGKILL')
     assert.throws(
       () => process.kill(ready.pid, 0),
       (error) => error.code === 'ESRCH',

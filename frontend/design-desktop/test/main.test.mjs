@@ -2,6 +2,7 @@ import { DOCUMENT_MEMORY_BYTES, DOCUMENT_BYTE_LIMIT } from '../src/document-capa
 import { SQLITE_OFFTHREAD_BYTES } from '../src/workspace-sqlite-worker-host.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile, mkdtemp, rm, mkdir, writeFile, rename, realpath, symlink } from 'node:fs/promises'
 import { makeFd, productZip } from './product-export-fixtures.mjs'
 import { EventEmitter } from 'node:events'
@@ -53,6 +54,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const app = new EventEmitter()
   Object.assign(app, {
     setName() {},
+    setAppUserModelId() {},
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => true,
@@ -1284,6 +1286,21 @@ test('Sketch inspection uses only native selection and cannot replace the Forma 
   } finally { await state.dispose() }
 })
 
+
+test('the Windows window flushes placement before starting the normal close', async () => {
+  const state = await host({ platform: 'win32' })
+  try {
+    const bounds = { x: 45, y: 54, width: 1100, height: 740 }
+    state.window.setBounds(bounds)
+    let refused = 0
+    const query = { preventDefault() { refused++ } }
+    state.window.emit('query-session-end', query)
+    assert.deepEqual(JSON.parse(readFileSync(path.join(state.root, 'window-state-v1.json'), 'utf8')).bounds, bounds)
+    state.window.emit('query-session-end', query)
+    assert.equal(refused, 1)
+    assert.equal(state.closeCalls, 1)
+  } finally { await state.dispose() }
+})
 
 for (const platform of ['darwin', 'win32', 'linux']) {
   test(`${platform}: registered input handler protects IME and consumes repeat before native menu dispatch`, async () => {

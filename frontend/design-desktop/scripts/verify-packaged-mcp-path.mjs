@@ -1,3 +1,4 @@
+import { desktopProductName } from '../src/app-identity.mjs'
 // Build a same-target Electron bundle and run the packaged MCP entries.
 // External AI clients are recorded, not launched. Tokens are not printed.
 import { createHash } from 'node:crypto'
@@ -65,24 +66,25 @@ export async function verifySameTargetPackagedMcp() {
   }
   const temp = await mkdtemp(path.join(tmpdir(), 'fx-mcp-package-'))
   try {
+    const product = desktopProductName()
     const staging = path.join(temp, 'app')
     const mcp = path.join(temp, 'design-mcp')
     await mkdir(path.join(staging, 'src'), { recursive: true })
-    await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'futureox-desgin', productName: 'futureox-desgin', version: metadata.version, private: true, main: 'src/main.mjs' }))
+    await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: product, productName: product, version: metadata.version, private: true, main: 'src/main.mjs' }))
     await writeFile(path.join(staging, 'src/main.mjs'), 'process.exit(0)\n')
     for (const name of ['automation-bridge.mjs', 'document-capacity.mjs', 'figma-mcp-host.mjs', 'workspace-automation.mjs']) {
       await cp(path.join(desktop, 'src', name), path.join(staging, 'src', name))
     }
     await stageMcp(core, mcp)
     const outputs = await packager({
-      dir: staging, name: 'futureox-desgin', executableName: 'futureox-desgin',
+      dir: staging, name: product, executableName: product,
       platform: process.platform, arch: process.arch, electronVersion: version, electronZipDir,
       out: path.join(temp, 'out'), overwrite: true, asar: true, prune: false, extraResource: [mcp], quiet: true,
     })
     const bundle = outputs[0]
     const executable = process.platform === 'darwin'
       ? path.join(bundle, 'futureox-desgin.app/Contents/MacOS/futureox-desgin')
-      : path.join(bundle, process.platform === 'win32' ? 'futureox-desgin.exe' : 'futureox-desgin')
+      : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin')
     const resources = process.platform === 'darwin'
       ? path.join(bundle, 'futureox-desgin.app/Contents/Resources')
       : path.join(bundle, 'resources')

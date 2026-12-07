@@ -125,3 +125,10 @@ test('exit waits for buffered stdout before settling the final response', async 
   assert.deepEqual(await pending, { final: true })
   assert.equal(f.bridge.closed, true)
 })
+
+test('the bridge rejects an invalid request bound instead of guessing one', () => {
+  for (const timeoutMs of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '120000', null])
+    assert.throws(() => new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { timeoutMs }), /timeout/)
+  assert.equal(new NativeRenderProcess('/owned/design-render', undefined, 'cpu').timeoutMs, 120_000)
+  assert.equal(new NativeRenderProcess('/owned/design-render', undefined, 'cpu', { timeoutMs: 30_000 }).timeoutMs, 30_000)
+})

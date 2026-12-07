@@ -3,7 +3,7 @@ import { buildInputs, buildOutput, buildProfile } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
 import { stageRendererBuild } from './renderer-staging.mjs'
-import { spawnSync } from 'node:child_process'
+import { runBuildCommand } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -14,7 +14,7 @@ const design = path.join(core, 'design-studio')
 const output = await buildOutput(desktop, process.argv.slice(2))
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
-else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video encode stays unavailable`)
+else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video encode stays unavailable (win32-x64: run scripts/ffmpeg-fetch.mjs --download)`)
 const profile = buildProfile(process.argv.slice(2))
 // Explicit native-only candidate. WASM/editor semantics keep their normal
 // build; the source wire format remains behind its runtime publication switch.
@@ -22,16 +22,12 @@ const nativeFeatures = process.argv.includes('--mapped-source-snapshot')
   ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot'] : []
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
-const windows = process.platform === 'win32'
-// npm-installed CLIs like bun are .cmd shims on Windows; Node cannot spawn
-// those without a shell.
-const quoteArg = (value) => (windows && /\s/.test(value) ? `"${value}"` : value)
+// Arguments are passed as an argv array. On Windows the runner resolves the
+// real executable (bun.exe beside bun.cmd) so paths containing spaces, &, ^, or
+// % never depend on shell quoting; a .cmd shim is only used through cmd.exe when
+// no executable variant exists, and then percent signs are rejected.
 function run(command, args, cwd) {
-  const child = windows
-    ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', [command, ...args].map(quoteArg).join(' ')], { cwd, stdio: 'inherit' })
-    : spawnSync(command, args, { cwd, stdio: 'inherit', shell: false })
-  if (child.error) throw child.error
-  if (child.status !== 0) throw new Error(`${command} failed (${child.status ?? child.signal})`)
+  runBuildCommand(command, args, cwd)
 }
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
 run(bun, ['run', 'build:kernel'], path.join(core, 'frontend/design-client'))

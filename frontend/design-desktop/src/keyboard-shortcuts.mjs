@@ -4,6 +4,17 @@ export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout) {
   return interfaceMode === 'figma' && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
 }
 
+/**
+ * Windows and Linux have no Command key, so an accelerator that names one never
+ * parses there and the item silently loses its shortcut. A chord that exists
+ * only in the macOS Figma menus therefore carries its non-macOS form instead of
+ * being rewritten: text-editing chords already use CmdOrCtrl and are untouched.
+ */
+export function crossPlatformAccelerator(mac, other, platform = process.platform) {
+  if (typeof mac !== 'string' || typeof other !== 'string') throw new TypeError('Accelerators must be strings')
+  return platform === 'darwin' ? mac : other
+}
+
 export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty') {
   const key = String(input.key || '').toLowerCase()
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'

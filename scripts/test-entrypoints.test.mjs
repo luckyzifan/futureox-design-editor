@@ -48,6 +48,16 @@ async function fixture(t, script, { ready = true, exit = 0 } = {}) {
   return { root, client, directory, invoke, run: (...args) => invoke('--log-dir', logParent, ...args), log, targets }
 }
 
+test('Windows PowerShell entry points forward to the shell runners and fail closed without bash', async () => {
+  for (const [ps1, sh] of [['test-high-zoom.ps1', 'test-high-zoom.sh'], ['test-new-features.ps1', 'test-new-features.sh']]) {
+    const text = await readFile(join(repository, ps1), 'utf8')
+    assert.match(text, new RegExp(sh.replace('.', '\.')), `${ps1} must forward to ${sh}`)
+    assert.match(text, /@args/, `${ps1} must forward its arguments unchanged`)
+    assert.match(text, /exit 2/, `${ps1} must fail closed when bash is missing`)
+    assert.doesNotMatch(text, /exit 0/, `${ps1} must not report success without running the suite`)
+  }
+})
+
 for (const script of scripts) {
   test(`${script}: default runs stream the result without creating a log directory`, async t => {
     const f = await fixture(t, script, { exit: 37 })

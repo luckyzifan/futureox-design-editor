@@ -8,9 +8,12 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runBoundedCommand } from './lib/bounded-command.mjs'
+import { resolveCommand } from './lib/resolve-tool.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const bunCmd = process.env.BUN_EXECUTABLE || 'bun'
+// bun is a .cmd shim on some Windows installations; spawn without a shell needs
+// the real executable beside it.
+const bunCmd = resolveCommand(process.env.BUN_EXECUTABLE || 'bun')
 
 export const REGRESSION_STAGES = [
   {

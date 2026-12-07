@@ -1,13 +1,34 @@
-/** Rasterize the committed F mark. Requires @resvg/resvg-js on NODE_PATH or /tmp/brand-render. */
-import { readFile, writeFile } from 'node:fs/promises'
+/** Rasterize the committed F mark. Requires @resvg/resvg-js installed next to
+ * this workspace, on NODE_PATH, or under <tmpdir>/brand-render (platform
+ * temporary directory; there is no /tmp on Windows). */
+import { readFile, writeFile, access } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const publicDir = path.join(root, 'frontend/design-client/public/branding')
 const assetDir = path.join(root, 'frontend/design-desktop/assets/branding')
 
-const { Resvg } = await import('@resvg/resvg-js').catch(() => import('/tmp/brand-render/node_modules/@resvg/resvg-js/index.js'))
+async function loadResvg() {
+  const candidates = ['@resvg/resvg-js']
+  for (const extra of (process.env.NODE_PATH ?? '').split(path.delimiter).filter(Boolean)) {
+    candidates.push(pathToFileURL(path.join(extra, '@resvg/resvg-js')).href)
+  }
+  const scratch = path.join(tmpdir(), 'brand-render', 'node_modules', '@resvg', 'resvg-js')
+  if (await access(scratch).then(() => true, () => false)) candidates.push(pathToFileURL(path.join(scratch, 'index.js')).href)
+  const errors = []
+  for (const candidate of candidates) {
+    try {
+      return (await import(candidate)).Resvg
+    } catch (error) {
+      errors.push(`${candidate}: ${error.code ?? error.message}`)
+    }
+  }
+  throw new Error(`@resvg/resvg-js is required to rasterize the brand mark (tried ${errors.join('; ')})`)
+}
+
+const Resvg = await loadResvg()
 
 function raster(svg, size) {
   const rendered = new Resvg(svg, { fitTo: { mode: 'width', value: size }, background: 'rgba(0,0,0,0)' }).render()
