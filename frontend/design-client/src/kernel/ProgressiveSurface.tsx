@@ -409,6 +409,9 @@ export function ProgressiveSurfaceImpl(
     onFallback: (message: string) => void
     paused?: boolean
     visible?: boolean
+    /** Another surface displays this canvas while this one prepares: that
+     * surface's status describes what is on screen. */
+    statusHidden?: boolean
   },
 ) {
   const { document: doc, pageId, view, width, height, backend } = props
@@ -4318,7 +4321,7 @@ focus?: SurfaceProps['overview'],
           )
         })}
       </div>
-      {!props.paused && <div
+      {!props.paused && !props.statusHidden && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
         title={failure ? presentKernelStatus(failure, locale) : english ? 'Canvas detail' : '画布高清显示'}

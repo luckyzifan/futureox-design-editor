@@ -18,7 +18,7 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
+import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -158,6 +158,11 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+// Pinned once per page load from the immutable bridge. It only lets an
+// application surface show its exact CPU picture while its first GPU programs
+// compile; the GPU takes over when its first frame is ready. It never selects
+// the renderer of a request.
+export const gpuColdStartReference = launchGpuColdStartReference(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its

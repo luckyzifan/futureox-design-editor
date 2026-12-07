@@ -60,7 +60,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { gpuPreferenceSwitches, mergedChromiumFeatures, selectGpuColdStartFallbackMs, selectGpuPreference, selectGpuShaderCacheFeatures } from './gpu-preference.mjs'
+import { gpuPreferenceSwitches, mergedChromiumFeatures, selectGpuColdStartFallbackMs, selectGpuColdStartReference, selectGpuPreference, selectGpuShaderCacheFeatures } from './gpu-preference.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -92,6 +92,7 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+const gpuColdStartReference = selectGpuColdStartReference(process.env.CORE_GPU_COLD_START_REFERENCE, { platform: process.platform })
 const gpuShaderCacheFeatures = selectGpuShaderCacheFeatures(process.env.CORE_GPU_SHADER_CACHE_LIMITS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
@@ -1568,6 +1569,7 @@ async function buildWindow() {
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
+        ...(gpuColdStartReference && !cpuOnly ? ['--core-gpu-cold-start-reference'] : []),
         ...(renderDiagnosticsEnabled?['--core-render-diagnostics',...(process.env.CORE_RENDER_DIAGNOSTICS==='detail'?['--core-render-diagnostics-detail']:[])]:[]),
       ],
       session: isolated,

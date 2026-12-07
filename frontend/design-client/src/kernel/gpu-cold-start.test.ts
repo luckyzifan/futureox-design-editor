@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, expect, test, vi } from 'vitest'
 import {
-  MAX_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_FALLBACK_MS, PREVIEW_SILENCE_MS, gpuColdStartFallbackMs, previewSilenceMs,
+  MAX_GPU_COLD_START_FALLBACK_MS, MIN_GPU_COLD_START_FALLBACK_MS, PREVIEW_SILENCE_MS, gpuColdStartFallbackMs, gpuColdStartReference, previewSilenceMs,
 } from './gpu-cold-start'
 import { renderFailureFields } from './render-failure-telemetry'
 import { blank } from '../model'
@@ -24,6 +24,19 @@ test('the cold-start budget is launch policy from the bridge alone', () => {
   // A malformed value keeps the ordinary silence bound. Nothing coerces or clamps.
   for (const value of [undefined, null, '8000', 0, 999, 29001, 8000.5, NaN, Infinity, true, {}, []])
     expect(gpuColdStartFallbackMs({ gpuColdStartFallbackMs: value })).toBeUndefined()
+})
+
+test('the CPU picture first is launch policy from the bridge alone', () => {
+  expect(gpuColdStartReference(undefined)).toBe(false)
+  expect(gpuColdStartReference({})).toBe(false)
+  expect(gpuColdStartReference({ gpuColdStartReference: true })).toBe(true)
+  // A malformed value keeps the GPU as the only display. Nothing coerces.
+  for (const value of [undefined, null, 'true', 'on', 1, {}, []])
+    expect(gpuColdStartReference({ gpuColdStartReference: value })).toBe(false)
+  // No other bridge field, and no document field, allows it.
+  const elsewhere = { renderPolicy: { gpuColdStartReference: true }, gpuColdStartFallbackMs: 8000 } as unknown as { gpuColdStartReference?: unknown }
+  expect(gpuColdStartReference(elsewhere)).toBe(false)
+  expect(gpuColdStartReference({ gpuColdStartReference: elsewhere })).toBe(false)
 })
 
 test('only a preview constructing its GPU programs waits for the cold-start budget', () => {

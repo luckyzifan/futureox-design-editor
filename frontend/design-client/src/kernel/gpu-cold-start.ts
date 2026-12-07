@@ -13,6 +13,16 @@ export function gpuColdStartFallbackMs(host: { gpuColdStartFallbackMs?: unknown 
     value >= MIN_GPU_COLD_START_FALLBACK_MS && value <= MAX_GPU_COLD_START_FALLBACK_MS ? value : undefined
 }
 
+/** Launch policy. Only the immutable preload bridge supplies it: an application
+ * canvas may show its exact CPU picture while its first GPU programs compile,
+ * and the GPU takes over when its first frame is ready. A malformed value
+ * keeps the GPU as the only display; neither storage nor a document nor a
+ * render request can allow it, and it never selects the renderer of a
+ * request. */
+export function gpuColdStartReference(host: { gpuColdStartReference?: unknown } | undefined): boolean {
+  return host?.gpuColdStartReference === true
+}
+
 /** Silence bound for one preview. Windows compiles this product's canvas
  * programs for a minute or more on a cold cache, so a preview whose worker has
  * announced GPU program construction waits only for the launch budget. The
