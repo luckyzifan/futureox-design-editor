@@ -22,7 +22,7 @@ fn publish(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<(
             .map_err(issue)?;
         write(&mut f)?;
         drop(f);
-        if let Err(e) = fs::rename(&tmp, path)
+        if let Err(e) = crate::storage::rename_with_retry(&tmp, path)
             && !path.is_file()
         {
             return Err(issue(e));

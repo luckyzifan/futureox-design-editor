@@ -1,7 +1,7 @@
 //! New-file-only native Sketch save-as. The trusted host owns the dialog path.
 //! No overwrite grant, Figma save token, or document-format conversion is used.
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,27 +26,18 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
-fn sync_directory(parent: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(parent)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows exposes no directory handle flush through std and this crate
-        // forbids unsafe. Publication already used an atomic hard link, so make
-        // the directory flush best-effort instead of reporting every save as
-        // unconfirmed.
-        let _ = parent;
-        Ok(())
-    }
-}
 pub(crate) fn save_new(
     path: &Path,
     bytes: &[u8],
     cancel: &AtomicBool,
 ) -> Result<SaveOutcome, String> {
-    save_with_hooks(path, bytes, cancel, || Ok(()), sync_directory)
+    save_with_hooks(
+        path,
+        bytes,
+        cancel,
+        || Ok(()),
+        crate::storage::sync_directory,
+    )
 }
 fn save_with_hooks(
     path: &Path,
@@ -195,7 +186,7 @@ mod tests {
                     fs::write(&race, b"newer user file").unwrap();
                     Ok(())
                 },
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );
@@ -210,7 +201,7 @@ mod tests {
                     cancel.store(true, Ordering::Release);
                     Ok(())
                 },
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );
@@ -222,7 +213,7 @@ mod tests {
                 &bytes,
                 &cancel,
                 || Err("injected before publication failure".into()),
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );

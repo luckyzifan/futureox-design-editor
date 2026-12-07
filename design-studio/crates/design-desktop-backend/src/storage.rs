@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -296,11 +296,55 @@ pub(crate) fn sync_directory(parent: &Path) -> std::io::Result<()> {
     {
         File::open(parent)?.sync_all()
     }
-    #[cfg(not(unix))]
+    // Windows directories open only for writing with FILE_FLAG_BACKUP_SEMANTICS;
+    // FlushFileBuffers then flushes the directory entry. A read-only handle
+    // fails with ERROR_ACCESS_DENIED.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)?
+            .sync_all()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = parent;
-        Ok(())
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "directory flush is unavailable on this platform",
+        ))
     }
+}
+
+/// Windows antivirus, Search, and Explorer previews briefly hold destination
+/// handles, making a rename fail with a sharing or access violation. Retry only
+/// those transient codes; every other failure is returned unchanged.
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const RETRIES: usize = 3;
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < RETRIES && retryable_rename(&error) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn retryable_rename(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(not(windows))]
+fn retryable_rename(_: &io::Error) -> bool {
+    false
 }
 
 /// Publish a fully-written temporary file at a destination that must not
@@ -320,7 +364,7 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> std::io::Result
                     .create_new(true)
                     .open(path)?;
                 drop(placeholder);
-                match fs::rename(temporary, path) {
+                match rename_with_retry(temporary, path) {
                     Ok(()) => Ok(()),
                     Err(rename_error) => {
                         let _ = fs::remove_file(path);
@@ -420,7 +464,7 @@ fn atomic_write_guarded(
     check_expected(path, expected, limit)?;
     authorize()?;
     if expected.is_some() {
-        fs::rename(&temporary.0, path)
+        rename_with_retry(&temporary.0, path)
             .map_err(|e| BackendError::io("Cannot replace file; original retained", e))?;
     } else {
         publish_new_file(&temporary.0, path).map_err(|e| {
@@ -581,6 +625,29 @@ mod tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_with_retry_replaces_a_destination() {
+        let root = std::env::temp_dir().join(format!("forma-rename-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let from = root.join("from");
+        let to = root.join("to");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"old").unwrap();
+        rename_with_retry(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_directory_flushes_a_windows_directory_handle() {
+        let root = std::env::temp_dir().join(format!("forma-dirsync-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        sync_directory(&root).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }
