@@ -729,9 +729,13 @@ impl NativeGpu {
             _blob: blob,
         })
     }
-    /// One completion wait and one mapping for every copy recorded in `batch`,
-    /// split back into tightly packed rectangle bytes in plan order.
-    pub(crate) fn finish_readback(&self, batch: ReadbackBatch) -> Result<Vec<Vec<u8>>, String> {
+    /// One completion wait and one mapping for every copy recorded in `batch`.
+    /// The returned mapping splits rectangles lazily, so the caller can present
+    /// each tile and release its bytes before reading the next one.
+    pub(crate) fn map_readback<'a>(
+        &self,
+        batch: &'a ReadbackBatch,
+    ) -> Result<ReadbackMapping<'a>, String> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         batch.buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = tx.send(r);
@@ -745,15 +749,15 @@ impl NativeGpu {
         rx.recv_timeout(Duration::from_secs(1))
             .map_err(|e| format!("GPU mapping callback: {e}"))?
             .map_err(|e| format!("GPU readback: {e}"))?;
-        let split = {
-            let mapped = batch
-                .buffer
-                .get_mapped_range(..)
-                .map_err(|e| format!("GPU mapped range: {e}"))?;
-            split_mapped_rects(&mapped, &batch.slots)
-        };
-        batch.buffer.unmap();
-        split
+        let view = batch
+            .buffer
+            .get_mapped_range(..)
+            .map_err(|e| format!("GPU mapped range: {e}"))?;
+        Ok(ReadbackMapping {
+            buffer: &batch.buffer,
+            view,
+            slots: &batch.slots,
+        })
     }
     /// Toggle mip-level selection for image fills. Both the CPU reference and
     /// this compositor derive the level from the same pure geometry, so parity
@@ -1165,6 +1169,40 @@ pub(crate) struct ReadbackBatch {
     buffer: wgpu::Buffer,
     slots: Vec<ReadbackSlot>,
     _blob: LedgerBlob,
+}
+
+/// A mapped batch. One rectangle is copied out per [`Self::slot`] call, so the
+/// caller presents each tile while the staging range stays mapped and holds
+/// no more than one tile of readback bytes at a time. Dropping the mapping
+/// unmaps the buffer.
+pub(crate) struct ReadbackMapping<'a> {
+    buffer: &'a wgpu::Buffer,
+    view: wgpu::BufferView,
+    slots: &'a [ReadbackSlot],
+}
+
+impl ReadbackMapping<'_> {
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Tightly packed bytes of one rectangle, unpadded like the per-tile path.
+    pub(crate) fn slot(&self, index: usize) -> Result<Vec<u8>, String> {
+        let slot = self
+            .slots
+            .get(index)
+            .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
+        let mut bytes = split_mapped_rects(&self.view, std::slice::from_ref(slot))?;
+        bytes
+            .pop()
+            .ok_or_else(|| "GPU readback slot returned no bytes".to_owned())
+    }
+}
+
+impl Drop for ReadbackMapping<'_> {
+    fn drop(&mut self) {
+        self.buffer.unmap();
+    }
 }
 pub(crate) fn extend_floats(out: &mut Vec<u8>, data: &[f32]) {
     out.reserve(data.len() * 4);
@@ -2370,11 +2408,7 @@ impl<'a> Frame<'a> {
         let mapped = buffer
             .get_mapped_range(..)
             .map_err(|e| format!("GPU mapped range: {e}"))?;
-        let rgba = unpad_readback_rows(
-            &mapped,
-            width as usize * bpp as usize,
-            stride as usize,
-        );
+        let rgba = unpad_readback_rows(&mapped, width as usize * bpp as usize, stride as usize);
         drop(mapped);
         buffer.unmap();
         rgba
@@ -2643,7 +2677,10 @@ mod tests {
         assert_eq!(bytes, 2048 * 4 + 512 * 3 + 2048 * 2);
         assert!(slots.iter().all(|slot| slot.offset % 4 == 0));
         assert!(slots.iter().all(|slot| slot.stride as u64 % 256 == 0));
-        assert_eq!(readback_plan(&[], 4).err().as_deref(), Some("GPU readback batch without rectangles"));
+        assert_eq!(
+            readback_plan(&[], 4).err().as_deref(),
+            Some("GPU readback batch without rectangles")
+        );
         assert_eq!(
             readback_plan(&[Rect::new(0, 0, 0, 4)], 4).err().as_deref(),
             Some("GPU readback batch with an empty rectangle")

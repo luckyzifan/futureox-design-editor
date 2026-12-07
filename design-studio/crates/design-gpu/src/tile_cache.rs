@@ -1550,15 +1550,18 @@ impl TileCache {
                     ));
                 }
                 let read_started = Instant::now();
-                let read = gpu.finish_readback(batch);
+                let read = gpu.map_readback(&batch);
                 totals.readback_ms += read_started.elapsed().as_secs_f64() * 1000.;
-                let raws = read?;
-                if raws.len() != presentation.len() {
+                let mapping = read?;
+                if mapping.len() != presentation.len() {
                     return Err("GPU readback batch returned a different tile count".into());
                 }
-                for (((tile, _), raw), (floating, color, software_raster)) in
-                    group.iter().zip(raws).zip(presentation)
+                // Present one tile at a time: the staging range stays mapped,
+                // but only one tile of readback bytes is alive besides it.
+                for (index, ((tile, _), (floating, color, software_raster))) in
+                    group.iter().zip(presentation).enumerate()
                 {
+                    let raw = mapping.slot(index)?;
                     let presented = present_bytes(raw, floating, color, software_raster, false)?;
                     fresh.insert((tile.col, tile.row), presented);
                 }
