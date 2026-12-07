@@ -18,7 +18,7 @@ export function includeFigRecord(record: FigRecord | undefined, records?: Map<st
   if (STYLE_TYPES.has(record.styleType)) {
     const parent = guid?.(record.parentIndex?.guid)
     const parentRecord = parent ? records?.get(parent) : undefined
-    if (!parentRecord || parentRecord.type === 'DOCUMENT' || STYLE_TYPES.has(parentRecord.styleType)) return false
+    if (!parentRecord || parentRecord.type === 'DOCUMENT' || parentRecord.internalOnly === true || STYLE_TYPES.has(parentRecord.styleType)) return false
   }
   return true
 }
@@ -133,9 +133,16 @@ export function applyFigDocumentSemantics(
     remember(notes, `document name exceeds 200 UTF-16 code units and was kept as ${tools.fallbackName}`)
 
   const styles = system(doc).styles
+  const keyToStyleId = new Map<string, string>()
   for (const [key, record] of records) {
     if (!STYLE_TYPES.has(record.styleType)) continue
     const id = ids.get(key)!
+    const assetKey = typeof record.key === 'string' && record.key
+      ? record.key
+      : typeof record.sharedStyleMasterData?.styleKey === 'string'
+        ? record.sharedStyleMasterData.styleKey
+        : ''
+    if (assetKey) keyToStyleId.set(assetKey, id)
     if (record.styleType === 'GRID' || record.styleType === 'EXPORT') {
       remember(notes, `shared style ${record.name || id} (${record.styleType}) is retained as source metadata, not an executable style`)
       const retained = (system(doc).sketchContainers!.figRetainedStyles as FigRecord[] | undefined) ?? []
@@ -159,16 +166,32 @@ export function applyFigDocumentSemantics(
   for (const [key, record] of records) {
     const node = doc.nodes[ids.get(key)!]
     if (!node) continue
-    const use = (field: 'fills' | 'textStyle' | 'effects', source: string) => {
-      const styleId = ids.get(guid(record[source]))
-      if (!record[source] || typeof record[source] !== 'object') return
-      if (styleId && styles[styleId]) node.styleRefs = { ...node.styleRefs, [field]: styleId }
-      else warnings.add(`FIG ${node.name || node.id}: unresolved shared style ${source}`)
+    const resolveStyleRef = (legacy: string, modern: string): { id?: string; raw?: string } => {
+      if (record[legacy] && typeof record[legacy] === 'object') {
+        const g = guid(record[legacy])
+        if (g && g !== '0:0' && !g.startsWith('4294967295:')) return { id: ids.get(g), raw: legacy }
+      }
+      const mod = record[modern]
+      if (mod && typeof mod === 'object') {
+        const assetKey = typeof mod.assetRef?.key === 'string' ? mod.assetRef.key : ''
+        if (assetKey && keyToStyleId.has(assetKey)) return { id: keyToStyleId.get(assetKey), raw: modern }
+        if (mod.guid && typeof mod.guid === 'object') {
+          const g = guid(mod.guid)
+          if (g && g !== '0:0' && !g.startsWith('4294967295:')) return { id: ids.get(g), raw: modern }
+        }
+      }
+      return {}
     }
-    use('fills', 'inheritFillStyleID')
-    use('textStyle', 'inheritTextStyleID')
-    use('effects', 'inheritEffectStyleID')
-    if (record.inheritFillStyleIDForStroke || record.inheritStrokeStyleID)
+    const use = (field: 'fills' | 'textStyle' | 'effects', legacy: string, modern: string) => {
+      const resolved = resolveStyleRef(legacy, modern)
+      if (!resolved.raw) return
+      if (resolved.id && styles[resolved.id]) node.styleRefs = { ...node.styleRefs, [field]: resolved.id }
+      else warnings.add(`FIG ${node.name || node.id}: unresolved shared style ${resolved.raw}`)
+    }
+    use('fills', 'inheritFillStyleID', 'styleIdForFill')
+    use('textStyle', 'inheritTextStyleID', 'styleIdForText')
+    use('effects', 'inheritEffectStyleID', 'styleIdForEffect')
+    if (record.inheritFillStyleIDForStroke || record.inheritStrokeStyleID || record.styleIdForStrokeFill)
       warnings.add(`FIG ${node.name || node.id}: stroke style reference is preserved on the style, not applied to fills`)
     if (record.inheritGridStyleID) warnings.add(`FIG ${node.name || node.id}: grid style reference is not executable`)
     if (record.boundVariables) {

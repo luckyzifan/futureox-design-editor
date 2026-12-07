@@ -177,18 +177,19 @@ fn variable_collections_stay_in_the_file_but_not_as_sketch_pages() {
         (0, 0),
         "a variable collection must not be a document page"
     );
-    assert_eq!(parent(variables[0]), guid(&sets[0]["guid"]));
     assert_eq!(sets[0]["name"], "Theme");
     assert_eq!(sets[0]["variableSetModes"].as_array().unwrap().len(), 2);
     assert_eq!(variables[0]["variableResolvedType"], "COLOR");
     let carrier = canvases(&rows)
         .into_iter()
-        .find(|row| row["name"] == "Futureox Variables")
+        .find(|row| row["name"] == "Internal Only Canvas")
         .unwrap();
+    assert_eq!(guid(carrier), (0, 2));
     assert_eq!(carrier["internalOnly"], true);
     assert_eq!(carrier["visible"], false);
     assert_eq!(parent(sets[0]), guid(&carrier["guid"]));
-    assert_page_background(carrier, [1., 1., 1.], 1.);
+    assert_eq!(parent(variables[0]), guid(&carrier["guid"]));
+    assert!(carrier.get("backgroundColor").is_none());
     let user_pages: Vec<_> = canvases(&rows)
         .into_iter()
         .filter(|row| row.get("internalOnly") != Some(&json!(true)))
@@ -214,13 +215,13 @@ fn variable_collections_stay_in_the_file_but_not_as_sketch_pages() {
         reopened
             .pages
             .iter()
-            .any(|page| page.name == "Futureox Variables" && hidden[0] == page.id)
+            .any(|page| page.name == "Internal Only Canvas" && hidden[0] == page.id)
     );
     assert_eq!(
         reopened
             .pages
             .iter()
-            .filter(|page| page.name != "Futureox Variables")
+            .filter(|page| page.name != "Internal Only Canvas")
             .count(),
         3
     );
@@ -250,11 +251,18 @@ fn existing_internal_canvas_carries_variables_without_a_second_hidden_page() {
         "sketchContainers": {"figDocument": {"source": "figma", "internalPages": ["components"]}}
     })).unwrap());
     let rows = rows(&fig::export_fig(&doc).unwrap(), "internal");
-    assert!(rows.iter().all(|row| row["name"] != "Futureox Variables"));
+    assert_eq!(
+        canvases(&rows)
+            .into_iter()
+            .filter(|row| row.get("internalOnly") == Some(&json!(true)))
+            .count(),
+        1
+    );
     let internal = canvases(&rows)
         .into_iter()
         .find(|row| row["name"] == "Internal Only Canvas")
         .unwrap();
+    assert_eq!(guid(internal), (0, 2));
     assert_eq!(internal["internalOnly"], true);
     let set = rows
         .iter()
