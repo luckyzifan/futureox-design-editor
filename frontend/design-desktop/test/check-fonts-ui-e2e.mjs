@@ -65,6 +65,7 @@ let app
 const pageErrors = []
 const consoleErrors = []
 const fontResponses = []
+const failedLocalResponses = []
 const checks = []
 
 try {
@@ -89,6 +90,9 @@ try {
   })
   page.on('response', (res) => {
     const url = res.url()
+    if (url.startsWith('design-app://') && res.status() >= 400) {
+      failedLocalResponses.push({ url, status: res.status() })
+    }
     if (url.includes('/fonts/')) {
       fontResponses.push({
         url,
@@ -119,11 +123,16 @@ try {
     })
 
   const waitSaved = async (predicate) => {
+    let matched = null
     await expect.poll(async () => {
-      const doc = await readLatestDoc()
-      return Boolean(doc && predicate(doc))
+      const candidate = await readLatestDoc()
+      if (candidate && predicate(candidate)) {
+        matched = candidate
+        return true
+      }
+      return false
     }, { timeout: 30_000 }).toBe(true)
-    return readLatestDoc()
+    return matched
   }
 
   const settle = async () => {
@@ -140,6 +149,8 @@ try {
 
   // 1) Launch fresh document from Home in Figma mode and author a real text layer via the T tool
   await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 60_000 })
+  await expect(page.locator('.local-home [role="alert"], .local-home-error')).toHaveCount(0)
+  assert.deepEqual(failedLocalResponses, [], `Unexpected local HTTP errors on Home load: ${JSON.stringify(failedLocalResponses)}`)
   await page.locator('.local-home').getByRole('button', { name: 'Figma', exact: true }).click()
   await page.getByTestId('home-new-design').click()
   await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30_000 })
@@ -345,6 +356,7 @@ try {
 
   const failedFonts = fontResponses.filter((r) => r.status !== 200)
   assert.deepEqual(failedFonts, [], `Failed font fetches: ${JSON.stringify(failedFonts)}`)
+  assert.deepEqual(failedLocalResponses, [], `Unexpected local HTTP errors: ${JSON.stringify(failedLocalResponses)}`)
   assert.deepEqual(pageErrors, [], `Unexpected pageerrors: ${pageErrors.join('; ')}`)
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`)
 
