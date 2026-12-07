@@ -170,7 +170,7 @@ impl<'a> Archive<'a> {
             _ => return None,
         };
         ((1. ..=4096.).contains(&size) && !name.is_empty() && name.len() <= 128)
-            .then(|| json!({"attributes":{"name":name,"size":size}}))
+            .then(|| json!({"_class":"fontDescriptor","attributes":{"name":name,"size":size}}))
     }
 
     fn color(&self, value: &'a Plist, keyed: bool) -> Option<Value> {

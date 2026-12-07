@@ -15,7 +15,7 @@ jobs:
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
       - name: Run zero-dependency kernel policy and diagnostics contracts
         working-directory: frontend/design-client
         run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs

@@ -1,12 +1,13 @@
 // Unified repository regression pipeline orchestrating static contracts, Rust kernel/backend
 // suites, client Vitest domain suites, desktop/MCP host contracts, and real Electron BrowserWindow
 // hardware WebGPU end-to-end verification with explicit PASS / FAIL / NOT_RUN boundaries.
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runBoundedCommand } from './lib/bounded-command.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const bunCmd = process.env.BUN_EXECUTABLE || 'bun'
@@ -14,25 +15,23 @@ const bunCmd = process.env.BUN_EXECUTABLE || 'bun'
 export const REGRESSION_STAGES = [
   {
     id: 'static-and-runner-contracts',
-    boundary: 'static_typecheck_and_runner_contracts',
+    boundary: 'static_and_runner_contracts',
     tiers: ['fast', 'standard', 'full'],
-    prerequisites: [
-      'frontend/design-client/public/kernel/design_kernel_bg.wasm',
-      'frontend/design-client/src/generated/design-kernel/design_kernel.js',
-    ],
+    timeoutMs: 25_000,
+    prerequisites: ['frontend/design-client/node_modules/react/package.json'],
     commands: [
-      { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'typecheck'] },
+      { cwd: '.', cmd: process.execPath, args: ['scripts/check-repo-contracts.mjs'] },
       { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:render-contracts'] },
-      { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:renderer-contracts'] },
-      { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:node-entries'] },
       {
         cwd: '.',
         cmd: process.execPath,
         args: [
           '--test',
+          'scripts/repo-contracts.test.mjs',
           'scripts/test-entrypoints.test.mjs',
           'scripts/opensource-prep.test.mjs',
           'scripts/run-regression-suite.test.mjs',
+          'scripts/run-desktop-review.test.mjs',
           'testing/fixture-policy.test.mjs',
           'frontend/design-desktop/test/test-runner.test.mjs',
         ],
@@ -42,7 +41,8 @@ export const REGRESSION_STAGES = [
   {
     id: 'rust-kernel-and-interop',
     boundary: 'rust_kernel_agent_and_interop',
-    tiers: ['fast', 'standard', 'full'],
+    tiers: [],
+    timeoutMs: 300_000,
     prerequisites: ['design-studio/Cargo.toml'],
     commands: [
       {
@@ -86,12 +86,17 @@ export const REGRESSION_STAGES = [
   {
     id: 'client-domain-vitest',
     boundary: 'jsdom_and_wasm_domain_vitest',
-    tiers: ['fast', 'standard', 'full'],
+    tiers: ['standard', 'full'],
+    timeoutMs: 90_000,
     prerequisites: [
       'frontend/design-client/public/kernel/design_kernel_bg.wasm',
       'frontend/design-client/src/generated/design-kernel/design_kernel.js',
+      'frontend/design-client/node_modules/vitest/vitest.mjs',
     ],
     commands: [
+      { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'typecheck'] },
+      { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:renderer-contracts'] },
+      { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:node-entries'] },
       {
         cwd: 'frontend/design-client',
         cmd: bunCmd,
@@ -109,6 +114,12 @@ export const REGRESSION_STAGES = [
           'src/kernel/zoom-underlay.test.ts',
           'src/kernel/navigation-backing.test.ts',
           'src/kernel/picking-root-settle.test.ts',
+          'src/kernel/tiled-frame.test.ts',
+          'src/kernel/interaction-layers.test.ts',
+          'src/kernel/interaction-renderer.test.ts',
+          'src/kernel/release-overlay-ownership.integration.test.tsx',
+          'src/shape-creation.test.ts',
+          'src/fig-document.test.ts',
           'src/figma-root-references.test.ts',
         ],
       },
@@ -118,30 +129,39 @@ export const REGRESSION_STAGES = [
     id: 'desktop-host-and-mcp',
     boundary: 'electron_host_preload_and_mcp_protocol',
     tiers: ['fast', 'standard', 'full'],
+    timeoutMs: 25_000,
     prerequisites: ['frontend/design-desktop/src/main.mjs', 'frontend/design-mcp/package.json'],
     commands: [
-      { cwd: 'frontend/design-desktop', cmd: bunCmd, args: ['run', 'build:host'] },
       {
         cwd: '.',
         cmd: process.execPath,
         args: [
           '--test',
           'frontend/design-desktop/test/preload.test.mjs',
-          'frontend/design-desktop/test/main.test.mjs',
+          'frontend/design-desktop/test/gpu-preference.test.mjs',
+          'frontend/design-desktop/test/native-render-queue.test.mjs',
           'frontend/design-desktop/test/sketch-menubar-1264.test.mjs',
           'frontend/design-desktop/test/high-zoom-acceptance.test.mjs',
           'frontend/design-client/scripts/sketch-native-migrate.test.mjs',
         ],
       },
-      { cwd: 'frontend/design-mcp', cmd: 'npm', args: ['run', 'check'] },
-      { cwd: 'frontend/design-mcp', cmd: 'npm', args: ['test'] },
-      { cwd: 'frontend/design-mcp', cmd: 'npm', args: ['run', 'test:integration'] },
+      { cwd: 'frontend/design-mcp', cmd: bunCmd, args: ['run', 'check'] },
+      { cwd: 'frontend/design-mcp', cmd: bunCmd, args: ['run', 'test'] },
+      { cwd: 'frontend/design-mcp', cmd: bunCmd, args: ['run', 'test:integration'] },
     ],
+  },
+  {
+    id: 'desktop-host-extended',
+    boundary: 'electron_main_process_contracts',
+    tiers: ['standard', 'full'],
+    timeoutMs: 45_000,
+    commands: [{ cwd: '.', cmd: process.execPath, args: ['--test', 'frontend/design-desktop/test/main.test.mjs'] }],
   },
   {
     id: 'electron-product-ui-e2e',
     boundary: 'real_electron_browserwindow_webgpu_sqlite_e2e',
     tiers: ['standard', 'full'],
+    timeoutMs: 120_000,
     prerequisites: [
       'frontend/design-desktop/dist/build-manifest.json',
       'frontend/design-desktop/dist/renderer/kernel/design_kernel_bg.wasm',
@@ -158,6 +178,7 @@ export const REGRESSION_STAGES = [
     id: 'electron-sketch-and-figma-calibration-e2e',
     boundary: 'real_electron_sketch_interop_and_figma_calibration_e2e',
     tiers: ['full'],
+    timeoutMs: 180_000,
     prerequisites: [
       'frontend/design-desktop/dist/build-manifest.json',
       'frontend/design-desktop/dist/renderer/kernel/design_kernel_bg.wasm',
@@ -188,7 +209,8 @@ const usage = [
   'Usage: node scripts/run-regression-suite.mjs [--tier=fast|standard|full] [--stage=<id>]... [--json-out=/abs/path.json] [--list] [--help]',
   '',
   'Orchestrates Futureox Design layered regression stages with explicit evidence boundaries.',
-  'Does not install dependencies, build missing artifacts, or mark unexecuted stages as passed.',
+  'Default: fast. All tiers reuse built artifacts. The Rust compile-and-test stage requires an explicit --stage.',
+  'Does not install dependencies, build missing desktop/WASM artifacts, or mark unexecuted stages as passed.',
 ].join('\n')
 
 function sha256File(filePath) {
@@ -199,11 +221,11 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
   const root = options.root ? path.resolve(options.root) : repoRoot
   const stages = options.stages ?? REGRESSION_STAGES
   const guardedFixtures = options.guardedFixtures ?? GUARDED_FIXTURES
-  const spawnImpl = options.spawnImpl ?? spawnSync
+  const runCommand = options.spawnImpl ?? runBoundedCommand
   const stdout = options.stdout ?? process.stdout
   const stderr = options.stderr ?? process.stderr
 
-  let tier = 'standard'
+  let tier = 'fast'
   let tierSpecified = false
   let listOnly = false
   let helpOnly = false
@@ -255,7 +277,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
 
   if (listOnly) {
     for (const stage of stages) {
-      stdout.write(`${stage.id}\t${stage.boundary}\ttiers=${stage.tiers.join(',')}\n`)
+      stdout.write(`${stage.id}\t${stage.boundary}\ttiers=${stage.tiers.join(',') || 'explicit-only'}\n`)
     }
     return 0
   }
@@ -291,14 +313,17 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
   let gitCommit = null
   let gitDirty = null
   try {
-    gitCommit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-    gitDirty = execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().length > 0
+    const gitOptions = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }
+    gitCommit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], gitOptions).trim()
+    gitDirty = execFileSync('git', ['-C', root, 'status', '--porcelain'], gitOptions).trim().length > 0
   } catch {
     gitCommit = null
   }
 
   const wasmPath = path.join(root, 'frontend/design-client/public/kernel/design_kernel_bg.wasm')
-  const wasmSha256 = existsSync(wasmPath) ? sha256File(wasmPath) : null
+  const usesClientWasm = stages.some(stage => selectedIds.has(stage.id)
+    && stage.prerequisites?.includes('frontend/design-client/public/kernel/design_kernel_bg.wasm'))
+  const wasmSha256 = usesClientWasm ? sha256File(wasmPath) : null
 
   const stageResults = []
   let exitCode = 0
@@ -331,19 +356,23 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     let stageStatus = 'PASSED'
     let failedCommand = null
     let commandExit = 0
+    let reason
 
     for (const step of stage.commands) {
       const stepCwd = path.resolve(root, step.cwd)
-      const res = spawnImpl(step.cmd, step.args, {
+      const timeoutMs = Math.floor((stage.timeoutMs ?? 60_000) - (performance.now() - t0))
+      const res = timeoutMs <= 0 ? { status: 124, timedOut: true } : await runCommand(step.cmd, step.args, {
         cwd: stepCwd,
         env: process.env,
         stdio: 'inherit',
-        shell: false,
+        timeoutMs,
       })
       if (res.error || res.status !== 0) {
         stageStatus = 'FAILED'
         commandExit = res.status || 1
         failedCommand = `${step.cmd} ${step.args.join(' ')}`
+        reason = res.timedOut ? 'stage_deadline_exceeded' : res.error ? 'runner_error' : 'command_failed'
+        stderr.write(`FAIL ${stage.id} (${reason}, exit ${commandExit})\n`)
         exitCode = commandExit
         aborted = true
         break
@@ -356,7 +385,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
       boundary: stage.boundary,
       status: stageStatus,
       durationMs,
-      ...(failedCommand ? { failedCommand, exitCode: commandExit } : {}),
+      ...(failedCommand ? { failedCommand, exitCode: commandExit, reason } : {}),
     })
   }
 

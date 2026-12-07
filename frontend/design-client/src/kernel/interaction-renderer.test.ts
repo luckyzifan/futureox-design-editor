@@ -513,13 +513,77 @@ test('only proven final foreground uses the short reserve while complete swept c
     expect(owner.error).toBe('')
   } finally { shared.dispose() }
 })
-test('ordinary no-backdrop localization retains its original 256-pixel travel reserve', () => {
-  const { shared } = finalForegroundCapture(false)
+test('ordinary no-backdrop siblings composite as ordered intervals on the first pointer sample', async () => {
+  const { selected, shared } = finalForegroundCapture(false)
   try {
-    expect(worker.jobs[0].options.width).toBe(1628)
-    expect(worker.jobs[0].options.height).toBe(1388)
-    expect(worker.jobs[0].options.tileViewport).toHaveLength(12)
+    const below = worker.jobs[0].options
+    expect(below.gpuSiblingInterval).toMatchObject({ start: 0, end: 1, paintParent: true, clipChildren: true })
+    expect(below.gpuRoots).toBeUndefined()
+    worker.jobs[0].resolve({ gpuTile: 41, bytes: new Uint8Array() })
+    await vi.waitFor(() => expect(worker.jobs).toHaveLength(2))
+    const moving = worker.jobs[1].options
+    expect(moving.gpuSiblingInterval).toMatchObject({ start: 1, end: 2, paintParent: false, clipChildren: false })
+    expect(moving.width * moving.height).toBeLessThan(800 * 800)
+    expect(worker.jobs[1].document.nodes[selected.id]).toBe(selected)
   } finally { shared.dispose() }
+})
+
+test('dragging a middle overlapping frame child on Retina DPR=2 translates between below and above slices without blocking reparent handoff', async () => {
+  const doc = blank()
+  const frame = node('frame', 20, 30, 240, 180)
+  const back = node('rectangle', 10, 10, 80, 80)
+  const mid = node('rectangle', 40, 30, 80, 80)
+  const front = node('rectangle', 70, 20, 80, 80)
+  frame.children = [back.id, mid.id, front.id]
+  for (const item of [frame, back, mid, front]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id]
+  const shared = new KernelClient(), owner = new InteractionRenderer(vi.fn(), shared, true)
+  owners.push(owner)
+  try {
+    const view = { x: 0, y: 0, zoom: 1 }, size = { width: 800, height: 600 }
+    const props: InteractionProps = {
+      document: doc, selection: [mid.id], active: true, gestureKind: 'move',
+      epoch: 1, control: { current: null }, onReady: vi.fn(),
+    }
+    owner.prepare(props, doc.pages[0].id, view, 2, 'analytic', 'webgpu', doc, size)
+    // Apply a fractional subpixel move before and after warming completes.
+    expect(owner.control.apply(doc, { [mid.id]: { transform: [1, 0, 0, 1, 52.25, 34.75] } })).toEqual({ x: 12.25, y: 4.75 })
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(worker.jobs.length).toBeGreaterThan(i))
+      worker.jobs[i].resolve({ gpuTile: 810 + i, bytes: new Uint8Array() })
+    }
+    await vi.waitFor(() => expect(owner.ready).toBe(true))
+    expect(owner.mode).toBe('retained-layers')
+    const items = owner.items(view)!
+    expect(items.map(item => ({ slot: item.tile.gpuTile, layer: item.layer, blend: item.blend }))).toEqual([
+      { slot: 810, layer: 0, blend: true },
+      { slot: 811, layer: 1, blend: true },
+      { slot: 812, layer: 2, blend: true },
+    ])
+    expect(items[1].clip).toEqual({ left: 20, top: 30, width: 240, height: 180 })
+    const beforeLeft = items[1].placement!.left
+    expect(owner.control.apply(doc, { [mid.id]: { transform: [1, 0, 0, 1, 77.5, 34.75] } })).toEqual({ x: 37.5, y: 4.75 })
+    expect(worker.jobs).toHaveLength(3)
+    expect(owner.items(view)![1].placement!.left - beforeLeft).toBeCloseTo(25.25, 6)
+
+    // Dragging mid out of the frame switches topology while keeping held.blend compositing unblocked.
+    const reparented: typeof doc = {
+      ...doc,
+      pages: [{ ...doc.pages[0], children: [frame.id, mid.id] }],
+      nodes: {
+        ...doc.nodes,
+        [frame.id]: { ...frame, children: [back.id, front.id] },
+        [mid.id]: { ...mid, transform: [1, 0, 0, 1, 310, 65] },
+      },
+    }
+    owner.prepare({ ...props, document: reparented }, doc.pages[0].id, view, 2, 'analytic', 'webgpu', undefined, size)
+    expect(owner.holdingMoveCapture).toBe(false)
+    const heldItems = owner.items(view)!
+    expect(heldItems[1].layer).toBe(3)
+    expect(heldItems[1].clip).toBeUndefined()
+  } finally {
+    shared.dispose()
+  }
 })
 
 test('a localized desktop capture spends pixels on the selection instead of the unused large travel reserve',()=>{

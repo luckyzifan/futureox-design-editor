@@ -24,12 +24,12 @@ mod tests {
     #[test]
     fn entries_are_bounded_and_hits_refresh_residency() {
         let mut cache=Cache::default();
-        for id in 0..4096 { cache.insert(key(id),Outline::default()); }
+        for id in 0..Cache::MAX_ENTRIES as u16 { cache.insert(key(id),Outline::default()); }
         assert!(cache.get(&key(0)).is_some());
-        cache.insert(key(4096),Outline::default());
+        cache.insert(key(Cache::MAX_ENTRIES as u16),Outline::default());
         assert!(cache.get(&key(0)).is_some());
         assert!(cache.get(&key(1)).is_none());
-        assert_eq!(cache.inner.stats()["entries"].as_u64().unwrap(),4096);
+        assert_eq!(cache.inner.stats()["entries"].as_u64().unwrap(),Cache::MAX_ENTRIES as u64);
         assert!(cache.inner.stats()["bytes"].as_u64().unwrap()<=Cache::LIMIT as u64);
     }
 }
@@ -65,10 +65,11 @@ impl ttf_parser::OutlineBuilder for Outline {
 }
 pub(crate) struct Cache { inner: ReadCache<Key, Outline>, builds: u64 }
 impl Default for Cache {
-    fn default() -> Self { Self { inner: ReadCache::new(Self::LIMIT, 4096), builds: 0 } }
+    fn default() -> Self { Self { inner: ReadCache::new(Self::LIMIT, Self::MAX_ENTRIES), builds: 0 } }
 }
 impl Cache {
     const LIMIT: usize = 16 * 1024 * 1024;
+    pub(crate) const MAX_ENTRIES: usize = 12288;
     pub fn get(&self, key: &Key) -> Option<Arc<Outline>> { self.inner.get(key) }
     pub fn insert(&mut self, key: Key, outline: Outline) -> Arc<Outline> {
         self.builds += 1;

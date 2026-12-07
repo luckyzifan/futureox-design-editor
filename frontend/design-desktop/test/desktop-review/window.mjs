@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { constants } from 'node:fs'
+import { copyFile, mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { closeTestElectron, createTestScratch } from '../../../../scripts/lib/test-scratch.mjs'
+import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../../scripts/lib/high-zoom-contract.mjs'
+
+export function reviewEnvironment(budgetMiB = 1024, env = process.env) {
+  const clean = Object.fromEntries(Object.entries(env).filter(([name]) =>
+    !/^(CORE_|VITE_DESIGN_|ELECTRON_RUN_AS_NODE$|NODE_OPTIONS$|LD_PRELOAD$|DYLD_|FUTUREOX_ACCEPTANCE_PROFILE$)/.test(name)))
+  return { ...clean, CORE_GPU_WORKING_BUDGET_MIB: String(budgetMiB), CORE_RENDER_DIAGNOSTICS: '0' }
+}
+
+export async function openBuild(root) {
+  const desktop = path.join(root, 'frontend/design-desktop')
+  const { assertCurrentDesktopBuild } = await import(pathToFileURL(path.join(desktop, 'scripts/build-inputs.mjs')))
+  const manifest = await assertCurrentDesktopBuild(desktop)
+  const requireDesktop = createRequire(path.join(desktop, 'package.json'))
+  const requireClient = createRequire(path.join(root, 'frontend/design-client/package.json'))
+  return {
+    root,
+    desktop,
+    manifest,
+    electron: requireDesktop('electron'),
+    electronVersion: requireDesktop('electron/package.json').version,
+    playwright: requireClient('@playwright/test'),
+  }
+}
+
+export async function withReviewWindow(build, { timeoutMs, budgetMiB = 1024 }, run) {
+  const scratch = await createTestScratch('desktop-review-')
+  const { _electron, expect } = build.playwright
+  const profile = path.join(scratch.root, 'profile')
+  let app
+  let timer
+  let rejectInterrupted
+  const interrupted = new Promise((_, reject) => { rejectInterrupted = reject })
+  void interrupted.catch(() => {})
+  let interruptedBeforeReady = false
+  const interrupt = () => {
+    interruptedBeforeReady = true
+    rejectInterrupted(new Error('REVIEW_INTERRUPTED'))
+  }
+  // Wait for an owned app handle before racing its page work against the deadline.
+  const started = performance.now()
+  process.once('SIGINT', interrupt)
+  process.once('SIGTERM', interrupt)
+  try {
+    await mkdir(profile, { mode: 0o700 })
+    app = await _electron.launch({
+      executablePath: build.electron,
+      cwd: build.desktop,
+      args: [build.desktop, '--desktop-acceptance-profile=' + profile],
+      env: scratch.environment(reviewEnvironment(budgetMiB)),
+      chromiumSandbox: true,
+      timeout: Math.min(timeoutMs, 20_000),
+    })
+    if (interruptedBeforeReady) throw new Error('REVIEW_INTERRUPTED')
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('CASE_DEADLINE_EXCEEDED')), Math.max(1, timeoutMs - (performance.now() - started)))
+    })
+    const execute = async () => {
+      const page = await app.firstWindow({ timeout: 12_000 })
+      const errors = []
+      page.on('pageerror', () => { if (errors.length < 8) errors.push('PAGE_ERROR') })
+      page.setDefaultTimeout(8_000)
+      const size = async (width = 1440, height = 940) => app.evaluate(({ BrowserWindow, screen }, dimensions) => {
+        const window = BrowserWindow.getAllWindows()[0]
+        const area = screen.getPrimaryDisplay().workArea
+        window.setBounds({ x: area.x + 12, y: area.y + 22, ...dimensions })
+        window.showInactive()
+        window.webContents.setBackgroundThrottling(false)
+        return { visible: window.isVisible(), content: window.getContentSize() }
+      }, { width, height })
+      const window = await size()
+      assert.ok(window.visible, 'DESKTOP_WINDOW_NOT_VISIBLE')
+      await page.bringToFront()
+      await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 12_000 })
+      const staged = async (source, name) => {
+        const local = path.join(scratch.root, name)
+        await copyFile(source, local, constants.COPYFILE_FICLONE)
+        return local
+      }
+      const result = await run({ page, app, expect, size, window, staged, scratch })
+      assert.equal(errors.length, 0, 'ELECTRON_PAGE_ERROR')
+      const adapter = await page.evaluate(async () => {
+        const device = await navigator.gpu?.requestAdapter()
+        return device && { fallback: device.info.isFallbackAdapter ?? device.isFallbackAdapter, vendor: device.info.vendor }
+      })
+      assert.ok(adapter && adapter.fallback === false && !/swiftshader|software/i.test(adapter.vendor), 'HARDWARE_WEBGPU_REQUIRED')
+      return { ...result, host: { window: window.content, gpuBudgetMiB: budgetMiB, gpuVendor: adapter.vendor.slice(0, 80) } }
+    }
+    return await Promise.race([execute(), deadline, interrupted])
+  } finally {
+    clearTimeout(timer)
+    process.off('SIGINT', interrupt)
+    process.off('SIGTERM', interrupt)
+    await closeTestElectron(scratch, app, app?.process(), { closeTimeoutMs: 2500 })
+  }
+}
+
+export async function importLocal(window, source, filename, mode = 'Figma') {
+  const { page, expect } = window
+  const local = await window.staged(source, filename)
+  await page.locator('.local-home').getByRole('button', { name: mode, exact: true }).click()
+  const start = performance.now()
+  await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(local)
+  const canvas = page.getByTestId('canvas').first()
+  const error = page.locator('.local-home-error')
+  await expect(canvas.or(error).first()).toBeVisible({ timeout: 30_000 })
+  assert.ok(!await error.isVisible(), 'LOCAL_IMPORT_REJECTED')
+  return { canvas, start }
+}
+
+export async function exactFrame(page, { zoom, timeoutMs = 25_000 } = {}) {
+  const { current, inPageMs } = await waitForNativeZoomFrame(page, { zoom, timeoutMs })
+  try { assertNativeZoomFrame(current, { zoom }) }
+  catch {
+    const rejected = current.status.some(text => /Error|超限|超过|失败/.test(text))
+    throw Error(rejected ? 'NATIVE_RENDER_REJECTED' : 'NATIVE_FRAME_NOT_READY')
+  }
+  return { current, inPageMs }
+}
+
+export async function samplePixels(canvas, selector = '.kernel-compositor', contentOnly = false) {
+  return canvas.evaluate(async (element, { selector, contentOnly }) => {
+    const target = [...element.querySelectorAll(`canvas${selector}`)]
+      .find(c => c.width && c.height && c.checkVisibility())
+    if (!target) throw Error('COMPOSITOR_BITMAP_UNAVAILABLE')
+    let bitmap
+    if (contentOnly) {
+      const host = target.parentElement
+      let owner = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))]
+      while (owner && !owner.memoizedProps?.client?.captureContentBitmap) owner = owner.return
+      if (!owner) throw Error('CONTENT_COMPOSITOR_UNAVAILABLE')
+      bitmap = (await owner.memoizedProps.client.captureContentBitmap()).bitmap
+    }
+    try {
+      const source = bitmap ?? target
+      const copy = new OffscreenCanvas(source.width, source.height)
+      const context = copy.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
+      context.drawImage(source, 0, 0)
+      const bytes = context.getImageData(0, 0, copy.width, copy.height).data
+      let painted = false
+      for (let i = 4; i < bytes.length; i += 4) {
+        if (bytes[i + 3] && (bytes[i] !== bytes[0] || bytes[i + 1] !== bytes[1] || bytes[i + 2] !== bytes[2] || bytes[i + 3] !== bytes[3])) {
+          painted = true
+          break
+        }
+      }
+      if (!painted) throw Error('COMPOSITOR_CONTENT_EMPTY')
+      const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+        .map(value => value.toString(16).padStart(2, '0')).join('')
+      return { hash, width: copy.width, height: copy.height, dpr: devicePixelRatio }
+    } finally {
+      bitmap?.close()
+    }
+  }, { selector, contentOnly })
+}
+
+export async function certifiedPixels(canvas, page, zoom) {
+  const { current } = await exactFrame(page, { zoom })
+  const frame = current.presentation.find(p => p.presentationReady === 'true' && p.presentationBackend === 'gpu' && p.previewActive === 'false')
+  return { ...await samplePixels(canvas, '.kernel-compositor', true), camera: [frame.cameraX, frame.cameraY, frame.cameraZoom].map(Number) }
+}

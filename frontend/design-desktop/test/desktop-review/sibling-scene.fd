@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 38,
+  "rasterProfile": "analytic",
+  "id": "731EE4BA-3C6F-4DD5-9B97-000000000000",
+  "name": "Sibling Review",
+  "pages": [
+    {
+      "id": "731EE4BA-3C6F-4DD5-9B97-000000000001",
+      "name": "Shapes",
+      "children": [
+        "731EE4BA-3C6F-4DD5-9B97-000000000002",
+        "731EE4BA-3C6F-4DD5-9B97-000000000005"
+      ],
+      "background": "#f5f5f5"
+    }
+  ],
+  "nodes": {
+    "731EE4BA-3C6F-4DD5-9B97-000000000002": {"id":"731EE4BA-3C6F-4DD5-9B97-000000000002","kind":"frame","name":"Art","transform":[1,0,0,1,48,28],"width":280,"height":260,"children":["731EE4BA-3C6F-4DD5-9B97-000000000003","731EE4BA-3C6F-4DD5-9B97-000000000004"],"visible":true,"locked":false,"opacity":1,"blend":"normal","fills":[{"id":"8ff4c601-aac8-4021-a424-ff19d49db491","kind":"solid","color":"#ffffff","opacity":1,"visible":true,"angle":90,"stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}],"strokes":[],"effects":[],"radii":[0,0,0,0],"smoothing":0,"clip":true,"mask":false,"points":3,"innerRadius":0.45,"text":"双击编辑文字","fontSize":28},
+    "731EE4BA-3C6F-4DD5-9B97-000000000003": {"id":"731EE4BA-3C6F-4DD5-9B97-000000000003","kind":"rectangle","name":"Rear","transform":[1,0,0,1,16,22],"width":164,"height":176,"children":[],"visible":true,"locked":false,"opacity":1,"blend":"normal","fills":[{"id":"cf051638-d7a8-462b-828a-9c62ca74c415","kind":"solid","color":"#625aff","opacity":1,"visible":true,"angle":90,"stops":[{"offset":0,"color":"#625aff"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}],"strokes":[],"effects":[],"radii":[0,0,0,0],"smoothing":0,"clip":false,"mask":false,"points":3,"innerRadius":0.45,"text":"双击编辑文字","fontSize":28},
+    "731EE4BA-3C6F-4DD5-9B97-000000000004": {"id":"731EE4BA-3C6F-4DD5-9B97-000000000004","kind":"rectangle","name":"Front","transform":[1,0,0,1,76,64],"width":138,"height":82,"children":[],"visible":true,"locked":false,"opacity":1,"blend":"normal","fills":[{"id":"1114052d-4fcb-4828-838b-c002de5eed4d","kind":"solid","color":"#ff9e68","opacity":1,"visible":true,"angle":90,"stops":[{"offset":0,"color":"#ff9e68"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}],"strokes":[],"effects":[],"radii":[0,0,0,0],"smoothing":0,"clip":false,"mask":false,"points":3,"innerRadius":0.45,"text":"双击编辑文字","fontSize":28},
+    "731EE4BA-3C6F-4DD5-9B97-000000000005": {"id":"731EE4BA-3C6F-4DD5-9B97-000000000005","kind":"rectangle","name":"Anchor","transform":[1,0,0,1,620,470],"width":25,"height":26,"children":[],"visible":true,"locked":false,"opacity":1,"blend":"normal","fills":[{"id":"c37604d8-e0e7-4cb9-a2ae-e6f8989f1f12","kind":"solid","color":"#2e7d6c","opacity":1,"visible":true,"angle":90,"stops":[{"offset":0,"color":"#2e7d6c"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}],"strokes":[],"effects":[],"radii":[0,0,0,0],"smoothing":0,"clip":false,"mask":false,"points":3,"innerRadius":0.45,"text":"双击编辑文字","fontSize":28}
+  }
+}

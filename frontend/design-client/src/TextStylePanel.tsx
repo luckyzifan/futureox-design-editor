@@ -10,6 +10,7 @@ import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { splitFamilyAndStyle } from './font-family-groups'
 import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
 import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
@@ -274,48 +275,39 @@ export function TextStylePanel({
       onChange={(letterSpacing) => update({ letterSpacing })}
     />
   )
+  const activeFontMeta = doc.fonts?.[style.fontId]
+  const activeItalic =
+    (activeFontMeta ? splitFamilyAndStyle(activeFontMeta.family ?? '', activeFontMeta.postscript).italic : false) ||
+    (!!node.textRuns?.length && node.textRuns.every(run => run.italic))
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
-      {uiMode === 'figma' ? (
-        <div className="figma-typeface-row">
-          <FigmaFontPicker
-            editor={editor}
-            docFonts={doc.fonts}
-            activeFontId={style.fontId}
-            activeWeight={style.weight}
-            onSelectResolved={applyResolvedFont}
-            onImportFiles={importFontFiles}
-          />
-          <select
-            aria-label={tr("文字字体")}
-            data-layer-typeface
-            tabIndex={-1}
-            className="sr-only-typeface-select"
-            value={style.fontId}
-            onChange={(e) => selectFont(e.target.value)}
-          >
-            <FontFaceOptions fonts={doc.fonts} />
-          </select>
-        </div>
-      ) : (
-        <label>
-          {tr("字体")}
-          <select
-            aria-label={tr("文字字体")}
-            data-layer-typeface
-            value={style.fontId}
-            onChange={(e) => selectFont(e.target.value)}
-            onKeyDown={event => {
-              if (event.key !== 'Escape' || event.nativeEvent.isComposing || interfacePreference.getSnapshot().uiMode !== 'sketch') return
-              event.preventDefault()
-              event.stopPropagation()
-              document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
-            }}
-          >
-            <FontFaceOptions fonts={doc.fonts} />
-          </select>
-        </label>
-      )}
+      <div className="figma-typeface-row">
+        <FigmaFontPicker
+          editor={editor}
+          docFonts={doc.fonts}
+          activeFontId={style.fontId}
+          activeWeight={style.weight}
+          activeItalic={activeItalic}
+          onSelectResolved={applyResolvedFont}
+          onImportFiles={importFontFiles}
+        />
+        <select
+          aria-label={tr("文字字体")}
+          data-layer-typeface
+          tabIndex={-1}
+          className="sr-only-typeface-select"
+          value={style.fontId}
+          onChange={(e) => selectFont(e.target.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || interfacePreference.getSnapshot().uiMode !== 'sketch') return
+            event.preventDefault()
+            event.stopPropagation()
+            document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+          }}
+        >
+          <FontFaceOptions fonts={doc.fonts} />
+        </select>
+      </div>
       {unmatchedFonts.length > 0 && <p role="status" aria-label={tr("原字体匹配状态")}>{tr("原字体未匹配：")}{unmatchedFonts.join('、')}{tr("。当前使用回退字体，可选择本机字体或导入字体替换。")}</p>}
       {uiMode !== 'figma' && fontToolsControls}
       {uiMode === 'figma' && fontSizeField ? (
@@ -326,24 +318,26 @@ export function TextStylePanel({
               docFonts={doc.fonts}
               activeFontId={style.fontId}
               activeWeight={style.weight}
+              activeItalic={activeItalic}
               onSelectResolved={applyResolvedFont}
             />
             {fontSizeField}
           </div>
           {weightField}
         </>
-      ) : uiMode === 'figma' ? (
+      ) : (
         <div className="field-grid figma-type-weight-size">
           <FigmaFontStyleSelect
             editor={editor}
             docFonts={doc.fonts}
             activeFontId={style.fontId}
             activeWeight={style.weight}
+            activeItalic={activeItalic}
             onSelectResolved={applyResolvedFont}
           />
           {weightField}
         </div>
-      ) : weightField}
+      )}
       {uiMode === 'figma' ? (
         <div className="field-grid figma-type-metrics">
           <div className="figma-line-height-cell">

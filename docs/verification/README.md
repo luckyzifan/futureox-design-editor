@@ -2,6 +2,8 @@
 
 Markdown 结论记录一次实际运行能够支持的范围。复现入口见[本地测试使用方式](../../testing/README.md)，提交标准见[测试贡献指南](../TESTING_CONTRIBUTIONS.zh-CN.md)。
 
+日常快跑、已构建产物的实窗对照和用例索引见[本地回归与实窗性能验收](LOCAL_REGRESSION_FLOW.zh-CN.md)。
+
 ## 一条结论需要的信息
 
 - 日期、平台与架构。涉及画面或计时时，再记录系统、设备、驱动、DPR、窗口、构建 profile 和相关开关。

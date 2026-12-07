@@ -1,0 +1,35 @@
+{
+  "family": "Manrope",
+  "version": "Version 4.505",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/manrope",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/manrope/OFL.txt",
+      "bytes": 4387,
+      "sha1": "12c29b4c541b7ba0f0d5d86818697558c1c28d76",
+      "sha256": "58172e0c0fac2cda8a37b348164bb55e44b0e69051e557e92b1d3f6910141f7b"
+    },
+    {
+      "file": "Manrope-Variable.ttf",
+      "upstreamFile": "Manrope[wght].ttf",
+      "style": "Regular",
+      "postscript": "Manrope-ExtraLight",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          200.0,
+          800.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/manrope/Manrope%5Bwght%5D.ttf",
+      "bytes": 164700,
+      "sha1": "5758ca7ea31d2b7be29e35e086e914fb2bd4e17b",
+      "sha256": "3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6"
+    }
+  ]
+}

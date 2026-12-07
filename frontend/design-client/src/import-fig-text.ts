@@ -1,3 +1,4 @@
+import { parseFontStyle } from './font-catalog'
 import type { ImportWarningSink } from './import-warnings'
 import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
 import { validRangeAxes } from './model'
@@ -13,18 +14,37 @@ export type FigInstanceTextLayout = {
   transform: Matrix
 }
 
-const weight = (style: string | undefined) => {
-  const name = (style || '').toLowerCase().replace(/[\s_-]/g, '')
-  if (/thin/.test(name)) return 100
-  if (/extralight|ultralight/.test(name)) return 200
-  if (/light/.test(name)) return 300
-  if (/medium/.test(name)) return 500
-  if (/semibold|demibold/.test(name)) return 600
-  if (/extrabold|ultrabold/.test(name)) return 800
-  if (/black|heavy/.test(name)) return 900
-  if (/bold/.test(name)) return 700
-  return 400
+const FALLBACK_WEIGHT_PATTERNS: ReadonlyArray<readonly [RegExp, number]> = [
+  [/extrablack|ultrablack/, 950],
+  [/extrabold|ultrabold/, 800],
+  [/semibold|demibold/, 600],
+  [/extralight|ultralight/, 200],
+  [/hairline|thin/, 100],
+  [/black|heavy/, 900],
+  [/bold/, 700],
+  [/medium/, 500],
+  [/light/, 300],
+  [/regular|normal|book|roman/, 400],
+]
+
+/** Unified Figma FontName.style parser: resolves weight (including Heavy=900
+ * and bare Italic/Oblique=400) and italic flag consistently across text layers,
+ * rich-text runs, styles, and component overrides. */
+export function parseFigFontStyle(style: string | undefined): { weight?: number; italic: boolean } {
+  const raw = (style || '').trim()
+  if (!raw) return { italic: false }
+  const parsed = parseFontStyle(raw)
+  if (parsed.weight !== undefined || parsed.italic) {
+    return { weight: parsed.weight ?? 400, italic: parsed.italic }
+  }
+  const compact = raw.toLowerCase().replace(/[\s_-]/g, '')
+  const italic = /italic|oblique/.test(compact)
+  for (const [pattern, value] of FALLBACK_WEIGHT_PATTERNS) {
+    if (pattern.test(compact)) return { weight: value, italic }
+  }
+  return italic ? { weight: 400, italic: true } : { italic: false }
 }
+const weight = (style: string | undefined) => parseFigFontStyle(style).weight ?? 400
 const fontName = (font: any): string | undefined => font?.postscript || [font?.family,font?.style].filter(Boolean).join(' ') || undefined
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
@@ -173,7 +193,11 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; continue }
       const run: TextRun = {start,end}
       if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
-      if (style.fontName) run.weight=weight(style.fontName.style)
+      if (style.fontName) {
+        const parsedStyle = parseFigFontStyle(style.fontName.style)
+        run.weight = parsedStyle.weight ?? 400
+        if (parsedStyle.italic) run.italic = true
+      }
       const caseValue=figTextCase(style.textCase)
       if (caseValue) run.textCase=caseValue
       else if (style.textCase) warnings.add(`文字片段大小写 ${style.textCase} 尚需核对`)

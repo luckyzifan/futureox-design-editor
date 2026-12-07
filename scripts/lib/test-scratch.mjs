@@ -70,7 +70,7 @@ export async function stopTestTree(child, signal = 'SIGTERM', graceMs = 2000) {
   if (!(await waitForTestTree(child, 2000))) throw new Error(`Test process tree ${child.pid} did not stop`)
 }
 
-export async function closeTestElectron(scratch, app, child = app?.process()) {
+export async function closeTestElectron(scratch, app, child = app?.process(), { closeTimeoutMs = 30_000 } = {}) {
   // Playwright drops its dispatcher during close(). Keep the ChildProcess
   // handle while the application is still connected.
   let timer
@@ -78,7 +78,7 @@ export async function closeTestElectron(scratch, app, child = app?.process()) {
     if (app) await Promise.race([
       app.close(),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Owned Electron close timed out')), 30_000)
+        timer = setTimeout(() => reject(new Error('Owned Electron close timed out')), closeTimeoutMs)
       }),
     ])
   } finally {

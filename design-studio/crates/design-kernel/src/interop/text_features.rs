@@ -201,9 +201,8 @@ pub(super) fn import(
     }
 }
 
-fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
-    let features: Vec<rustybuzz::Feature> = style
-        .features
+fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Selector> {
+    let features: Vec<rustybuzz::Feature> = raw_features
         .iter()
         .filter_map(|f| f.parse().ok())
         .collect();
@@ -229,6 +228,10 @@ fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
         }
     }
     selected
+}
+
+fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
+    encode_features(&style.features, losses)
 }
 
 fn apply(descriptor: &mut Value, retained: &[Selector], whole: &[Selector]) {
@@ -280,10 +283,35 @@ pub(super) fn export(node: &Node, runs: &mut [Value], style: &mut Value, losses:
             .as_ref()
             .map(|r| r.runs[i].2.as_slice())
             .unwrap_or_default();
+        let loc = run["location"].as_u64().map(|v| v as usize);
+        let len = run["length"].as_u64().map(|v| v as usize);
+        let run_selectors = loc.zip(len).and_then(|(start, length)| {
+            let end = start.checked_add(length)?;
+            let matched = node
+                .text_runs
+                .iter()
+                .find(|r| r.start <= start && end <= r.end && r.features.as_ref().is_some_and(|fs| !fs.is_empty()))?;
+            let encoded = encode_features(matched.features.as_deref()?, losses);
+            if encoded.is_empty() {
+                return None;
+            }
+            let mut merged: Vec<Selector> = whole
+                .iter()
+                .filter(|base| {
+                    !encoded
+                        .iter()
+                        .any(|ovr| ovr.kind == base.kind && ovr.value / 2 == base.value / 2)
+                })
+                .cloned()
+                .collect();
+            merged.extend(encoded);
+            Some(merged)
+        });
+        let effective = run_selectors.as_deref().unwrap_or(&whole);
         apply(
             &mut run["attributes"]["MSAttributedStringFontAttribute"],
             previous,
-            &whole,
+            effective,
         );
     }
     if let Some(descriptor) =

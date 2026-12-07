@@ -1,0 +1,66 @@
+{
+  "family": "DM Sans",
+  "version": "Version 4.004;gftools[0.9.30]",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmsans",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmsans/OFL.txt",
+      "bytes": 4482,
+      "sha1": "da67665e95663579cd634c5f1d48147ec4a1a1a0",
+      "sha256": "9af36190332437f5ecd09974de43c1f7c77a310a996cdd8ceb25628b458840e1"
+    },
+    {
+      "file": "DMSans-Variable.ttf",
+      "upstreamFile": "DMSans[opsz,wght].ttf",
+      "style": "Regular",
+      "postscript": "DMSans-9ptRegular",
+      "variable": true,
+      "axes": [
+        [
+          "opsz",
+          9.0,
+          9.0,
+          40.0
+        ],
+        [
+          "wght",
+          100.0,
+          400.0,
+          1000.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmsans/DMSans%5Bopsz%2Cwght%5D.ttf",
+      "bytes": 240164,
+      "sha1": "7e47b9a429a493edc94b4e12fd1a8f0122e4a196",
+      "sha256": "8cd08d97e89c24d0aa92edd2f0f4c8ee6195eee9b7c9f154865a58b02f0c1c0d"
+    },
+    {
+      "file": "DMSans-Italic.ttf",
+      "upstreamFile": "DMSans-Italic[opsz,wght].ttf",
+      "style": "Italic",
+      "postscript": "DMSans-9ptItalic",
+      "variable": true,
+      "axes": [
+        [
+          "opsz",
+          9.0,
+          9.0,
+          40.0
+        ],
+        [
+          "wght",
+          100.0,
+          400.0,
+          1000.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/dmsans/DMSans-Italic%5Bopsz%2Cwght%5D.ttf",
+      "bytes": 285040,
+      "sha1": "ef08a918e592cc19f461e46b1ccacabc2f406b43",
+      "sha256": "22259c0cc8237221b80f44c76ba8d36e6bce3cda72779f5b2773643d499720ae"
+    }
+  ]
+}

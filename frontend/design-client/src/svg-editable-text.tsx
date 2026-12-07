@@ -17,7 +17,8 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
   const cssFamily = (id?: string) => [id || n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), 'default'].filter((id,index,ids)=>ids.indexOf(id)===index).map(id => JSON.stringify(family(id))).join(', ') + ', sans-serif'
   const layout = kernelTextLayout(n)
   const metadata = JSON.stringify({ text: n.text, fontSize: n.fontSize, textStyle: n.textStyle, textRuns: n.textRuns, width: n.width, height: n.height, fontFamilies: Object.fromEntries(['default', n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), ...(n.textRuns || []).map(r=>r.fontId || 'default')].map(id=>[id,family(id)])) })
-  return <text {...paintProps as unknown as React.SVGProps<SVGTextElement>} data-editable-text="1" data-text-model={metadata} fontFamily={cssFamily()} fontSize={n.fontSize} fontStyle={cssFontStyle(family())} fontWeight={n.textStyle?.weight || 400} letterSpacing={n.textStyle?.letterSpacing || 0} xmlSpace="preserve" style={{...paintProps.style, whiteSpace:'pre'}} direction={n.textStyle?.direction === 'rtl' ? 'rtl' : 'ltr'}>
+  const nodeFontId = n.textStyle?.fontId || 'default'
+  return <text {...paintProps as unknown as React.SVGProps<SVGTextElement>} data-editable-text="1" data-text-model={metadata} fontFamily={cssFamily()} fontSize={n.fontSize} fontStyle={cssFontStyle(family(nodeFontId), fonts?.[nodeFontId]?.postscript)} fontWeight={n.textStyle?.weight || 400} letterSpacing={n.textStyle?.letterSpacing || 0} xmlSpace="preserve" style={{...paintProps.style, whiteSpace:'pre'}} direction={n.textStyle?.direction === 'rtl' ? 'rtl' : 'ltr'}>
     {layout.lines.map((line, i) => {
       const glyphs = layout.glyphs.filter(g => g.cluster >= line.start && g.cluster < line.end)
       const glyph = glyphs[0]
@@ -29,7 +30,7 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
       return <tspan key={i} x={x} y={glyph?.y ?? line.y + n.fontSize}>{cuts.slice(0,-1).map((start,j) => {
         const run = n.textRuns?.find(r => r.start <= start && r.end > start)
         const runFont = run?.fontId || n.textStyle?.fontId || 'default'
-        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={run?.italic ? 'italic' : cssFontStyle(family(runFont))} fontWeight={run?.weight || n.textStyle?.weight || 400} fill={run?.color || paintProps.fill} textDecoration={[run?.underline?'underline':'',run?.strikethrough?'line-through':''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
+        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={run?.italic ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} fill={run?.color || paintProps.fill} textDecoration={[run?.underline?'underline':'',run?.strikethrough?'line-through':''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
       })}</tspan>
     })}
   </text>

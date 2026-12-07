@@ -3,14 +3,32 @@ import type { PoseActionToken } from './pose-action-correlation'
 import type { InteractionPreviewFailure } from './interaction-preview-recovery'
 import { effectsAreKnown } from './render-dependency'
 import type { Bounds, DesignDocument, Matrix } from '../model'
-import { scene, multiply, inverse, type SceneEntry } from '../geometry'
+import { scene, multiply, inverse, unionBounds, type SceneEntry } from '../geometry'
 import type { CanvasCamera } from '../canvas-camera'
 import type { RefObject } from 'react'
 import type { CanvasSceneBorrow } from '../canvas-scene-snapshots'
 import { documentTransitionNodeIds } from '../document-patch'
 import { TranslationPreviewPlan } from './translation-preview'
 
-export type InteractionLayer = { document: DesignDocument; roots: string[]; bounds: Bounds; moving?: string }
+/** Render-only slice of one page-root parent. Indices are into that parent's
+ * authored child list. The moving slice is unclipped so a later pointer sample
+ * can translate it; the compositor keeps the parent's clip fixed. */
+export type SiblingInterval = {
+  parent: string
+  start: number
+  end: number
+  paintParent: boolean
+  clipChildren: boolean
+}
+export type InteractionLayer = {
+  document: DesignDocument
+  roots: string[]
+  bounds: Bounds
+  moving?: string
+  /** World clip that stays with the parent while `moving` translates. */
+  clip?: Bounds
+  interval?: SiblingInterval
+}
 export type InteractionPlan = { document: DesignDocument; pageId: string; ids: string[]; layers: InteractionLayer[]; viewport?: Bounds; parentLinear?: Map<string, number[]> }
 export type InteractionPoseFeedback = { x: number; y: number; matrix?: Matrix; rotationFromStart?: Matrix }
 export type InteractionInput = { sequence:number; at:number; guides?:readonly import('./gpu/canvas-overlay').CanvasGuide[] }
@@ -93,7 +111,7 @@ export class InteractionLayerPlanner {
         cached.epoch !== options!.epoch || cached.neutral !== neutral || cached.ids.length !== ids.length ||
         cached.ids.some((id, index) => id !== ids[index])) {
       this.cached = { document, pageId, ids: [...ids], borrow: options!.scene!, epoch: options!.epoch!, neutral,
-        plan: buildInteractionLayers(document, pageId, ids, options, entries) }
+        plan: interactionLayers(document, pageId, ids, options, entries) }
     }
     return clipInteractionLayers(this.cached!.plan, viewport)
   }
@@ -125,7 +143,13 @@ function clipInteractionLayers(plan: InteractionPlan | null, viewport?: Bounds):
 export function planInteractionLayers(document: DesignDocument, pageId: string, ids: readonly string[], viewport?: Bounds,
   options?: InteractionPlanOptions): InteractionPlan | null {
   const entries = options?.epoch === undefined ? undefined : options.scene?.entriesFor(document, pageId, options.epoch)
-  return clipInteractionLayers(buildInteractionLayers(document, pageId, ids, options, entries), viewport)
+  return clipInteractionLayers(interactionLayers(document, pageId, ids, options, entries), viewport)
+}
+
+function interactionLayers(document: DesignDocument, pageId: string, ids: readonly string[],
+  options: InteractionPlanOptions | undefined, entries: readonly SceneEntry[] | undefined) {
+  return buildInteractionLayers(document, pageId, ids, options, entries)
+    ?? buildSiblingIntervalLayers(document, pageId, ids, entries)
 }
 
 function buildInteractionLayers(document: DesignDocument, pageId: string, ids: readonly string[],
@@ -233,6 +257,172 @@ function buildInteractionLayers(document: DesignDocument, pageId: string, ids: r
   })
   const parentLinear = new Map(ids.map(id => [id, parentMatrices.get(parents.get(id) || '') || [1, 0, 0, 1]]))
   return { document, pageId, ids: [...ids], layers, parentLinear }
+}
+
+function axisAlignedParent(matrix: Matrix, width: number, height: number): Bounds | null {
+  if (matrix[1] !== 0 || matrix[2] !== 0 || !(matrix[0] > 0) || !(matrix[3] > 0) ||
+      !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null
+  return { x: matrix[4], y: matrix[5], width: width * matrix[0], height: height * matrix[3] }
+}
+
+function paintIndependent(document: DesignDocument, id: string, seen = new Set<string>()): boolean {
+  if (seen.has(id) || seen.size > 4096) return false
+  seen.add(id)
+  const n = document.nodes[id]
+  if (!n?.visible) return true
+  if (!effectsAreKnown(n.effects) || n.mask || n.maskType || n.maskChain ||
+      n.effects.some(e => e.visible && (e.kind === 'background-blur' || e.kind === 'glass'))) return false
+  if (n.blend === 'normal') return n.children.every(child => paintIndependent(document, child, seen))
+  return n.blend === 'pass-through' && n.opacity === 1 && !n.clip && !n.effects.some(e => e.visible) &&
+    [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)].every(p => !p.visible || p.blend === 'normal') &&
+    n.children.every(child => paintIndependent(document, child, seen))
+}
+
+function paddedEntry(document: DesignDocument, entry: SceneEntry): Bounds {
+  const n = document.nodes[entry.id]
+  const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
+  const pad = n ? Math.max(0, ...n.strokes.filter(s => s.visible).map(s => s.width * 4),
+    ...n.effects.filter(f => f.visible).map(f => f.radius * 3 + Math.abs(f.spread || 0) + Math.abs(f.x || 0) + Math.abs(f.y || 0))) * scale + 2 : 2
+  return { x: entry.bounds.x - pad, y: entry.bounds.y - pad, width: entry.bounds.width + pad * 2, height: entry.bounds.height + pad * 2 }
+}
+
+function hasVisibleParentStroke(node: DesignDocument['nodes'][string]): boolean {
+  const hasIndividualWeight = node.strokeWeights?.some(weight => weight > 0) ?? false
+  return node.strokes.some(stroke => stroke.visible && stroke.paint.visible && (stroke.width > 0 || hasIndividualWeight))
+}
+
+/** Split one child of a simple page-root frame/group into below / moving / above
+ * bitmaps. Pointer samples then translate only the moving bitmap, so siblings
+ * above and below keep their stacking on every move. */
+function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, ids: readonly string[],
+  publishedEntries?: readonly SceneEntry[]): InteractionPlan | null {
+  const page = document.pages.find(item => item.id === pageId)
+  const id = ids.length === 1 ? ids[0] : undefined
+  const node = id ? document.nodes[id] : undefined
+  if (!page || !id || !node?.visible || page.children.includes(id) || page.children.length > 16) return null
+  const parentId = publishedEntries?.find(item => item.id === id)?.parent
+    ?? Object.values(document.nodes).find(candidate => candidate.children.includes(id))?.id
+  const parent = parentId ? document.nodes[parentId] : undefined
+  if (!parentId || !parent || parentId === pageId || !page.children.includes(parentId) ||
+      (parent.kind !== 'frame' && parent.kind !== 'group') || parent.opacity !== 1 || parent.blend !== 'normal' ||
+      parent.mask || parent.maskType || parent.maskChain || parent.booleanOperation || parent.instance ||
+      parent.instanceOrigin || parent.component || parent.componentSet || parent.repeat ||
+      parent.spatial || parent.sketchFade ||
+      (parent.layout && parent.layout.mode !== 'none') ||
+      parent.effects.some(effect => effect.visible) || hasVisibleParentStroke(parent) ||
+      Object.keys(parent.bindings || {}).length || Object.keys(parent.variableModes || {}).length) return null
+  const index = parent.children.indexOf(id)
+  if (index < 0 || parent.children.indexOf(id, index + 1) !== -1) return null
+  if (parent.children.filter(child => document.nodes[child]?.visible).length < 2) return null
+  const entries = publishedEntries ?? scene(document, pageId)
+  const entry = entries.find(item => item.id === id)
+  const parentEntry = parentId ? entries.find(item => item.id === parentId) : undefined
+  if (!entry || !parentEntry || entry.parent !== parentId) return null
+  const frame = axisAlignedParent(parentEntry.matrix, parent.width, parent.height)
+  if (!frame) return null
+  if (parent.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType) ||
+      page.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType)) return null
+  if (!page.children.every(child => paintIndependent(document, child)) || !paintIndependent(document, id)) return null
+  const byId = new Map(entries.map(item => [item.id, item]))
+  const boundsFor = (childIds: readonly string[], includeFrame: boolean) => {
+    const childSet = new Set(childIds)
+    const subtreeEntries = childSet.size
+      ? entries.filter(item => !item.hidden && (childSet.has(item.id) || item.ancestors.some(ancestor => childSet.has(ancestor))))
+      : []
+    const boxes = subtreeEntries.map(childEntry => paddedEntry(document, childEntry))
+    if (includeFrame) boxes.push(frame)
+    return boxes.length ? unionBounds(boxes) : null
+  }
+  const interval = (start: number, end: number, paintParent: boolean, clipChildren: boolean, moving?: string, clip?: Bounds): InteractionLayer | null => {
+    const roots = parent.children.slice(start, end).filter(child => document.nodes[child]?.visible)
+    if (!roots.length && !paintParent) return null
+    const bounds = boundsFor(roots, paintParent)
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
+    return {
+      document, roots: roots.length ? roots : [parentId], bounds, ...(moving ? { moving } : {}), ...(clip ? { clip } : {}),
+      interval: { parent: parentId, start, end, paintParent, clipChildren },
+    }
+  }
+  const layers: InteractionLayer[] = []
+  const moving = interval(index, index + 1, false, false, id, parent.clip ? frame : undefined)
+  if (!moving) return null
+  const below = interval(0, index, parent.fills.some(paint => paint.visible && paint.opacity > 0), true)
+  const above = interval(index + 1, parent.children.length, false, true)
+  for (const root of page.children) {
+    if (!document.nodes[root]?.visible) continue
+    if (root === parentId) {
+      if (below) layers.push(below)
+      layers.push(moving)
+      if (above) layers.push(above)
+      continue
+    }
+    const rootEntry = byId.get(root)
+    const descendants = entries.filter(item => !item.hidden && (item.id === root || item.ancestors.includes(root)))
+    const bounds = unionBounds((descendants.length ? descendants : rootEntry ? [rootEntry] : []).map(item => paddedEntry(document, item)))
+    if (bounds.width <= 0 || bounds.height <= 0) return null
+    layers.push({ document, roots: [root], bounds })
+  }
+  if (!layers.some(layer => layer.moving === id)) return null
+  return {
+    document, pageId, ids: [id], layers,
+    parentLinear: new Map([[id, parentEntry.matrix.slice(0, 4)]]),
+  }
+}
+
+function sceneMatrix(document: DesignDocument, pageId: string, id: string) {
+  return scene(document, pageId).find(entry => entry.id === id)?.matrix
+}
+
+/** World translation of a sibling-interval selection between two documents.
+ * A changed scale or rotation keeps the previous picture until the exact
+ * capture, instead of stretching the old bitmap. */
+export function siblingIntervalShift(plan: InteractionPlan, document: DesignDocument): Map<string, { x: number; y: number }> | null {
+  const ids = plan.layers.flatMap(layer => layer.interval && layer.moving ? [layer.moving] : [])
+  if (!ids.length) return null
+  const shift = new Map<string, { x: number; y: number }>()
+  for (const id of ids) {
+    const before = sceneMatrix(plan.document, plan.pageId, id)
+    const after = sceneMatrix(document, plan.pageId, id)
+    if (!before || !after || before.slice(0, 4).some((value, index) => value !== after[index]) ||
+        !before.every(Number.isFinite) || !after.every(Number.isFinite)) return null
+    shift.set(id, { x: after[4] - before[4], y: after[5] - before[5] })
+  }
+  return shift
+}
+
+/** `null` means the current parent does not clip. `undefined` means the clip
+ * is rotated or missing and cannot be applied as a screen rectangle. */
+export function siblingIntervalClip(document: DesignDocument, pageId: string, id: string): Bounds | null | undefined {
+  const entries = scene(document, pageId)
+  const entry = entries.find(item => item.id === id)
+  if (!entry) return undefined
+  if (entry.parent === pageId) return null
+  const parent = document.nodes[entry.parent]
+  const matrix = entries.find(item => item.id === entry.parent)?.matrix
+  if (!parent || !matrix) return undefined
+  if (!parent.clip) return null
+  return axisAlignedParent(matrix, parent.width, parent.height) ?? undefined
+}
+
+/** Place the moving bitmap just above its new parent's layer, or at the front
+ * of the page when it has left every frame. Returns undefined when the old
+ * order is still the right one or the new slot is not a single captured root. */
+export function siblingIntervalOrder(plan: InteractionPlan, document: DesignDocument): number[] | undefined {
+  const moving = plan.layers.findIndex(layer => layer.interval && layer.moving)
+  const layer = moving >= 0 ? plan.layers[moving] : undefined
+  const id = layer?.moving
+  if (!layer?.interval || !id) return
+  const next = scene(document, plan.pageId).find(entry => entry.id === id)?.parent
+  if (!next || next === layer.interval.parent) return
+  const order = plan.layers.map((_, index) => index)
+  if (next === plan.pageId) {
+    order[moving] = plan.layers.length
+    return order
+  }
+  const host = plan.layers.findIndex((item, index) => index !== moving && item.roots.length === 1 && item.roots[0] === next)
+  if (host < 0) return
+  order[moving] = host + 0.5
+  return order
 }
 
 /** A translation preserves the cached pixels; changing derived content or

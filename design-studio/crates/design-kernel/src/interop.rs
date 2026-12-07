@@ -1850,6 +1850,7 @@ struct Importer<'a> {
     source_bitmaps: &'a SourceBitmapRefs,
     image_sources: std::cell::RefCell<std::collections::HashMap<&'a str,std::sync::Arc<str>>>,
     available_fonts: std::collections::BTreeSet<String>,
+    font_postscripts: BTreeMap<String, String>,
     opentype_receipt_bytes: usize,
     color_space: ColorSpace,
     files: &'a BTreeMap<String, Vec<u8>>,
@@ -3106,6 +3107,9 @@ impl<'a> Importer<'a> {
                             };
                             if value.validate().is_ok() { Some(value) } else { import_lossy.push("paragraph-values-outside-supported-range".into()); None }
                         });
+                        let run_italic = font_name
+                            .as_deref()
+                            .is_some_and(crate::fig::style_italic);
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
                             variations: sketch_font_axes(
@@ -3118,13 +3122,15 @@ impl<'a> Importer<'a> {
                             end: start + len,
                             color: color.clone(),
                             underline,
-                            italic: false,
+                            italic: run_italic,
                             strikethrough,
                             link: None,
                             font_id: font_name,
                             font_size,
                             weight: a.pointer("/MSAttributedStringFontAttribute/attributes/variation/2003265652")
-                                .and_then(Value::as_f64).map(|weight| weight as f32),
+                                .and_then(Value::as_f64)
+                                .filter(|w| w.is_finite())
+                                .map(|weight| (weight as f32).clamp(1., 1000.)),
                             letter_spacing: run_spacing,
                             line_height: None,
                         });
@@ -3274,6 +3280,35 @@ impl<'a> Importer<'a> {
                 if node.text_runs.iter().all(|r|r.paragraph.as_ref().is_none_or(|p|p.minimum_line_height==0. && p.maximum_line_height==0. && p.align==style.align && p.spacing==style.paragraph_spacing && p.indent==style.paragraph_indent)) {
                     for run in &mut node.text_runs {run.paragraph=None;}
                 }
+                // When attributedString.attributes is absent or empty (e.g. empty
+                // text layers or style-only Sketch files), fall back to
+                // style.textStyle.encodedAttributes so the authored font & weight
+                // survive import.
+                if node.text_runs.is_empty()
+                    && let Some(encoded) = layer.pointer("/style/textStyle/encodedAttributes")
+                {
+                    if let Some(name) = encoded
+                        .pointer("/MSAttributedStringFontAttribute/attributes/name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        style.font_id = name.to_owned();
+                    }
+                    if let Some(size) = encoded
+                        .pointer("/MSAttributedStringFontAttribute/attributes/size")
+                        .and_then(Value::as_f64)
+                        .filter(|s| (1. ..=4096.).contains(s))
+                    {
+                        node.font_size = size;
+                    }
+                    if let Some(w) = encoded
+                        .pointer("/MSAttributedStringFontAttribute/attributes/variation/2003265652")
+                        .and_then(Value::as_f64)
+                        .filter(|w| w.is_finite())
+                    {
+                        style.weight = (w as f32).clamp(1., 1000.);
+                    }
+                }
                 if let Some(spacing) = raw_spacing_behaviour {
                     // Matches the exporter's derivation: a custom line height
                     // archives as 3 (自定义), everything else as the v2-era
@@ -3301,7 +3336,7 @@ impl<'a> Importer<'a> {
                     weight_slots.ranges.push([run.start, run.end, 0]);
                 }
                 node.text_style = Some((style).into());
-                weight_slots.store(&mut node);
+                weight_slots.store_with_postscripts(Some(&self.font_postscripts), &mut node);
                 let parsed_style_font = node.text_style.as_ref().map(|style| style.font_id.clone());
                 let matching_model = user_ns.get("textModel").and_then(|receipt| {
                     let weights = crate::fig::weight::WeightSlots::from_receipt(receipt);
@@ -3383,7 +3418,7 @@ impl<'a> Importer<'a> {
                             // positions to the restored editable ranges.
                             if let Some(weights) = weights {
                                 node.bindings.remove(crate::fig::weight::KEY);
-                                weights.store(&mut node);
+                                weights.store_with_postscripts(Some(&self.font_postscripts), &mut node);
                             }
                         }
                     }
@@ -5009,6 +5044,16 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         source_bitmaps,
         image_sources: Default::default(),
         available_fonts: doc.fonts.keys().cloned().collect(),
+        font_postscripts: doc
+            .fonts
+            .iter()
+            .filter_map(|(id, font)| {
+                font.postscript
+                    .as_ref()
+                    .filter(|ps| !ps.is_empty())
+                    .map(|ps| (id.clone(), ps.clone()))
+            })
+            .collect(),
         opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
         color_space: if document.get("colorSpace").and_then(Value::as_i64) == Some(2) {
             ColorSpace::DisplayP3
@@ -5221,9 +5266,24 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                             .unwrap_or(Value::Null);
                         let font_size = attrs.pointer("/MSAttributedStringFontAttribute/attributes/size")
                             .and_then(Value::as_f64).filter(|size| (1. ..=4096.).contains(size));
+                        let font_id_str = attrs
+                            .pointer("/MSAttributedStringFontAttribute/attributes/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("default");
+                        let explicit_weight = attrs
+                            .pointer("/MSAttributedStringFontAttribute/attributes/variation/2003265652")
+                            .and_then(Value::as_f64)
+                            .filter(|w| w.is_finite())
+                            .map(|w| w.clamp(1., 1000.));
+                        let inferred_weight = explicit_weight.or_else(|| {
+                            font_id_str
+                                .rsplit_once('-')
+                                .and_then(|(_, suffix)| crate::fig::style_weight(suffix))
+                                .map(f64::from)
+                        });
                         let mut style = json!({
-                            "fontId": attrs.pointer("/MSAttributedStringFontAttribute/attributes/name").and_then(Value::as_str).unwrap_or("default"),
-                            "weight": attrs.pointer("/MSAttributedStringFontAttribute/attributes/variation/2003265652").and_then(Value::as_f64).unwrap_or(400.),
+                            "fontId": font_id_str,
+                            "weight": inferred_weight.unwrap_or(400.),
                             "letterSpacing": attrs.get("kerning").and_then(Value::as_f64).unwrap_or(0.),
                             "paragraphSpacing": para.get("paragraphSpacing").and_then(Value::as_f64).unwrap_or(0.),
                             "paragraphIndent": para.get("firstLineHeadIndent").and_then(Value::as_f64).unwrap_or(0.),
@@ -5843,6 +5903,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         source_bitmaps: &bitmaps,
         image_sources: Default::default(),
         available_fonts: Default::default(),
+        font_postscripts: Default::default(),
         opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
         color_space,
         files: &files,
@@ -8819,10 +8880,7 @@ fn sketch_font_name(doc: &Document, font_id: &str, source_name: Option<&str>) ->
                         .decode(data)
                         .ok()?;
                     let face = ttf_parser::Face::parse(&bytes, resource.index).ok()?;
-                    face.names()
-                        .into_iter()
-                        .filter(|name| name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-                        .find_map(|name| name.to_string())
+                    crate::font::face_name_value(&face, &[ttf_parser::name_id::POST_SCRIPT_NAME])
                 })
                 .unwrap_or_else(|| resource.family.clone())
         })
@@ -10357,11 +10415,18 @@ fn export_prepared_layer(
                     // Installed, unembedded faces have no document fvar
                     // table. A named source with an authored weight still
                     // needs its coordinate in the native descriptor.
+                    let embedded_static = doc.fonts.contains_key(font)
+                        && !images.font_weight_axes.get(font).copied().unwrap_or(false);
                     let explicit = match run.filter(|r| r.weight.is_some()) {
                         Some(r) => weight_slots.position(r).is_some(),
                         None => weight_slots.layer.is_some(),
                     };
-                    if explicit || requested_font.is_some() && (run.is_some_and(|r| r.weight.is_some()) || default_weight != 400.) {
+                    if !embedded_static
+                        && (explicit
+                            || requested_font.is_some()
+                                && (run.is_some_and(|r| r.weight.is_some())
+                                    || default_weight != 400.))
+                    {
                         let number = weight.to_string().parse::<f64>().unwrap_or(f64::from(weight));
                         attrs_font["variation"]["2003265652"] = json!(number);
                     }
@@ -12044,7 +12109,9 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     let mut encoded = style.as_ref().map(|s| {
                         let mut descriptor = sketch_font_descriptor(doc, &mut images.font_weight_axes,
                             &s.font_id, font_size, s.weight, original_face);
-                        if s.weight != 400. {
+                        let embedded_static = doc.fonts.contains_key(&s.font_id)
+                            && !images.font_weight_axes.get(&s.font_id).copied().unwrap_or(false);
+                        if !embedded_static && s.weight != 400. {
                             descriptor["attributes"]["variation"]["2003265652"] =
                                 json!(s.weight.to_string().parse::<f64>().unwrap_or(f64::from(s.weight)));
                         }

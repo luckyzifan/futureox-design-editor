@@ -406,10 +406,16 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const interactionDocument = moved && moving === interaction.current
         ? interaction.current?.displayedDocument
         : undefined
-      let presentationId: string | undefined
-      try { presentationId = presentation.current.stage(p.presentation ? { ...p.presentation, ...(interactionDocument ? { interactionDocument } : {}), gpuOverlay: !!overlay, gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,
+      const stagedSource = p.presentation ? {
+        ...p.presentation,
+        ...(interactionDocument ? { interactionDocument } : {}),
+        gpuOverlay: !!overlay,
+        gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,
         gpuSelectionIdentity: overlay?.selection ? scopedOverlay?.selectionIdentity : undefined,
-        gpuOverlayCapture: overlay ? capturedOverlay?.cohort : undefined } : null) }
+        gpuOverlayCapture: overlay ? capturedOverlay?.cohort : undefined,
+      } : null
+      let presentationId: string | undefined
+      try { presentationId = presentation.current.stage(stagedSource) }
       catch (error) { p.onFailure(String(error)); return }
       // The white camera-preview fill is a same-zoom pan strip. Submitting it
       // after the zoom has changed clears the accepted picture and leaves every

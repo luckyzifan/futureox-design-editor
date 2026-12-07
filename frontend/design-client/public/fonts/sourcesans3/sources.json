@@ -1,0 +1,54 @@
+{
+  "family": "Source Sans 3",
+  "version": "Version 3.052;hotconv 1.1.0;makeotfexe 2.6.0",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcesans3",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcesans3/OFL.txt",
+      "bytes": 4579,
+      "sha1": "986c1e1d1f3b5101e7293bf6432986a50151873b",
+      "sha256": "09746787287a289323b0ec3cff4d1a4a801331b82b7207c1e186f5d26619a392"
+    },
+    {
+      "file": "SourceSans3-Variable.ttf",
+      "upstreamFile": "SourceSans3[wght].ttf",
+      "style": "Regular",
+      "postscript": "SourceSans3-Roman",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          200.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcesans3/SourceSans3%5Bwght%5D.ttf",
+      "bytes": 646340,
+      "sha1": "98e4029dc4496f469672746496ad0d8a20c253a6",
+      "sha256": "042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9"
+    },
+    {
+      "file": "SourceSans3-Italic.ttf",
+      "upstreamFile": "SourceSans3-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "SourceSans3-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200.0,
+          200.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/sourcesans3/SourceSans3-Italic%5Bwght%5D.ttf",
+      "bytes": 395372,
+      "sha1": "2136d9edf2f5c8b528a6a0e12b5cb75f20acfce3",
+      "sha256": "39e3ab05ccd7cb94907c31005bb5bec1d5432f0b096a2b782976e217a540eb6c"
+    }
+  ]
+}

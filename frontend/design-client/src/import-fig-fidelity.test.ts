@@ -1122,13 +1122,15 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
-  // Pin the established main-branch payload, including the offline import envelope.
+  // Pin the established payload including Sketch source font family/style preservation.
   expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('b49fd0bb2b011f43f99f9b255fc0fb01051138531ac24e2cec6ce4a83de76d60')
+    .toBe('cc057f1a72067d69831b3bddbec9deb18f87cd05311aa3b45d7d8b2ea2355533')
   const message = decodeFig(bytes).data
   expect(message.type).toBe('NODE_CHANGES')
   const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
+  expect(output.some((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
+    n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toBe(true)
 }, 30000)
 
 test('FIG thumbnail uses only the exported page and is optional for authoring data', () => {

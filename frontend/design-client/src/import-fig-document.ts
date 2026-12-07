@@ -1,6 +1,6 @@
 import type { DesignDocument, Effect, Paint, RulerGuide, Stroke } from './model'
 import { defaultTextStyle } from './model'
-import { applyFigTextLayout, figTextCase } from './import-fig-text'
+import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 
 type FigRecord = Record<string, any>
@@ -54,8 +54,7 @@ function variantMap(name: string): Record<string, string> | undefined {
 }
 
 function weightOf(style: unknown): number | undefined {
-  const lower = String(style ?? '').toLowerCase().replace(/[\s-]/g, '').replace(/italic$/, '')
-  return ({ thin: 100, extralight: 200, ultralight: 200, light: 300, regular: 400, normal: 400, book: 400, medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, heavy: 800, black: 900 } as Record<string, number>)[lower]
+  return typeof style === 'string' ? parseFigFontStyle(style).weight : undefined
 }
 
 function textStyleOf(record: FigRecord, warnings: Warnings) {

@@ -249,3 +249,51 @@ test('a GPU-covered committed edit reaches the render surface without the fallba
   expect(presentationControl.requests.at(-1).document).toBe(editor.state.doc)
  }finally{vi.useRealTimers()}
 })
+
+test('creating a nested rectangle inside an overlapping stack projects creation-fill in world space and retires it before dragging a middle sibling', async () => {
+  const frame = node('frame', 140, 40, 260, 200)
+  const back = node('rectangle', 10, 10, 80, 80)
+  back.fills = [paint('#ff0000')]
+  const mid = node('rectangle', 40, 30, 80, 80)
+  mid.fills = [paint('#00ff00')]
+  frame.children = [back.id, mid.id]
+  await render([frame, back, mid], [frame.id])
+
+  presentationControl.hold = true
+  await act(async () => editor.set({ tool: 'rectangle' }))
+  await act(async () => pointer('pointerdown', 210, 60))
+  await act(async () => {
+    pointer('pointermove', 290, 140)
+    const queued = [...frames.values()]; frames.clear(); queued.forEach(fn => fn(performance.now()))
+  })
+  await act(async () => pointer('pointerup', 290, 140))
+
+  const frontId = editor.state.selection[0]
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([back.id, mid.id, frontId])
+  expect(editor.state.doc.nodes[frontId].transform.slice(4)).toEqual([70, 20])
+  const ghostBeforePresent = mount.querySelector<SVGGElement>('[data-testid="creation-fill"]')
+  expect(ghostBeforePresent).not.toBeNull()
+  expect(ghostBeforePresent!.getAttribute('transform')).toBe('matrix(1 0 0 1 210 60)')
+
+  // Updating fill color before presentation keeps the bridging ghost in sync.
+  await act(async () => editor.update([frontId], draft => { draft.fills = [paint('#0000ff')] }, '修改填充'))
+  expect(mount.querySelector('[data-testid="creation-fill"]')?.getAttribute('data-fill')).toBe('#0000ff')
+
+  // Once the committed document is presented, creation-fill retires synchronously.
+  presentationControl.hold = false
+  await act(async () => presentationControl.present())
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+
+  // Dragging the middle sibling afterwards must never resurrect creation-fill.
+  presentationControl.hold = true
+  await act(async () => { editor.set({ tool: 'select' }); editor.select([mid.id]) })
+  await act(async () => pointer('pointerdown', 200, 90))
+  await act(async () => {
+    pointer('pointermove', 235, 95)
+    const queued = [...frames.values()]; frames.clear(); queued.forEach(fn => fn(performance.now()))
+  })
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+  expect(editor.state.doc.nodes[mid.id].transform.slice(4)).toEqual([75, 35])
+  await act(async () => pointer('pointerup', 235, 95))
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+})

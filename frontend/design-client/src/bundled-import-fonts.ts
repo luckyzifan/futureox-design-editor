@@ -1,6 +1,6 @@
 import type { DesignDocument } from './model'
 import { applyMatchedFonts, fontMatchKey, matchFont, unmatchedSourceFontRequests, unmatchedSourceFonts, type FontResource, type SourceFontRequest } from './font-matching'
-import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis, parseFontStyle } from './font-catalog'
 import { font_faces_json } from './generated/design-kernel/design_kernel'
 import { readKernelAsset } from './kernel/initialization'
 import { initializeKernelModule } from './kernel/module'
@@ -16,9 +16,13 @@ type ImportFace = {
   /** SHA-1 of the same bytes. FIG fontDigest uses this, not the family name. */
   sha1: string
   file?: string
+  /** True when the shipped file is a Variable Font with a `wght` axis. */
+  variable?: boolean
+  /** Inclusive `[min, max]` range of the `wght` axis for variable faces. */
+  wght?: readonly [number, number]
 }
 
-// These exact, unmodified OFL faces ship with both web and desktop. Importing
+// These exact, unmodified OFL / Bitstream Vera faces ship with both web and desktop. Importing
 // never contacts a font service or guesses an unavailable family/weight.
 // Name matching uses this list. A FIG digest never falls through to it.
 export const bundledImportFonts: readonly ImportFace[] = [
@@ -37,6 +41,35 @@ export const bundledImportFonts: readonly ImportFace[] = [
   {family:'ABeeZee',style:'Regular',postscript:'ABeeZee-Regular',sha:'2901c8df256648cc2bb2e3afb381cb8d28e65ed3dbe11de20695ae4d5ffdeda9',sha1:'27a9e143d0a2f245006abdc4e1c644f6c6c50233'},
   {family:'ABeeZee',style:'Italic',postscript:'ABeeZee-Italic',sha:'3892bb74578207ed6edae040a0869e54dcae13a466d005460570947062137dd8',sha1:'6c31f36044a58b0f2129c79ac74eafa5e7919888'},
   {family:'DejaVu Sans',style:'Regular',postscript:'DejaVuSans',sha:'ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280',sha1:'3061cf7af25793a655a1ff5a509385f3620f3eb3'},
+  {family:'DejaVu Serif',style:'Regular',postscript:'DejaVuSerif',sha:'8f2c103bfa3fd5de71f1b92b18f21906b5a26871fb7e19a9a4c9af539c3cc7ab',sha1:'8565e353606fb91ab1cff0d20e69151410111aaf',file:'dejavu/DejaVuSerif.ttf'},
+  {family:'Roboto',style:'Regular',postscript:'Roboto-Regular',sha:'d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134',sha1:'764a6afeae3101d6ca0299e9de789d4921ea1126',file:'roboto/Roboto-Variable.ttf',variable:true,wght:[100,900]},
+  {family:'Roboto',style:'Italic',postscript:'Roboto-Italic',sha:'9725a847af6b460ffca162ae66d20dad48b01876137947180b42d7dcd7887182',sha1:'36da2dbaee97d51e21bf934c58a9e4581462b830',file:'roboto/Roboto-Italic.ttf',variable:true,wght:[100,900]},
+  {family:'Open Sans',style:'Regular',postscript:'OpenSans-Regular',sha:'36643644f318a812aab2d2ed3bb98f8cf0872527f835fe9398d95fe6b9adb878',sha1:'5d6a27e51031a826cea0b09c0311a16c4d3f3982',file:'opensans/OpenSans-Variable.ttf',variable:true,wght:[300,800]},
+  {family:'Open Sans',style:'Italic',postscript:'OpenSans-Italic',sha:'fe269381e992f32e135801740998544d6235061e37c93ec067ad2be3edd5b17b',sha1:'078530ced04ae53bc6fed4590335f62729c2372e',file:'opensans/OpenSans-Italic.ttf',variable:true,wght:[300,800]},
+  {family:'Montserrat',style:'Regular',postscript:'Montserrat-Thin',sha:'0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7',sha1:'071f7ef85781d3df3e9611d8a25fb677e08b9c76',file:'montserrat/Montserrat-Variable.ttf',variable:true,wght:[100,900]},
+  {family:'Montserrat',style:'Italic',postscript:'Montserrat-ThinItalic',sha:'51607f316bc020e59f03cbf51543eecffbea501c0b31d73e5b82927c5cca442c',sha1:'b57f6aa601698c7c8c9f43218ff85f3f7664d53f',file:'montserrat/Montserrat-Italic.ttf',variable:true,wght:[100,900]},
+  {family:'Source Sans 3',style:'Regular',postscript:'SourceSans3-Roman',sha:'042fe2cc0b933e328410d7acbd0aa6a1873dca5aef81875f4bc214b08825c7b9',sha1:'98e4029dc4496f469672746496ad0d8a20c253a6',file:'sourcesans3/SourceSans3-Variable.ttf',variable:true,wght:[200,900]},
+  {family:'Source Sans 3',style:'Italic',postscript:'SourceSans3-Italic',sha:'39e3ab05ccd7cb94907c31005bb5bec1d5432f0b096a2b782976e217a540eb6c',sha1:'2136d9edf2f5c8b528a6a0e12b5cb75f20acfce3',file:'sourcesans3/SourceSans3-Italic.ttf',variable:true,wght:[200,900]},
+  {family:'DM Sans',style:'Regular',postscript:'DMSans-9ptRegular',sha:'8cd08d97e89c24d0aa92edd2f0f4c8ee6195eee9b7c9f154865a58b02f0c1c0d',sha1:'7e47b9a429a493edc94b4e12fd1a8f0122e4a196',file:'dmsans/DMSans-Variable.ttf',variable:true,wght:[100,1000]},
+  {family:'DM Sans',style:'Italic',postscript:'DMSans-9ptItalic',sha:'22259c0cc8237221b80f44c76ba8d36e6bce3cda72779f5b2773643d499720ae',sha1:'ef08a918e592cc19f461e46b1ccacabc2f406b43',file:'dmsans/DMSans-Italic.ttf',variable:true,wght:[100,1000]},
+  {family:'Plus Jakarta Sans',style:'Regular',postscript:'PlusJakartaSans-Regular',sha:'89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8',sha1:'c1944a75be1fe04f2484038968cfa7b08383ed31',file:'plusjakartasans/PlusJakartaSans-Variable.ttf',variable:true,wght:[200,800]},
+  {family:'Plus Jakarta Sans',style:'Italic',postscript:'PlusJakartaSans-Italic',sha:'9529eb888668b6a3c6dd75b6341a2fc5263fb6c9e788822e6117c29dd9e8b115',sha1:'d88be0965c903c33b25f9af85c3d7f169945ae96',file:'plusjakartasans/PlusJakartaSans-Italic.ttf',variable:true,wght:[200,800]},
+  {family:'Nunito',style:'Regular',postscript:'Nunito-ExtraLight',sha:'bb55a5ca5c2042335b3991af27c4d0705d0ef41cac6164ac737fd8f2a1e85207',sha1:'3aff2b496d7aa7ad6fe47df4413e31674533c0b8',file:'nunito/Nunito-Variable.ttf',variable:true,wght:[200,1000]},
+  {family:'Nunito',style:'Italic',postscript:'Nunito-ExtraLightItalic',sha:'b520cc871868b0acfca1beda875df7f4a44ebce914f8a89f83977fc9c09529c8',sha1:'3f81c2024fc121cd65758e6ffb89380fb9b2f14a',file:'nunito/Nunito-Italic.ttf',variable:true,wght:[200,1000]},
+  {family:'Playfair Display',style:'Regular',postscript:'PlayfairDisplay-Regular',sha:'c40f2293766a503bc70cce9e512ef844a4ccb7cbcde792fe2ea31d191917d8d6',sha1:'a0e3babd3c318e1b14fd3e43b9570153a5b194fe',file:'playfairdisplay/PlayfairDisplay-Variable.ttf',variable:true,wght:[400,900]},
+  {family:'Playfair Display',style:'Italic',postscript:'PlayfairDisplay-Italic',sha:'a5e26dc5e2e77fb2803a0bf02fd4f81ee136ec8dea863ccdb0c59a263b21378b',sha1:'83a180802529fd1f7702f4e6308b87fdbd7b5a96',file:'playfairdisplay/PlayfairDisplay-Italic.ttf',variable:true,wght:[400,900]},
+  {family:'Lora',style:'Regular',postscript:'Lora-Regular',sha:'822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7',sha1:'2b770fae41c7e1ee781ed458bd3df94e3dc0fce3',file:'lora/Lora-Variable.ttf',variable:true,wght:[400,700]},
+  {family:'Lora',style:'Italic',postscript:'Lora-Italic',sha:'22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3',sha1:'eaebae22bb425221932ec05e297ae74504891012',file:'lora/Lora-Italic.ttf',variable:true,wght:[400,700]},
+  {family:'JetBrains Mono',style:'Regular',postscript:'JetBrainsMono-Regular',sha:'48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda',sha1:'bef242b36d905170007caed53cd6a07775dbfb82',file:'jetbrainsmono/JetBrainsMono-Variable.ttf',variable:true,wght:[100,800]},
+  {family:'JetBrains Mono',style:'Italic',postscript:'JetBrainsMono-Italic',sha:'85ae2a5cd3f56baf1ce1c21a851322c58e3d8fbe8e8ad4a4d090a820dd7fe558',sha1:'dfcdf096f4a0fc4759c4fee58b2033a46e994d38',file:'jetbrainsmono/JetBrainsMono-Italic.ttf',variable:true,wght:[100,800]},
+  {family:'Roboto Mono',style:'Regular',postscript:'RobotoMono-Regular',sha:'66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b',sha1:'52404673c66139115b2427d2fa02bbae722fe2ff',file:'robotomono/RobotoMono-Variable.ttf',variable:true,wght:[100,700]},
+  {family:'Roboto Mono',style:'Italic',postscript:'RobotoMono-Italic',sha:'49ac343bb7b070071e53f0a8a501d68d140ed98ebd0a43b6b8fb96cf22f09ff7',sha1:'055c5e3497ffb70178c933455440b2a05688a522',file:'robotomono/RobotoMono-Italic.ttf',variable:true,wght:[100,700]},
+  {family:'Oswald',style:'Regular',postscript:'Oswald-Regular',sha:'5b38c246e255a12f5712d640d56bcced0472466fc68983d2d0410ec0457c2817',sha1:'915239d305bb1c5505590264a619e97f8b1918a7',file:'oswald/Oswald-Variable.ttf',variable:true,wght:[200,700]},
+  {family:'Work Sans',style:'Regular',postscript:'WorkSans-Regular',sha:'f50f61f2ba738e239442d40bf1069adb195c224b6a5a73a581fc2f3ed62a9f63',sha1:'2a4021bb80127d9bc52d7167fdcbbddc80400809',file:'worksans/WorkSans-Variable.ttf',variable:true,wght:[100,900]},
+  {family:'Work Sans',style:'Italic',postscript:'WorkSans-Italic',sha:'0a9f935ea490d3477fc97e40248f356c29bce11a1973939056c4316b122341ec',sha1:'281624360577686f37728daa66e0be8d9e5408e1',file:'worksans/WorkSans-Italic.ttf',variable:true,wght:[100,900]},
+  {family:'Manrope',style:'Regular',postscript:'Manrope-ExtraLight',sha:'3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6',sha1:'5758ca7ea31d2b7be29e35e086e914fb2bd4e17b',file:'manrope/Manrope-Variable.ttf',variable:true,wght:[200,800]},
+  {family:'Raleway',style:'Regular',postscript:'Raleway-Thin',sha:'8bbcc3eb8275c388f4bcd998832f8a4b943eadbaf6a595205312774b5951aefb',sha1:'c47cb1cc13723715c4d72dd10170db55014b7868',file:'raleway/Raleway-Variable.ttf',variable:true,wght:[100,900]},
+  {family:'Raleway',style:'Italic',postscript:'Raleway-ThinItalic',sha:'96629caf2202183fab46c70237055a7d67e6a5400b85413d45a77ed6f2a0770c',sha1:'4bfdd7ce5f1d859f1bbec8b5cd0964686b17b79f',file:'raleway/Raleway-Italic.ttf',variable:true,wght:[100,900]},
 ]
 /** Older upstream versions require a FIG source digest for automatic selection.
  * Name-only matches keep using the faces above. See sources.json. */
@@ -75,23 +108,52 @@ function fontRelative(face: Face) {
   if (face.postscript.startsWith('DejaVu')) return `dejavu/${face.postscript}.ttf`
   return `poppins/${face.postscript}.ttf`
 }
+export function bundledFontPath(face: Face) {
+  return fontRelative(face)
+}
+const BUNDLED_FAMILY_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ['plusjakartasans', 'Plus Jakarta Sans'],
+  ['playfairdisplay', 'Playfair Display'],
+  ['jetbrainsmono', 'JetBrains Mono'],
+  ['sourcesanspro', 'Source Sans 3'],
+  ['sourcesans3', 'Source Sans 3'],
+  ['dejavuserif', 'DejaVu Serif'],
+  ['dejavusans', 'DejaVu Sans'],
+  ['robotomono', 'Roboto Mono'],
+  ['montserrat', 'Montserrat'],
+  ['opensans', 'Open Sans'],
+  ['worksans', 'Work Sans'],
+  ['poppins', 'Poppins'],
+  ['abeezee', 'ABeeZee'],
+  ['manrope', 'Manrope'],
+  ['raleway', 'Raleway'],
+  ['dmsans', 'DM Sans'],
+  ['roboto', 'Roboto'],
+  ['nunito', 'Nunito'],
+  ['oswald', 'Oswald'],
+  ['inter', 'Inter'],
+  ['lora', 'Lora'],
+]
 function nearestBundled(name: string): Face | undefined {
   const compact = name.toLowerCase().replace(/[\s_-]/g, '')
-  const family = compact.startsWith('poppins') ? 'Poppins'
-    : compact.startsWith('inter') ? 'Inter'
-    : compact.startsWith('abeezee') ? 'ABeeZee'
-    : compact.startsWith('dejavusans') ? 'DejaVu Sans'
-    : ''
-  if (!family) return
+  const matched = BUNDLED_FAMILY_PREFIXES.find(([prefix]) => compact.startsWith(prefix))
+  if (!matched) return
+  const family = matched[1]
   const italic = compact.includes('italic') || compact.includes('oblique')
   if (family === 'ABeeZee') {
     const style = compact === 'abeezeeitalic' ? 'Italic'
       : ['abeezee','abeezeeregular','abeezeenormal','abeezeeroman'].includes(compact) ? 'Regular' : undefined
     return bundledImportFonts.find(face => face.family === family && face.style === style)
   }
-  if (family === 'DejaVu Sans') {
+  if (family === 'DejaVu Sans' || family === 'DejaVu Serif') {
     if (italic || /bold|medium|semibold|demibold|light|thin|black|heavy|condensed/.test(compact)) return
     return bundledImportFonts.find(face => face.family === family && face.style === 'Regular')
+  }
+  const variableFaces = bundledImportFonts.filter(face => face.family === family && face.variable)
+  if (variableFaces.length) {
+    return (italic ? variableFaces.find(face => face.style === 'Italic') : undefined)
+      ?? variableFaces.find(face => face.style === 'Regular')
+      ?? variableFaces[0]
   }
   const weight = compact.includes('semibold') || compact.includes('demibold') ? 'SemiBold'
     : compact.includes('medium') ? 'Medium'
@@ -124,7 +186,7 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
   // Their sibling fonts/ directory retains the application's deployment base.
   // Node tests read the same files from public/fonts when that fetch has no origin.
   try {
-    const response=await fetch(new URL(`../fonts/${fontRelative(face)}`,self.location.href),{cache:'force-cache'})
+    const response=await fetch(new URL(`../fonts/${fontRelative(face)}?v=${face.sha}`,self.location.href),{cache:'force-cache'})
     if(response.ok&&response.body){
       const reader=response.body.getReader(),parts:Uint8Array[]=[];let length=0
       try{
@@ -273,7 +335,7 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
       loaded.set(face,{id,resource:old||resource})
     }catch{/* A missing or rejected optional face keeps its original source identity and warning. */}
   }}
-  await Promise.all(Array.from({length:Math.min(2,candidates.length)},prepare))
+  await Promise.all(Array.from({length:Math.min(6,candidates.length)},prepare))
   const matches=new Map<string,{id:string;resource:FontResource}>()
   for(const ask of asks.values()){
     const face=selectBundledImportFace(ask.name, ask.digest)
@@ -281,7 +343,11 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
     if(!entry) continue
     matches.set(fontMatchKey(ask.name, ask.digest),entry)
     const named=matchFont(ask.name,[...bundledImportFonts])
-    if(!ask.digest && !named) substitutions.push({ from: ask.name, face: `${face.family} ${face.style}` })
+    const parsedAsk = parseFontStyle(ask.name.slice(face.family.length).trim())
+    const askWght = parsedAsk.weight ?? 400
+    const variableExact = !!face.variable && (!parsedAsk.italic || face.style === 'Italic') &&
+      (!face.wght || (askWght >= face.wght[0] && askWght <= face.wght[1]))
+    if(!ask.digest && !named && !variableExact) substitutions.push({ from: ask.name, face: `${face.family} ${face.style}` })
   }
   const changed=applyMatchedFonts(document,matches)+installFigInstanceTextLayouts(document,instanceLayouts,matches)
   if(substitutions.length && document.designSystem?.fontSources) for(const source of Object.values(document.designSystem.fontSources)){

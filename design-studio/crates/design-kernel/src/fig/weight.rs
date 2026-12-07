@@ -71,22 +71,42 @@ impl WeightSlots {
     }
 
     pub fn store(self, node: &mut Node) {
+        self.store_with_postscripts(None, node);
+    }
+
+    pub fn store_with_postscripts(
+        self,
+        postscripts: Option<&std::collections::BTreeMap<String, String>>,
+        node: &mut Node,
+    ) {
         if self.layer.is_none() && self.ranges.is_empty() && self.names.empty() {
             return;
         }
-        let base = node
+        let resolve = |id: &str| -> String {
+            if id == "default" {
+                return id.to_owned();
+            }
+            postscripts
+                .and_then(|map| map.get(id))
+                .map(String::as_str)
+                .filter(|ps| !ps.is_empty())
+                .unwrap_or(id)
+                .to_owned()
+        };
+        let base_id = node
             .text_style
             .as_ref()
             .map_or("default", |s| s.font_id.as_str());
+        let base = resolve(base_id);
         let runs = node.text_runs.iter().map(|r| {
             (
                 r.start,
                 r.end,
-                r.font_id.as_deref().unwrap_or(base).to_owned(),
+                resolve(r.font_id.as_deref().unwrap_or(base_id)),
                 r.variations.is_some(),
             )
         });
-        let raw = self.bind(fingerprints(&node.text, base, runs));
+        let raw = self.bind(fingerprints(&node.text, &base, runs));
         node.bindings.insert(KEY.into(), raw);
     }
 
@@ -140,13 +160,33 @@ impl WeightSlots {
                 .fonts
                 .get(id)
                 .and_then(|f| f.postscript.as_deref())
+                .filter(|ps| !ps.is_empty())
                 .unwrap_or(id);
-            // Figma sometimes writes a family and style without a
-            // PostScript name. A matching resource may join them with '-'.
-            if let Some(name) = original
-                && (matched == name || name.replace(' ', "-") == matched)
-            {
-                return name.to_owned();
+            let compact = |value: &str| -> String {
+                value
+                    .chars()
+                    .filter(|c| !matches!(c, ' ' | '-' | '_'))
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect()
+            };
+            // Figma sometimes writes a family and style without a PostScript
+            // name (e.g. "Poppins Semi Bold" vs "Poppins-SemiBold"), or a
+            // variable font's PostScript name omits the style token.
+            if let Some(name) = original {
+                let matched_compact = compact(matched);
+                let name_compact = compact(name);
+                if matched == name || matched_compact == name_compact {
+                    return name.to_owned();
+                }
+                if let Some(resource) = doc.fonts.get(id) {
+                    let family_compact = compact(&resource.family);
+                    if !family_compact.is_empty()
+                        && name_compact.starts_with(&family_compact)
+                        && super::style_weight(&name_compact[family_compact.len()..]).is_some()
+                    {
+                        return name.to_owned();
+                    }
+                }
             }
             matched.to_owned()
         };

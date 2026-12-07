@@ -1,0 +1,54 @@
+{
+  "family": "Raleway",
+  "version": "Version 4.026",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/raleway",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/raleway/OFL.txt",
+      "bytes": 4497,
+      "sha1": "9a05b2687cbf59bd0ce1ae1d8a0485734f1533a3",
+      "sha256": "7e946cf1171784d1015279e7dc35f827957a6b5d1f1f659ae0c98e5f5e37ed9b"
+    },
+    {
+      "file": "Raleway-Variable.ttf",
+      "upstreamFile": "Raleway[wght].ttf",
+      "style": "Regular",
+      "postscript": "Raleway-Thin",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          100.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/raleway/Raleway%5Bwght%5D.ttf",
+      "bytes": 312352,
+      "sha1": "c47cb1cc13723715c4d72dd10170db55014b7868",
+      "sha256": "8bbcc3eb8275c388f4bcd998832f8a4b943eadbaf6a595205312774b5951aefb"
+    },
+    {
+      "file": "Raleway-Italic.ttf",
+      "upstreamFile": "Raleway-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Raleway-ThinItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100.0,
+          100.0,
+          900.0
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/raleway/Raleway-Italic%5Bwght%5D.ttf",
+      "bytes": 318476,
+      "sha1": "4bfdd7ce5f1d859f1bbec8b5cd0964686b17b79f",
+      "sha256": "96629caf2202183fab46c70237055a7d67e6a5400b85413d45a77ed6f2a0770c"
+    }
+  ]
+}

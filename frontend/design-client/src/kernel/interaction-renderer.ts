@@ -26,12 +26,14 @@ import { KernelClient, type KernelOptions, type KernelResult } from './client'
 import type { BackendPreference } from './gpu/types'
 import type { CompositeItem, CompositeTile } from './gpu/tile-compositor'
 import { interactionOffsets, interactionPatchedDocument, interactionPatchedOffsets, interactionPatchedTransforms, InteractionAffinePlan, interactionPoseMatrices, interactionTransformsOnly, InteractionLayerPlanner,
+  siblingIntervalClip, siblingIntervalOrder, siblingIntervalShift,
   type GpuMoveControl, type InteractionPlan, type InteractionProps, type InteractionInput } from './interaction-layers'
 
 let serial = -1
 type ResidentInteraction = {
   held?: {plan:InteractionPlan;offsets?:Map<string,{x:number;y:number}>;parentLinear?:Map<string,number[]>;visibleBounds?:Bounds;blend:boolean;
-    capture?:ResidentInteraction['overlayCapture'];workerPoses:boolean;viewportRevision:number}
+    capture?:ResidentInteraction['overlayCapture'];workerPoses:boolean;viewportRevision:number;
+    worldShift?:Map<string,{x:number;y:number}>;clip?:Bounds|null;layerOrder?:number[]}
   sampleOrder?: number
   displayedOffsets?: Map<string, {x:number;y:number}>
   plan: InteractionPlan; tiles: CompositeTile[]; scale: number;
@@ -642,6 +644,10 @@ export class InteractionRenderer {
 
   private retainedOffsetsReusable(r: ResidentInteraction, offsets: Map<string, { x: number; y: number }>) {
     if (allowsReducedSampling(this.qualityZoom)) return true
+    // Sibling-interval bitmaps already isolate the moving layer. Translating
+    // that one texture keeps the authored stack on fractional pointer samples
+    // instead of waiting for another full-scene capture.
+    if (r.plan.layers.some(layer => layer.interval && layer.moving)) return true
     if(this.desktopRetainedTranslation(r))return true
     return r.plan.layers.every((layer, index) => {
       const local = layer.moving && offsets.get(layer.moving), parent=layer.moving && r.parentLinear?.get(layer.moving)
@@ -1117,10 +1123,27 @@ export class InteractionRenderer {
     if (r && samePolicy && r.plan.pageId === pageId && this.sameIds(props.selection)) {
       if(props.active&&props.document.id===r.plan.document.id&&!this.samePoseTopology(r.plan,props.document)){
         // A structural pointer preview needs a fresh pose owner immediately.
-        // Freeze the last complete capture at its old placement while the new
-        // capture is pending; never apply new parent matrices to those pixels.
+        // A full-scene capture stays at its old placement: those pixels include
+        // every sibling, so a new parent matrix would move the whole stack.
+        // A sibling-interval bitmap is only the moving layer. Translate that
+        // sprite to the new world position and slot while the exact capture
+        // is still pending.
         const held=r.held||{plan:r.plan,offsets:r.live?r.displayedOffsets:r.offsets,parentLinear:r.parentLinear,visibleBounds:r.visibleBounds,blend:!r.live||!!r.retainedFallback,
           capture:r.overlayCapture,workerPoses:!!r.workerPoses,viewportRevision:this.viewportRevision}
+        if (held.blend) {
+          const shift = siblingIntervalShift(held.plan, props.document)
+          const moving = held.plan.layers.find(layer => layer.interval && layer.moving)?.moving
+          const clip = moving && shift ? siblingIntervalClip(props.document, pageId, moving) : undefined
+          if (shift && moving && clip !== undefined) {
+            held.worldShift = shift
+            held.clip = clip
+            held.layerOrder = siblingIntervalOrder(held.plan, props.document)
+          } else {
+            held.worldShift = undefined
+            held.clip = undefined
+            held.layerOrder = undefined
+          }
+        }
         // The first capture may still be pending when the pointer crosses a
         // parent. Its source pixels nevertheless exist in the settled page.
         // Freeze their erase footprint before replacing the source/scope.
@@ -1335,7 +1358,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             height = Math.max(1, Math.ceil((b.y + b.height) * scale+phaseY) - originY)
             try {
               result = await client.render(layer.document, { pageId, width, height,
-                gpuRoots: layer.roots,
+                ...(layer.interval ? { gpuSiblingInterval: layer.interval } : { gpuRoots: layer.roots }),
                 view: { x: -originX + phaseX, y: -originY + phaseY, zoom: scale },
                 interactionOwner: this.interactionOwner, interactionGeneration: token, interactionBranch: 1,
                 transparent: true, grid: false, rasterProfile: profile, livePreview: true, renderIntent: 'preview', interactionChannel: !!this.sharedClient,
@@ -1366,7 +1389,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
         if (!offsets) return
         const active = !!this.resident?.active
         const keepFeedback=active&&!!latestPatch&&latestPatch.document===this.liveAuthored&&
-          !!this.resident&&this.desktopRetainedTranslation(this.resident)
+          !!this.resident&&(this.desktopRetainedTranslation(this.resident)||
+            this.resident.plan.layers.some(layer => layer.interval && layer.moving))
         this.closeResidents(keepFeedback)
         this.resident = { plan, tiles, offsets, scale: Math.min(...tiles.map(tile=>tile.zoom)),requestedScale:view.zoom*dpr,active,backgroundLinear,parentLinear:plan.parentLinear }
         if (!this.retainedOffsetsReusable(this.resident, offsets)) {
@@ -1407,14 +1431,32 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     if (!r?.active || !r.tiles.length || r.maskWarmOnly) return null
     if (r.live && !r.retainedFallback && !r.held?.blend && (r.sampleOrder ?? -1) < this.completePageOrder) { this.traceHandoff(6,4,r.sampleOrder);return null }
     return r.tiles.map((tile, i) => {
+      const source = r.held?.plan ?? r.plan
+      const layer = source.layers[i]
       const offsets = r.held?r.held.offsets:r.retainedFallback ? r.displayedOffsets : r.offsets
-      const moving=r.held?r.held.blend&&r.held.plan.layers[i]?.moving:(!r.live || r.retainedFallback) && r.plan.layers[i]?.moving
-      const local=moving ? offsets?.get(moving) : undefined, parent=moving && (r.held?r.held.parentLinear:r.parentLinear)?.get(moving)
+      const moving: string | undefined = r.held
+        ? (r.held.blend ? layer?.moving : undefined)
+        : ((!r.live || r.retainedFallback) ? layer?.moving : undefined)
+      const shift = moving ? r.held?.worldShift?.get(moving) : undefined
+      const local = shift && moving
+        ? { x: shift.x + (r.offsets.get(moving)?.x || 0), y: shift.y + (r.offsets.get(moving)?.y || 0) }
+        : moving ? offsets?.get(moving) : undefined
+      const parent = shift ? undefined : moving ? (r.held?r.held.parentLinear:r.parentLinear)?.get(moving) : undefined
       const offset=local&&parent ? {x:parent[0]*local.x+parent[2]*local.y,y:parent[1]*local.x+parent[3]*local.y} : local
       const scale = view.zoom / tile.zoom
-      const clip=r.held?r.held.blend?undefined:r.held.visibleBounds:r.live&&!r.retainedFallback?r.visibleBounds:undefined
-      return { tile, active: true, layer: i, gutter: tile.gutter ?? 0, blend: r.held?r.held.blend:!r.live || !!r.retainedFallback,
-        ...(clip ? {clip:{left:clip.x*view.zoom+view.x,top:clip.y*view.zoom+view.y,width:clip.width*view.zoom,height:clip.height*view.zoom}} : {}),
+      const windowClip=r.held?r.held.blend?undefined:r.held.visibleBounds:r.live&&!r.retainedFallback?r.visibleBounds:undefined
+      const fixed = r.held?.worldShift ? (moving ? r.held.clip ?? undefined : undefined) : layer?.clip
+      const screen = (bounds: Bounds) => ({ left: bounds.x * view.zoom + view.x, top: bounds.y * view.zoom + view.y,
+        width: bounds.width * view.zoom, height: bounds.height * view.zoom })
+      const windowScreen = windowClip ? screen(windowClip) : undefined
+      const fixedScreen = fixed ? screen(fixed) : undefined
+      const clip = windowScreen && fixedScreen ? {
+        left: Math.max(windowScreen.left, fixedScreen.left), top: Math.max(windowScreen.top, fixedScreen.top),
+        width: Math.min(windowScreen.left + windowScreen.width, fixedScreen.left + fixedScreen.width) - Math.max(windowScreen.left, fixedScreen.left),
+        height: Math.min(windowScreen.top + windowScreen.height, fixedScreen.top + fixedScreen.height) - Math.max(windowScreen.top, fixedScreen.top),
+      } : windowScreen || fixedScreen
+      return { tile, active: true, layer: r.held?.layerOrder?.[i] ?? i, gutter: tile.gutter ?? 0, blend: r.held?r.held.blend:!r.live || !!r.retainedFallback,
+        ...(clip && clip.width > 0 && clip.height > 0 ? { clip } : {}),
         placement: { ...tilePlacementAtView(tile,view),
           left: (tile.x-(tile.phaseX||0)) * scale + view.x + (offset?.x || 0) * view.zoom,
           top: (tile.y-(tile.phaseY||0)) * scale + view.y + (offset?.y || 0) * view.zoom } }
@@ -1542,7 +1584,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
   get holdingMoveCapture() {
     const r=this.resident
     return !this.error&&!!r?.live&&r.active&&!r.affine&&!!this.props?.active&&this.props.gestureKind==='move'&&
-      (!r.tiles.length||!!r.held)
+      (!r.tiles.length||!!r.held&&!r.held.blend)
   }
   get ready() { return !!this.resident?.tiles.length && !this.waitingForBoardPixels }
   get mode() { return this.resident?.live && !this.resident.retainedFallback && !this.resident.held?.blend ? 'live-kernel' : 'retained-layers' }

@@ -971,9 +971,46 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!record || record.internalOnly || record.type === 'DOCUMENT' || record.type === 'CANVAS') return undefined
     return ids.get(source)
   }
-  const keepFonts = (layer: DesignNode, record: any) => {
+  const keepFonts = (layer: DesignNode, record: any, afterRuns?: () => void) => {
     const slots: import('./import-fig-text').WeightSlots = {ranges:[]}
     const importedFonts = importFigTextRuns(layer, record, warnings, colorSpace, slots)
+    const initialSpans = (layer.textRuns ?? []).map((run, i) => ({
+      start: run.start,
+      end: run.end,
+      font: importedFonts.runs[String(i)],
+      digest: importedFonts.runDigests?.[String(i)],
+    }))
+    afterRuns?.()
+    if (layer.textRuns?.length && initialSpans.length) {
+      const remappedRuns: Record<string, string> = {}
+      const remappedDigests: Record<string, string> = {}
+      for (let i = 0; i < layer.textRuns.length; i++) {
+        const run = layer.textRuns[i]
+        const origin = initialSpans.find(s => s.start <= run.start && run.end <= s.end)
+        if (!origin) continue
+        if (origin.font) remappedRuns[String(i)] = origin.font
+        if (origin.digest) remappedDigests[String(i)] = origin.digest
+      }
+      importedFonts.runs = remappedRuns
+      if (Object.keys(remappedDigests).length) importedFonts.runDigests = remappedDigests
+      else delete importedFonts.runDigests
+      if (slots.ranges.length) {
+        const remappedSlots: [number, number, number][] = []
+        for (const run of layer.textRuns) {
+          const hit = slots.ranges.find(([s, e]) => s <= run.start && run.end <= e)
+          if (hit) remappedSlots.push([run.start, run.end, hit[2]])
+        }
+        slots.ranges = remappedSlots
+      }
+      if (slots.names?.ranges.length) {
+        const remappedNames: typeof slots.names.ranges = []
+        for (const run of layer.textRuns) {
+          const hit = slots.names.ranges.find(([s, e]) => s <= run.start && run.end <= e)
+          if (hit) remappedNames.push([run.start, run.end, hit[2]])
+        }
+        slots.names.ranges = remappedNames
+      }
+    }
     if (slots.layer !== undefined || slots.ranges.length || slots.names) {
       const base = importedFonts.style ?? 'default'
       const runs = (layer.textRuns ?? []).map((r,i) =>
@@ -1568,11 +1605,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
       if (r.letterSpacing?.units === 'PIXELS') n.textStyle.letterSpacing = r.letterSpacing.value
       if (r.letterSpacing?.units === 'PERCENT') n.textStyle.letterSpacing = r.letterSpacing.value * n.fontSize / 100
-      keepFonts(n, r)
-      importFigTextExtras(n, r, warnings)
-      const listNotes: string[] = []
-      importFigTextLists(n, r, { add(message) { listNotes.push(String(message)); warnings.add(message) } })
-      for (const message of listNotes) figNote(receipts, n.id, message)
+      keepFonts(n, r, () => {
+        importFigTextExtras(n, r, warnings)
+        const listNotes: string[] = []
+        importFigTextLists(n, r, { add(message) { listNotes.push(String(message)); warnings.add(message) } })
+        for (const message of listNotes) figNote(receipts, n.id, message)
+      })
     }
     if (r.variableConsumptionMap) {
       const kept = receipts.get(n.id) ?? {}
