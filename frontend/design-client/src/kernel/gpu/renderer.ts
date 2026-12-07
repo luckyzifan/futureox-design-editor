@@ -191,6 +191,7 @@ import {
   rational_box_kernel_rgba,
   gaussian_box_radii,
   small_gaussian_kernel_rgba,
+  certified_small_gaussian_kernel_rgba,
   gaussian_region_box_radii,
   rational_region_box_kernel_rgba,
   motion_blur_kernel,
@@ -327,9 +328,58 @@ export function rotatedLocalCaptureRect(
   const iy1 = Math.min(fullH - 1, oy1 + pad)
   return { x: ix0, y: iy0, w: ix1 - ix0 + 1, h: iy1 - iy0 + 1 }
 }
-function materialFieldKey(inputs: unknown[]): string {
-  return JSON.stringify(inputs, (_key, value) => Object.is(value, -0) ? '-0' : value)
+function encodeKeyValue(value: unknown, out: string[]): void {
+  if (value === null) { out.push('N'); return }
+  const kind = typeof value
+  if (kind === 'number') {
+    const n = value as number
+    out.push(Object.is(n, -0) ? 'n-0' : `n${n}`)
+    return
+  }
+  if (kind === 'string') {
+    const s = value as string
+    out.push(`s${s.length}:${s}`)
+    return
+  }
+  if (kind === 'boolean') { out.push(value ? 'T' : 'F'); return }
+  if (kind === 'undefined') { out.push('U'); return }
+  if (Array.isArray(value)) {
+    out.push(`[${value.length}:`)
+    for (let i = 0; i < value.length; i++) {
+      if (i) out.push(',')
+      encodeKeyValue(value[i], out)
+    }
+    out.push(']')
+    return
+  }
+  if (kind === 'object') {
+    const record = value as Record<string, unknown>
+    const keys = Object.keys(record)
+    out.push(`{${keys.length}:`)
+    for (let i = 0; i < keys.length; i++) {
+      if (i) out.push(',')
+      const k = keys[i]
+      out.push(`s${k.length}:${k}=`)
+      encodeKeyValue(record[k], out)
+    }
+    out.push('}')
+    return
+  }
+  out.push(`?${String(value)}`)
 }
+function materialFieldKey(inputs: unknown[]): string {
+  const out: string[] = []
+  encodeKeyValue(inputs, out)
+  return out.join('')
+}
+const CPU_CACHED_KERNEL_OPERATORS = new Set([
+  'certified-tent',
+  'certified-box',
+  'certified-small-gaussian',
+  'rational-box',
+  'rational-tent',
+  'small-gaussian',
+])
 const containsRect = (outer: Rect | undefined, inner: Rect) => !!outer &&
   outer.x <= inner.x && outer.y <= inner.y && outer.x + outer.w >= inner.x + inner.w && outer.y + outer.h >= inner.y + inner.h
 const sameSurface = (a: Surface | undefined, b: Surface | undefined) => a === b || !!a && !!b &&
@@ -3238,28 +3288,34 @@ export class GpuRenderer {
     // The grid compiles against the BASE dimensions plus level and page
     // origin so the coordinates land in the (atlas) level surface's texel space.
     const baseDims = p.image ? this.baseDims(p.image) : [image.rect.w, image.rect.h] as [number, number]
-    const imagePaint: {
-      kind: 'image'
-      color: string
-      fit: string
-      transform?: GpuPaint['transform']
-      tile?: GpuPaint['tile']
-      paintProjection?: GpuPaint['paintProjection']
-    } = { kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile }
-    if (p.paintProjection) imagePaint.paintProjection = p.paintProjection
-    const paintJson = JSON.stringify(imagePaint)
+    const sourceNode = n.previewSource || n
+    const paintKey = [p.color, p.fit, p.transform, p.tile, p.paintProjection]
     const sketchBitmap = p.sketchBitmapSampling === true && !this.imageMips && !p.adjust
     const motionAxis = sketchBitmap ? n.sketchMotionPhaseAxis : undefined
     const sketchArgs: [boolean, number?] = motionAxis === undefined ? [sketchBitmap] : [sketchBitmap, motionAxis]
-    const arguments_: Parameters<typeof image_byte_sampling_field_placed> = [JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix),
-      new Float64Array(n.size), new Uint32Array(baseDims), paintJson, sample, level, new Int32Array(origin)]
+    let cachedArgs: Parameters<typeof image_byte_sampling_field_placed> | undefined
+    const getArgs = (): Parameters<typeof image_byte_sampling_field_placed> => {
+      if (cachedArgs) return cachedArgs
+      const imagePaint: {
+        kind: 'image'
+        color: string
+        fit: string
+        transform?: GpuPaint['transform']
+        tile?: GpuPaint['tile']
+        paintProjection?: GpuPaint['paintProjection']
+      } = { kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile }
+      if (p.paintProjection) imagePaint.paintProjection = p.paintProjection
+      cachedArgs = [JSON.stringify(sourceNode.rect), new Float64Array(sourceNode.matrix),
+        new Float64Array(n.size), new Uint32Array(baseDims), JSON.stringify(imagePaint), sample, level, new Int32Array(origin)]
+      return cachedArgs
+    }
     // Separable axes carry the same binary64-derived cells/fractions as the
     // dense field. Preserve the original GPU budget check before a dense
     // fallback allocates its (bounded) CPU coordinate array.
     const compact = this.driver.managed && this.driver.name === 'webgpu' && this.scene.compactImageFields !== false && import.meta.env.VITE_DESIGN_IMAGE_AXES !== '0'
     const scope = compact && import.meta.env.VITE_DESIGN_STREAM_IMAGE_FIELDS !== '0' ? this.filterImageFields : undefined
     if (scope && containsRect(scope.rect, n.rect) && exactBlendLattice([scope.rect, n.rect])) {
-      const key = materialFieldKey([(n.previewSource || n).matrix, n.size, baseDims, paintJson, sample, level, origin, sketchBitmap, motionAxis])
+      const key = materialFieldKey([sourceNode.matrix, n.size, baseDims, paintKey, sample, level, origin, sketchBitmap, motionAxis])
       let field = scope.fields.get(key)
       if (field === undefined) {
         const inputs = ['image-axes-support', scope.rect, key]
@@ -3277,7 +3333,7 @@ export class GpuRenderer {
           const started = performance.now()
           let values: Float32Array = new Float32Array()
           try {
-            const [, matrix, size, dimensions, paint, phase, mip, placement] = arguments_
+            const [, matrix, size, dimensions, paint, phase, mip, placement] = getArgs()
             values = image_sampling_axes_placed(JSON.stringify(scope.rect),
               matrix, size, dimensions, paint, phase, mip, placement, ...sketchArgs)
           } catch { /* bounded strip proof below remains authoritative */ }
@@ -3304,9 +3360,10 @@ export class GpuRenderer {
       }
     }
     let separated: boolean | undefined
-    const surface = this.materialField(['image-grid',this.driver.managed,compact,[n.rect.w,n.rect.h],(n.previewSource || n).rect,
-      (n.previewSource || n).matrix,n.size,baseDims,paintJson,sample,level,origin,sketchBitmap], n.rect, () => {
+    const surface = this.materialField(['image-grid',this.driver.managed,compact,[n.rect.w,n.rect.h],sourceNode.rect,
+      sourceNode.matrix,n.size,baseDims,paintKey,sample,level,origin,sketchBitmap], n.rect, () => {
       trace.stage = 2
+      const arguments_ = getArgs()
       let values = preparedAxes ?? new Float32Array()
       if (!values.length && compact) {
         // A span-only oversize proof may still admit the dense grid; keep the
@@ -3748,10 +3805,10 @@ export class GpuRenderer {
     const sourceRegion=rect(source.rect.x+local.x,source.rect.y+local.y,local.w,local.h)
     const windowInputs=['gradient-window',...inputs,local]
     const key=this.optimized&&import.meta.env.VITE_DESIGN_RETAIN_PARAMETER_FIELDS!=='0'&&materialFieldKey(windowInputs)
-    const original=JSON.stringify(source.rect),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size),paint=JSON.stringify(parameters)
     let values:Float32Array|undefined
     const cached=key&&this.materialFields.get(key,noGeometryWords)
     if(!cached){
+      const original=JSON.stringify(source.rect),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size),paint=JSON.stringify(parameters)
       const bytes=local.w*local.h*16
       if(this.overBudget(bytes,local.w,local.h))await this.reclaimScratch(bytes)
       this.checkFrameCurrent()
@@ -3766,7 +3823,7 @@ export class GpuRenderer {
       }
     }
     this.checkFrameCurrent()
-    const surface=this.materialField(windowInputs,region,()=>values||gradient_sampling_grid_region(original,JSON.stringify(sourceRegion),matrix,size,paint,sample),
+    const surface=this.materialField(windowInputs,region,()=>values||gradient_sampling_grid_region(JSON.stringify(source.rect),JSON.stringify(sourceRegion),new Float64Array(source.matrix),new Float64Array(n.size),JSON.stringify(parameters),sample),
       this.driver.uploadParameters||this.driver.uploadLinear!,undefined,local.w*local.h*16,key)
     // Keep n.rect and the original scissor/halo. Only unused coordinate texels
     // disappear; the color surface and all later zero/NaN neighbours stay intact.
@@ -7797,6 +7854,7 @@ export class GpuRenderer {
         // Match effects::sketch_small_gaussian_sigma (2/sqrt(π)) and its reach.
         const reach = Math.ceil(3 * sigma * 2 / Math.sqrt(Math.PI))
         const kernel = this.smallGaussianKernel(sigma)
+        const certified = this.certifiedSmallGaussianKernel(sigma)
         const run = () => {
           // Mode 22, policy 4 uses the supplied rational or Q24 weights.
           // It bypasses the optional tent display approximation.
@@ -7804,14 +7862,15 @@ export class GpuRenderer {
           const source = expand ? this.copy(input) : input
           let h: Surface | undefined
           try {
-            h = this.run(22, input.rect, [source, kernel], u => u.set([reach, 0, 0, 4], 36))
-            return this.run(22, input.rect, [h, kernel], u => u.set([reach, 1, 0, 4], 36))
+            h = this.run(22, input.rect, certified ? [source, kernel, certified] : [source, kernel], u => u.set([reach, 0, 0, 4], 36))
+            return this.run(22, input.rect, certified ? [h, kernel, certified] : [h, kernel], u => u.set([reach, 1, 0, 4], 36))
           } finally {
             this.release(h, expand ? source : undefined)
           }
         }
         const copies = input.texture.uniformColor || input.texture.scalarCoverage ? 3 : 2
-        return await (this.admitSurface(input.rect, copies, false, false, [input, kernel], run) ?? run())
+        const pinned = certified ? [input, kernel, certified] : [input, kernel]
+        return await (this.admitSurface(input.rect, copies, false, false, pinned, run) ?? run())
       }
       const wide=await this.wideImageGaussian(input,n,sigma)
       return wide || await this.foregroundBlur(input, n, fx, sigma)
@@ -7846,6 +7905,14 @@ export class GpuRenderer {
   private smallGaussianKernel(sigma: number): Surface {
     return this.filterKernel('small-gaussian', sigma, () => {
       const coefficients = small_gaussian_kernel_rgba(sigma, !this.driver.managed)
+      if (!coefficients) throw Error('Invalid small Gaussian sigma')
+      return coefficients
+    })
+  }
+  private certifiedSmallGaussianKernel(sigma: number): Surface | undefined {
+    if (!this.driver.certifiedFilter) return undefined
+    return this.filterKernel('certified-small-gaussian', sigma, () => {
+      const coefficients = certified_small_gaussian_kernel_rgba(sigma)
       if (!coefficients) throw Error('Invalid small Gaussian sigma')
       return coefficients
     })
@@ -8187,12 +8254,12 @@ export class GpuRenderer {
     let texture = this.retainKernels ? this.kernelCache.get(key, this.driver.resourceEpoch!) : undefined
     if (texture) this.kernelResidentHits++
     else {
-      const cpuKey = operator === 'certified-tent' ? `cpu-u8-v1/${mathematicalKey}` : undefined
+      const cpuKey = CPU_CACHED_KERNEL_OPERATORS.has(operator) ? `cpu-u8-v1/${mathematicalKey}` : undefined
       let values: Uint8Array | Float32Array | undefined = cpuKey ? this.coefficientBytes.get(cpuKey) : undefined
       if (!values) {
         values = build()
-        // Only this audited Uint8Array constructor is eligible. Other kernel
-        // families retain the exact existing construction path.
+        // Only audited deterministic Uint8Array constructors are eligible.
+        // Float32Array or non-deterministic operators retain uncached construction.
         if (cpuKey && values instanceof Uint8Array)
           values = this.coefficientBytes.put(cpuKey, values) || values
       }
@@ -9391,7 +9458,9 @@ export class GpuRenderer {
       : radius <= 512
       ? this.filterKernel('rational-box', radius, () => rational_box_kernel_rgba(radius))
       : this.filterKernel('rational-region-box', radius, () => rational_region_box_kernel_rgba(radius))
-    const certified = smallGaussianSigma === undefined && radius <= 512 ? this.certifiedKernel(radius, true) : undefined
+    const certified = smallGaussianSigma !== undefined
+      ? this.certifiedSmallGaussianKernel(smallGaussianSigma)
+      : radius <= 512 ? this.certifiedKernel(radius, true) : undefined
     // Authored Gaussians use the established full-density canvas
     // operator. Other boxes keep the original exact rational rounding.
     return this.run(22, output, certified ? [current, kernel, certified] : [current, kernel],

@@ -26,12 +26,25 @@ test('exact radius, negative zero and all current profile inputs separate coeffi
  }
  expect(build).toHaveBeenCalledTimes(9)
 })
-test('other operator families keep uncached CPU path',()=>{
+test('deterministic exact and certified operator families share CPU coefficient caching',()=>{
+ const {renderer,uploaded,frame}=fixture()
+ for(const operator of ['certified-tent','certified-box','certified-small-gaussian','rational-tent','rational-box','small-gaussian']) {
+  const original=new Uint8Array([1,2,3,4]), build=vi.fn(()=>original)
+  const first=renderer.filterKernel(operator,2,build)
+  frame();original.fill(77)
+  const second=renderer.filterKernel(operator,2,build)
+  expect(build).toHaveBeenCalledOnce()
+  expect(second.texture).not.toBe(first.texture)
+  expect([...uploaded.at(-1)!]).toEqual([1,2,3,4])
+ }
+ expect(renderer.coefficientBytes.size).toBe(6)
+})
+test('non-cached operator families keep uncached CPU path',()=>{
  const {renderer,frame}=fixture(), build=vi.fn(()=>new Uint8Array([1,2,3,4]))
- for(const operator of ['certified-box','rational-tent','rational-box','display-tent','quantized-tent']) {
+ for(const operator of ['display-tent','quantized-tent']) {
   for(let i=0;i<2;i++){frame();renderer.filterKernel(operator,2,build)}
  }
- expect(build).toHaveBeenCalledTimes(10);expect(renderer.coefficientBytes.size).toBe(0)
+ expect(build).toHaveBeenCalledTimes(4);expect(renderer.coefficientBytes.size).toBe(0)
 })
 
 test('a different constructor result type cannot populate the Uint8 cache',()=>{

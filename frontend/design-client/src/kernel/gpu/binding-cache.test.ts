@@ -29,3 +29,18 @@ test('descriptor retention is bounded and revocation clears every old identity',
   expect(cache.size).toBe(2); expect(cache.group(resources, 0, create)).not.toBe(first)
   cache.clear(); expect(cache.size).toBe(0)
 })
+
+test('MRU hits bypass map delete/set churn and keep LRU order exact', () => {
+  const cache = new GpuBindingCache(2), a = {}, b = {}, c = {}
+  const gA = cache.group([a], 0, () => ({ id: 'a' } as unknown as GPUBindGroup))
+  const gB = cache.group([b], 0, () => ({ id: 'b' } as unknown as GPUBindGroup))
+  const delSpy = vi.spyOn(Map.prototype, 'delete')
+  expect(cache.group([b], 0, () => { throw Error('must hit MRU') })).toBe(gB)
+  expect(delSpy).not.toHaveBeenCalled()
+  // Touching non-MRU promotes `a` above `b`, so inserting `c` evicts `b` and retains `a`.
+  expect(cache.group([a], 0, () => { throw Error('must hit LRU') })).toBe(gA)
+  cache.group([c], 0, () => ({ id: 'c' } as unknown as GPUBindGroup))
+  expect(cache.group([a], 0, () => { throw Error('a must stay retained') })).toBe(gA)
+  expect(cache.group([b], 0, () => ({ id: 'b2' } as unknown as GPUBindGroup))).not.toBe(gB)
+  delSpy.mockRestore()
+})

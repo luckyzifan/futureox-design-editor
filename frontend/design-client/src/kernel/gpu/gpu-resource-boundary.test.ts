@@ -678,8 +678,11 @@ test('resident composition covers the clipped raster submitted before its own fe
   } finally { await f.close() }
 })
 
-test('resident prefix scratch stays owned across submitted frames and samples counters only at periodic completion', async () => {
+test('resident prefix scratch stays owned across submitted frames and samples counters only at periodic completion when diagnostics are enabled', async () => {
   const f = await residentPrefixBoundary()
+  const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
+  const recorded: { event: string; fields: any }[] = []
+  setGpuDiagnosticSink((event, fields) => recorded.push({ event, fields }))
   try {
     for (let i = 1; i <= 3; i++) {
       await f.finish()
@@ -697,11 +700,38 @@ test('resident prefix scratch stays owned across submitted frames and samples co
     expect(f.prefix.releaseScratch).not.toHaveBeenCalled(); expect(f.driver.stats().prefixCounterSamples).toBe(1)
     expect(f.driver.stats().queueWaits.reasons.periodic.completed).toBe(1)
     expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].started).toBe(0)
-  } finally { await f.close() }
+    expect(recorded.some(r => r.event === 'prefix' && r.fields.acceptedLines === 1)).toBe(true)
+    expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
+})
+
+test('prefix counter readback and console logging stay off by default when GPU diagnostics are disabled', async () => {
+  const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
+  const resident = await residentPrefixBoundary(true)
+  try {
+    for (let i = 0; i < 4; i++) await resident.finish()
+    expect(resident.driver.completedResourceEpoch).toBe(4)
+    expect(resident.prefix.encodeCountersReadback).not.toHaveBeenCalled()
+    expect(resident.prefix.readCounters).not.toHaveBeenCalled()
+    expect(resident.driver.stats().prefixCounterSamples).toBe(0)
+    expect(resident.prefix.releaseScratch).not.toHaveBeenCalled()
+    expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
+  } finally { await resident.close() }
+  const nonresident = await residentPrefixBoundary(false)
+  try {
+    await nonresident.finish()
+    expect(nonresident.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
+    expect(nonresident.prefix.encodeCountersReadback).not.toHaveBeenCalled()
+    expect(nonresident.prefix.readCounters).not.toHaveBeenCalled()
+    expect(nonresident.prefix.releaseScratch).toHaveBeenCalledOnce()
+    expect(nonresident.driver.scratchBytes).toBe(0)
+    expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
+  } finally { await nonresident.close() }
 })
 
 test.each(['negative-control', 'nonresident'] as const)('%s preserves the original prefix completion and release', async mode => {
   const f = await residentPrefixBoundary(mode !== 'negative-control')
+  setGpuDiagnosticSink(() => {})
   try {
     f.boundary.holdWait(); const finished = f.finish(mode !== 'nonresident'); await Promise.resolve()
     expect(f.driver.completedResourceEpoch).toBe(0); expect(f.prefix.releaseScratch).not.toHaveBeenCalled()
@@ -709,18 +739,42 @@ test.each(['negative-control', 'nonresident'] as const)('%s preserves the origin
     expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
     expect(f.prefix.readCounters).toHaveBeenCalledOnce(); expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
     expect(f.driver.scratchBytes).toBe(0)
-  } finally { await f.close() }
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
 test('failed periodic completion preserves prefix ownership and never maps uncompleted counter storage', async () => {
   const f = await residentPrefixBoundary()
+  setGpuDiagnosticSink(() => {})
   try {
     for (let i = 0; i < 3; i++) await f.finish()
     f.boundary.rejectWait(true)
     await expect(f.finish()).rejects.toThrow('completion rejection')
     expect(f.driver.completedResourceEpoch).toBe(0); expect(f.prefix.readCounters).not.toHaveBeenCalled()
     expect(f.prefix.releaseScratch).not.toHaveBeenCalled(); expect(f.driver.scratchBytes).toBe(4 * 1024 * 1024)
-  } finally { f.boundary.rejectWait(false); await f.close() }
+  } finally { setGpuDiagnosticSink(undefined); f.boundary.rejectWait(false); await f.close() }
+})
+
+test('validation scope pop overlaps periodic and prefix-scratch fences too', async () => {
+  const { boundary, driver } = await createDriver(true)
+  const target = driver.create(8, 8)
+  for (let i = 0; i < 3; i++) {
+    driver.begin(new Float32Array(0)); driver.clear(target)
+    await driver.finish(target, empty.extent, 8, 8, false, undefined, false)
+  }
+  driver.begin(new Float32Array(0)); driver.clear(target)
+  boundary.holdWait()
+  const checked = vi.spyOn((driver as any).device, 'popErrorScope')
+  const fourth = driver.finish(target, empty.extent, 8, 8, false, undefined, false)
+  try {
+    expect(checked).toHaveBeenCalledTimes(1)
+    expect(driver.completedResourceEpoch).toBe(0)
+  } finally {
+    boundary.releaseWait()
+    await fourth
+    expect(driver.completedResourceEpoch).toBe(4)
+    expect(checked).toHaveBeenCalledTimes(1)
+    checked.mockRestore(); driver.dispose()
+  }
 })
 
 

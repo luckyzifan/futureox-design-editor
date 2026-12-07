@@ -123,17 +123,18 @@ export class TexturePrefix {
     const layout = this.device.createPipelineLayout({
       bindGroupLayouts: [this.sourceLayout, this.scratchLayout],
     })
-    this.scan = await this.device.createComputePipelineAsync({
-      layout,
-      compute: { module, entryPoint: 'prefixScan' },
-    })
-    this.solve = await this.device.createComputePipelineAsync({
-      layout,
-      compute: { module, entryPoint: 'prefixSolve' },
-    })
-    for (let channel = 0; channel < 4; channel++)
-      this.resolve.push(
-        await this.device.createRenderPipelineAsync({
+    const rgb = import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0'
+    const [scan, solve, r0, r1, r2, r3, solveRgb, resolveRgb] = await Promise.all([
+      this.device.createComputePipelineAsync({
+        layout,
+        compute: { module, entryPoint: 'prefixScan' },
+      }),
+      this.device.createComputePipelineAsync({
+        layout,
+        compute: { module, entryPoint: 'prefixSolve' },
+      }),
+      ...[0, 1, 2, 3].map((channel) =>
+        this.device.createRenderPipelineAsync({
           layout,
           vertex: { module, entryPoint: 'quad' },
           fragment: {
@@ -144,16 +145,28 @@ export class TexturePrefix {
           },
           primitive: { topology: 'triangle-list' },
         }),
-      )
-    if (import.meta.env.VITE_DESIGN_PREFIX_RGB_RESOLVE !== '0') {
-      this.solveRgb = await this.device.createComputePipelineAsync({
-        layout, compute: { module, entryPoint: 'prefixSolveRgb' },
-      })
-      this.resolveRgb = await this.device.createRenderPipelineAsync({
-        layout, vertex: { module, entryPoint: 'quad' },
-        fragment: { module, entryPoint: 'prefixResolveRgb', targets: [{ format: 'rgba32float' }] },
-        primitive: { topology: 'triangle-list' },
-      })
+      ),
+      ...(rgb
+        ? [
+            this.device.createComputePipelineAsync({
+              layout,
+              compute: { module, entryPoint: 'prefixSolveRgb' },
+            }),
+            this.device.createRenderPipelineAsync({
+              layout,
+              vertex: { module, entryPoint: 'quad' },
+              fragment: { module, entryPoint: 'prefixResolveRgb', targets: [{ format: 'rgba32float' }] },
+              primitive: { topology: 'triangle-list' },
+            }),
+          ]
+        : []),
+    ])
+    this.scan = scan as GPUComputePipeline
+    this.solve = solve as GPUComputePipeline
+    this.resolve = [r0, r1, r2, r3] as GPURenderPipeline[]
+    if (rgb) {
+      this.solveRgb = solveRgb as GPUComputePipeline
+      this.resolveRgb = resolveRgb as GPURenderPipeline
     }
   }
   resetCounters(encoder: GPUCommandEncoder) {

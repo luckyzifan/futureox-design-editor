@@ -156,3 +156,46 @@ test('scalar alpha uses its original single pipeline, never the RGBA batch', asy
   expect(f.passes).toHaveLength(1)
   expect(f.passes[0].channels).toEqual([3])
 })
+
+test('smallExactBox uses straight-line 4-channel WGSL and serves exact static, export, and HDR Gaussian box passes', async () => {
+  const f = await fixture()
+  f.driver.pipelines = { prepare: async () => undefined, register() {} }
+  f.driver.modePipelines = new Map([[12, {}]])
+  const rect = { x: 0, y: 0, w: 16, h: 12 }
+  const scene = {
+    nodes: {
+      g: {
+        id: 'g', fill: { count: 0 }, fills: [], strokes: [], children: [],
+        effects: [{ kind: 'gaussian-blur', visible: true, radius: 4 }],
+      },
+    },
+    integratedBlur: true,
+  } as any
+  for (const { displayOnly, hdr } of [{ displayOnly: false, hdr: false }, { displayOnly: false, hdr: true }, { displayOnly: true, hdr: false }]) {
+    f.driver.hdr = hdr
+    await f.driver.prepareScene(scene, displayOnly)
+    expect(f.driver.smallExactBoxRequested).toBe(true)
+  }
+  await f.driver.prepareFilters()
+  const smallBoxDesc = f.descriptors.find(d => d.fragment?.entryPoint === 'fragmentSmallBox')
+  expect(smallBoxDesc).toBeDefined()
+  const wgsl: string = smallBoxDesc.fragment.module.code
+  expect(wgsl).not.toMatch(/for\s*\(\s*var\s+channel\s*=/)
+  expect(wgsl).toContain('smallBoxChannel(point,axis,0u,valid.r')
+  expect(wgsl).toContain('smallBoxChannel(point,axis,3u,valid.a')
+
+  const kernel = { ...f.source, resource: { createView: () => ({}) } }
+  for (const value of [f.source, f.target]) Object.assign(value.resource as object, { format: 'rgba32float' })
+  for (const value of [f.source, f.target, kernel]) f.driver.textures.add(value)
+  f.driver.boxKernels.set(kernel, { radius: 8, resource: kernel.resource, width: kernel.width, height: kernel.height })
+  for (const policy of [1, 2, 3]) {
+    const before = f.passes.length
+    const u = parameters(rect, rect)
+    u[16] = 22
+    u.set([8, 0, 0, policy], 36)
+    f.driver.pass(f.target, u, [f.source, kernel])
+    expect(f.passes.length).toBe(before + 1)
+    expect(f.passes[before].channels).toEqual([undefined])
+    expect(f.pixels).toEqual(f.reducerBits)
+  }
+})

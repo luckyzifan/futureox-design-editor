@@ -1014,6 +1014,10 @@ mod wasm {
         effects::small_gaussian_kernel(sigma, byte)
     }
     #[wasm_bindgen]
+    pub fn certified_small_gaussian_kernel_rgba(sigma: f64) -> Option<Vec<u8>> {
+        effects::certified_small_gaussian_kernel(sigma)
+    }
+    #[wasm_bindgen]
     pub fn gaussian_region_box_radii(sigma: f64) -> Result<Vec<u32>, JsValue> {
         effects::gaussian_box_radii_region(sigma)
             .map(|r| r.to_vec())

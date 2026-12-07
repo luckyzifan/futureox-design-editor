@@ -2,7 +2,13 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import vectorWgsl from '../../../../../design-studio/crates/design-kernel/shaders/vector.wgsl?raw'
+import samplingWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sampling.wgsl?raw'
+import certifiedWgsl from '../../../../../design-studio/crates/design-kernel/shaders/certified-rational.wgsl?raw'
+import coverage64Wgsl from '../../../../../design-studio/crates/design-kernel/shaders/coverage64.wgsl?raw'
+import vectorGlsl from './vector.glsl?raw'
 import { areaShaderWgsl } from './area-shader'
+import { canvasBlurRgbaWgsl } from './canvas-blur-filter'
+import { exactFilterWgsl } from './exact-filter'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
 
 describe('shader module isolation and dead-prototype removal', () => {
@@ -66,5 +72,39 @@ describe('shader module isolation and dead-prototype removal', () => {
     ]) {
       expect(existsSync(fileURLToPath(new URL(deadFile, import.meta.url)))).toBe(false)
     }
+  })
+
+  test('sampling.wgsl and certified-rational.wgsl eliminate var<private> arrays and hoist hot invariants', () => {
+    expect(samplingWgsl).not.toContain('var<private>')
+    expect(samplingWgsl).not.toContain('bsCompact[')
+    expect(samplingWgsl).toContain('fn bsBilinearUnbounded(')
+    expect(samplingWgsl).toContain('fn bsBilinearPrepared(')
+    expect(samplingWgsl).toContain('fn bsPositiveBoundedWeights(')
+
+    expect(certifiedWgsl).not.toContain('var<private>')
+    expect(certifiedWgsl).not.toContain('cfLower[')
+    expect(certifiedWgsl).not.toContain('cfUpper[')
+    expect(certifiedWgsl).not.toContain('cfWork[')
+    expect(certifiedWgsl).toContain('fn rfCertifiedDims()->vec2<u32>')
+    expect(certifiedWgsl).not.toMatch(/fn cfAdd\([^)]*upper:bool/)
+
+    expect(coverage64Wgsl).not.toContain('var words:array<u32,4>;')
+  })
+
+  test('vector shaders defer smp(sourceA), scan gradient stops once, hoist maskAlpha, and obey Metal #1824 straight-line RGBA', () => {
+    const wgslShade = vectorWgsl.slice(vectorWgsl.indexOf('fn shade('))
+    const glslShade = vectorGlsl.slice(vectorGlsl.indexOf('vec4 shade('))
+    // Neither WGSL nor GLSL may unconditionally sample sourceA before mode dispatch.
+    expect(wgslShade.slice(0, wgslShade.indexOf('if(mode==67)'))).not.toContain('let a=smp(sourceA')
+    expect(glslShade.slice(0, glslShade.indexOf('if(mode==67)'))).not.toContain('vec4 a=smp(sourceA')
+    // Gradient stop mixing scans once for last hit and mixes straight-line RGBA once.
+    expect(wgslShade).toContain('var hit:u32=0u;')
+    expect(glslShade).toContain('int hit=0;')
+    // Mode 2/16 loads sourceA mask alpha once.
+    expect(wgslShade).toContain('let maskAlpha=at(sourceA,p,u(1)).a;')
+    expect(glslShade).toContain('float maskAlpha=at(sourceA,p,u[1]).a;')
+    // Straight-line 4-channel output on Metal (#1824): no dynamic channel loops in smallExactBox or canvasBlurRgba.
+    expect(exactFilterWgsl(true, false, false, false, true)).not.toMatch(/for\s*\(\s*var\s+channel\s*=/)
+    expect(canvasBlurRgbaWgsl(false)).not.toMatch(/for\s*\(\s*var\s+channel\s*=/)
   })
 })

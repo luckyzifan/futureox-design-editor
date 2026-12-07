@@ -175,14 +175,18 @@ export class ResidentPresenter {
   private sampleLayout: GPUBindGroupLayout
   private pipeline: GPURenderPipeline
   private blendPipeline: GPURenderPipeline
-  private linearPipeline: GPURenderPipeline
-  private linearBlendPipeline: GPURenderPipeline
-  private linearSourcePipeline: GPURenderPipeline
-  private linearSourceBlendPipeline: GPURenderPipeline
-  private resolvePipeline: GPURenderPipeline
-  private samplePipeline: GPURenderPipeline
-  private sampleBlendPipeline: GPURenderPipeline
-  private sampleResolvePipeline: GPURenderPipeline
+  private shaderModule: GPUShaderModule
+  private pipelineLayout: GPUPipelineLayout
+  private sampleModule?: GPUShaderModule
+  private samplePipelineLayout?: GPUPipelineLayout
+  private linearPipeline?: GPURenderPipeline
+  private linearBlendPipeline?: GPURenderPipeline
+  private linearSourcePipeline?: GPURenderPipeline
+  private linearSourceBlendPipeline?: GPURenderPipeline
+  private resolvePipeline?: GPURenderPipeline
+  private samplePipeline?: GPURenderPipeline
+  private sampleBlendPipeline?: GPURenderPipeline
+  private sampleResolvePipeline?: GPURenderPipeline
   private affineLayout?: GPUBindGroupLayout
   private affinePipeline?: GPURenderPipeline
   private affineUniforms?: GPUBuffer
@@ -383,36 +387,14 @@ export class ResidentPresenter {
       ],
     })
     this.layout=makeLayout();this.sampleLayout=makeLayout(true)
-    const module = device.createShaderModule({ code: source }),
-      layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
-      sampleModule = device.createShaderModule({code:sampleSource}),
-      sampleLayout = device.createPipelineLayout({bindGroupLayouts:[this.sampleLayout]})
-    const pipeline = (format: GPUTextureFormat, mode = 0, blend?: GPUBlendState,array=false) =>
-      device.createRenderPipeline({
-        layout:array?sampleLayout:layout,
-        vertex: { module:array?sampleModule:module, entryPoint: 'vertex' },
-        fragment: {
-          module:array?sampleModule:module,
-          entryPoint: 'fragment',
-          constants: { COLOR_MODE: mode },
-          targets: [{ format, blend }],
-        },
-        primitive: { topology: 'triangle-list' },
-      })
+    this.shaderModule = device.createShaderModule({ code: source })
+    this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
     const blend: GPUBlendState = {
       color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
     }
-    this.pipeline = pipeline(format)
-    this.blendPipeline = pipeline(format, 0, blend)
-    this.linearPipeline = pipeline('rgba16float', 1)
-    this.linearBlendPipeline = pipeline('rgba16float', 1, blend)
-    this.linearSourcePipeline = pipeline('rgba16float', 0)
-    this.linearSourceBlendPipeline = pipeline('rgba16float', 0, blend)
-    this.resolvePipeline = pipeline(format, 2)
-    this.samplePipeline=pipeline('rgba16float',0,undefined,true)
-    this.sampleBlendPipeline=pipeline('rgba16float',0,blend,true)
-    this.sampleResolvePipeline=pipeline(format,2,undefined,true)
+    this.pipeline = this.createPresenterPipeline(format)
+    this.blendPipeline = this.createPresenterPipeline(format, 0, blend)
     // Enlarged cached pixels are a temporary hold, not a certified frame.
     // Linear magnification keeps that hold soft. It does not invent detail;
     // a 1:1 sample still reads the texel under its center.
@@ -1350,6 +1332,40 @@ export class ResidentPresenter {
   repaint() {
     if (this.latest) this.draw(this.latest)
   }
+  private createPresenterPipeline(format: GPUTextureFormat, mode = 0, blend?: GPUBlendState, array = false) {
+    const module = array ? (this.sampleModule ??= this.device.createShaderModule({ code: sampleSource })) : this.shaderModule
+    const layout = array ? (this.samplePipelineLayout ??= this.device.createPipelineLayout({ bindGroupLayouts: [this.sampleLayout] })) : this.pipelineLayout
+    return this.device.createRenderPipeline({
+      layout,
+      vertex: { module, entryPoint: 'vertex' },
+      fragment: {
+        module,
+        entryPoint: 'fragment',
+        constants: { COLOR_MODE: mode },
+        targets: [{ format, blend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    })
+  }
+  /** Lazily compile linear/MSAA presenter pipelines only on first linearBlend request. */
+  private ensureLinearPipelines(samples: 1 | 4) {
+    const blend: GPUBlendState = {
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+    }
+    if (!this.linearPipeline) {
+      this.linearPipeline = this.createPresenterPipeline('rgba16float', 1)
+      this.linearBlendPipeline = this.createPresenterPipeline('rgba16float', 1, blend)
+      this.linearSourcePipeline = this.createPresenterPipeline('rgba16float', 0)
+      this.linearSourceBlendPipeline = this.createPresenterPipeline('rgba16float', 0, blend)
+      this.resolvePipeline = this.createPresenterPipeline(this.format, 2)
+    }
+    if (samples === 4 && !this.samplePipeline) {
+      this.samplePipeline = this.createPresenterPipeline('rgba16float', 0, undefined, true)
+      this.sampleBlendPipeline = this.createPresenterPipeline('rgba16float', 0, blend, true)
+      this.sampleResolvePipeline = this.createPresenterPipeline(this.format, 2, undefined, true)
+    }
+  }
   /** Lazily build the motion-preview affine pipeline. Nothing here is created
    * while the experiment is off, so the default presentation path is unchanged. */
   private ensureAffinePipeline() {
@@ -1501,6 +1517,7 @@ export class ResidentPresenter {
     }
     if(!linear&&rows.some(row=>row.entry.linear))throw Error('Linear retained layers require linear composition')
     const samples:1|4=linear&&rows.some(row=>row.entry.samples===4)?4:1
+    if (linear) this.ensureLinearPipelines(samples)
     const row = rows.length === 1 ? rows[0] : undefined
     const retainedViewport = !capture && !frame.interaction && !preview && !freshZoomBasis && !linear && row &&
       !row.item.blend && !row.constant && row.item.tile.zoom === view.zoom * dpr &&
@@ -1672,12 +1689,12 @@ export class ResidentPresenter {
       pass.setPipeline(
         linear
           ? row.entry.samples===4
-            ? row.item.blend?this.sampleBlendPipeline:this.samplePipeline
+            ? row.item.blend?this.sampleBlendPipeline!:this.samplePipeline!
             : row.entry.linear
-            ? row.item.blend?this.linearSourceBlendPipeline:this.linearSourcePipeline
+            ? row.item.blend?this.linearSourceBlendPipeline!:this.linearSourcePipeline!
             : row.item.blend
-            ? this.linearBlendPipeline
-            : this.linearPipeline
+            ? this.linearBlendPipeline!
+            : this.linearPipeline!
           : row.item.blend
             ? this.blendPipeline
             : this.pipeline,
@@ -1701,7 +1718,7 @@ export class ResidentPresenter {
           },
         ],
       })
-      resolve.setPipeline(samples===4?this.sampleResolvePipeline:this.resolvePipeline)
+      resolve.setPipeline(samples===4?this.sampleResolvePipeline!:this.resolvePipeline!)
       resolve.setBindGroup(0, this.linearTarget!.bind, [drawCount * 256])
       resolve.draw(6)
       resolve.end()

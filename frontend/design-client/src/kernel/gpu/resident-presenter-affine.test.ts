@@ -179,3 +179,48 @@ test('an ordinary backing does not substitute for an affine draw outside the vie
     f.presenter.dispose()
   }
 })
+
+test('constructor defers linear and MSAA pipelines until first linearBlend frame', () => {
+  const f = descriptorPresenter(() => {}, false)
+  try {
+    const raw = f.presenter as any
+    expect(raw.linearPipeline).toBeUndefined()
+    expect(raw.linearBlendPipeline).toBeUndefined()
+    expect(raw.samplePipeline).toBeUndefined()
+    const base = f.presenter.capture(16, 16, undefined, { owner: {}, contract: 'page' })
+    const overlay = f.presenter.capture(16, 16, undefined, { owner: {}, contract: 'page' })
+    const pipelines = vi.spyOn(f.device, 'createRenderPipeline')
+    // Ordinary SDR frame creates no linear/MSAA pipelines.
+    f.presenter.draw({
+      view: { x: 0, y: 0, zoom: 1 }, width: 16, height: 16, dpr: 1,
+      items: [{ active: true, layer: 0, gutter: 0, tile: { key: 'base', serial: 1, gpuTile: base.id, x: 0, y: 0, width: 16, height: 16, zoom: 1 } }],
+    })
+    expect(pipelines).toHaveBeenCalledTimes(0)
+    // First single-sample linearBlend frame lazily builds the 5 linear pipelines only.
+    f.presenter.draw({
+      view: { x: 0, y: 0, zoom: 1 }, width: 16, height: 16, dpr: 1, linearBlend: true,
+      items: [
+        { active: true, layer: 0, gutter: 0, tile: { key: 'base', serial: 1, gpuTile: base.id, x: 0, y: 0, width: 16, height: 16, zoom: 1 } },
+        { active: true, layer: 1, gutter: 0, blend: true, tile: { key: 'over', serial: 2, gpuTile: overlay.id, x: 0, y: 0, width: 16, height: 16, zoom: 1 } },
+      ],
+    })
+    expect(pipelines).toHaveBeenCalledTimes(5)
+    expect(raw.linearPipeline).toBeDefined()
+    expect(raw.linearBlendPipeline).toBeDefined()
+    expect(raw.samplePipeline).toBeUndefined()
+    // First 4-sample linearBlend frame lazily builds the 3 MSAA pipelines.
+    const msaa = f.presenter.capture(16, 16, undefined, { owner: {}, contract: 'page' }, true, 4)
+    f.presenter.draw({
+      view: { x: 0, y: 0, zoom: 1 }, width: 16, height: 16, dpr: 1, linearBlend: true,
+      items: [
+        { active: true, layer: 0, gutter: 0, tile: { key: 'msaa', serial: 3, gpuTile: msaa.id, x: 0, y: 0, width: 16, height: 16, zoom: 1 } },
+        { active: true, layer: 1, gutter: 0, blend: true, tile: { key: 'over', serial: 2, gpuTile: overlay.id, x: 0, y: 0, width: 16, height: 16, zoom: 1 } },
+      ],
+    })
+    expect(pipelines).toHaveBeenCalledTimes(8)
+    expect(raw.samplePipeline).toBeDefined()
+    expect(raw.sampleResolvePipeline).toBeDefined()
+  } finally {
+    f.presenter.dispose()
+  }
+})

@@ -1040,8 +1040,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       .replace('fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}', '')
     else if (this.displayMath) this.exactMotionSource = addressedCode
     const mask = this.device.createShaderModule({ code: maskShader, label: 'Stencil and cover' })
-    for (const m of [module, mask]) {
-      const info = await m.getCompilationInfo()
+    for (const info of await Promise.all([module.getCompilationInfo(), mask.getCompilationInfo()])) {
       const errors = info.messages.filter((m) => m.type === 'error')
       if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     }
@@ -1098,25 +1097,34 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
         (m) => m.type === 'error',
       )
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
-      this.areaPipeline = await this.device.createRenderPipelineAsync({
-        layout,
-        vertex: { module: areaModule, entryPoint: 'areaQuad' },
-        fragment: {
-          module: areaModule,
-          entryPoint: 'areaFragment',
-          targets: [{ format: this.layerFormat }],
-        },
-        primitive: { topology: 'triangle-list' },
-      })
-      if (this.managed) this.binaryAreaPipeline = await this.device.createRenderPipelineAsync({
-        layout, vertex: { module: areaModule, entryPoint: 'areaQuad' },
-        fragment: { module: areaModule, entryPoint: 'areaFragment', targets: [{ format: 'rgba8unorm' }] },
-        primitive: { topology: 'triangle-list' },
-      })
-      if (this.managed) this.scalarAreaPipeline = await this.device.createRenderPipelineAsync({
-        layout, vertex:{module:areaModule,entryPoint:'areaQuad'},
-        fragment:{module:areaModule,entryPoint:'areaFragment',targets:[{format:'r32float'}]},primitive:{topology:'triangle-list'},
-      })
+      const [area, binary, scalar] = await Promise.all([
+        this.device.createRenderPipelineAsync({
+          layout,
+          vertex: { module: areaModule, entryPoint: 'areaQuad' },
+          fragment: {
+            module: areaModule,
+            entryPoint: 'areaFragment',
+            targets: [{ format: this.layerFormat }],
+          },
+          primitive: { topology: 'triangle-list' },
+        }),
+        ...(this.managed ? [
+          this.device.createRenderPipelineAsync({
+            layout, vertex: { module: areaModule, entryPoint: 'areaQuad' },
+            fragment: { module: areaModule, entryPoint: 'areaFragment', targets: [{ format: 'rgba8unorm' }] },
+            primitive: { topology: 'triangle-list' },
+          }),
+          this.device.createRenderPipelineAsync({
+            layout, vertex:{module:areaModule,entryPoint:'areaQuad'},
+            fragment:{module:areaModule,entryPoint:'areaFragment',targets:[{format:'r32float'}]},primitive:{topology:'triangle-list'},
+          }),
+        ] : []),
+      ])
+      this.areaPipeline = area
+      if (this.managed) {
+        this.binaryAreaPipeline = binary
+        this.scalarAreaPipeline = scalar
+      }
     })
     if (this.managed) register('binary', () => {
       const device = this.device
@@ -1161,10 +1169,13 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       const make = (entryPoint: string) => this.device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint, targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
-      ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline] = await Promise.all([make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'), make('exactSolidPaintOver'), make('exactResolveStep'), make('exactShadowOver'), make('exactImageResolveStep')])
-      this.alphaResolvePipeline = await this.device.createRenderPipelineAsync({ layout,
-        vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'exactAlphaResolve', targets: [{ format: 'r32float' }] },
-        primitive: { topology: 'triangle-list' } })
+      ;[this.normalPipeline, this.copyPipeline, this.normalCornerPipeline, this.copyCornerPipeline, this.solidPaintOverPipeline, this.resolveStepPipeline, this.shadowOverPipeline, this.imageResolveStepPipeline, this.alphaResolvePipeline] = await Promise.all([
+        make('exactNormal'), make('exactPresent'), make('exactNormalCorner'), make('exactCopyCorner'),
+        make('exactSolidPaintOver'), make('exactResolveStep'), make('exactShadowOver'), make('exactImageResolveStep'),
+        this.device.createRenderPipelineAsync({ layout,
+          vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'exactAlphaResolve', targets: [{ format: 'r32float' }] },
+          primitive: { topology: 'triangle-list' } }),
+      ])
     }
     if (this.managed) this.overPipeline = this.normalPipeline!
     else {
@@ -1214,25 +1225,27 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       ),
       label: 'Analytic solid and gradient batch',
     })
-    for (const m of [solidModule, analyticModule]) {
-      const errors = (await m.getCompilationInfo()).messages.filter((msg) => msg.type === 'error')
+    for (const info of await Promise.all([solidModule.getCompilationInfo(), analyticModule.getCompilationInfo()])) {
+      const errors = info.messages.filter((msg) => msg.type === 'error')
       if (errors.length) throw new Error(errors.map((e) => `${e.lineNum}:${e.message}`).join('\n'))
     }
     const solidPipelineLayout = this.device.createPipelineLayout({
       bindGroupLayouts: [this.layout, this.solidLayout],
     })
-    this.solidPipeline = await this.device.createRenderPipelineAsync({
-      layout: solidPipelineLayout,
-      vertex: { module: solidModule, entryPoint: 'solidQuad' },
-      fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
-      primitive: { topology: 'triangle-list' },
-    })
-    this.analyticSolidPipeline = await this.device.createRenderPipelineAsync({
-      layout: solidPipelineLayout,
-      vertex: { module: analyticModule, entryPoint: 'quad' },
-      fragment: { module: analyticModule, entryPoint: 'analyticSolidFragment', targets: [{ format: this.layerFormat }] },
-      primitive: { topology: 'triangle-list' },
-    })
+    ;[this.solidPipeline, this.analyticSolidPipeline] = await Promise.all([
+      this.device.createRenderPipelineAsync({
+        layout: solidPipelineLayout,
+        vertex: { module: solidModule, entryPoint: 'solidQuad' },
+        fragment: { module: solidModule, entryPoint: 'solidFragment', targets: [{ format: this.layerFormat }] },
+        primitive: { topology: 'triangle-list' },
+      }),
+      this.device.createRenderPipelineAsync({
+        layout: solidPipelineLayout,
+        vertex: { module: analyticModule, entryPoint: 'quad' },
+        fragment: { module: analyticModule, entryPoint: 'analyticSolidFragment', targets: [{ format: this.layerFormat }] },
+        primitive: { topology: 'triangle-list' },
+      }),
+    ])
     })
     this.pipelines.register('opaque-solid', async () => {
       const module=this.device.createShaderModule({code:opaqueSolidShader,label:'Exact opaque four-sample group'})
@@ -1246,9 +1259,8 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       const op: GPUStencilOperation =
         rule === 'evenodd' ? 'invert' : rule === 'union' ? 'replace' : 'increment-wrap'
       const readMask = rule === 'evenodd' ? 1 : 255
-      this.maskPipelines.set(
-        rule,
-        await this.device.createRenderPipelineAsync({
+      const [maskPipeline, coverPipeline] = await Promise.all([
+        this.device.createRenderPipelineAsync({
           layout: maskLayout,
           vertex: {
             module: mask,
@@ -1277,10 +1289,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
             stencilWriteMask: readMask,
           },
         }),
-      )
-      this.coverPipelines.set(
-        rule,
-        await this.device.createRenderPipelineAsync({
+        this.device.createRenderPipelineAsync({
           layout: maskLayout,
           vertex: { module: mask, entryPoint: 'quad' },
           fragment: { module: mask, entryPoint: 'white', targets: [{ format: this.layerFormat }] },
@@ -1296,7 +1305,9 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
             stencilWriteMask: 0,
           },
         }),
-      )
+      ])
+      this.maskPipelines.set(rule, maskPipeline)
+      this.coverPipelines.set(rule, coverPipeline)
     })
     // Only programs required even for an empty viewport block device readiness.
     // All other exact programs are admitted from the compiled scene below.
@@ -1416,8 +1427,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.clippedViewport = displayOnly && this.queuedNativeInteractionPresentation && scene.queuedClippedMotion === true
     this.releasePose = this.clippedViewport || (displayOnly && this.queuedNativeInteractionPresentation &&
       scene.interactionRelease === true && scene.interactionFixedMask === true)
-    this.smallExactBoxRequested = displayOnly && scene.interactionFixedMask===true && this.queuedNativeInteractionPresentation &&
-      this.managed && !this.hdr && !this.displayMath && !scene.displayFilters
+    const interactionSmallBox = displayOnly && scene.interactionFixedMask===true && this.queuedNativeInteractionPresentation
     this.queuedInteractionPresentation = scene.interactionRetained === true && scene.nativeInteraction === true &&
       (scene.interactionFixedMask === true || scene.queuedClippedMotion === true) && !scene.softwareRaster
     const radiusLimit = scene.displayFilterRadiusLimit
@@ -1457,13 +1467,18 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.gaussianPrefixRequested = true
       }
       if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&gaussianPrefixDemand(n))this.gaussianPrefixRequested=true
-      if (n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur')) this.requiresExactBoxFilters = true
+      if (n.effects.some(effect => effect.visible && (effect.kind === 'gaussian-blur' ||
+          (!scene.integratedBlur && effect.radius > 0 &&
+            (effect.kind === 'blur' || effect.kind === 'background-blur' || effect.kind === 'shadow' || effect.kind === 'inner-shadow')))))
+        this.requiresExactBoxFilters = true
       const field=n.sourceFilterField
       const filterMasks=field?[field,...(field.additional??[])].flatMap(f=>f.masks.map(m=>m.path)):[]
       return [n.fill,...n.strokes.map(s=>s.path),...filterMasks]
     }).concat(Object.values(scene.shadowSpreadPaths ?? {}))
     this.variableFilterRequested = displayOnly && hasVariableFilter && !this.hdr && !this.displayMath &&
       !scene.softwareRaster && import.meta.env.VITE_DESIGN_VARIABLE_FILTER_CACHE !== '0'
+    this.smallExactBoxRequested = this.managed && !this.displayMath && !scene.displayFilters &&
+      (this.requiresExactBoxFilters || interactionSmallBox)
     // A masked bitmap can enter the exact small box pipeline on its first
     // rotation. Compile it on this display device while the existing canvas
     // pipelines prepare, without making the ordinary canvas frame await it.
@@ -1479,11 +1494,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
-    await this.pipelines.prepare(required)
-    if (this.sampleOnlyRequested && required.has('area')) {
-      await this.prepareSampleOnlyCoverage()
-      if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
-    }
     const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
@@ -1500,23 +1510,30 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !this.hdr && !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && scene.colorManagement?.documentSpace==='srgb'
     if (this.gestureSoftEffects||this.sourceSoftEffects) { modes.add(74); modes.add(75) }
     if(displayOnly && this.canvasBlurRequested && scene.sourceDetailTile && hasSourceFilters)modes.add(74)
-    if(displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly))await this.prepareSourceLayers()
-    if (displayOnly && scene.densePaint) {
-      await this.prepareDensePaint()
-      if (Object.keys(scene.densePaint.sources ?? {}).length >= 8) await this.prepareDensePairs()
-    }
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
-    await this.prepareModes(modes)
-    if (this.canvasBlurRequested) {
-      if (this.zoomFocusMaskRequested) {
-        modes.add(ZOOM_MASK_SUMMARY_MODE)
-        modes.add(ZOOM_MASK_COMPOSITE_MODE)
-      }
-      await this.prepareCanvasSpatialBlur(modes)
+    const spatialModes = this.canvasBlurRequested ? new Set(modes) : undefined
+    if (spatialModes && this.zoomFocusMaskRequested) {
+      spatialModes.add(ZOOM_MASK_SUMMARY_MODE)
+      spatialModes.add(ZOOM_MASK_COMPOSITE_MODE)
     }
-    if (displayImageRequested) await this.prepareDisplayImagePipeline()
+    const jobs: Promise<void>[] = [this.pipelines.prepare(required)]
+    if (this.sampleOnlyRequested && required.has('area')) {
+      jobs.push(this.prepareSampleOnlyCoverage().then(() => {
+        if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
+      }))
+    }
+    if (displayOnly && scene.sourceDetailTile || sourceSolidLayerDisplay(scene, this, displayOnly))
+      jobs.push(this.prepareSourceLayers())
+    if (displayOnly && scene.densePaint) {
+      const needsPairs = Object.keys(scene.densePaint.sources ?? {}).length >= 8
+      jobs.push(this.prepareDensePaint().then(() => needsPairs ? this.prepareDensePairs() : undefined))
+    }
+    jobs.push(this.prepareModes(modes))
+    if (spatialModes) jobs.push(this.prepareCanvasSpatialBlur(spatialModes))
+    if (displayImageRequested) jobs.push(this.prepareDisplayImagePipeline())
+    await Promise.all(jobs)
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -1550,11 +1567,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   private async prepareCanvasSpatialBlur(modes: Set<number>) {
     if (!this.displayImageBaseSource) return
-    // Mode 64 uses its radius field in the ordinary Sketch box shader.
-    for (const mode of [61, 62, ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE]) {
-      if (!modes.has(mode) || this.canvasSpatialPipelines.has(mode) || this.canvasSpatialFailed.has(mode)) continue
+    const build = async (mode: number) => {
+      if (!modes.has(mode) || this.canvasSpatialPipelines.has(mode) || this.canvasSpatialFailed.has(mode)) return
       const mask = mode === ZOOM_MASK_SUMMARY_MODE || mode === ZOOM_MASK_COMPOSITE_MODE
-      if (mask && !this.canvasSpatialPipelines.has(62)) continue
+      if (mask && !this.canvasSpatialPipelines.has(62)) return
       try {
         const device = this.device
         device.pushErrorScope('validation')
@@ -1578,6 +1594,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         console.warn('Canvas spatial blur unavailable; using exact filter', error)
       }
     }
+    // Mode 64 uses its radius field in the ordinary Sketch box shader.
+    await Promise.all([build(61), build(62)])
+    if (this.canvasSpatialPipelines.has(62))
+      await Promise.all([build(ZOOM_MASK_SUMMARY_MODE), build(ZOOM_MASK_COMPOSITE_MODE)])
   }
   /** Independent exact sample-only program; the original area pipeline remains
    * prepared. Tests may force the private enable bit off after preparing both,
@@ -1757,136 +1777,162 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         if (error) throw new Error(error.message)
         return value
       }
+      const displayJobs: Promise<void>[] = []
       if (this.pairDisplayTaps && !this.pairedDisplay && !this.pairedDisplayFailed) {
-        try {
-          const module = await validated(() => device.createShaderModule({ code: pairedDisplayFilterWgsl, label: 'Paired integrated display filter' }))
-          const pipeline = await validated(() => device.createRenderPipelineAsync({
-            layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
-            vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment', targets: [{ format: this.layerFormat }] },
-            primitive: { topology: 'triangle-list' },
-          }))
-          this.assertPipelinePublicationOwner(device)
-          this.pairedDisplay = pipeline
-        } catch (error) {
-          this.pairedDisplayFailed = true
-          console.warn('Paired integrated display filter unavailable; using integrated tent filter', error)
-        }
+        displayJobs.push((async () => {
+          try {
+            const module = await validated(() => device.createShaderModule({ code: pairedDisplayFilterWgsl, label: 'Paired integrated display filter' }))
+            const pipeline = await validated(() => device.createRenderPipelineAsync({
+              layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+              vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment', targets: [{ format: this.layerFormat }] },
+              primitive: { topology: 'triangle-list' },
+            }))
+            this.assertPipelinePublicationOwner(device)
+            this.pairedDisplay = pipeline
+          } catch (error) {
+            this.pairedDisplayFailed = true
+            console.warn('Paired integrated display filter unavailable; using integrated tent filter', error)
+          }
+        })())
       }
       if (!this.displayFilterPipeline) {
-        try {
-          const module = await validated(() => device.createShaderModule({ code: displayFilterWgsl, label: 'Canvas integrated tent' }))
-          if (bounded) {
-            const errors = (await module.getCompilationInfo()).messages.filter(message => message.type === 'error')
-            if (errors.length) throw new Error(errors.map(message => `${message.lineNum}:${message.message}`).join('\n'))
+        displayJobs.push((async () => {
+          try {
+            const module = await validated(() => device.createShaderModule({ code: displayFilterWgsl, label: 'Canvas integrated tent' }))
+            if (bounded) {
+              const errors = (await module.getCompilationInfo()).messages.filter(message => message.type === 'error')
+              if (errors.length) throw new Error(errors.map(message => `${message.lineNum}:${message.message}`).join('\n'))
+            }
+            this.displayFilterPipeline = await validated(() => device.createRenderPipelineAsync({
+              layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+              vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment', targets: [{ format: this.layerFormat }] },
+              primitive: { topology: 'triangle-list' },
+            }))
+          } catch (error) {
+            if (!bounded) throw error
+            this.boundedDisplayFilterFailed = true
+            if (this.displayFilterRadiusLimit !== undefined) this.displayFilters = false
+            console.warn('Bounded display filter unavailable; using exact filters', error)
           }
-          this.displayFilterPipeline = await validated(() => device.createRenderPipelineAsync({
-            layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
-            vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment', targets: [{ format: this.layerFormat }] },
-            primitive: { topology: 'triangle-list' },
-          }))
-        } catch (error) {
-          if (!bounded) throw error
-          this.boundedDisplayFilterFailed = true
-          if (this.displayFilterRadiusLimit !== undefined) this.displayFilters = false
-          console.warn('Bounded display filter unavailable; using exact filters', error)
-        }
+        })())
       }
+      if (displayJobs.length) await Promise.all(displayJobs)
       if (!bounded && !this.requiresExactBoxFilters) return
     }
+    const filterJobs: Promise<void>[] = []
     if (this.managed && !this.filterPipelines.length) {
-      const filterModule = this.device.createShaderModule({ code: exactFilterWgsl(this.certifiedFilter), label: 'Exact rational filter' })
-      const errors = (await filterModule.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-      if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
-      const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
-      this.filterPipelines = await Promise.all([0, 1, 2, 3].map((channel) => this.device.createRenderPipelineAsync({ layout,
-        vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
-          constants: { FILTER_CHANNEL: channel }, targets: [{ format: this.layerFormat, writeMask: 1 << channel }] },
-        primitive: { topology: 'triangle-list' } })))
-      this.scalarFilterPipeline = await this.device.createRenderPipelineAsync({ layout,
-        vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
-          constants: { FILTER_CHANNEL: 3 }, targets: [{ format: 'r32float' }] },
-        primitive: { topology: 'triangle-list' } })
+      filterJobs.push((async () => {
+        const filterModule = this.device.createShaderModule({ code: exactFilterWgsl(this.certifiedFilter), label: 'Exact rational filter' })
+        const errors = (await filterModule.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+        if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}:${m.message}`).join('\n'))
+        const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
+        const [c0, c1, c2, c3, scalar] = await Promise.all([
+          ...[0, 1, 2, 3].map((channel) => this.device.createRenderPipelineAsync({ layout,
+            vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
+              constants: { FILTER_CHANNEL: channel }, targets: [{ format: this.layerFormat, writeMask: 1 << channel }] },
+            primitive: { topology: 'triangle-list' } })),
+          this.device.createRenderPipelineAsync({ layout,
+            vertex: { module: filterModule, entryPoint: 'quad' }, fragment: { module: filterModule, entryPoint: 'fragment',
+              constants: { FILTER_CHANNEL: 3 }, targets: [{ format: 'r32float' }] },
+            primitive: { topology: 'triangle-list' } }),
+        ])
+        this.filterPipelines = [c0, c1, c2, c3]
+        this.scalarFilterPipeline = scalar
+      })())
     }
-    if (this.smallExactBoxRequested) await this.prepareSmallExactBox()
-    if (this.canvasBlurRequested && !this.canvasBlurRgbaPipeline && !this.canvasBlurPipelines.length && !this.canvasBlurFailed) {
-      try {
-        const device = this.device
-        const validated = async <T>(create: () => T | Promise<T>): Promise<T> => {
+    if (this.smallExactBoxRequested) filterJobs.push(this.prepareSmallExactBox())
+    if (this.canvasBlurRequested) {
+      filterJobs.push((async () => {
+        if (!this.canvasBlurRgbaPipeline && !this.canvasBlurPipelines.length && !this.canvasBlurFailed) {
+          try {
+            const device = this.device
+            const validated = async <T>(create: () => T | Promise<T>): Promise<T> => {
+              device.pushErrorScope('validation')
+              let pending: T | Promise<T>
+              try { pending = create() } catch (error) { await device.popErrorScope(); throw error }
+              const validation = device.popErrorScope(), [value, error] = await Promise.all([pending, validation])
+              if (error) throw Error(error.message)
+              return value
+            }
+            const module = await validated(() => device.createShaderModule({ code: exactFilterWgsl(this.certifiedFilter, true), label: 'Canvas rational-coefficient blur' }))
+            const info = await module.getCompilationInfo()
+            if (info.messages.some(m => m.type === 'error')) throw Error('Canvas blur shader validation failed')
+            const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
+            const color = (channel:number) => validated(() => device.createRenderPipelineAsync({ layout,
+              vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment',
+                constants: { FILTER_CHANNEL: channel }, targets: [{ format: this.layerFormat, writeMask: 1 << channel }] },
+              primitive: { topology: 'triangle-list' } }))
+            const rgbaPending = import.meta.env.VITE_DESIGN_CANVAS_BLUR_RGBA !== '0' ? (async () => {
+              const rgba = await validated(() => device.createShaderModule({code:exactFilterWgsl(this.certifiedFilter,true,true),label:'Canvas RGBA rational-coefficient blur'}))
+              const rgbaInfo=await rgba.getCompilationInfo()
+              if(rgbaInfo.messages.some(m=>m.type==='error'))throw Error('Canvas RGBA blur shader validation failed')
+              return validated(()=>device.createRenderPipelineAsync({layout,vertex:{module:rgba,entryPoint:'quad'},
+                fragment:{module:rgba,entryPoint:'fragmentRgba',targets:[{format:this.layerFormat}]},primitive:{topology:'triangle-list'}}))
+            })() : undefined
+            void rgbaPending?.catch(() => {})
+            const [alpha, scalar] = await Promise.all([color(3), validated(() => device.createRenderPipelineAsync({ layout,
+                vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment', constants: { FILTER_CHANNEL: 3 }, targets: [{ format: 'r32float' }] },
+                primitive: { topology: 'triangle-list' } }))])
+            this.assertPipelinePublicationOwner(device)
+            this.canvasBlurAlphaPipeline = alpha; this.canvasBlurScalarPipeline = scalar
+            if (rgbaPending) {
+              try {
+                const pipeline = await rgbaPending
+                this.assertPipelinePublicationOwner(device); this.canvasBlurRgbaPipeline = pipeline
+              } catch(error) { console.warn('Canvas RGBA blur unavailable; using channel filters', error) }
+            }
+            // RGBA is the preferred colour path. Its three RGB channel pipelines
+            // are only needed after explicit opt-out or failed RGBA compilation.
+            // Alpha-only RGBA and scalar targets retain their original reducers.
+            if(!this.canvasBlurRgbaPipeline){
+              const colors=await Promise.all([color(0),color(1),color(2)])
+              this.assertPipelinePublicationOwner(device);this.canvasBlurPipelines=[...colors,alpha]
+            }
+          } catch (error) {
+            this.canvasBlurFailed = true
+            this.canvasBlurPipelines = []
+            this.canvasBlurAlphaPipeline = undefined; this.canvasBlurScalarPipeline = undefined
+            console.warn('Canvas blur arithmetic unavailable; using exact filters', error)
+          }
+        }
+        if (import.meta.env.VITE_DESIGN_CANVAS_UNIFORM_BOX !== '0' && this.requiresExactBoxFilters &&
+            this.canvasBlurRgbaPipeline && !this.canvasUniformBoxPipeline && !this.canvasUniformBoxFailed) {
+          const device = this.device
           device.pushErrorScope('validation')
-          let pending: T | Promise<T>
-          try { pending = create() } catch (error) { await device.popErrorScope(); throw error }
-          const validation = device.popErrorScope(), [value, error] = await Promise.all([pending, validation])
-          if (error) throw Error(error.message)
-          return value
+          let pending: Promise<GPURenderPipeline>
+          try {
+            const module = device.createShaderModule({
+              code: exactFilterWgsl(this.certifiedFilter, true, true, true),
+              label: 'Canvas uniform Gaussian box',
+            })
+            pending = device.createRenderPipelineAsync({
+              layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
+              vertex: { module, entryPoint: 'quad' },
+              fragment: { module, entryPoint: 'fragmentRgba', targets: [{ format: this.layerFormat }] },
+              primitive: { topology: 'triangle-list' },
+            })
+          } catch (error) { pending = Promise.reject(error) }
+          const validation = device.popErrorScope()
+          try {
+            const [pipeline, error] = await Promise.all([pending, validation])
+            if (error) throw error
+            this.assertPipelinePublicationOwner(device)
+            this.canvasUniformBoxPipeline = pipeline
+          } catch (error) {
+            this.canvasUniformBoxFailed = true
+            console.warn('Canvas uniform box unavailable; using the general RGBA filter', error)
+          }
         }
-        const module = await validated(() => device.createShaderModule({ code: exactFilterWgsl(this.certifiedFilter, true), label: 'Canvas rational-coefficient blur' }))
-        const info = await module.getCompilationInfo()
-        if (info.messages.some(m => m.type === 'error')) throw Error('Canvas blur shader validation failed')
-        const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
-        const color = (channel:number) => validated(() => device.createRenderPipelineAsync({ layout,
-          vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment',
-            constants: { FILTER_CHANNEL: channel }, targets: [{ format: this.layerFormat, writeMask: 1 << channel }] },
-          primitive: { topology: 'triangle-list' } }))
-        const [alpha, scalar] = await Promise.all([color(3), validated(() => device.createRenderPipelineAsync({ layout,
-            vertex: { module, entryPoint: 'quad' }, fragment: { module, entryPoint: 'fragment', constants: { FILTER_CHANNEL: 3 }, targets: [{ format: 'r32float' }] },
-            primitive: { topology: 'triangle-list' } }))])
-        this.assertPipelinePublicationOwner(device)
-        this.canvasBlurAlphaPipeline = alpha; this.canvasBlurScalarPipeline = scalar
-        if(import.meta.env.VITE_DESIGN_CANVAS_BLUR_RGBA !== '0')try{
-          const rgba = await validated(() => device.createShaderModule({code:exactFilterWgsl(this.certifiedFilter,true,true),label:'Canvas RGBA rational-coefficient blur'}))
-          const rgbaInfo=await rgba.getCompilationInfo()
-          if(rgbaInfo.messages.some(m=>m.type==='error'))throw Error('Canvas RGBA blur shader validation failed')
-          const pipeline=await validated(()=>device.createRenderPipelineAsync({layout,vertex:{module:rgba,entryPoint:'quad'},
-            fragment:{module:rgba,entryPoint:'fragmentRgba',targets:[{format:this.layerFormat}]},primitive:{topology:'triangle-list'}}))
-          this.assertPipelinePublicationOwner(device);this.canvasBlurRgbaPipeline=pipeline
-        }catch(error){console.warn('Canvas RGBA blur unavailable; using channel filters',error)}
-        // RGBA is the preferred colour path. Its three RGB channel pipelines
-        // are only needed after explicit opt-out or failed RGBA compilation.
-        // Alpha-only RGBA and scalar targets retain their original reducers.
-        if(!this.canvasBlurRgbaPipeline){
-          const colors=await Promise.all([color(0),color(1),color(2)])
-          this.assertPipelinePublicationOwner(device);this.canvasBlurPipelines=[...colors,alpha]
-        }
-      } catch (error) {
-        this.canvasBlurFailed = true
-        this.canvasBlurPipelines = []
-        this.canvasBlurAlphaPipeline = undefined; this.canvasBlurScalarPipeline = undefined
-        console.warn('Canvas blur arithmetic unavailable; using exact filters', error)
-      }
+      })())
     }
-    if (import.meta.env.VITE_DESIGN_CANVAS_UNIFORM_BOX !== '0' && this.canvasBlurRequested && this.requiresExactBoxFilters &&
-        this.canvasBlurRgbaPipeline && !this.canvasUniformBoxPipeline && !this.canvasUniformBoxFailed) {
-      const device = this.device
-      device.pushErrorScope('validation')
-      let pending: Promise<GPURenderPipeline>
-      try {
-        const module = device.createShaderModule({
-          code: exactFilterWgsl(this.certifiedFilter, true, true, true),
-          label: 'Canvas uniform Gaussian box',
-        })
-        pending = device.createRenderPipelineAsync({
-          layout: device.createPipelineLayout({ bindGroupLayouts: [this.layout] }),
-          vertex: { module, entryPoint: 'quad' },
-          fragment: { module, entryPoint: 'fragmentRgba', targets: [{ format: this.layerFormat }] },
-          primitive: { topology: 'triangle-list' },
-        })
-      } catch (error) { pending = Promise.reject(error) }
-      const validation = device.popErrorScope()
-      try {
-        const [pipeline, error] = await Promise.all([pending, validation])
-        if (error) throw error
-        this.assertPipelinePublicationOwner(device)
-        this.canvasUniformBoxPipeline = pipeline
-      } catch (error) {
-        this.canvasUniformBoxFailed = true
-        console.warn('Canvas uniform box unavailable; using the general RGBA filter', error)
-      }
-    }
-    if (this.displayFilters && !bounded) return
-    if (this.prefixEnabled && prefixUseful && !this.prefix)
-      this.prefix = await TexturePrefix.create(this.device, (u) => this.uniform(u), prefixModule(this.certifiedFilter), false,
+    if (!(this.displayFilters && !bounded) && this.prefixEnabled && prefixUseful && !this.prefix) {
+      filterJobs.push(TexturePrefix.create(this.device, (u) => this.uniform(u), prefixModule(this.certifiedFilter), false,
         this.timingQueries ? (stage, width, height, radius, channel) =>
-          this.timestampWrites({ stage, mode: 22, width, height, radius, channel }) : undefined)
+          this.timestampWrites({ stage, mode: 22, width, height, radius, channel }) : undefined).then(prefix => {
+        this.prefix = prefix
+      }))
+    }
+    if (filterJobs.length) await Promise.all(filterJobs)
   }
   private byteTentEnabled() {
     return import.meta.env.VITE_DESIGN_BYTE_TENT_PREFIX === '1' &&
@@ -2045,7 +2091,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private canvasUniformBoxEligible(target: Texture, u: Float32Array, inputs: Texture[], smallExact = false) {
     const [source, kernel] = inputs
     const proof = kernel && this.boxKernels.get(kernel)
-    const coordinates = smallExact ? (u[39] === 1 || u[39] === 2) && (u[38] === 0 || u[38] === 1) :
+    const coordinates = smallExact ? (u[39] === 1 || u[39] === 2 || u[39] === 3) && (u[38] === 0 || u[38] === 1) :
       u[39] === 2 && u[38] === 0
     return coordinates && (u[37] === 0 || u[37] === 1) &&
       Number.isInteger(u[36]) && u[36] >= 1 && u[36] <= 24 &&
@@ -2568,7 +2614,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (bytes.length !== width * height * 4) throw new Error('无效的 RGBA8 数据纹理')
     // The synchronous upload captures these actual bytes. Keep only the
     // parser's small immutable coefficient proof, never an image-sized copy.
-    const box=(this.gaussianAutoEnabled||import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1')?uniformBoxRadius(bytes):undefined
+    const box = this.managed ? uniformBoxRadius(bytes) : undefined
     const packet = import.meta.env.VITE_DESIGN_PREFIX_TIGHT_BOUND === '1' && bytes.buffer instanceof ArrayBuffer
       ? certifyPrefixRationalBound(bytes) : undefined
     const wide=import.meta.env.VITE_DESIGN_WIDE_RATIONAL_PREFIX==='1'?(import.meta.env.VITE_DESIGN_LARGE_SHADOW_TENT==='1'?certifyShadowWidePrefix(bytes):import.meta.env.VITE_DESIGN_WIDE_RATIONAL_PREFIX_LARGE==='1'?certifyLargeWidePrefix(bytes):certifyWidePrefix(bytes)):undefined
@@ -2639,7 +2685,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!layout || logicalTexels! <= limit! || layout.height < 2 || layout.width !== width || layout.height !== height)
       throw new Error('Invalid exact filter packet row layout')
     // Parse the original packet only. Padding cannot grant or repair a proof.
-    const box=(this.gaussianAutoEnabled||import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1')?uniformBoxRadius(bytes):undefined
+    const box = this.managed ? uniformBoxRadius(bytes) : undefined
     const packet = import.meta.env.VITE_DESIGN_PREFIX_TIGHT_BOUND === '1' ? certifyPrefixRationalBound(bytes) : undefined
     let physical = bytes
     if (layout.physicalTexels !== logicalTexels) {
@@ -3354,43 +3400,71 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         }
       }
   }
+  private static readonly EMPTY_OFFSETS: number[] = []
   private bind(u: Float32Array, inputs: Texture[]) {
     const straight = this.managed && inputs[1] && this.straightSources.has(inputs[1]) ? inputs[1] : undefined
-    if (this.managed && inputs.some((texture, index) => index !== 1 && texture && this.straightSources.has(texture)))
-      throw Error('Straight RGBA byte image must be the hosted paint source')
+    if (this.managed) {
+      for (let i = 0; i < inputs.length; i++) {
+        if (i !== 1 && inputs[i] && this.straightSources.has(inputs[i]))
+          throw Error('Straight RGBA byte image must be the hosted paint source')
+      }
+    }
     if (straight && u[207] !== 1) throw Error('Straight RGBA byte image requires hosted byte sampling')
     const routed = hostedStraightFloatInputs(inputs, straight, this.blank)
     const byteImage = straight ? routed.byteImage : this.byteBlank
     if (straight && !byteImage) throw Error('Hosted byte image sampler is unavailable')
-    u[SCALAR_COVERAGE_UNIFORM]=routed.inputs.reduce((flags,t,i)=>flags|
-      (t?.scalarCoverage?1<<i:0)|(t?.transparentZero?1<<(i+4):0)|(t?.uniformColor?1<<(i+8):0),0)
+    let flags = 0
+    for (let i = 0; i < routed.inputs.length; i++) {
+      const t = routed.inputs[i]
+      if (!t) continue
+      if (t.scalarCoverage) flags |= 1 << i
+      if (t.transparentZero) flags |= 1 << (i + 4)
+      if (t.uniformColor) flags |= 1 << (i + 8)
+    }
+    u[SCALAR_COVERAGE_UNIFORM] = flags
     u[240] = this.managed ? 1 : 0
     u[253] = this.softwareRaster ? 1 : 0
     u[254] = 9
     u[255] = 19 // Exact sampler limb count; keep compiler loops bounded.
-    const uniform = this.uniform(u), textures = [0, 1, 2, 3].map(i => (routed.inputs[i] || this.blank).resource as GPUTexture)
+    const uniform = this.uniform(u)
+    const blankRes = this.blank.resource as GPUTexture
+    const t0 = (routed.inputs[0]?.resource as GPUTexture) || blankRes
+    const t1 = (routed.inputs[1]?.resource as GPUTexture) || blankRes
+    const t2 = (routed.inputs[2]?.resource as GPUTexture) || blankRes
+    const t3 = (routed.inputs[3]?.resource as GPUTexture) || blankRes
     const byteResource = byteImage ? byteImage.resource as GPUTexture : undefined
-    for (const resource of textures) this.noteUnsubmittedTexture(resource)
+    this.noteUnsubmittedTexture(t0)
+    this.noteUnsubmittedTexture(t1)
+    this.noteUnsubmittedTexture(t2)
+    this.noteUnsubmittedTexture(t3)
     this.noteUnsubmittedTexture(byteResource)
     const offset = this.dynamicUniformBindings ? 0 : uniform.offset
-    const create = () => this.device.createBindGroup({
-      layout: this.layout,
-      entries: [
+    const cache = this.bindingCache
+    const cacheEnabled = import.meta.env.VITE_DESIGN_BINDING_CACHE !== '0'
+    let key = ''
+    let group: GPUBindGroup | undefined
+    if (cacheEnabled) {
+      key = byteResource
+        ? `${cache.id(this.layout)}/${cache.id(uniform.buffer)}/${cache.id(this.curves!)}/${cache.id(t0)}/${cache.id(t1)}/${cache.id(t2)}/${cache.id(t3)}/${cache.id(byteResource)}:${offset}`
+        : `${cache.id(this.layout)}/${cache.id(uniform.buffer)}/${cache.id(this.curves!)}/${cache.id(t0)}/${cache.id(t1)}/${cache.id(t2)}/${cache.id(t3)}:${offset}`
+      group = cache.lookup(key)
+    }
+    if (!group) {
+      const entries: GPUBindGroupEntry[] = [
         { binding: 0, resource: { ...uniform, offset } },
-        ...[0, 1, 2, 3].map((i) => ({
-          binding: i === 3 ? 5 : i + 1,
-          resource: this.bindingCache.view(textures[i]),
-        })),
+        { binding: 1, resource: cache.view(t0) },
+        { binding: 2, resource: cache.view(t1) },
+        { binding: 3, resource: cache.view(t2) },
+        { binding: 5, resource: cache.view(t3) },
         { binding: 4, resource: { buffer: this.curves! } },
-        ...(byteResource ? [{ binding: 6, resource: this.bindingCache.view(byteResource) }] : []),
-      ],
-    })
-    let group: GPUBindGroup
-    const key = byteResource ? [this.layout, uniform.buffer, this.curves!, ...textures, byteResource] : [this.layout, uniform.buffer, this.curves!, ...textures]
-    if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') { this.bindingCache.groupCreates++; group = create() }
-    else group = this.bindingCache.group(key, offset, create)
-    const resources = byteResource ? [...textures, byteResource] : textures
-    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : [], resources }
+      ]
+      if (byteResource) entries.push({ binding: 6, resource: cache.view(byteResource) })
+      group = this.device.createBindGroup({ layout: this.layout, entries })
+      if (cacheEnabled) cache.insert(key, group)
+      else cache.groupCreates++
+    }
+    const resources = byteResource ? [t0, t1, t2, t3, byteResource] : [t0, t1, t2, t3]
+    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : WebGpuDriver.EMPTY_OFFSETS, resources }
   }
   solidBatchRemaining() {
     // Four sample planes share one data object. Only unique uploads consume
@@ -4013,9 +4087,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. Read statistics only at an existing
-    // completion boundary; never map the same staging buffer while in flight.
-    const readPrefixCounters = !!this.prefix?.scratchBytes && !!waitReason
+    // certified result or exact fallback. Read statistics only when local
+    // GPU diagnostics are explicitly enabled and at an existing completion
+    // boundary; never map the same staging buffer while in flight.
+    const readPrefixCounters = !!this.prefix?.scratchBytes && !!waitReason && gpuDiagnosticsEnabled()
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()
@@ -4040,14 +4115,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     } else if (waitReason) {
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
-      if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
-        // All commands in this scope have been submitted. Observe validation
-        // while the existing pose fence is in flight, and require both.
-        pendingValidation = this.popFrameScope().then(
-          value => ({status: 'fulfilled', value}),
-          reason => ({status: 'rejected', reason}),
-        )
-      }
+      // All commands in this scope have been submitted. Observe validation
+      // while the existing fence is in flight, and require both.
+      pendingValidation = this.popFrameScope().then(
+        value => ({status: 'fulfilled', value}),
+        reason => ({status: 'rejected', reason}),
+      )
       await coveredCompletion
       if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, epoch)
       if (this.lost) throw new Error('GPU 设备已丢失')
@@ -4068,15 +4141,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // is reclaimed only by the actual completed snapshot, never by this ACK.
     if (waitReason && !deferRelease || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
     if (readPrefixCounters) {
-      const counters=await this.prefix!.readCounters()
+      const counters = await this.prefix!.readCounters()
       this.prefixCounterSamples++
-      recordGpuDiagnostic('prefix',counters)
-      if(!gpuDiagnosticsEnabled())console.debug('DESIGN_GPU_PREFIX ' + JSON.stringify(counters))
-      if (!retainFilterScratch) this.prefix!.releaseScratch()
-    } else if (this.prefix?.scratchBytes) {
+      recordGpuDiagnostic('prefix', counters)
+    } else if (this.prefix?.scratchBytes && !waitReason) {
       this.prefixCounterDeferredFrames++
     }
-    if(waitReason&&!retainFilterScratch&&!deferRelease)this.boxPrefix?.release()
+    if (waitReason && !retainFilterScratch && !deferRelease) {
+      this.prefix?.releaseScratch()
+      this.boxPrefix?.release()
+    }
     if (timingRead) {
       await timingRead.mapAsync(GPUMapMode.READ)
       const values = new BigUint64Array(timingRead.getMappedRange())
@@ -4311,7 +4385,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.byteTentRecordingFailed = false
     this.submitEncoder()
     this.commandSubmissions = 1
-    await this.waitForQueue('initialization')
     this.submittedBoundaryReady = true
   }
   /** Reclaim frame-scoped resources: textures, MSAA/transient scratch, geometry

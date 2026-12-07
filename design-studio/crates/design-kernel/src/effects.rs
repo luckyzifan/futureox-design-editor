@@ -2032,6 +2032,14 @@ pub fn small_gaussian_kernel(sigma: f64, byte: bool) -> Option<Vec<u8>> {
     })
 }
 
+/// Certified Q48 enclosure packet for the same exact Q24 small-Gaussian kernel.
+/// Managed GPU passes use it in the 4-limb integer enclosure instead of falling
+/// straight through to the 44-limb arbitrary-precision reducer.
+pub fn certified_small_gaussian_kernel(sigma: f64) -> Option<Vec<u8>> {
+    let weights = small_gaussian_weights(sigma)?;
+    Some(crate::rational_filter::RationalKernel::from_q24(&weights).certified_encoded())
+}
+
 pub(crate) fn gaussian_surface_owned(mut out: Surface, sigma: f64, byte: bool) -> Result<Surface, String> {
     if let Some(weights) = small_gaussian_weights(sigma) {
         return small_gaussian_owned(out, &weights, byte);
@@ -2112,6 +2120,28 @@ fn small_gaussian_spreads_an_impulse_without_losing_extended_values() {
     assert_eq!(reverse.at(1, 2), reverse.at(-1, -2));
     assert_eq!(reverse.at(0, 0).0[1], 0.);
     assert!(small_gaussian_reach(2.0000000000000004).is_none());
+}
+
+#[test]
+fn certified_small_gaussian_kernel_encodes_exact_q48_weights() {
+    for sigma in [0.1, 0.5, 1., 1.5, 2.] {
+        let weights = small_gaussian_weights(sigma).unwrap();
+        let bytes = certified_small_gaussian_kernel(sigma).unwrap();
+        assert_eq!(bytes.len(), (4 + 2 * weights.len()) * 4);
+        let word = |i: usize| u32::from_le_bytes(bytes[i * 4..(i + 1) * 4].try_into().unwrap());
+        assert_eq!(word(0), 0x3834_5143);
+        assert_eq!(word(1) as usize, weights.len() - 1);
+        assert_eq!(word(2), 48);
+        let wide = word(3) == 64;
+        assert!(wide || word(3) == 0);
+        for (distance, &q24) in weights.iter().enumerate() {
+            let encoded = u64::from(word(4 + 2 * distance)) | (u64::from(word(5 + 2 * distance)) << 32);
+            let q48 = if wide { encoded >> 16 } else { encoded };
+            assert_eq!(q48, u64::from(q24) << 24);
+        }
+    }
+    assert!(certified_small_gaussian_kernel(0.05).is_none());
+    assert!(certified_small_gaussian_kernel(2.5).is_none());
 }
 fn blur_owned<const CHANNELS: usize>(mut out: Surface, sigma: f64) -> Result<Surface, String> {
     for radius in gaussian_box_radii(sigma)? {

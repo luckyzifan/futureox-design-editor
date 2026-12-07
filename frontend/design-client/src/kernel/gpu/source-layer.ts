@@ -9,6 +9,19 @@ export const SOURCE_IMAGE_LAYER_MODE = 77
 export const SOURCE_LAYER_FLOATS = (56 - 5) * 4
 const sampleOffsets = [[.375, .125], [.875, .375], [.125, .625], [.625, .875]]
 const rectWords = (r: Rect) => [r.x, r.y, r.w, r.h]
+const LINEAR_PHASE_CACHE_LIMIT = 256
+const linearPhaseCache = new Map<string, Float32Array>()
+const numPart = (v: number | undefined) => v === undefined ? 'u' : Object.is(v, -0) ? '-0' : String(v)
+function linearPhaseKey(r: Rect, m: readonly number[], size: readonly number[], angle: number | undefined,
+  transform: readonly number[] | undefined, stops: readonly { offset: number }[]): string {
+  let key = `${numPart(r.x)},${numPart(r.y)},${numPart(r.w)},${numPart(r.h)}|` +
+    `${numPart(m[0])},${numPart(m[1])},${numPart(m[2])},${numPart(m[3])},${numPart(m[4])},${numPart(m[5])}|` +
+    `${numPart(size[0])},${numPart(size[1])}|${numPart(angle)}|`
+  if (transform) key += `${numPart(transform[0])},${numPart(transform[1])},${numPart(transform[2])},${numPart(transform[3])},${numPart(transform[4])},${numPart(transform[5])}`
+  key += `|${stops.length}`
+  for (let i = 0; i < stops.length; i++) key += `,${numPart(stops[i].offset)}`
+  return key
+}
 const covers = (a: Rect | undefined, b: Rect) => a && a.x <= b.x && a.y <= b.y &&
   a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h
 
@@ -110,9 +123,19 @@ export function sourceLayer(node: GpuNode, programOffset: (path: PathMesh) => nu
     }
     let linear: Float32Array | undefined
     if (!radial) {
-      const parameters = JSON.stringify({ kind: 'linear', color: '#000000', angle: paint.angle, transform: paint.transform,
-        stops: paint.stops.map(s => ({ offset: s.offset, color: '#000000' })) })
-      linear = source_linear_phase_parameters(JSON.stringify(node.rect), new Float64Array(node.matrix), new Float64Array(node.size), parameters)
+      const key = linearPhaseKey(node.rect, node.matrix, node.size, paint.angle, paint.transform, paint.stops)
+      const hit = linearPhaseCache.get(key)
+      if (hit !== undefined) {
+        linear = hit
+      } else {
+        const parameters = JSON.stringify({ kind: 'linear', color: '#000000', angle: paint.angle, transform: paint.transform,
+          stops: paint.stops.map(s => ({ offset: s.offset, color: '#000000' })) })
+        const computed = source_linear_phase_parameters(JSON.stringify(node.rect), new Float64Array(node.matrix), new Float64Array(node.size), parameters)
+        if (computed.length !== 16) return
+        linear = computed.slice()
+        if (linearPhaseCache.size >= LINEAR_PHASE_CACHE_LIMIT) linearPhaseCache.delete(linearPhaseCache.keys().next().value!)
+        linearPhaseCache.set(key, linear)
+      }
       if (linear.length !== 16) return
     }
     for (let phase = 0; phase < 4; phase++) {

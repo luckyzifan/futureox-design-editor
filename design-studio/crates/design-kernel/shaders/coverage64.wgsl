@@ -57,20 +57,23 @@ fn cvWidth(integer:u32,right:vec2<u32>,left:vec2<u32>)->vec3<u32>{
 fn cvDifference(right:vec2<u32>,left:vec2<u32>)->vec3<u32>{return cvWidth(0u,right,left);}
 fn cvProduct(a:vec3<u32>,b:vec3<u32>)->f32{
  if(all(a.xy==vec2<u32>(0))||all(b.xy==vec2<u32>(0))){return 0.;}
- var words:array<u32,4>;
- for(var i:u32=0u;i<4u;i=i+1u){words[i]=0u;}
- for(var i:u32=0u;i<2u;i=i+1u){for(var j:u32=0u;j<2u;j=j+1u){
-  let product:vec2<u32>=wideMultiply(a[i],b[j]);
-  for(var part:u32=0u;part<2u;part=part+1u){var index:u32=i+j+part;var value:u32=product[part];
-   while(index<4u&&value!=0u){let old:u32=words[index];words[index]=old+value;value=select(0u,1u,words[index]<old);index=index+1u;}
-  }
- }}
- var top:u32=96u+highestBit(words[3]);
+ let p00:vec2<u32>=wideMultiply(a.x,b.x);
+ let p01:vec2<u32>=wideMultiply(a.x,b.y);
+ let p10:vec2<u32>=wideMultiply(a.y,b.x);
+ let p11:vec2<u32>=wideMultiply(a.y,b.y);
+ let w0:u32=p00.x;
+ let s1a:u32=p00.y+p01.x;let c1a:u32=select(0u,1u,s1a<p00.y);
+ let w1:u32=s1a+p10.x;let c1:u32=c1a+select(0u,1u,w1<s1a);
+ let s2a:u32=p01.y+p10.y;let c2a:u32=select(0u,1u,s2a<p01.y);
+ let s2b:u32=s2a+p11.x;let c2b:u32=c2a+select(0u,1u,s2b<s2a);
+ let w2:u32=s2b+c1;let c2:u32=c2b+select(0u,1u,w2<s2b);
+ let w3:u32=p11.y+c2;
+ var top:u32=96u+highestBit(w3);
  let shift:u32=top-52u;let offset:u32=shift-32u;
- var lo:u32=(words[1]>>offset)|(words[2]<<(32u-offset));
- var hi:u32=(words[2]>>offset)|(words[3]<<(32u-offset));
- let guard:bool=(words[1]&(1u<<(offset-1u)))!=0u;
- let sticky:bool=words[0]!=0u||(words[1]&((1u<<(offset-1u))-1u))!=0u;
+ var lo:u32=(w1>>offset)|(w2<<(32u-offset));
+ var hi:u32=(w2>>offset)|(w3<<(32u-offset));
+ let guard:bool=(w1&(1u<<(offset-1u)))!=0u;
+ let sticky:bool=w0!=0u||(w1&((1u<<(offset-1u))-1u))!=0u;
  if(guard&&(sticky||(lo&1u)!=0u)){let old:u32=lo;lo=lo+1u;if(lo<old){hi=hi+1u;}}
  var bits:u32=a.z+b.z-shift;
  if(hi>=0x200000u){lo=(lo>>1u)|(hi<<31u);hi=hi>>1u;bits=bits-1u;}

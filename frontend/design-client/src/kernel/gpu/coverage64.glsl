@@ -59,20 +59,23 @@ uvec3 cvWidth(uint integer,uvec2 right,uvec2 left){
 uvec3 cvDifference(uvec2 right,uvec2 left){return cvWidth(0u,right,left);}
 float cvProduct(uvec3 a,uvec3 b){
  if(all(equal(a.xy,uvec2(0)))||all(equal(b.xy,uvec2(0)))){return 0.;}
- uint words[4];
- for(uint i=0u;i<4u;i=i+1u){words[i]=0u;}
- for(uint i=0u;i<2u;i=i+1u){for(uint j=0u;j<2u;j=j+1u){
-  uvec2 product=wideMultiply(a[i],b[j]);
-  for(uint part=0u;part<2u;part=part+1u){uint index=i+j+part;uint value=product[part];
-   while(index<4u&&value!=0u){uint old=words[index];words[index]=old+value;value=rfSelect(0u,1u,words[index]<old);index=index+1u;}
-  }
- }}
- uint top=96u+highestBit(words[3]);
+ uvec2 p00=wideMultiply(a.x,b.x);
+ uvec2 p01=wideMultiply(a.x,b.y);
+ uvec2 p10=wideMultiply(a.y,b.x);
+ uvec2 p11=wideMultiply(a.y,b.y);
+ uint w0=p00.x;
+ uint s1a=p00.y+p01.x;uint c1a=rfSelect(0u,1u,s1a<p00.y);
+ uint w1=s1a+p10.x;uint c1=c1a+rfSelect(0u,1u,w1<s1a);
+ uint s2a=p01.y+p10.y;uint c2a=rfSelect(0u,1u,s2a<p01.y);
+ uint s2b=s2a+p11.x;uint c2b=c2a+rfSelect(0u,1u,s2b<s2a);
+ uint w2=s2b+c1;uint c2=c2b+rfSelect(0u,1u,w2<s2b);
+ uint w3=p11.y+c2;
+ uint top=96u+highestBit(w3);
  uint shift=top-52u;uint offset=shift-32u;
- uint lo=(words[1]>>offset)|(words[2]<<(32u-offset));
- uint hi=(words[2]>>offset)|(words[3]<<(32u-offset));
- bool guard=(words[1]&(1u<<(offset-1u)))!=0u;
- bool sticky=words[0]!=0u||(words[1]&((1u<<(offset-1u))-1u))!=0u;
+ uint lo=(w1>>offset)|(w2<<(32u-offset));
+ uint hi=(w2>>offset)|(w3<<(32u-offset));
+ bool guard=(w1&(1u<<(offset-1u)))!=0u;
+ bool sticky=w0!=0u||(w1&((1u<<(offset-1u))-1u))!=0u;
  if(guard&&(sticky||(lo&1u)!=0u)){uint old=lo;lo=lo+1u;if(lo<old){hi=hi+1u;}}
  uint bits=a.z+b.z-shift;
  if(hi>=0x200000u){lo=(lo>>1u)|(hi<<31u);hi=hi>>1u;bits=bits-1u;}

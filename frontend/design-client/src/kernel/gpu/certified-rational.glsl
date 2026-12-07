@@ -10,12 +10,11 @@ int cfSelect(int a,int b,bool s){return s?b:a;}
 // ONLY when both endpoints have identical finite binary32 bits; otherwise
 // caller executes its existing full rational filter. No native float error
 // estimate, TwoSum, FMA, rounding mode, or subnormal arithmetic is assumed.
-uint cfLower[4];
-uint cfUpper[4];
-uint cfWork[4];
 
-uint rfCertifiedLoad(uint index) {
- uvec2 dimensions=uvec2(textureSize(sourceC,0));
+uvec2 rfCertifiedDims() {
+ return uvec2(textureSize(sourceC,0));
+}
+uint rfCertifiedLoad(uint index,uvec2 dimensions) {
  ivec2 point=ivec2(int(index),0);
  if(dimensions.y>1u){point=ivec2(int(index%dimensions.x),int(index/dimensions.x));}
  uvec4 bytes=uvec4(round(texelFetch(sourceC,point,0)*255.));
@@ -28,78 +27,83 @@ vec4 rfCertifiedSource(vec2 point) {
  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(u[1].zw)))){return vec4(0);}
  return texelFetch(sourceA,q,0);
 }
-uint cfAdd(uint mantissa,uint low,uint high,uint shift,bool negative,bool upper) {
+uvec4 cfAdd(uvec4 acc,uint mantissa,uint low,uint high,uint shift,bool negative) {
  uvec2 a=bsMultiply(low,mantissa);uvec2 b=bsMultiply(high,mantissa);
  uint middle=a.y+b.x;
  uvec3 product=uvec3(a.x,middle,b.y+cfSelect(0u,1u,middle<a.y));
  // The caller proves shift <= 40. Assemble the shifted 72-bit product
- // once, then add/subtract all four limbs with a fixed carry chain. This is
- // the same signed modulo-2^128 sum as the former six partial-word loops;
- // the enclosure bound (<2^124) excludes signed overflow.
+ // once, then add/subtract all four limbs with a fixed carry chain in local
+ // registers. This is the same signed modulo-2^128 sum; the enclosure bound
+ // (<2^124) excludes signed overflow.
  uint offset=shift%32u;
  uvec4 words=uvec4(product.x<<offset,product.y<<offset,product.z<<offset,0u);
  if(offset!=0u){words=words|uvec4(0u,product.x>>(32u-offset),product.y>>(32u-offset),product.z>>(32u-offset));}
  if(shift>=32u){words=uvec4(0u,words.xyz);}
  uint carry=cfSelect(0u,1u,negative);
- uint old0=cfLower[0u];if(upper){old0=cfUpper[0u];}
  uint part0=words.x;if(negative){part0=~part0;}
- uint sum0=old0+part0;uint next0=sum0+carry;
- carry=cfSelect(0u,1u,sum0<old0||next0<sum0);
- if(upper){cfUpper[0u]=next0;}else{cfLower[0u]=next0;}
- uint old1=cfLower[1u];if(upper){old1=cfUpper[1u];}
+ uint sum0=acc.x+part0;uint next0=sum0+carry;
+ carry=cfSelect(0u,1u,sum0<acc.x||next0<sum0);
  uint part1=words.y;if(negative){part1=~part1;}
- uint sum1=old1+part1;uint next1=sum1+carry;
- carry=cfSelect(0u,1u,sum1<old1||next1<sum1);
- if(upper){cfUpper[1u]=next1;}else{cfLower[1u]=next1;}
- uint old2=cfLower[2u];if(upper){old2=cfUpper[2u];}
+ uint sum1=acc.y+part1;uint next1=sum1+carry;
+ carry=cfSelect(0u,1u,sum1<acc.y||next1<sum1);
  uint part2=words.z;if(negative){part2=~part2;}
- uint sum2=old2+part2;uint next2=sum2+carry;
- carry=cfSelect(0u,1u,sum2<old2||next2<sum2);
- if(upper){cfUpper[2u]=next2;}else{cfLower[2u]=next2;}
- uint old3=cfLower[3u];if(upper){old3=cfUpper[3u];}
+ uint sum2=acc.z+part2;uint next2=sum2+carry;
+ carry=cfSelect(0u,1u,sum2<acc.z||next2<sum2);
  uint part3=words.w;if(negative){part3=~part3;}
- uint sum3=old3+part3;uint next3=sum3+carry;
- carry=cfSelect(0u,1u,sum3<old3||next3<sum3);
- if(upper){cfUpper[3u]=next3;}else{cfLower[3u]=next3;}
- return 0u;
+ uint next3=acc.w+part3+carry;
+ return uvec4(next0,next1,next2,next3);
 }
 // The two coefficient endpoints differ by exactly one Q48 unit. Accumulate
 // the positive enclosure width separately instead of multiplying every tap by
 // q and q+1. The admitted span + ceil(log2(taps)) <= 51 keeps the positive width
 // below 75 bits, including up to 4097 taps.
-uint cfAddWidth(uint mantissa,uint shift) {
+uvec4 cfAddWidth(uvec4 acc,uint mantissa,uint shift) {
  uint low=0u;uint high=0u;
  if(shift>=32u){high=mantissa<<(shift-32u);}
  else{low=mantissa<<shift;if(shift!=0u){high=mantissa>>(32u-shift);}}
- uint old0=cfUpper[0];uint next0=old0+low;cfUpper[0]=next0;
- uint old1=cfUpper[1];uint sum1=old1+high;uint next1=sum1+cfSelect(0u,1u,next0<old0);cfUpper[1]=next1;
- cfUpper[2]=cfUpper[2]+cfSelect(0u,1u,sum1<old1||next1<sum1);
- return 0u;
+ uint next0=acc.x+low;
+ uint sum1=acc.y+high;uint next1=sum1+cfSelect(0u,1u,next0<acc.x);
+ uint next2=acc.z+cfSelect(0u,1u,sum1<acc.y||next1<sum1);
+ return uvec4(next0,next1,next2,acc.w);
 }
-uint cfRound(bool upper,int quantum) {
- for(uint j=0u;j<4u;j=j+1u){cfWork[j]=cfLower[j];if(upper){cfWork[j]=cfUpper[j];}}
- bool negative=(cfWork[3]&0x80000000u)!=0u;
+uint cfWordAt4(uvec4 v,uint i) {
+ if(i==0u){return v.x;}
+ if(i==1u){return v.y;}
+ if(i==2u){return v.z;}
+ return v.w;
+}
+uint cfRound(uvec4 val,int quantum) {
+ uvec4 work=val;
+ bool negative=(work.w&0x80000000u)!=0u;
  if(negative){
-  for(uint j=0u;j<4u;j=j+1u){cfWork[j]=~cfWork[j];}
-  uint carry=1u;uint j=0u;
-  while(j<4u&&carry!=0u){uint old=cfWork[j];cfWork[j]=old+carry;carry=cfSelect(0u,1u,cfWork[j]<old);j=j+1u;}
+  uvec4 inv=~work;
+  uint n0=inv.x+1u;uint c0=cfSelect(0u,1u,n0==0u);
+  uint n1=inv.y+c0;uint c1=cfSelect(0u,1u,n1<inv.y);
+  uint n2=inv.z+c1;uint c2=cfSelect(0u,1u,n2<inv.z);
+  work=uvec4(n0,n1,n2,inv.w+c2);
  }
- uint last=4u;
- for(uint j=0u;j<4u;j=j+1u){if(cfWork[j]!=0u){last=j;}}
+ uint last=4u;uint topWord=0u;
+ if(work.w!=0u){last=3u;topWord=work.w;}
+ else if(work.z!=0u){last=2u;topWord=work.z;}
+ else if(work.y!=0u){last=1u;topWord=work.y;}
+ else if(work.x!=0u){last=0u;topWord=work.x;}
  if(last==4u){return 0u;}
- int top=int(last*32u+bsHigh(cfWork[last]));
+ int top=int(last*32u+bsHigh(topWord));
  int exponent=top+quantum;
  int unit=max(exponent-23,-149);int shift=unit-quantum;
  uint mantissa=0u;
- if(shift<=0){mantissa=cfWork[0]<<uint(-shift);}
+ if(shift<=0){mantissa=work.x<<uint(-shift);}
  else if(shift<128){
   uint index=uint(shift)/32u;uint offset=uint(shift)%32u;
-  mantissa=cfWork[index]>>offset;
-  if(offset!=0u&&index+1u<4u){mantissa=mantissa|(cfWork[index+1u]<<(32u-offset));}
-  uint guard=uint(shift)-1u;uint bit=guard%32u;
-  bool guardBit=(cfWork[guard/32u]&(1u<<bit))!=0u;
-  bool sticky=(cfWork[guard/32u]&((1u<<bit)-1u))!=0u;
-  for(uint j=0u;j<guard/32u;j=j+1u){sticky=sticky||cfWork[j]!=0u;}
+  mantissa=cfWordAt4(work,index)>>offset;
+  if(offset!=0u&&index+1u<4u){mantissa=mantissa|(cfWordAt4(work,index+1u)<<(32u-offset));}
+  uint guard=uint(shift)-1u;uint gWord=guard/32u;uint bit=guard%32u;
+  uint gVal=cfWordAt4(work,gWord);
+  bool guardBit=(gVal&(1u<<bit))!=0u;
+  bool sticky=(gVal&((1u<<bit)-1u))!=0u;
+  if(gWord>0u){sticky=sticky||work.x!=0u;}
+  if(gWord>1u){sticky=sticky||work.y!=0u;}
+  if(gWord>2u){sticky=sticky||work.z!=0u;}
   if(guardBit&&(sticky||(mantissa&1u)!=0u)){mantissa=mantissa+1u;}
  }
  uint rawExponent=0u;if(exponent>=-126){rawExponent=uint(exponent+127);}
@@ -110,8 +114,9 @@ uint cfRound(bool upper,int quantum) {
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
 uvec2 rfCertifiedChannel(vec2 point,vec2 axis,uint channel) {
- uint reach=rfCertifiedLoad(1u);bool wide=rfCertifiedLoad(3u)==64u;
- if(rfCertifiedLoad(0u)!=0x38345143u||rfCertifiedLoad(2u)!=48u||reach>2048u){return uvec2(0u,0u);}
+ uvec2 dims=rfCertifiedDims();
+ uint reach=rfCertifiedLoad(1u,dims);bool wide=rfCertifiedLoad(3u,dims)==64u;
+ if(rfCertifiedLoad(0u,dims)!=0x38345143u||rfCertifiedLoad(2u,dims)!=48u||reach>2048u){return uvec2(0u,0u);}
  uint minimum=255u;uint maximum=0u;uint first=0u;bool same=true;
  for(int tap=-int(reach);tap<=int(reach);tap=tap+1){
   uint bits=floatBitsToUint(rfCertifiedSource(point+axis*float(tap))[channel]);
@@ -123,27 +128,29 @@ uvec2 rfCertifiedChannel(vec2 point,vec2 axis,uint channel) {
  }
  if(same||maximum==0u){return uvec2(first,1u);}
  if(maximum-minimum>min(40u,51u-(bsHigh(2u*reach)+1u))){return uvec2(0u,0u);}
- for(uint j=0u;j<4u;j=j+1u){cfLower[j]=0u;cfUpper[j]=0u;}
+ uvec4 lowerAcc=uvec4(0u);
+ uvec4 widthAcc=uvec4(0u);
  for(int tap=-int(reach);tap<=int(reach);tap=tap+1){
   uint bits=floatBitsToUint(rfCertifiedSource(point+axis*float(tap))[channel]);
   uint exponent=(bits>>23u)&255u;
   uint mantissa=(bits&0x7fffffu)|cfSelect(0u,0x800000u,exponent!=0u);
   if(mantissa==0u){continue;}
   uint at=4u+2u*uint(abs(tap));
-  uint rawLow=rfCertifiedLoad(at);uint rawHigh=rfCertifiedLoad(at+1u);
+  uint rawLow=rfCertifiedLoad(at,dims);uint rawHigh=rfCertifiedLoad(at+1u,dims);
   uint low=cfSelect(rawLow,(rawLow>>16u)|(rawHigh<<16u),wide);uint high=cfSelect(rawHigh,rawHigh>>16u,wide);
   if(high>65536u||(high==65536u&&low!=0u)){return uvec2(0u,0u);}
   uint upperLow=low+1u;uint upperHigh=high+cfSelect(0u,1u,upperLow==0u);
   uint shift=max(exponent,1u)-minimum;bool negative=(bits>>31u)!=0u;
-  if(negative){cfAdd(mantissa,upperLow,upperHigh,shift,true,false);}
-  else{cfAdd(mantissa,low,high,shift,false,false);}
-  cfAddWidth(mantissa,shift);
+  if(negative){lowerAcc=cfAdd(lowerAcc,mantissa,upperLow,upperHigh,shift,true);}
+  else{lowerAcc=cfAdd(lowerAcc,mantissa,low,high,shift,false);}
+  widthAcc=cfAddWidth(widthAcc,mantissa,shift);
  }
  // Upper = lower + sum(abs(sample)), in the shared Q48 integer quantum.
  // This is bit-for-bit the former per-tap upper sum, including cancellation.
- uint carry=0u;
- for(uint j=0u;j<4u;j=j+1u){uint old=cfUpper[j];uint sum=old+cfLower[j];uint next=sum+carry;
-  carry=cfSelect(0u,1u,sum<old||next<sum);cfUpper[j]=next;}
- uint lower=cfRound(false,int(minimum)-198);uint upper=cfRound(true,int(minimum)-198);
+ uint s0=widthAcc.x+lowerAcc.x;uint c0=cfSelect(0u,1u,s0<widthAcc.x);
+ uint t1=widthAcc.y+lowerAcc.y;uint s1=t1+c0;uint c1=cfSelect(0u,1u,t1<widthAcc.y||s1<t1);
+ uint t2=widthAcc.z+lowerAcc.z;uint s2=t2+c1;uint c2=cfSelect(0u,1u,t2<widthAcc.z||s2<t2);
+ uvec4 upperAcc=uvec4(s0,s1,s2,widthAcc.w+lowerAcc.w+c2);
+ uint lower=cfRound(lowerAcc,int(minimum)-198);uint upper=cfRound(upperAcc,int(minimum)-198);
  return uvec2(lower,cfSelect(0u,1u,lower==upper&&(lower&0x7f800000u)!=0x7f800000u));
 }

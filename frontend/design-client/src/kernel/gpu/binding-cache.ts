@@ -6,31 +6,67 @@ export class GpuBindingCache {
   private next = 0
   private views = new WeakMap<GPUTexture, GPUTextureView>()
   private groups = new Map<string, GPUBindGroup>()
+  private mruKey?: string
+  private mruGroup?: GPUBindGroup
   viewCreates = 0
   groupCreates = 0
   groupHits = 0
   constructor(readonly limit = 2048) {}
   begin() { this.viewCreates = this.groupCreates = this.groupHits = 0 }
-  clear() { this.groups.clear(); this.views = new WeakMap(); this.ids = new WeakMap(); this.next = 0 }
+  clear() {
+    this.groups.clear()
+    this.views = new WeakMap()
+    this.ids = new WeakMap()
+    this.next = 0
+    this.mruKey = undefined
+    this.mruGroup = undefined
+  }
   get size() { return this.groups.size }
+  id(resource: object): number {
+    let id = this.ids.get(resource)
+    if (id === undefined) { id = ++this.next; this.ids.set(resource, id) }
+    return id
+  }
   view(texture: GPUTexture) {
     let view = this.views.get(texture)
     if (!view) { view = texture.createView(); this.views.set(texture, view); this.viewCreates++ }
     return view
   }
-  group(resources: readonly object[], offset: number, create: () => GPUBindGroup) {
-    const key = resources.map(resource => {
-      let id = this.ids.get(resource)
-      if (id === undefined) { id = ++this.next; this.ids.set(resource, id) }
-      return id
-    }).join('/') + ':' + offset
-    const hit = this.groups.get(key)
-    if (hit) {
-      this.groups.delete(key); this.groups.set(key, hit); this.groupHits++; return hit
+  lookup(key: string): GPUBindGroup | undefined {
+    if (key === this.mruKey && this.mruGroup !== undefined) {
+      this.groupHits++
+      return this.mruGroup
     }
-    const group = create(); this.groupCreates++
-    if (this.groups.size >= this.limit) this.groups.delete(this.groups.keys().next().value!)
+    const hit = this.groups.get(key)
+    if (!hit) return undefined
+    this.groups.delete(key)
+    this.groups.set(key, hit)
+    this.mruKey = key
+    this.mruGroup = hit
+    this.groupHits++
+    return hit
+  }
+  insert(key: string, group: GPUBindGroup): GPUBindGroup {
+    this.groupCreates++
+    if (this.groups.size >= this.limit) {
+      const oldest = this.groups.keys().next().value!
+      this.groups.delete(oldest)
+      if (oldest === this.mruKey) { this.mruKey = undefined; this.mruGroup = undefined }
+    }
     this.groups.set(key, group)
+    this.mruKey = key
+    this.mruGroup = group
     return group
+  }
+  group(resources: readonly object[], offset: number, create: () => GPUBindGroup) {
+    let key = ''
+    for (let i = 0; i < resources.length; i++) {
+      if (i > 0) key += '/'
+      key += this.id(resources[i])
+    }
+    key += ':' + offset
+    const hit = this.lookup(key)
+    if (hit) return hit
+    return this.insert(key, create())
   }
 }
