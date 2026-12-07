@@ -819,7 +819,20 @@ impl Sessions {
                 .ok_or_else(|| issue("No large document history entry"))?;
                 let mut indices = Vec::new();
                 for p in 0..s.parts.len() {
-                    indices.push(rebuild_index(s, p, &next.changes[p], cancel)?);
+                    // Parts whose source pieces are pristine in both revisions share
+                    // the pristine index already installed; re-parsing them would
+                    // rebuild the same rows. A non-pristine side, or an installed
+                    // index whose extent no longer matches the pristine source,
+                    // still forces the full rebuild.
+                    let part = &s.parts[p];
+                    let reused = part.index.bytes == part.base_bytes
+                        && next.changes[p].is_pristine()
+                        && s.state.changes[p].is_pristine();
+                    indices.push(
+                        (!reused)
+                            .then(|| rebuild_index(s, p, &next.changes[p], cancel))
+                            .transpose()?,
+                    );
                 }
                 let mut undo = s.undo.clone();
                 let mut redo = s.redo.clone();
@@ -832,7 +845,9 @@ impl Sessions {
                 }
                 let value = commit(s, next, undo, redo, None, cancel)?;
                 for (part, index) in s.parts.iter_mut().zip(indices) {
-                    part.index = index;
+                    if let Some(index) = index {
+                        part.index = index;
+                    }
                 }
                 Ok(value)
             }
@@ -950,6 +965,10 @@ fn properties(s: &Session, p: usize, n: usize) -> Result<(String, Vec<String>)> 
     let part = &s.parts[p];
     let entry = part.index.entry(n, &s.directory)?;
     let mut file = File::open(s.directory.join(&part.file)).map_err(issue)?;
+    // One piece table for every field of this object instead of one per field.
+    let mut source = s.state.changes[p]
+        .reader(&mut file, part.base_bytes)
+        .map_err(issue)?;
     let mut text = String::from("{");
     let mut omitted = Vec::new();
     let children: Vec<Span> = part
@@ -973,9 +992,7 @@ fn properties(s: &Session, p: usize, n: usize) -> Result<(String, Vec<String>)> 
             }
             continue;
         }
-        let bytes = s.state.changes[p]
-            .fragment(&mut file, field.value, part.base_bytes)
-            .map_err(issue)?;
+        let bytes = large_json::read_fragment(&mut source, field.value).map_err(issue)?;
         if text.len() > 1 {
             text.push(',');
         }
@@ -1018,8 +1035,9 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
             "Edit existing properties here; select children separately",
         ));
     }
-    let mut next = s.state.clone();
     let mut edits = Vec::new();
+    // The object's record table is read once for every changed field.
+    let mut record = None;
     for (key, value) in &new {
         if old[key].get() == value.get() {
             continue;
@@ -1029,13 +1047,17 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
                 "JSON object identity/class cannot change in a property edit",
             ));
         }
-        let record = s.parts[p].index.entry(n, &s.directory)?;
+        let record = match &mut record {
+            Some(record) => record,
+            slot => slot.insert(s.parts[p].index.entry(n, &s.directory)?),
+        };
         let span = record.fields.iter().find(|f| &f.key == key).unwrap().value;
         edits.push((span, value.get().as_bytes().to_vec()));
     }
     if edits.is_empty() {
         return Ok(status(s));
     }
+    let mut next = s.state.clone();
     edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
     for (span, value) in &edits {
         next.changes[p]
@@ -1092,12 +1114,18 @@ fn adjusted_index(
     }
     Ok(index)
 }
+#[cfg(test)]
+thread_local! {
+    static INDEX_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn rebuild_index(
     s: &Session,
     p: usize,
     changes: &Changes,
     cancel: &AtomicBool,
 ) -> Result<DiskIndex> {
+    #[cfg(test)]
+    INDEX_REBUILDS.with(|count| count.set(count.get() + 1));
     let mut file = CheckedReader {
         inner: File::open(s.directory.join(&s.parts[p].file)).map_err(issue)?,
         cancel,
@@ -2086,6 +2114,126 @@ mod tests {
             call(&f, &undone, "large.children", json!({"query":"child"}))["total"],
             1
         );
+    }
+    fn write_two_page_sketch(path: &Path) {
+        let page = |id: &str, name: &str| {
+            format!(
+                r#"{{"_class":"page","do_objectID":"{id}","name":"page {name}","layers":[{{"_class":"rectangle","do_objectID":"{id}-layer","name":"{name} layer","frame":{{"x":0,"y":0,"width":10,"height":10}}}}]}}"#
+            )
+        };
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in [
+            ("meta.json".to_string(), br#"{"version":136}"#.to_vec()),
+            ("document.json".to_string(), br#"{"colorSpace":1,"pages":[]}"#.to_vec()),
+            ("pages/first.json".into(), page("page-1", "first").into_bytes()),
+            ("pages/second.json".into(), page("page-2", "second").into_bytes()),
+        ] {
+            zip.start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    #[test]
+    fn undo_rebuilds_only_parts_whose_pieces_changed() {
+        let f = Fixture::new();
+        let path = f.root.join("two-pages.sketch");
+        write_two_page_sketch(&path);
+        let status = f.open(path);
+        let listing = call(&f, &status, "large.children", json!({"query":"second layer"}));
+        assert_eq!(listing["total"], 1, "both page parts are indexed");
+        let key = listing["items"][0]["key"].as_str().unwrap();
+        let read = call(&f, &status, "large.read", json!({"key":key}));
+        let edited = read["json"].as_str().unwrap().replace("second layer", "edited layer");
+        let next = call(
+            &f,
+            &status,
+            "large.apply",
+            json!({"key":key,"json":edited,"expectedHash":read["hash"],"requestId":"two-part-edit"}),
+        );
+        INDEX_REBUILDS.with(|count| count.set(0));
+        let undone = call(&f, &next, "large.undo", json!({}));
+        assert_eq!(
+            INDEX_REBUILDS.with(|count| count.get()),
+            1,
+            "the untouched page part keeps its pristine index"
+        );
+        assert_eq!(
+            call(&f, &undone, "large.children", json!({"query":"second layer"}))["total"],
+            1
+        );
+        assert_eq!(
+            call(&f, &undone, "large.children", json!({"query":"edited layer"}))["total"],
+            0
+        );
+        assert_eq!(
+            call(&f, &undone, "large.children", json!({"query":"first layer"}))["total"],
+            1
+        );
+        INDEX_REBUILDS.with(|count| count.set(0));
+        let redone = call(&f, &undone, "large.redo", json!({}));
+        assert_eq!(INDEX_REBUILDS.with(|count| count.get()), 1);
+        assert_eq!(
+            call(&f, &redone, "large.children", json!({"query":"edited layer"}))["total"],
+            1
+        );
+        assert_eq!(
+            call(&f, &redone, "large.children", json!({"query":"first layer"}))["total"],
+            1
+        );
+    }
+    #[test]
+    fn undo_rebuilds_a_part_whose_installed_index_left_the_pristine_extent() {
+        let f = Fixture::new();
+        let path = f.root.join("stale-index.json");
+        fs::write(&path, br#"{"layers":[{"id":"a","name":"child"}]}"#).unwrap();
+        let status = f.open(path);
+        // Undo to the state already installed: the skip needs a pristine index,
+        // so a part whose index extent no longer matches its source is rebuilt.
+        {
+            let mut slot = f.sessions.current.lock().unwrap();
+            let s = slot.as_mut().unwrap();
+            assert_eq!(s.parts[0].index.bytes, s.parts[0].base_bytes);
+            s.parts[0].index.bytes += 1;
+            s.undo.push(s.state.clone());
+        }
+        INDEX_REBUILDS.with(|count| count.set(0));
+        let undone = call(&f, &status, "large.undo", json!({}));
+        assert_eq!(INDEX_REBUILDS.with(|count| count.get()), 1);
+        let slot = f.sessions.current.lock().unwrap();
+        let s = slot.as_ref().unwrap();
+        assert_eq!(s.parts[0].index.bytes, s.parts[0].base_bytes);
+        drop(slot);
+        assert_eq!(
+            call(&f, &undone, "large.children", json!({"query":"child"}))["total"],
+            1
+        );
+    }
+    #[test]
+    fn search_matches_long_names_insensitively_to_case() {
+        let f = Fixture::new();
+        let path = f.root.join("long-names.json");
+        let long = "İstanbul Çok Uzun Katman Adı 🙂 With Mixed Case";
+        fs::write(&path, json!({"layers":[{"id":"a","name":long}]}).to_string()).unwrap();
+        let status = f.open(path);
+        for (query, expected) in [
+            // Rust lowercases İ to i plus a combining dot, so ASCII "istanbul"
+            // does not match this name; İSTANBUL lowercases to the same bytes.
+            ("istanbul", false),
+            ("İSTANBUL", true),
+            ("katman adı", true),
+            ("🙂 with", true),
+            ("WARM", false),
+        ] {
+            let total = call(&f, &status, "large.children", json!({"query":query}))["total"]
+                .as_u64()
+                .unwrap();
+            assert_eq!(total, u64::from(expected), "query {query}");
+        }
     }
     struct Fixture {
         root: PathBuf,
