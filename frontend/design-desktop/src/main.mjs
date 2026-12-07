@@ -189,6 +189,8 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -204,6 +206,7 @@ const MIME = {
   '.woff': 'font/woff',
   '.ico': 'image/x-icon',
 }
+let smokeProtocolFailures = 0
 let window
 let backend
 const sqliteCodec = createWorkspaceSqliteCodec()
@@ -1510,11 +1513,16 @@ async function buildWindow() {
         const response = await serveRenderCheck(request)
         if (response) return response
       }
-      if (request.method !== 'GET' || !isAppResource(request.url))
+      if (request.method !== 'GET' || !isAppResource(request.url)) {
+        if (smoke) smokeProtocolFailures++
         return new Response('Forbidden', { status: 403 })
+      }
       const resource = await resourcePath(rendererRoot, request.url)
       const mime = MIME[path.extname(resource)]
-      if (!mime) return new Response('Not found', { status: 404 })
+      if (!mime) {
+        if (smoke) smokeProtocolFailures++
+        return new Response('Not found', { status: 404 })
+      }
       const bytes = await readFile(resource)
       const asset = new URL(request.url)
       const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
@@ -1529,6 +1537,7 @@ async function buildWindow() {
         },
       })
     } catch {
+      if (smoke) smokeProtocolFailures++
       return new Response('Not found', { status: 404 })
     }
   })
@@ -2296,9 +2305,12 @@ async function runSmoke() {
     const deadline = Date.now() + 30000;
     const ready = () => !!document.querySelector('.app-shell[data-desktop-ready="true"]');
     const home = () => !!document.querySelector('.local-home');
+    const homeAlerts = () => [...document.querySelectorAll('.local-home [role="alert"], .local-home-error')]
+      .map(el => el.textContent?.trim() || '').filter(Boolean);
     const surface = () => document.querySelector('.kernel-presentation[data-presentation-ready="true"][data-presentation-backend="cpu"] canvas.kernel-surface[data-renderer="cpu"]');
     let requestedNewDesign = false;
     while ((!ready() || home() || !surface()) && Date.now() < deadline) {
+      if (homeAlerts().length) break;
       if (ready() && home() && !requestedNewDesign) {
         const button = document.querySelector('button[data-testid="home-new-design"]:enabled');
         if (button) {
@@ -2311,12 +2323,13 @@ async function runSmoke() {
     const frame = surface();
     return { url: location.href, bridge: window.coreDesktop?.version,
       node: typeof window.require, process: typeof window.process,
-      ready: ready(), home: home(), requestedNewDesign, presentationReady: !!frame,
+      ready: ready(), home: home(), homeAlerts: homeAlerts(), requestedNewDesign, presentationReady: !!frame,
       text: document.body.innerText.slice(0, 1000), canvas: document.querySelectorAll('canvas').length,
       renderBackend: frame?.dataset.renderer, renderMs: Number(frame?.dataset.renderMs) };
   })()`)
   const preferences = window.webContents.getLastWebPreferences()
   const health = await backend.request('health')
+  report.protocolFailures = smokeProtocolFailures
   report.preferences = {
     sandbox: preferences.sandbox,
     contextIsolation: preferences.contextIsolation,
@@ -2328,6 +2341,8 @@ async function runSmoke() {
     report.bridge !== 1 ||
     report.node !== 'undefined' ||
     report.process !== 'undefined' ||
+    smokeProtocolFailures !== 0 ||
+    report.homeAlerts.length !== 0 ||
     !report.ready ||
     report.home ||
     !report.requestedNewDesign ||

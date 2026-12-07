@@ -30,7 +30,9 @@ function checkSnapshot(input, opening) {
 function bundled(url) {
   if (!isAppResource(url)) return false
   const { pathname } = new URL(url)
-  return pathname === '/prototype.html' || pathname === '/fonts/NotoSansSC.ttf' ||
+  if (pathname.split('/').includes('..')) return false
+  return pathname === '/prototype.html' ||
+    /^\/fonts\/[A-Za-z0-9_./-]+\.ttf$/.test(pathname) ||
     pathname === '/kernel/design_kernel_bg.wasm' ||
     /^\/assets\/[A-Za-z0-9_.-]+\.(js|css|wasm|woff2?|ttf|png|svg)$/.test(pathname)
 }

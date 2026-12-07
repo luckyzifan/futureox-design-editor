@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { buildInputs, buildOutput, buildProfile } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar } from './install-sidecar.mjs'
+import { stageRendererBuild } from './renderer-staging.mjs'
 import { spawnSync } from 'node:child_process'
 import { mkdir, writeFile, copyFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -35,20 +36,22 @@ function run(command, args, cwd) {
 // Build the existing React client and its real Rust/WASM kernel, not a second renderer.
 run(bun, ['run', 'build:kernel'], path.join(core, 'frontend/design-client'))
 run(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client'))
-run(
-  bun,
-  [
-    'run',
-    'vite',
-    'build',
-    '--base',
-    './',
-    '--outDir',
-    path.join(output, 'renderer'),
-    '--emptyOutDir',
-  ],
-  path.join(core, 'frontend/design-client'),
-)
+await stageRendererBuild(output, (stagedRenderer) => {
+  run(
+    bun,
+    [
+      'run',
+      'vite',
+      'build',
+      '--base',
+      './',
+      '--outDir',
+      stagedRenderer,
+      '--emptyOutDir',
+    ],
+    path.join(core, 'frontend/design-client'),
+  )
+})
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three.
 const cargoProfileFlags =
