@@ -342,6 +342,18 @@ impl Read for RangeReader<'_> {
         Ok(n)
     }
 }
+/// Read the eight magic bytes from the store's first byte, whatever the
+/// handle's ambient cursor is. Unix uses `pread`; Windows uses `seek_read`,
+/// which moves the shared file cursor, so this must not be cursor-relative.
+fn read_magic_at_zero(file: &File, magic: &mut [u8; 8]) -> io::Result<()> {
+    RangeReader {
+        file,
+        position: 0,
+        end: 8,
+    }
+    .read_exact(magic)
+}
+
 struct MerkleFold {
     levels: [Option<[u8; 32]>; 64],
 }
@@ -724,6 +736,15 @@ impl ReadStats {
 }
 pub struct Reader {
     file: File,
+    /// Second handle on the same store, opened beside `file`. Windows
+    /// `seek_read` moves the handle's own file cursor, so the decode worker
+    /// and the caller (which also seeks its handle for the index and node
+    /// paths) must not share one. Unix `pread` is positional and never keeps
+    /// this handle.
+    #[cfg(windows)]
+    worker: std::sync::Arc<File>,
+    /// Store magic, re-read from byte 0 on every worker handle.
+    magic: [u8; 8],
     prefix: Descriptor,
     index_offset: u64,
     tree_offset: u64,
@@ -781,15 +802,7 @@ impl Reader {
         // Address byte 0 explicitly: the envelope/directory probes above read
         // through `RangeReader`, whose Windows implementation advances this
         // handle's file cursor, so the magic cannot assume it is still at 0.
-        #[cfg(windows)]
-        RangeReader {
-            file: &file,
-            position: 0,
-            end: 8,
-        }
-        .read_exact(&mut magic)?;
-        #[cfg(not(windows))]
-        file.read_exact(&mut magic)?;
+        read_magic_at_zero(&file, &mut magic)?;
         if &magic != MAGIC && &magic != GEOMETRY_MAGIC && &magic != IMAGE_MAGIC && &magic != LEGACY_MAGIC {
             return Err(invalid("Invalid scene store format"));
         }
@@ -816,8 +829,30 @@ impl Reader {
             return Err(invalid("Invalid scene store ranges"));
         }
         let index_root = footer[56..88].try_into().unwrap();
+        // A Windows decode worker needs its own handle: `seek_read` moves a
+        // handle's cursor, so sharing one with the scanning caller makes the
+        // two read positions race. Open it now, beside the first handle,
+        // while the path is known to address this store; a later replacement
+        // of the path then cannot redirect the worker, and the size/magic
+        // check still proves both handles describe the same file.
+        #[cfg(windows)]
+        let worker = {
+            let handle = File::open(path)?;
+            if handle.metadata()?.len() != expected.bytes {
+                return Err(invalid("Scene store size changed"));
+            }
+            let mut worker_magic = [0; 8];
+            read_magic_at_zero(&handle, &mut worker_magic)?;
+            if worker_magic != magic {
+                return Err(invalid("Scene store format changed"));
+            }
+            std::sync::Arc::new(handle)
+        };
         Ok(Self {
             file,
+            #[cfg(windows)]
+            worker,
+            magic,
             prefix: expected.clone(),
             index_offset,
             tree_offset,
@@ -1091,6 +1126,14 @@ impl Reader {
     pub fn read_node(&mut self, id: &str, cancel: &AtomicBool) -> io::Result<Option<Node>> {
         match self.find_row(id,cancel)? {Some(row)=>self.node(id,row,cancel).map(Some),None=>Ok(None)}
     }
+    /// The worker's own handle on this store (see [`Reader::worker`]).
+    /// Cloned as an `Arc` so the worker owns it without borrowing the rest of
+    /// the reader (the caller mutably borrows image and geometry caches).
+    #[cfg(windows)]
+    pub(super) fn worker_file(&self) -> std::sync::Arc<File> {
+        std::sync::Arc::clone(&self.worker)
+    }
+
     fn find_row(&mut self,id:&str,cancel:&AtomicBool)->io::Result<Option<Row>> {
         #[cfg(feature="mapped-source-snapshot")]
         if let Some(directory)=&self.directory {check(cancel)?;return Ok(directory.row(id));}

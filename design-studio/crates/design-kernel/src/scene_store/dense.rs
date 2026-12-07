@@ -169,6 +169,13 @@ impl Assembly<'_> {
 
 pub(super) fn read(reader: &mut Reader, cancel: &AtomicBool, parallel: bool) -> io::Result<BTreeMap<String, Node>> {
     let file = &reader.file;
+    // Windows positional reads move the shared file cursor, so a decoder
+    // worker owns a separate handle rather than racing the caller's cursor
+    // (see `Reader::worker_file`). A handle that cannot be reopened or does
+    // not match the opened store fails closed instead of decoding from the
+    // caller's handle.
+    #[cfg(windows)]
+    let worker_file = if parallel { Some(reader.worker_file()) } else { None };
     let decoder = reader.node_decoder;
     let shared = reader.shared;
     let mut scan = Scan {
@@ -198,9 +205,15 @@ pub(super) fn read(reader: &mut Reader, cancel: &AtomicBool, parallel: bool) -> 
             let (send, receive) = mpsc::sync_channel::<Vec<Row>>(0);
             let (reply, result) = mpsc::sync_channel(1);
             let stop = stop.clone();
+            #[cfg(windows)]
+            let worker_handle = worker_file.as_ref();
             std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
                     let _cancel = crate::render_cancellation::SharedCancelGuard::bind(stop);
+                    // Windows: decode from the worker's own handle so its
+                    // positional reads never move the scanner's cursor.
+                    #[cfg(windows)]
+                    let file = worker_handle.map(|handle| &**handle).unwrap_or(file);
                     while let Ok(rows) = receive.recv() {
                         if reply.send(decode(file, &rows, shared, decoder, cancel)).is_err() {
                             break;

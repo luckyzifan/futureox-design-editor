@@ -408,6 +408,40 @@ fn native_dense_load_keeps_cross_batch_references_order_and_authentication() {
     assert!(reader.into_source_document(&cancel).err().unwrap().to_string().contains("content changed"));
 }
 
+/// The parallel dense decode must equal the serial reader, whatever handle
+/// each Windows decoder worker owns. The printed stage split is local
+/// evidence, not a benchmark gate.
+#[test]
+fn parallel_dense_load_matches_the_serial_reader() {
+    let fixture = Fixture::new();
+    let cancel = AtomicBool::new(false);
+    let mut doc = document(3000);
+    let name = "scene-window-node-payload-".repeat(140);
+    for node in doc.nodes.values_mut() {
+        node.name = name.clone();
+    }
+    let receipt = fixture.write(&doc);
+    let reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
+    assert!(reader.index_offset - reader.metadata_end >= 8 * 1024 * 1024);
+    let started = std::time::Instant::now();
+    let (parallel, _) = reader.into_source_document(&cancel).unwrap();
+    let parallel_ms = started.elapsed().as_secs_f64() * 1e3;
+    let mut reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
+    let started = std::time::Instant::now();
+    let serial = reader.read_all_nodes(&cancel).unwrap();
+    let serial_ms = started.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(
+        serde_json::to_vec(&parallel.nodes).unwrap(),
+        serde_json::to_vec(&serial).unwrap(),
+        "parallel and serial dense decodes restore the same nodes in order"
+    );
+    eprintln!(
+        "scene store dense decode, {} nodes and {} bytes: serial {serial_ms:.1} ms, parallel {parallel_ms:.1} ms",
+        doc.nodes.len(),
+        receipt.bytes
+    );
+}
+
 #[test]
 fn shared_images_are_authenticated_lazy_and_restore_original_arcs_and_bytes() {
     let fixture=Fixture::new();let mut doc=document(3);
