@@ -44,6 +44,8 @@
 
 选择能实际命中改动路径的检查。纯文档修改核对内容、链接和展示即可；行为修复应给出同一输入下的「旧版失败、新版通过」。
 
+日常回归用 `node scripts/run-regression-suite.mjs --tier=fast`。复用桌面构建做像素与性能 A/B 时，使用[本地回归与实窗性能验收](docs/verification/LOCAL_REGRESSION_FLOW.zh-CN.md)的用例入口。
+
 ```bash
 # 相机交接的定向 CPU / jsdom 回归示例
 cd frontend/design-client

@@ -4,7 +4,8 @@ import { writeFileSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { runRegressionSuite } from './run-regression-suite.mjs'
+import { REGRESSION_STAGES, runRegressionSuite } from './run-regression-suite.mjs'
+import { runBoundedCommand } from './lib/bounded-command.mjs'
 
 function makeBufferStream() {
   let text = ''
@@ -158,4 +159,27 @@ test('run-regression-suite: propagates stage failure and marks subsequent stages
   assert.equal(report.stages[0].status, 'FAILED')
   assert.equal(report.stages[1].status, 'NOT_RUN')
   assert.equal(report.stages[1].reason, 'aborted_after_earlier_stage_failure')
+})
+
+test('all named tiers have deadlines and the fast tier needs no compiler or generated artifacts', () => {
+  for (const stage of REGRESSION_STAGES) {
+    assert.ok(stage.timeoutMs > 0)
+    if (stage.tiers.length) assert.ok(stage.commands.every(command =>
+      command.cmd !== 'cargo' && !command.args.some(arg => arg === 'build' || arg.startsWith('build:'))))
+    if (stage.tiers.includes('fast')) {
+      assert.ok(!stage.prerequisites?.some(file => /generated|\.wasm|\/dist\//.test(file)))
+      assert.ok(!stage.commands.some(command => command.args.some(arg =>
+        ['test:renderer-contracts', 'test:node-entries', 'typecheck'].includes(arg))))
+    }
+  }
+})
+
+test('a hanging test child exits with the deadline status', async () => {
+  const started = performance.now()
+  const result = await runBoundedCommand(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    timeoutMs: 150, stdio: 'ignore',
+  })
+  assert.equal(result.status, 124)
+  assert.equal(result.timedOut, true)
+  assert.ok(performance.now() - started < 6000)
 })

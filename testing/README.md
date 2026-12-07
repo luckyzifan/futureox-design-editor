@@ -2,6 +2,8 @@
 
 从仓库根目录执行以下命令。测试规范和发布门槛分别见测试贡献指南和渲染优先验收规范。
 
+使用[本地回归与实窗性能验收](../docs/verification/LOCAL_REGRESSION_FLOW.zh-CN.md)选择快跑、现成 Electron 产物对照和性能用例。
+
 ## 准备依赖
 
 使用仓库固定的 Rust 工具链、Node.js 24+、Bun 1.4+、Python 3 和 `wasm-bindgen-cli 0.2.130`。以下命令用于首次配置和 WASM 重建。[Rust 工具链](../rust-toolchain.toml)

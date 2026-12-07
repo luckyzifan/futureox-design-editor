@@ -3,6 +3,7 @@
 // loading, unused bundled font pruning, Undo/Redo font reactivation, immutable
 // design-app:// font caching, and native .fig / .sketch export + re-import parity.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -303,6 +304,12 @@ try {
   await page.getByRole('button', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
   await expect.poll(() => existsSync(sketchOut) && statSync(sketchOut).size > 1000, { timeout: 45_000 }).toBe(true)
 
+  if (process.env.SKETCHTOOL) {
+    const tool = process.env.SKETCHTOOL
+    const version = execFileSync(tool, ['--version'], { encoding: 'utf8', timeout: 5000 })
+    assert.match(version, /2026\.4\.1 \(238420\)/)
+    execFileSync(tool, ['migrate', sketchOut], { timeout: 25_000 })
+  }
   const sketchEntries = unzipSync(await readFile(sketchOut))
   const sketchDoc = JSON.parse(strFromU8(sketchEntries['document.json']))
   const robotoRef = (sketchDoc.fontReferences || []).find((r) => r.fontFamilyName === 'Roboto')

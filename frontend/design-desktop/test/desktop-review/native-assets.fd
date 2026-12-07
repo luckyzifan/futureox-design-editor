@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 38,
+  "rasterProfile": "analytic",
+  "id": "731EE4BA-3C6F-4DD5-9B97-000000000020",
+  "name": "Desktop review synthetic assets",
+  "pages": [
+    {
+      "id": "731EE4BA-3C6F-4DD5-9B97-000000000021",
+      "name": "Review",
+      "children": [
+        "731EE4BA-3C6F-4DD5-9B97-000000000022",
+        "731EE4BA-3C6F-4DD5-9B97-000000000023"
+      ],
+      "background": "#ffffff"
+    }
+  ],
+  "designSystem": {
+    "collections": {
+      "palette": {
+        "name": "Review Palette",
+        "modes": [
+          "Day",
+          "Night"
+        ],
+        "defaultMode": "Day"
+      }
+    },
+    "activeModes": {
+      "palette": "Day"
+    },
+    "variables": {
+      "accent": {
+        "name": "Review/Accent",
+        "kind": "color",
+        "collection": "palette",
+        "values": {
+          "Day": "#14acc3",
+          "Night": "#b99af0"
+        }
+      }
+    },
+    "styles": {
+      "violet": {
+        "name": "Review/Violet Surface",
+        "kind": "paint",
+        "value": [
+          {
+            "id": "017f24bb-520e-40f5-bdca-dbea68cea583",
+            "kind": "solid",
+            "color": "#7c5cd6",
+            "opacity": 1,
+            "visible": true,
+            "angle": 90,
+            "stops": [
+              {
+                "offset": 0,
+                "color": "#7c5cd6"
+              },
+              {
+                "offset": 1,
+                "color": "#f5b8dc"
+              }
+            ],
+            "fit": "cover",
+            "blend": "normal"
+          }
+        ]
+      }
+    }
+  },
+  "nodes": {
+    "731EE4BA-3C6F-4DD5-9B97-000000000022": {"id":"731EE4BA-3C6F-4DD5-9B97-000000000022","kind":"rectangle","name":"Bound Accent","transform":[1,0,0,1,24,24],"width":178,"height":136,"children":[],"visible":true,"locked":false,"opacity":1,"blend":"normal","fills":[{"id":"59d0eedd-255b-4d4f-a947-bd5871f7bb78","kind":"solid","color":"#14acc3","opacity":1,"visible":true,"angle":90,"stops":[{"offset":0,"color":"#14acc3"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}],"strokes":[],"effects":[],"radii":[0,0,0,0],"smoothing":0,"clip":false,"mask":false,"points":3,"innerRadius":0.45,"text":"双击编辑文字","fontSize":28,"bindings":{"fills.0.color":"accent"}},
+    "731EE4BA-3C6F-4DD5-9B97-000000000023": {"id":"731EE4BA-3C6F-4DD5-9B97-000000000023","kind":"frame","name":"Shared Style Frame","transform":[1,0,0,1,240,24],"width":178,"height":136,"children":[],"visible":true,"locked":false,"opacity":1,"blend":"normal","fills":[{"id":"ed5cd0ac-6214-40a3-b515-c51cdb69b245","kind":"solid","color":"#7c5cd6","opacity":1,"visible":true,"angle":90,"stops":[{"offset":0,"color":"#7c5cd6"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}],"strokes":[],"effects":[],"radii":[0,0,0,0],"smoothing":0,"clip":true,"mask":false,"points":3,"innerRadius":0.45,"text":"双击编辑文字","fontSize":28,"styleRefs":{"fills":"violet"},"variableModes":{"palette":"Night"}}
+  }
+}
