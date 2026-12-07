@@ -1,3 +1,4 @@
+import { desktopProductName } from '../src/app-identity.mjs'
 import { assertPackagedFfmpeg } from './ffmpeg-bundle.mjs'
 import { verifyMcp } from './mcp-bundle.mjs'
 import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transport.mjs'
@@ -30,7 +31,8 @@ const buildTag = process.argv.find(value => value.startsWith('--build-tag='))?.s
 if (buildTag !== undefined && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(buildTag)) throw new Error('Invalid build tag')
 const local = process.argv.includes('--local')
 if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select only one package variant')
-const packageName = exact ? 'futureox-desgin Exact' : preview ? 'futureox-desgin Preview' : 'futureox-desgin'
+const product = desktopProductName()
+const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` : product
 const outputRoot = path.join(desktop, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : []))
 const bundle = path.resolve(
   process.argv.slice(2).find(value => !value.startsWith('--')) || path.join(outputRoot, `${packageName}-${process.platform}-${process.arch}`),
@@ -92,7 +94,7 @@ try {
     'Build inputs changed; rebuild before packaging',
   )
   manifest.build = build
-  if (local) assert.equal(build.profile, 'release', 'futureox-desgin must use a release Rust sidecar')
+  if (local) assert.equal(build.profile, 'release', 'The desktop package must use a release Rust sidecar')
   if (process.platform === 'darwin') {
     const plist = path.join(bundle, `${packageName}.app/Contents/Info.plist`)
     const result = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', shell: false })
@@ -144,7 +146,7 @@ try {
   )
   await verifyMcp(core, path.join(resources, 'design-mcp'))
   const executable = process.platform === 'darwin' ? path.join(resources, '../MacOS/futureox-desgin')
-    : path.join(bundle, process.platform === 'win32' ? 'futureox-desgin.exe' : 'futureox-desgin')
+    : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin')
   await verifyPackagedMcpTransport({ resources, executable, hostSource: temporary })
   manifest.checks.push('packaged Electron stdio + loopback HTTP discovery, reads and resource revocation')
   manifest.artifacts['app.asar'] = sha(await readFile(archive))

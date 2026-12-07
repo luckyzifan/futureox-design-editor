@@ -272,3 +272,42 @@ test('switching presentation presets updates selected rectangles and retires the
     await act(async () => { interfacePreference.set({ uiMode: previous }) })
   }
 })
+
+test('Sketch move drag preserves chromeHoldIdentity across resting size-badge toggle while resize releases GPU outline ownership', async () => {
+  const { interfacePreference } = await import('./interface-preference')
+  const previous = interfacePreference.getSnapshot().uiMode
+  const board = node('frame', 20, 20, 40, 40)
+  const sibling = node('frame', 100, 20, 40, 40)
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    await render([board, sibling])
+    await act(async () => editor.select([board.id]))
+    const before = boundary.props.overlay
+    await present(before)
+    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).toBeNull()
+    expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('0')
+
+    // Starting and moving a drag in Sketch shows the live size pill (honoring
+    // Sketch move semantics) while keeping chromeHoldIdentity invariant so
+    // ResidentCompositeSurface's holdMove retains stationary GPU artboard titles.
+    await act(async () => pointer('pointerdown', 120, 120))
+    await act(async () => pointer('pointermove', 160, 140))
+    await flushFrames()
+    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).not.toBeNull()
+    expect(boundary.props.overlay.uiIdentity).not.toBe(before.uiIdentity)
+    expect(boundary.props.overlay.chromeHoldIdentity).toBe(before.chromeHoldIdentity)
+    await act(async () => pointer('pointercancel', 160, 140))
+
+    // Starting and moving a resize drag releases stale gpuSelectionOwnsOutline so DOM box tracks live resize.
+    await present(before)
+    const handle = mount.querySelector('[data-testid="resize-2"]')!
+    await act(async () => pointer('pointerdown', 240, 240, {}, handle))
+    await act(async () => pointer('pointermove', 280, 280))
+    await flushFrames()
+    expect(mount.querySelector('[data-testid="canvas-selection-outline"]')?.getAttribute('opacity')).toBe('1')
+    expect(mount.querySelector('[data-testid="canvas-selection-size"]')).not.toBeNull()
+    await act(async () => pointer('pointercancel', 280, 280))
+  } finally {
+    await act(async () => { interfacePreference.set({ uiMode: previous }) })
+  }
+})

@@ -80,6 +80,24 @@ test('pending queue is bounded and all requests fail after backend loss', async 
   await client.stop()
   assert.deepEqual(await Promise.all(pending), Array(8).fill('BACKEND_TIMEOUT'))
 })
+test('windows termination kills the owned process tree', async () => {
+  const fixture = fake()
+  fixture.process.pid = 4242
+  const killed = []
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', {
+    ...fixture,
+    platform: 'win32',
+    killTree: async (pid) => {
+      killed.push(pid)
+      queueMicrotask(() => {
+        fixture.process.emit('exit', null, null)
+        fixture.process.emit('close', null, null)
+      })
+    },
+  })
+  assert.equal(await client.stop(), true)
+  assert.deepEqual(killed, [4242])
+})
 test('split frames are assembled and unknown IDs fail closed', async () => {
   const fixture = fake({ respond: false })
   const client = new Sidecar('/trusted/backend', '/trusted/recovery', fixture)

@@ -73,6 +73,7 @@ export const BUILD_FILES = [
   'frontend/design-desktop/vendor/ffmpeg/darwin-arm64/README.md',
   'frontend/design-desktop/vendor/ffmpeg/darwin-x64/README.md',
   'frontend/design-desktop/vendor/ffmpeg/win32-x64/README.md',
+  'frontend/design-desktop/vendor/ffmpeg/win32-x64/source.json',
 ]
 
 export function buildProfile(args) {

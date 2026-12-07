@@ -8,13 +8,14 @@ import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 // Exercise the production component's React layout effects and release calls;
 // no GPU/device timing is claimed. Only unrelated interaction/content services
 // and the worker transport are controlled.
-const interactionState = vi.hoisted(() => ({ tiles: [] as any[], active: false }))
-vi.mock('./resident-presentation', () => ({ ResidentPresentation: class { stage() { return undefined } resolve() {} snapshotResolver() { return () => undefined } } }))
+const interactionState = vi.hoisted(() => ({ tiles: [] as any[], active: false, onAcceptInput: undefined as undefined | (() => void) }))
+vi.mock('./resident-presentation', () => ({ ResidentPresentation: class { stage() { return undefined } rejectsAcknowledgement() { return false } resolve() {} snapshotResolver() { return () => undefined } } }))
 vi.mock('./content-plane', () => ({ registerContentPlane: () => () => {} }))
 vi.mock('./interaction-renderer', () => ({ InteractionRenderer: class {
   get tiles() { return interactionState.tiles }
   ready=false; lastSampleMs=0; lastSampleCompileMs=0; lastSampleGraphMs=0; lastSampleCheckpointMs=0
   dispose() {} prepare() {} items() { return interactionState.active ? interactionState.tiles.map(tile => ({ tile, active: true, layer: 0, blend: true, gutter: 0 })) : null }
+  acceptPresentedInput() { interactionState.onAcceptInput?.() }
 } }))
 vi.mock('./page-translation', () => ({ PageTranslation: class { tiles=[]; prepare() { return false } clear() {} } }))
 const roots: ReturnType<typeof createRoot>[] = []
@@ -24,14 +25,14 @@ beforeEach(() => {
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event'])
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
 })
-afterEach(async () => { for (const root of roots) await act(async () => root.unmount()); roots.length=0; interactionState.tiles=[]; interactionState.active=false; dom.window.close(); vi.unstubAllGlobals() })
-function harness(parentOwnsResidentTile?: (id: number) => boolean) {
+afterEach(async () => { for (const root of roots) await act(async () => root.unmount()); roots.length=0; interactionState.tiles=[]; interactionState.active=false; interactionState.onAcceptInput=undefined; dom.window.close(); vi.unstubAllGlobals() })
+function harness(parentOwnsResidentTile?: (id: number) => boolean, onPresented?: () => void) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLCanvasElement.prototype.transferControlToOffscreen = vi.fn(() => ({} as OffscreenCanvas))
   const node=document.createElement('div'); document.body.append(node)
   const root=createRoot(node); roots.push(root)
   const client={ attachPresentation:vi.fn(), present:vi.fn(), releasePresented:vi.fn(), importPresentation:vi.fn(), presentationDiagnosticsEnabled:()=>false }
-  const props={ client, items:[], view:{x:0,y:0,zoom:1},width:100,height:100,dpr:1,pageId:'A',rasterProfile:'exact',backend:'webgpu',sourceDocument:{},translationItems:[],allowPageTranslation:false,onReady:vi.fn(),onGone:vi.fn(),onFailure:vi.fn(),presentation:null, parentOwnsResidentTile }
+  const props={ client, items:[], view:{x:0,y:0,zoom:1},width:100,height:100,dpr:1,pageId:'A',rasterProfile:'exact',backend:'webgpu',sourceDocument:{},translationItems:[],allowPageTranslation:false,onReady:vi.fn(),onGone:vi.fn(),onFailure:vi.fn(),onPresented,presentation:null, parentOwnsResidentTile }
   return { client, props, async unmount() { await act(async () => root.unmount()); roots.splice(roots.indexOf(root),1) }, async render(items:any[]) { await act(async () => root.render(<ResidentCompositeSurface {...props as any} items={items} />)) } }
 }
 const item=(serial:number,gpuTile:number)=>({tile:{serial,gpuTile,key:`tile-${serial}`,x:0,y:0,width:10,height:10,zoom:1,bytes:new Uint8Array()},active:true,layer:0})
@@ -128,4 +129,17 @@ test('deferred coverage uses input identity for recovery without acknowledging v
   await act(async()=>client.onPresentation({coverageDeferred:1,interactionCoverageMissing:true,
     input:{owner:client.presentationInputOwner,sequence:10,at:performance.now()}}))
   expect(document.querySelector<HTMLCanvasElement>('.kernel-compositor')!.dataset.contentSequence).toBe('0')
+})
+
+test('onPresentation publishes camera/document state before acceptPresentedInput advances DOM feedback', async () => {
+  const order: string[] = []
+  interactionState.onAcceptInput = () => order.push('acceptPresentedInput')
+  const h = harness(undefined, () => order.push('onPresented'))
+  await h.render([item(1, 77)])
+  const client = h.client as any
+  await act(async () => client.onPresentation({
+    presented: { view: { x: 0, y: 0, zoom: 1 }, width: 100, height: 100, dpr: 1, interaction: true, ids: [77] },
+    input: { owner: client.presentationInputOwner, sequence: 3, at: performance.now() },
+  }))
+  expect(order).toEqual(['onPresented', 'acceptPresentedInput'])
 })

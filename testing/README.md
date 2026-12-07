@@ -15,6 +15,29 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 (cd frontend/design-desktop && bun install --frozen-lockfile)
 ```
 
+Windows（PowerShell）用同样的命令；`bun` 与 `node` 都在 PATH 上即可：
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+Push-Location frontend/design-client; bun install --frozen-lockfile; bun run build:kernel; Pop-Location
+Push-Location frontend/design-desktop; bun install --frozen-lockfile; Pop-Location
+```
+
+`.sh` 入口（`test-high-zoom.sh`、`test-new-features.sh`）需要 Git for Windows 提供的
+`bash`。Windows 上可用等价包装脚本，参数原样转发：
+
+```powershell
+powershell -NoProfile -File test-high-zoom.ps1 --list
+powershell -NoProfile -File test-new-features.ps1 --log-dir .	est-results
+```
+
+没有 `bash.exe` 时包装脚本以退出码 2 失败并说明原因，不会伪装成已运行。MCP
+的 `test:integration` 在 Windows 使用命名管道（`\.\pipeutureox-design-*`），
+Unix 套接字的权限与符号链接用例在 Windows 显式跳过并给出理由。桌面宿主全套
+单测在 Windows 使用 `npm run test:windows-ci`：它运行能通过的套件，并逐条打印
+被排除套件或单个用例的原因（见 `frontend/design-desktop/test/windows-ci-exclusions.mjs`）。
+
 Rust 变更后，从当前源码重建用于前端测试的 WASM 和受影响的原生程序。只跑 Node 合约时，按具体测试安装依赖。包含 Git LFS 指针的外部夹具需先取回对应文件。测试脚本按原始错误报告缺少的构建、库或输入。
 
 ## 按改动选择入口

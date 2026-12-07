@@ -157,3 +157,52 @@ test.each(['shadow','background-blur','mask'] as const)('native affine %s depend
   }
  }finally{live.free();fresh.free()}
 })
+
+test('resolveResidentOverlayFrame fails closed on slotless interactive rebase without wiping settled or pre-translated overlays', () => {
+  const f = fixture(), camera: Matrix = [2, 0, 0, 2, 0, 0], pose: Matrix = [1, 0, 0, 1, 35, 22]
+  const fake = (id: string, matrix: Matrix, children: string[]) => ({ id, matrix, children, fills: [], strokes: [], effects: [] })
+  const compiled = {
+    view: { x: camera[4], y: camera[5], zoom: camera[0] }, roots: [f.parent.id], interactionSelection: [f.selected.id],
+    nodes: {
+      [f.parent.id]: fake(f.parent.id, multiply(camera, f.parent.transform), [f.selected.id]),
+      [f.selected.id]: fake(f.selected.id, multiply(camera, multiply(f.parent.transform, pose)), []),
+    },
+  } as unknown as import('./gpu/types').GpuScene
+  const transforms = { [f.selected.id]: f.selected.transform }, owner = {}, cache = new FrozenResidentOverlayPoses()
+  const makeFrame = (overrides: Record<string, unknown> = {}) => ({
+    view: { x: 0, y: 0, zoom: 1 }, width: 300, height: 200, dpr: 1, interaction: true,
+    overlay: { pixelGrid: false, transforms },
+    items: [{ active: true, layer: 1, tile: { key: 'live', serial: 1, gpuTile: 41, x: 0, y: 0, width: 300, height: 200, zoom: 1 } }],
+    ...overrides,
+  }) as unknown as import('./gpu/resident-presenter').ResidentFrame
+
+  // Missing active pose session during interactive frame with untransformed overlay fails closed.
+  const noActive = makeFrame()
+  expect(resolveResidentOverlayFrame(noActive, owner, undefined, cache)).toBeUndefined()
+  expect(noActive.overlay).toBeUndefined()
+
+  // Active pose session whose slot is not in frame.items (mid-rebase) also fails closed.
+  const wrongSlot = makeFrame()
+  expect(resolveResidentOverlayFrame(wrongSlot, owner, { slot: 99, scene: compiled }, cache)).toBeUndefined()
+  expect(wrongSlot.overlay).toBeUndefined()
+
+  // Incomplete affine resolution (singular authored transform) fails closed instead of drawing untransformed overlay.
+  const singular = makeFrame({ overlay: { pixelGrid: false, transforms: { [f.selected.id]: [0, 0, 0, 0, 0, 0] as Matrix } } })
+  expect(resolveResidentOverlayFrame(singular, owner, { slot: 41, scene: compiled }, cache)).toBeUndefined()
+  expect(singular.overlay).toBeUndefined()
+
+  // Settled non-interaction frame keeps its overlay intact.
+  const settled = makeFrame({ interaction: false })
+  expect(resolveResidentOverlayFrame(settled, owner, undefined, cache)).toBeUndefined()
+  expect(settled.overlay).toBeDefined()
+
+  // Already main-thread-translated overlay (transforms stripped) stays intact without a worker pose session.
+  const translated = makeFrame({ overlay: { pixelGrid: false } })
+  expect(resolveResidentOverlayFrame(translated, owner, undefined, cache)).toBeUndefined()
+  expect(translated.overlay).toBeDefined()
+
+  // Matching active slot succeeds and preserves overlay.
+  const matched = makeFrame()
+  expect(resolveResidentOverlayFrame(matched, owner, { slot: 41, scene: compiled }, cache)).toEqual(residentOverlayAffines(compiled, transforms))
+  expect(matched.overlay).toBeDefined()
+})

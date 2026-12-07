@@ -1,4 +1,5 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
+import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -9,7 +10,7 @@ import { createCloudCollaboration } from './cloud-collaboration.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
-import { forwardNativeEditorShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
@@ -55,12 +56,13 @@ import { registerNativeRender } from './native-render.mjs'
 import { registerNativePreparation } from './preparation.mjs'
 import { formatForNativePath, sketchInspection } from './kernel-admission.mjs'
 import { DirectoryGrants } from './directory-grants.mjs'
-import { fitWindowState, readWindowState, writeWindowState, constrainWindowToDisplays } from './window-state.mjs'
+import { fitWindowState, readWindowState, writeWindowState, writeWindowStateSync, constrainWindowToDisplays } from './window-state.mjs'
+import { handleQuerySessionEnd } from './session-end.mjs'
 import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legacy-user-data.mjs'
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference } from './gpu-preference.mjs'
+import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -92,6 +94,9 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+// Host-owned request bound for the native design-render sidecar. It is read only
+// from the trusted host environment: a renderer or document never selects it.
+const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
   app.commandLine.appendSwitch('disable-gpu')
@@ -99,8 +104,11 @@ if (cpuOnly) {
 } else {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
 }
-const applicationName = app.isPackaged ? app.getName() : 'futureox-desgin'
+const applicationName = app.isPackaged ? app.getName() : desktopProductName(process.platform)
 app.setName(applicationName)
+// Windows taskbar identity. It is set before any window exists so the first
+// window already groups under the packaged product id registered by the installer.
+if (process.platform === 'win32') app.setAppUserModelId(appUserModelId(applicationName))
 app.enableSandbox()
 protocol.registerSchemesAsPrivileged([
   { scheme: 'design-pet', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -734,6 +742,7 @@ register('renderer-ready', (value) => {
 const closeNativeRender = registerNativeRender(ipcMain, {
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
+  timeoutMs: nativeRenderTimeoutMs,
   assertSender: (event) => assertSender(event, window),
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {
@@ -1665,6 +1674,25 @@ async function buildWindow() {
     event.preventDefault()
     requestRendererClose()
   })
+  if (process.platform === 'win32') {
+    let sessionEndRefused = false
+    // Flush the latest placement synchronously, then use the regular close
+    // handshake to drain pending renderer and backend writes.
+    ownedWindow.on('query-session-end', event => {
+      handleQuerySessionEnd(event, {
+        platform: process.platform,
+        shutdownComplete,
+        alreadyRefused: sessionEndRefused,
+        flush: () => {
+          sessionEndRefused = true
+          quitRequested = true
+          writeWindowStateSync(path.join(app.getPath('userData'), 'window-state-v1.json'), currentWindowState(ownedWindow))
+        },
+        quitAfterFlush: () => ownedWindow.close(),
+        warn: () => console.warn('Could not flush the session-end window state'),
+      })
+    })
+  }
   window.on('closed', () => {
     prototypeWindow.close()
     designAi.dispose()
@@ -2100,7 +2128,7 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
-          { label: 'Use as Mask', accelerator: 'Control+Command+M', registerAccelerator: false, click: () => sendCommand('mask-selection') },
+          { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', process.platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
           { type: 'separator' },
           { label: 'Show/Hide Selection', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
           { label: 'Lock/Unlock Selection', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },

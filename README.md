@@ -88,6 +88,15 @@ The published desktop build is [**v0.0.0.1**](https://github.com/luckyzifan/futu
 
 Check downloads with [SHA256SUMS.txt](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/SHA256SUMS.txt). Per-platform notes are in [release-verification.json](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/release-verification.json).
 
+**Windows status.** The table above describes the published v0.0.0.1 note; its
+Windows ZIP is unsigned and that note recorded no real launch. Current source is
+exercised on a `windows-2025` runner: repository contracts, host unit suites,
+crate checks, a WASM build, and a workflow that builds the present checkout,
+records its own digests, installs the package, and drives an Electron session
+([workflow](.github/workflows/release-windows-desktop.yml)). Local acceptance
+still depends on the machine's GPU and display; nothing here has been verified on
+real hardware by this change.
+
 ## Quick start
 
 Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.4+, Node.js 24+, and Python 3.
@@ -102,6 +111,28 @@ cd frontend/design-desktop
 bun install --frozen-lockfile
 bun run dev
 ```
+
+Windows (PowerShell, Git for Windows for the `.sh` entry points):
+
+```powershell
+git clone https://github.com/luckyzifan/futureox-design-editor.git
+Set-Location futureox-design-editor
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+Push-Location frontend/design-client; bun install --frozen-lockfile; Pop-Location
+Set-Location frontend/design-desktop
+bun install --frozen-lockfile
+bun run dev
+```
+
+On Windows the WebView is Electron's Chromium; no extra display libraries are
+needed. `bun run dev` builds with the `desktop-dev` profile, so no LTO link is
+required. Package, sign, and installer steps are in the
+[desktop build notes](frontend/design-desktop/README.md#windows-package-installer-signature-and-update-feed);
+the Windows FFmpeg used for motion export is fetched from a pinned, SHA256-checked
+archive instead of being committed. Known limits: the Windows package is unsigned
+unless a certificate is supplied, no notarization exists, the installer is
+per-user, and GPU acceptance is not part of CI.
 
 [Using the desktop app (Chinese)](docs/USAGE.zh-CN.md) · [Desktop build and development](frontend/design-desktop/README.md#develop-and-test) · [Local MCP](frontend/design-mcp/README.md)
 

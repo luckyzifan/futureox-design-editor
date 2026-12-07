@@ -48,7 +48,7 @@ function durableMtime(dir) {
 export function planLegacyUserDataMigration({
   appData,
   userData,
-  productNames = LEGACY_PRODUCT_NAMES,
+  productNames = process.platform === 'win32' ? [...LEGACY_PRODUCT_NAMES, 'futureox-desgin'] : LEGACY_PRODUCT_NAMES,
 }) {
   if (!appData || !userData || appData === userData) return null
   if (existsSync(path.join(userData, LEGACY_MIGRATION_MARKER))) return null

@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { forwardNativeEditorShortcut, nativeShortcutRoute } from '../src/keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, forwardNativeEditorShortcut, nativeShortcutRoute } from '../src/keyboard-shortcuts.mjs'
 const input = (key, extra = {}) => ({ type: 'keyDown', key, code: `Key${key.toUpperCase()}`, control: false, meta: false, alt: false, shift: false, isAutoRepeat: false, isComposing: false, ...extra })
 test('macOS selection chords stay with the current renderer even when the native menu is stale', () => {
   const chords = [
@@ -87,3 +88,16 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(route.consume, false)
   })
 }
+
+test('a macOS-only menu chord carries its non-macOS form instead of dying on Windows', async () => {
+  assert.equal(crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', 'darwin'), 'Control+Command+M')
+  assert.equal(crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', 'win32'), 'CmdOrCtrl+Alt+M')
+  assert.equal(crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', 'linux'), 'CmdOrCtrl+Alt+M')
+  assert.throws(() => crossPlatformAccelerator(undefined, 'CmdOrCtrl+Alt+M'), TypeError)
+  assert.throws(() => crossPlatformAccelerator('Control+Command+M', undefined), TypeError)
+  // The Figma-mode mask item is the only Command chord reachable off macOS, and
+  // it must name a modifier Windows understands. The remaining Command chords
+  // live in sketchMenu branches that only exist on macOS.
+  const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  assert.match(main, /label: 'Use as Mask', accelerator: crossPlatformAccelerator\('Control\+Command\+M', 'CmdOrCtrl\+Alt\+M', process\.platform\)/)
+})
