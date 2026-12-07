@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { canDeletePage, userPages } from './fig-document'
-import { applyFigDocumentSemantics, importFigVariableNodes } from './import-fig-document'
+import { applyFigDocumentSemantics, importFigVariableNodes, includeFigRecord } from './import-fig-document'
 import { blank, defaultLayout, node, paint, stroke, uid, validateDocument, type Paint } from './model'
 import { variableVisibleForBinding } from './variable-editing'
 import { Editor } from './engine'
@@ -386,4 +386,52 @@ test('imported variable details and number text bindings stay executable', () =>
   expect(label.bindings?.text).toBe('gap')
   expect(doc.designSystem?.sketchContainers?.figDocument).toBeUndefined()
   validateDocument(doc)
+})
+
+test('shared styles on an internalOnly canvas stay out of scene layers and resolve styleIdForFill', () => {
+  const doc = blank('Orbit')
+  doc.schemaVersion = 4
+  const card = node('rectangle', 0, 0, 120, 80)
+  const pill = node('rectangle', 0, 100, 120, 40)
+  doc.nodes = { [card.id]: card, [pill.id]: pill }
+  doc.pages[0].children = [card.id, pill.id]
+  const guid = (value: unknown) => {
+    const g = value as { sessionID?: number; localID?: number } | undefined
+    return g ? `${g.sessionID}:${g.localID}` : ''
+  }
+  const styleAssetKey = '7c5cd60000000000000000000000000000000001'
+  const records = new Map<string, Record<string, unknown>>([
+    ['0:0', { type: 'DOCUMENT', name: 'Orbit', guid: { sessionID: 0, localID: 0 } }],
+    ['0:1', { type: 'CANVAS', name: 'Page 1', guid: { sessionID: 0, localID: 1 }, parentIndex: { guid: { sessionID: 0, localID: 0 } } }],
+    ['2:1', { type: 'CANVAS', name: 'Futureox Variables', internalOnly: true, visible: false, guid: { sessionID: 2, localID: 1 }, parentIndex: { guid: { sessionID: 0, localID: 0 } } }],
+    ['10:1', {
+      type: 'RECTANGLE', name: 'Orbit/Violet surface', styleType: 'FILL', isFillStyle: true,
+      key: styleAssetKey, sharedStyleMasterData: { styleKey: styleAssetKey, sortPosition: 'p000000' },
+      parentIndex: { guid: { sessionID: 2, localID: 1 }, position: 'p000000' },
+      fillPaints: [{ type: 'SOLID' }],
+    }],
+    ['1:10', { type: 'RECTANGLE', styleIdForFill: { guid: { sessionID: 10, localID: 1 } } }],
+    ['1:11', { type: 'RECTANGLE', styleIdForFill: { assetRef: { key: styleAssetKey } } }],
+  ])
+  expect(includeFigRecord(records.get('2:1'), records, guid)).toBe(true)
+  expect(includeFigRecord(records.get('10:1'), records, guid)).toBe(false)
+  const styleId = uid()
+  const ids = new Map([
+    ['0:1', doc.pages[0].id],
+    ['2:1', uid()],
+    ['10:1', styleId],
+    ['1:10', card.id],
+    ['1:11', pill.id],
+  ])
+  const violet: Paint = { id: uid(), kind: 'solid', color: '#7c5cd6', opacity: 1, visible: true, angle: 0, stops: [], fit: 'cover', blend: 'normal' }
+  applyFigDocumentSemantics(doc, records, ids, guid, {
+    toPaint: () => violet,
+    effectsOf: () => [],
+    strokesOf: () => [],
+    fallbackName: 'Orbit',
+  }, { add() { return undefined } })
+  validateDocument(doc)
+  expect(doc.designSystem?.styles[styleId]).toMatchObject({ name: 'Orbit/Violet surface', kind: 'paint' })
+  expect(card.styleRefs?.fills).toBe(styleId)
+  expect(pill.styleRefs?.fills).toBe(styleId)
 })
