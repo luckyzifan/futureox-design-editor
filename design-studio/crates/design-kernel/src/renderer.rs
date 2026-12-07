@@ -9300,6 +9300,21 @@ mod display_budget_cache_tests {
         assert!(!cached.exceeds);
     }
 
+    /// A dirty layout can still rewrite the graph without a revision bump, so
+    /// it neither publishes a verdict nor consumes a stale one.
+    #[test]
+    fn a_dirty_layout_neither_publishes_nor_consumes_a_budget_verdict() {
+        let mut engine = Engine::new();
+        engine.load_document(&document(700., true)).unwrap();
+        assert!(engine.layout_dirty, "a fresh install leaves layout resolution pending");
+        let wide = options("p", 640, 480, 1.);
+        assert!(engine.should_budget_display(&wide));
+        assert!(engine.display_budget.is_none(), "a dirty layout publishes nothing");
+        engine.resolve_layout().unwrap();
+        assert!(engine.should_budget_display(&wide));
+        assert!(engine.display_budget.is_some(), "a resolved layout publishes its verdict");
+    }
+
     /// The cache changes nothing about what the default display path emits:
     /// a warm verdict and a cold verdict render identical bytes.
     #[test]
