@@ -2642,7 +2642,7 @@ focus?: SurfaceProps['overview'],
           // zooming out can fill the exposed world from this same revision.
           // Later cameras and active gestures still seed only a local batch.
           const primePage = renderExecutionPolicy.desktopDisplay && props.visible !== false &&
-            !displayed && !navigationZoom.active && !props.interaction?.active && !cameraDependent &&
+            !displayed && !navigationZoom.active && !props.interaction?.selection.length && !cameraDependent &&
             baseOverview && baseOverview.tiles.length > 2 && baseOverview.tiles.length <= 16 &&
             allowsReducedSampling(baseOverview.view.zoom / dpr)
           const seed = async () => {
@@ -3518,7 +3518,7 @@ focus?: SurfaceProps['overview'],
         // A monolithic overview tile cannot be preempted inside WASM, so do
         // not put it behind selection warm-up and ahead of the first pose.
         if (!primedFit && !sharpNavigation && !nativeVisibleTiles && !pageFitsView && !cameraMoving && !props.progressiveBlurRepair &&
-            !props.interaction?.active && current()) warmOverview()
+            !props.interaction?.selection.length && current()) warmOverview()
         if (current()) {
           const nextComplete = desired.current.every((key) => ready.current.has(key))
           setStats((s) =>

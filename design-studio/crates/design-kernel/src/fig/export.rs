@@ -2610,7 +2610,7 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: bool) -> Vec<TypeDef> {
+fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: bool, spatial_3d: bool) -> Vec<TypeDef> {
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
         ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
@@ -3084,12 +3084,6 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
             ],
         ),
         ("PrototypeInteraction", 2, vec![("id", "GUID", false), ("event", "PrototypeEvent", false), ("actions", "PrototypeAction", true)]),
-        ("Transform3DType", 0, vec![("FIXED_ORDER", "", false), ("FREEFORM", "", false)]),
-        ("TransformOrigin", 2, vec![("x", "Number", false), ("y", "Number", false)]),
-        ("Scene3D", 2, vec![("perspective", "float", false), ("preserve3d", "bool", false), ("visible", "bool", false), ("perspectiveOrigin", "TransformOrigin", false)]),
-        ("FixedOrderTransform3D", 2, vec![("translateZ", "float", false), ("rotateX", "float", false), ("rotateY", "float", false), ("rotateZ", "float", false)]),
-        ("Transform3DValue", 2, vec![("fixedOrderTransform3d", "FixedOrderTransform3D", false)]),
-        ("Transform3D", 2, vec![("type", "Transform3DType", false), ("backfaceHidden", "bool", false), ("visible", "bool", false), ("value", "Transform3DValue", false)]),
         (
             "NodeChange",
             2,
@@ -3211,9 +3205,6 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
                 ("prototypeInteractions", "PrototypeInteraction", true),
                 ("backgroundEnabled", "bool", false),
                 ("backgroundOpacity", "float", false),
-                ("scene3d", "Scene3D", false),
-                ("transform3d", "Transform3D", false),
-                ("transformOrigin", "TransformOrigin", false),
             ],
         ),
         (
@@ -3256,6 +3247,22 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
     if internal_pages {
         let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
         fields.push(("internalOnly", "bool", false));
+    }
+    if spatial_3d {
+        raw.extend([
+            ("Transform3DType", 0, vec![("FIXED_ORDER", "", false), ("FREEFORM", "", false)]),
+            ("TransformOrigin", 2, vec![("x", "Number", false), ("y", "Number", false)]),
+            ("Scene3D", 2, vec![("perspective", "float", false), ("preserve3d", "bool", false), ("visible", "bool", false), ("perspectiveOrigin", "TransformOrigin", false)]),
+            ("FixedOrderTransform3D", 2, vec![("translateZ", "float", false), ("rotateX", "float", false), ("rotateY", "float", false), ("rotateZ", "float", false)]),
+            ("Transform3DValue", 2, vec![("fixedOrderTransform3d", "FixedOrderTransform3D", false)]),
+            ("Transform3D", 2, vec![("type", "Transform3DType", false), ("backfaceHidden", "bool", false), ("visible", "bool", false), ("value", "Transform3DValue", false)]),
+        ]);
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.extend([
+            ("scene3d", "Scene3D", false),
+            ("transform3d", "Transform3D", false),
+            ("transformOrigin", "TransformOrigin", false),
+        ]);
     }
     let index: HashMap<&str, i64> = raw
         .iter()
@@ -3554,7 +3561,9 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             || n["textData"]["styleOverrideTable"].as_array().is_some_and(|rows| {
                 rows.iter().any(|r| r.get("toggledOnOTFeatures").is_some() || r.get("toggledOffOTFeatures").is_some())
             }));
-    let types = build_export_schema(extended_text, open_type, has_internal_page);
+    let spatial_3d = node_changes.iter().any(|n|
+        n.get("scene3d").is_some() || n.get("transform3d").is_some() || n.get("transformOrigin").is_some());
+    let types = build_export_schema(extended_text, open_type, has_internal_page, spatial_3d);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;
