@@ -59,7 +59,11 @@ test('failed resident frame retirement surfaces the failure and revokes the devi
   expect(dispose).toHaveBeenCalledOnce();expect(invalidate).toHaveBeenCalledOnce()
 })
 
-test.each(['GPU analytic interval program budget exceeded', 'Scene path budget exceeded'])(
+test.each([
+  'GPU analytic interval program budget exceeded',
+  'Scene path budget exceeded',
+  'Preparation response exceeds 128 MiB',
+])(
   'CPU compiler admission failure (%s) preserves live GPU renderer and tile cache when device is healthy',
   async message => {
     const abortFrameAndReleaseFilterScratch = vi.fn(async () => {})

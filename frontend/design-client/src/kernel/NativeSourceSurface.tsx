@@ -24,7 +24,7 @@ import {cpuTileBlitOrigin,pasteboardCoverageColor} from './cpu-tile-frame'
 import {SourceRenderWork} from './source-render-work'
 import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort} from './source-tile-retirement'
 import {SourceQualityLadder,sourceRasterLimit} from './source-quality-ladder'
-import {isAnalyticProgramBudget,isScenePathBudget} from './preview-tiles'
+import {isCompilerSpatialBudget} from './preview-tiles'
 import { outwardInteractionScale } from './interaction-adaptive-density'
 import {useDevicePixelRatio} from './presentation'
 import type {ResidentAcknowledgement} from './resident-presentation'
@@ -755,14 +755,14 @@ export function NativeSourceSurface(props:Props){
             }
           }catch(error){
             if(work.controller.signal.aborted||String(error).includes('PREVIEW_CANCELLED'))continue
-            if(!optional&&(sourceRasterLimit(error)||isAnalyticProgramBudget(error)||isScenePathBudget(error))&&batch.some(t=>t.width>514||t.height>514)&&qualityPose===poseKey()&&
+            if(!optional&&(sourceRasterLimit(error)||isCompilerSpatialBudget(error))&&batch.some(t=>t.width>514||t.height>514)&&qualityPose===poseKey()&&
                 planner.retryNativeCoverage(p.view,ratio,p.width,p.height)){
               work.controller.abort();schedulePaint();continue
             }
             if(!optional && decision.cohort!=='strip' && qualityPose===poseKey() && quality.rejected(raster.scale,error)){
               work.controller.abort();schedulePaint();continue
             }
-            if((optional||decision.cohort==='strip')&&(/budget|memory|内存|表面.*超限|Preparation response exceeds/i.test(String(error))||isAnalyticProgramBudget(error)||isScenePathBudget(error))){
+            if((optional||decision.cohort==='strip')&&(/budget|memory|内存|表面.*超限/i.test(String(error))||isCompilerSpatialBudget(error))){
               for(const tile of batch)skippedPrefetch.add(tile.key)
               continue
             }

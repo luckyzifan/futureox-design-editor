@@ -66,7 +66,7 @@ import { exactTilePayloadBytes, OwnerTileCache, ownsExactTileBytes } from './own
 import { tileComputationDependsOnCamera } from './tile-computation-key'
 import { recoverFailedTileRenderer } from './tile-failure'
 import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budget-recovery'
-import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isAnalyticProgramBudget, isScenePathBudget, prepareWindowRetriable } from './preview-tiles'
+import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError } from './gpu/display-budget'
 import { applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
 import type { DesignDocument, Matrix } from '../model'
@@ -3077,7 +3077,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       }
                     }
                   } catch(error) {
-                    if (!isDisplayBudgetError(error) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) &&
+                    if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
                         !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
                   } finally {
                     if (captured?.gpuTile) driver.releasePresented?.([captured.gpuTile])
@@ -3164,7 +3164,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     }
                   }
                 } catch(error) {
-                  if(!isDisplayBudgetError(error)&&!isAnalyticProgramBudget(error)&&!isScenePathBudget(error)&&
+                  if(!isDisplayBudgetError(error)&&!isCompilerSpatialBudget(error)&&
                     !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error)))throw error
                 } finally {
                   if (repairWait !== packetWait) packetWaits.delete(repairWait)
@@ -3256,7 +3256,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   return
                 } catch (error) {
                   if (!previewCurrent() || String(error).includes('PREVIEW_CANCELLED')) throw error
-                  if (!isDisplayBudgetError(error) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) &&
+                  if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
                       !/GPU surface budget exceeded|Exact commit capture unavailable|Invalid native capture/.test(String(error))) throw error
                 } finally {
                   await ahead.drain()
@@ -3584,7 +3584,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     repair.cancel()
                     repair = undefined
                     if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
-                        !isDisplayBudgetError(error) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) &&
+                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
                         !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
                   }
                 }
@@ -3665,7 +3665,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // regional renderer subdivide it; a compiler admission error
                 // must not bypass the same recovery as a GPU allocation error.
                 if (!/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(String(error)) &&
-                    !isAnalyticProgramBudget(error) && !isScenePathBudget(error)) throw error
+                    !isCompilerSpatialBudget(error)) throw error
                 wholeCompileFailure = error
               }
               const verifyMs = performance.now() - compileStarted + speculativeSavedMs, cached = !!result
@@ -3707,7 +3707,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                         try { return await compileTile(next,demand,parts) }
                         catch (error) {
                           if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
-                              !isDisplayBudgetError(error) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) &&
+                              !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
                               !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
                           return compileTile(next)
                         }
@@ -3754,7 +3754,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       }
                     }
                   } catch (error) {
-                    if (!isDisplayBudgetError(error) && !isAnalyticProgramBudget(error) && !isScenePathBudget(error) &&
+                    if (!isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
                         !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
                   } finally {
                     repair?.cancel()
@@ -4981,7 +4981,7 @@ async function renderTiledPreview(
         if (String(error).includes('PREVIEW_CANCELLED')) throw error
         // A pure CPU compiler admission failure never touched the GPU device
         // or command encoder; keep the live device, resident textures, and cache.
-        if (!compiled && !gpu?.driver.lost && (isAnalyticProgramBudget(error) || isScenePathBudget(error))) throw error
+        if (!compiled && !gpu?.driver.lost && isCompilerSpatialBudget(error)) throw error
         if (import.meta.env.DEV && import.meta.env.VITE_DESIGN_TRACE_PASSES === 'tile')
           console.debug(
             'DESIGN_TILE_BUDGET',
