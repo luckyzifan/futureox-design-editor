@@ -4,7 +4,7 @@ import {apply,matrixString} from './geometry'
 import { propertyUnits } from './property-units'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DesignDocument, DesignNode, Matrix, TextRun } from './model'
-import { replaceText, replaceTextRange, styleTextRange } from './text'
+import { adjacentGraphemeBoundary, graphemeBoundaries, replaceText, replaceTextRange, styleTextRange } from './text'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import type { Editor } from './engine'
 import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -600,27 +600,11 @@ export function CanvasTextEditor({
     const backward = input.current?.selectionDirection === 'backward',
       focus = backward ? selection[0] : selection[1],
       anchor = backward ? selection[1] : selection[0]
-    const boundaries = [
-      ...new Set([
-        0,
-        draft.text.length,
-        ...Array.from(
-          new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(draft.text),
-          (s) => s.index,
-        ),
-      ]),
-    ].sort((a, b) => a - b)
     let next = focus
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       if (!e.shiftKey && selection[0] !== selection[1])
         next = e.key === 'ArrowLeft' ? selection[0] : selection[1]
-      else {
-        const i = boundaries.indexOf(focus)
-        next =
-          boundaries[
-            Math.max(0, Math.min(boundaries.length - 1, i + (e.key === 'ArrowLeft' ? -1 : 1)))
-          ]
-      }
+      else next = adjacentGraphemeBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
     } else {
       const i = Math.max(
           0,
@@ -641,7 +625,8 @@ export function CanvasTextEditor({
       else {
         const x = point(focus).x
         let distance = Infinity
-        for (const candidate of boundaries.filter((v) => v >= line.start && v <= line.end)) {
+        for (const candidate of graphemeBoundaries(draft.text)) {
+          if (candidate < line.start || candidate > line.end) continue
           const d = Math.abs(point(candidate).x - x)
           if (d < distance) {
             distance = d

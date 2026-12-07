@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { applyWholeTextStyle, clearWholeTextRunColor, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange } from './text'
+import { adjacentGraphemeBoundary, applyWholeTextStyle, clearWholeTextRunColor, graphemeBoundaries, replaceText, replaceTextRange, setWholeTextFontSize, styleTextRange } from './text'
 import { node, validateDocument, blank, copyName, defaultTextStyle } from './model'
 test('an explicit line height disables imported automatic metrics while other edits preserve them', () => {
   const n = node('text')
@@ -129,4 +129,16 @@ test('whole-layer fill editing removes only ranged color overrides', () => {
   n.textRuns = [{ start: 0, end: 3, fontId: 'default', fontSize: 40, weight: 700, color: '#ffffff', underline: true, link: 'https://example.com' }]
   clearWholeTextRunColor(n)
   expect(n.textRuns).toEqual([{ start: 0, end: 3, fontId: 'default', fontSize: 40, weight: 700, underline: true, link: 'https://example.com' }])
+})
+
+test('adjacent grapheme steps match the neighbouring boundaries for surrogate pairs and combining marks', () => {
+  const samples = ['', 'abc', 'a😀b', 'e\u0301x', '🇨🇳🇺🇸', '\r\n中']
+  for (const text of samples) {
+    const boundaries = graphemeBoundaries(text)
+    for (const [i, at] of boundaries.entries()) {
+      expect(boundaries).toContain(at)
+      expect(adjacentGraphemeBoundary(text, at, -1)).toBe(boundaries[Math.max(0, i - 1)])
+      expect(adjacentGraphemeBoundary(text, at, 1)).toBe(boundaries[Math.min(boundaries.length - 1, i + 1)])
+    }
+  }
 })
