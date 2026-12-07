@@ -30,7 +30,7 @@ export function acceptanceProfileArgument(argv = [], env = {}) {
   return raw
 }
 
-export function resolveAcceptanceProfile(argv, { defaultUserData, home, env = {}, lstat = lstatSync, realpath = realpathSync } = {}) {
+export function resolveAcceptanceProfile(argv, { defaultUserData, home, env = {}, lstat = lstatSync, realpath = realpathSync, platform = process.platform } = {}) {
   const raw = acceptanceProfileArgument(argv, env)
   if (!raw) return null
   let info
@@ -43,7 +43,9 @@ export function resolveAcceptanceProfile(argv, { defaultUserData, home, env = {}
   if (typeof info.isDirectory !== 'function' || !info.isDirectory() || info.isSymbolicLink?.()) {
     throw new Error('--desktop-acceptance-profile must be a real directory')
   }
-  if ((info.mode & 0o002) !== 0) throw new Error('--desktop-acceptance-profile must not be world-writable')
+  // Windows reports synthetic permission bits (typically 0o40666) for every
+  // directory, so the POSIX world-writable bit is meaningless there.
+  if (platform !== 'win32' && (info.mode & 0o002) !== 0) throw new Error('--desktop-acceptance-profile must not be world-writable')
   const resolved = realpath(raw)
   const canonical = value => {
     if (typeof value !== 'string' || !value) return null

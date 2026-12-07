@@ -40,7 +40,18 @@ test('acceptance profile must be one real private directory', async () => {
     assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${userData}`], { defaultUserData: userData, home }), /default user data/)
     assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${home}`], { defaultUserData: userData, home }), /home directory/)
     await chmod(profile, 0o777)
-    assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${profile}`], { defaultUserData: userData, home }), /world-writable/)
+    assert.throws(() => resolveAcceptanceProfile([`--desktop-acceptance-profile=${profile}`], { defaultUserData: userData, home, platform: 'linux' }), /world-writable/)
+    // Windows synthesizes 0o40666 for every directory; the POSIX bit is ignored.
+    assert.equal(resolveAcceptanceProfile(
+      ['--desktop-acceptance-profile=/profile'],
+      {
+        defaultUserData: '/data',
+        home: '/home',
+        platform: 'win32',
+        lstat: () => ({ isDirectory: () => true, isSymbolicLink: () => false, mode: 0o40777 }),
+        realpath: (value) => value,
+      },
+    ), '/profile')
     await chmod(profile, 0o700)
     const link = path.join(root, 'link')
     await symlink(profile, link)

@@ -303,6 +303,39 @@ pub(crate) fn sync_directory(parent: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Publish a fully-written temporary file at a destination that must not
+/// already exist. A same-directory hard link is atomic create-if-absent, but
+/// FAT/exFAT/SMB do not support it; there, reserve the name with create_new and
+/// atomically rename over our own empty placeholder. A racing writer still
+/// wins with AlreadyExists and is never overwritten.
+pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> std::io::Result<()> {
+    match fs::hard_link(temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
+        Err(_error) => {
+            #[cfg(windows)]
+            {
+                let placeholder = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)?;
+                drop(placeholder);
+                match fs::rename(temporary, path) {
+                    Ok(()) => Ok(()),
+                    Err(rename_error) => {
+                        let _ = fs::remove_file(path);
+                        Err(rename_error)
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                Err(_error)
+            }
+        }
+    }
+}
+
 /// For an existing target: check hash, write+sync same-directory temporary file,
 /// check hash again, then replace via std::fs::rename (replace-existing on Windows
 /// as well). Never remove the original as a rename workaround. Missing targets
@@ -390,7 +423,7 @@ fn atomic_write_guarded(
         fs::rename(&temporary.0, path)
             .map_err(|e| BackendError::io("Cannot replace file; original retained", e))?;
     } else {
-        fs::hard_link(&temporary.0, path).map_err(|e| {
+        publish_new_file(&temporary.0, path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 BackendError::new(
                     "CONFLICT",
@@ -530,5 +563,24 @@ mod tests {
         assert!(create_temporary(path.clone()).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"not ours");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn publish_new_file_creates_once_and_preserves_a_racing_target() {
+        let root = std::env::temp_dir().join(format!("forma-publish-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let temp = root.join("temp");
+        let destination = root.join("destination.fd");
+        fs::write(&temp, b"payload").unwrap();
+        publish_new_file(&temp, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        let second = root.join("second");
+        fs::write(&second, b"other").unwrap();
+        assert_eq!(
+            publish_new_file(&second, &destination).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        fs::remove_dir_all(root).unwrap();
     }
 }
