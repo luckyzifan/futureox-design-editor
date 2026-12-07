@@ -66,6 +66,11 @@ jobs:
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+      # release-source-maps.test.mjs imports vite through design-client's
+      # package.json, so the client lockfile must be installed too.
+      - name: Install the locked client dependencies
+        shell: pwsh
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host

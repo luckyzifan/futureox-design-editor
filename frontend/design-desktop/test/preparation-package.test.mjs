@@ -24,7 +24,7 @@ test('desktop package staging includes the preparation worker and its frame deco
   await mkdir(path.join(temporary,'docs'),{recursive:true})
   await cp(new URL('../../../docs/ELECTRON_LOCAL_MCP.zh-CN.md',import.meta.url),path.join(temporary,'docs/ELECTRON_LOCAL_MCP.zh-CN.md'))
   await cp(new URL('../package.json',import.meta.url),path.join(root,'package.json'))
-  for(const name of ['preparation-worker.mjs','preparation-frame.mjs'])
+  for(const name of ['preparation-worker.mjs','preparation-frame.mjs','app-identity.mjs'])
    await cp(new URL('../src/'+name,import.meta.url),path.join(root,'src',name))
   const icon = 'branding/futureox-desgin.png'
   await cp(new URL('../assets/'+icon,import.meta.url),path.join(root,'assets',icon))
