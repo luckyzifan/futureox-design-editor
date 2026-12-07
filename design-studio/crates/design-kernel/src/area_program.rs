@@ -39,6 +39,108 @@ fn endpoint(x: f64, origin: i32) -> (f32, f32, [f32; 4]) {
         std::array::from_fn(|i| ((bits >> (i * 16)) & 65535) as f32),
     )
 }
+fn spans_bits_equal(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+/// Trim guaranteed-empty leading/trailing pixel rows (e.g. from conservative
+/// `expand(1)` bounds) and deduplicate consecutive bit-identical sub-row span
+/// slices. Every pixel inside the original crop evaluates to the exact same
+/// binary64 coverage; per-path work and float budgets were already enforced.
+fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaProgram {
+    if rect.empty() || data.len() < 4 || (data[0] != 0. && data[0] != 3.) {
+        return AreaProgram { rect, data };
+    }
+    let samples = samples as usize;
+    let row_floats = samples * 4;
+    let height = rect.h as usize;
+    let header = 4 + height * row_floats;
+    if data.len() < header {
+        return AreaProgram { rect, data };
+    }
+    if data.len() == header {
+        return AreaProgram {
+            rect: Rect::default(),
+            data: vec![2., 0., 0., 0.],
+        };
+    }
+    let mut first_row = None;
+    let mut last_row = 0usize;
+    for y in 0..height {
+        let base = 4 + y * row_floats;
+        if (0..samples).any(|s| data[base + s * 4 + 1] > 0.) {
+            if first_row.is_none() {
+                first_row = Some(y);
+            }
+            last_row = y;
+        }
+    }
+    let Some(first_row) = first_row else {
+        return AreaProgram {
+            rect: Rect::default(),
+            data: vec![2., 0., 0., 0.],
+        };
+    };
+    let new_height = last_row - first_row + 1;
+    let mut kept_span_floats = 0usize;
+    let mut prev: Option<(usize, usize)> = None;
+    let mut deduped = false;
+    for r in (first_row * samples)..((last_row + 1) * samples) {
+        let hdr = 4 + r * 4;
+        let count = data[hdr + 1] as usize;
+        if count == 0 {
+            prev = None;
+            continue;
+        }
+        let start = data[hdr] as usize * 4;
+        let len = count * 12;
+        if let Some((ps, pl)) = prev
+            && spans_bits_equal(&data[ps..ps + pl], &data[start..start + len])
+        {
+            deduped = true;
+        } else {
+            kept_span_floats += len;
+            prev = Some((start, len));
+        }
+    }
+    if first_row == 0 && new_height == height && !deduped {
+        return AreaProgram { rect, data };
+    }
+    let new_header = 4 + new_height * row_floats;
+    let mut out = Vec::with_capacity(new_header + kept_span_floats);
+    out.resize(new_header, 0.);
+    out[..4].copy_from_slice(&[data[0], 1., rect.w as f32, new_height as f32]);
+    let mut prev_out: Option<(f32, usize, usize)> = None;
+    for (dst_r, src_r) in ((first_row * samples)..((last_row + 1) * samples)).enumerate() {
+        let src_hdr = 4 + src_r * 4;
+        let count = data[src_hdr + 1] as usize;
+        if count == 0 {
+            prev_out = None;
+            continue;
+        }
+        let start = data[src_hdr] as usize * 4;
+        let len = count * 12;
+        let dst_hdr = 4 + dst_r * 4;
+        let first_vec4 = if let Some((prev_vec4, ps, pl)) = prev_out
+            && spans_bits_equal(&data[ps..ps + pl], &data[start..start + len])
+        {
+            prev_vec4
+        } else {
+            let vec4 = (out.len() / 4) as f32;
+            out.extend_from_slice(&data[start..start + len]);
+            prev_out = Some((vec4, start, len));
+            vec4
+        };
+        out[dst_hdr] = first_vec4;
+        out[dst_hdr + 1] = data[src_hdr + 1];
+        out[dst_hdr + 2] = data[src_hdr + 2];
+    }
+    AreaProgram {
+        rect: Rect::new(rect.x, rect.y + first_row as i32, rect.w, new_height as u32),
+        data: out,
+    }
+}
+
 impl AreaProgram {
     pub(crate) fn compile_crop(
         contours: &[Contour],
@@ -48,11 +150,16 @@ impl AreaProgram {
     ) -> Result<Self, String> {
         validate_points(contours)?;
         clip_bounds(rect, rect)?;
-        if samples {
-            Self::samples_at_rect(contours, rect, even_odd)
+        let program = if samples {
+            Self::samples_at_rect(contours, rect, even_odd)?
         } else {
-            Self::area_at_rect(contours, rect, even_odd)
-        }
+            Self::area_at_rect(contours, rect, even_odd)?
+        };
+        Ok(compact_interval_program(
+            program.rect,
+            program.data,
+            if samples { 4 } else { 8 },
+        ))
     }
     /// Four correlated coverage samples, sharing the CPU's continuous f64
     /// crossing positions. GPU consumers classify each requested sample.
@@ -413,6 +520,155 @@ mod work_budget_tests {
             );
             assert!(
                 AreaProgram::compile_samples(&[contour], Rect::new(0, 0, 16, 16), false).is_err()
+            );
+        }
+    }
+
+    fn decode_subrow_bits(
+        program: &AreaProgram,
+        samples: u32,
+        world_y: i32,
+        subrow: u32,
+    ) -> Option<(u32, Vec<u32>)> {
+        if program.rect.empty() || program.data.len() < 4 || program.data[0] == 2. {
+            return None;
+        }
+        if world_y < program.rect.y || world_y >= program.rect.bottom() {
+            return None;
+        }
+        let local_y = (world_y - program.rect.y) as usize;
+        let hdr = 4 + (local_y * samples as usize + subrow as usize) * 4;
+        let count = program.data[hdr + 1] as usize;
+        if count == 0 {
+            return None;
+        }
+        let first = program.data[hdr] as usize * 4;
+        let header_end = 4 + program.rect.h as usize * samples as usize * 4;
+        assert!(first >= header_end, "span offset must follow header");
+        assert!(first + count * 12 <= program.data.len(), "span slice in bounds");
+        let full_flag = program.data[hdr + 2].to_bits();
+        let bits = program.data[first..first + count * 12]
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        Some((full_flag, bits))
+    }
+
+    #[test]
+    fn compile_crop_trims_empty_rows_and_preserves_bit_exact_spans() {
+        // Non-rectangular polygon with padded empty rows above and below.
+        let contours = [Contour {
+            points: vec![
+                Point::new(4.25, 6.5),
+                Point::new(26.75, 8.125),
+                Point::new(21.5, 20.375),
+                Point::new(7.125, 18.25),
+            ],
+            closed: true,
+        }];
+        let crop = Rect::new(0, 0, 32, 32);
+        for samples in [false, true] {
+            let count = if samples { 4 } else { 8 };
+            for even_odd in [false, true] {
+                let raw = if samples {
+                    AreaProgram::samples_at_rect(&contours, crop, even_odd).unwrap()
+                } else {
+                    AreaProgram::area_at_rect(&contours, crop, even_odd).unwrap()
+                };
+                let compact =
+                    AreaProgram::compile_crop(&contours, crop, even_odd, samples).unwrap();
+                assert!(compact.rect.y > crop.y, "leading empty rows should trim");
+                assert!(compact.rect.h < crop.h, "trailing empty rows should trim");
+                assert_eq!(compact.rect.x, crop.x);
+                assert_eq!(compact.rect.w, crop.w);
+                assert_eq!(compact.data[2], compact.rect.w as f32);
+                assert_eq!(compact.data[3], compact.rect.h as f32);
+                assert!(compact.data.len() < raw.data.len());
+                for y in crop.y..crop.bottom() {
+                    for s in 0..count {
+                        assert_eq!(
+                            decode_subrow_bits(&compact, count, y, s),
+                            decode_subrow_bits(&raw, count, y, s),
+                            "mismatch at y={y} s={s} samples={samples} even_odd={even_odd}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compile_crop_deduplicates_consecutive_identical_subrows_preserving_bit_exact_spans() {
+        // L-shaped polygon (not an axis-aligned rectangle) with long vertical shafts
+        // whose consecutive sub-rows produce bit-identical interval slices.
+        let contours = [Contour {
+            points: vec![
+                Point::new(2.3, 0.),
+                Point::new(10.7, 0.),
+                Point::new(10.7, 12.),
+                Point::new(18.4, 12.),
+                Point::new(18.4, 24.),
+                Point::new(2.3, 24.),
+            ],
+            closed: true,
+        }];
+        let crop = Rect::new(0, 0, 24, 24);
+        for samples in [false, true] {
+            let count = if samples { 4 } else { 8 };
+            let raw = if samples {
+                AreaProgram::samples_at_rect(&contours, crop, false).unwrap()
+            } else {
+                AreaProgram::area_at_rect(&contours, crop, false).unwrap()
+            };
+            let compact = AreaProgram::compile_crop(&contours, crop, false, samples).unwrap();
+            assert_eq!(compact.rect, crop, "no empty rows to trim");
+            assert!(
+                compact.data.len() < raw.data.len(),
+                "consecutive identical sub-rows should share span storage"
+            );
+            // Adjacent identical sub-rows point at the exact same span block.
+            assert_eq!(compact.data[4], compact.data[8]);
+            for y in crop.y..crop.bottom() {
+                for s in 0..count {
+                    assert_eq!(
+                        decode_subrow_bits(&compact, count, y, s),
+                        decode_subrow_bits(&raw, count, y, s),
+                        "mismatch at y={y} s={s} samples={samples}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compile_crop_collapses_empty_intervals_and_preserves_budget_rejection() {
+        // Disjoint triangle produces zero spans inside crop and collapses to kind=2.
+        let disjoint = [Contour {
+            points: vec![
+                Point::new(40., 40.),
+                Point::new(45., 40.),
+                Point::new(42., 45.),
+            ],
+            closed: true,
+        }];
+        for samples in [false, true] {
+            let compact =
+                AreaProgram::compile_crop(&disjoint, Rect::new(0, 0, 16, 16), false, samples)
+                    .unwrap();
+            assert!(compact.rect.empty());
+            assert_eq!(compact.data, vec![2., 0., 0., 0.]);
+        }
+        // Compaction runs strictly after per-path scanline work and MAX_FLOATS admission.
+        let retraced = [Contour {
+            points: (0..512)
+                .map(|i| Point::new(5., if i % 2 == 0 { 0. } else { 4096. }))
+                .collect(),
+            closed: true,
+        }];
+        for samples in [false, true] {
+            assert!(
+                AreaProgram::compile_crop(&retraced, Rect::new(0, 0, 16, 4096), false, samples)
+                    .is_err()
             );
         }
     }

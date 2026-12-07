@@ -1064,3 +1064,59 @@ test.each(['consume','stop','foreign','compile failure'] as const)('terminal CPU
     }
   }finally{state.renderGate=undefined;resume();apply.mockRestore();compile.mockRestore()}
 })
+
+test('tiled GPU analytic interval program budget failure subdivides once without recompiling identical crops or disposing the live GPU device', async () => {
+  const f = fixture(2), w = await worker(true)
+  vi.stubGlobal('__mockBitmapPreview', true)
+  vi.stubGlobal('OffscreenCanvas', class {
+    constructor(public width: number, public height: number) {}
+    getContext() { return { drawImage: vi.fn(), imageSmoothingEnabled: false } }
+    transferToImageBitmap() { return { width: this.width, height: this.height, close: vi.fn() } }
+  })
+  w.send({ command: 'display-attach', canvas: {} })
+  const doc = JSON.stringify(f.doc)
+  const tileA = { key: 'tile-a', x: -1, y: -1, width: 514, height: 514, zoom: 1, gutter: 1 }
+  const tileB = { key: 'tile-b', x: 511, y: -1, width: 514, height: 514, zoom: 1, gutter: 1 }
+  const baseOptions = {
+    ...f.options, width: 1024, height: 512, transparent: false, grid: false,
+    rasterProfile: 'analytic' as const, renderIntent: 'preview' as const,
+    tileOwner: { documentId: f.doc.id, sessionEpoch: 1 },
+  }
+  // Warm up tileA so the live GPU device is already active and attached.
+  w.send({ id: 801, channel: 'canvas', backend: 'webgpu', document: doc, documentRevision: 1,
+    options: { ...baseOptions, tileViewport: [tileA] } })
+  const first = await w.finish(801)
+  expect(first.error).toBeUndefined()
+  expect(state.createCount).toBe(1)
+  expect(state.disposed).toEqual([])
+
+  // Now fail tileB whenever width > 257 OR height > 257 with the compiler's analytic interval program budget error.
+  const original = w.kernel.VectorEngine.prototype.compile_gpu_packet
+  const compiledViewports: Array<{ x: number; y: number; w: number; h: number }> = []
+  const compile = vi.spyOn(w.kernel.VectorEngine.prototype, 'compile_gpu_packet').mockImplementation(function (this: VectorEngine, wire: string) {
+    const parsed = JSON.parse(wire)
+    const vp = parsed.gpuViewport
+    if (vp) compiledViewports.push({ x: vp.x, y: vp.y, w: vp.w, h: vp.h })
+    if (vp && (vp.w > 257 || vp.h > 257)) throw Error('GPU analytic interval program budget exceeded')
+    return original.call(this, wire)
+  })
+  try {
+    w.send({ id: 802, channel: 'canvas', backend: 'webgpu', documentRevision: 1,
+      options: { ...baseOptions, tileViewport: [tileB] } })
+    const second = await w.finish(802)
+    expect(second.error).toBeUndefined()
+    // Exactly ONE 514x514 compile attempt (no duplicate prepareViewport retry and no duplicate whole-crop compile in renderTiledPreview),
+    // then one 257x514 fail + four 257x257 leaves (learned split skips the second 257x514 attempt too).
+    expect(compiledViewports.filter(vp => vp.w === 514 && vp.h === 514)).toHaveLength(1)
+    expect(compiledViewports.filter(vp => vp.w === 257 && vp.h === 514)).toHaveLength(1)
+    expect(compiledViewports.filter(vp => vp.w === 257 && vp.h === 257)).toHaveLength(4)
+    // Live WebGPU device was never disposed or recreated on CPU compiler budget failures.
+    expect(state.disposed).toEqual([])
+    expect(state.createCount).toBe(1)
+    const delivered = w.messages.find(m => m.id === 802 && m.tile?.key === 'tile-b')
+    expect(delivered?.tileBitmap?.width).toBe(514)
+    expect(delivered?.tileBitmap?.height).toBe(514)
+  } finally {
+    compile.mockRestore()
+  }
+})
