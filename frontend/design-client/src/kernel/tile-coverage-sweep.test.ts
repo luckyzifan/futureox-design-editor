@@ -26,3 +26,18 @@ test('many shared-X fragments sort once, preserving fractional phases and the ex
   expect(tilesCoverBounds(rows(5e-8), { x: 0, y: 0, width: 10, height: 10 })).toBe(true)
   expect(tilesCoverBounds(rows(2e-7), { x: 0, y: 0, width: 10, height: 10 })).toBe(false)
 })
+
+test('non-power-of-two zoom ULP rounding on X edge is accepted while real X gaps are still rejected', () => {
+  const view = { x: -166.25, y: -170.5, zoom: 1.5 }, dpr = 2, width = 905, height = 922
+  const bounds = { x: -view.x / view.zoom, y: -view.y / view.zoom, width: width / view.zoom, height: height / view.zoom }
+  const whole: RasterTile = {
+    key: 'whole-150', x: -view.x * dpr, y: -view.y * dpr,
+    width: Math.ceil(width * dpr), height: Math.ceil(height * dpr), zoom: view.zoom * dpr, gutter: 0,
+  }
+  expect(tilesCoverBounds([whole], bounds)).toBe(true)
+  const cols = (gap: number): RasterTile[] => [
+    { key: 'l', x: 0, y: 0, width: 5, height: 10, zoom: 1, gutter: 0 },
+    { key: 'r', x: 5 + gap, y: 0, width: 5 - gap, height: 10, zoom: 1, gutter: 0 },
+  ]
+  expect(tilesCoverBounds(cols(2e-7), { x: 0, y: 0, width: 10, height: 10 })).toBe(false)
+})
