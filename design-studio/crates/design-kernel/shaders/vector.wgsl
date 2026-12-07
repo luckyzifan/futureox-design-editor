@@ -119,18 +119,18 @@ fn setSatRN(c:vec3<f32>,amount:f32)->vec3<f32>{
  if(totalLessRN(c[indices.y],c[indices.x])){let t:u32=indices.x;indices.x=indices.y;indices.y=t;}
  if(totalLessRN(c[indices.z],c[indices.y])){let t:u32=indices.y;indices.y=indices.z;indices.z=t;}
  if(totalLessRN(c[indices.y],c[indices.x])){let t:u32=indices.x;indices.x=indices.y;indices.y=t;}
- var result:vec3<f32>=vec3<f32>(0);
+ var result:array<f32,3>=array<f32,3>(0.,0.,0.);
  if(c[indices.z]>c[indices.x]){
   result[indices.y]=divideRN(mulRN(addRN(c[indices.y],-c[indices.x]),amount),addRN(c[indices.z],-c[indices.x]));
   result[indices.z]=amount;
  }
- return result;
+ return vec3<f32>(result[0],result[1],result[2]);
 }
 fn setLumRN(initialColor:vec3<f32>,desiredLum:f32)->vec3<f32>{
  let shift:f32=addRN(desiredLum,-lumRN(initialColor));var c:vec3<f32>=vec3<f32>(addRN(initialColor.x,shift),addRN(initialColor.y,shift),addRN(initialColor.z,shift));
  let l:f32=lumRN(c);let low:f32=min(min(c.x,c.y),c.z);let high:f32=max(max(c.x,c.y),c.z);
- if(low<0.){for(var i:u32=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),l),max(addRN(l,-low),1e-10)));}}
- if(high>1.){for(var i:u32=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),addRN(1.,-l)),max(addRN(high,-l),1e-10)));}}
+ if(low<0.){let d=max(addRN(l,-low),1e-10);c=vec3<f32>(addRN(l,divideRN(mulRN(addRN(c.x,-l),l),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),l),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),l),d)));}
+ if(high>1.){let d=max(addRN(high,-l),1e-10);let k=addRN(1.,-l);c=vec3<f32>(addRN(l,divideRN(mulRN(addRN(c.x,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),k),d)));}
  return c;
 }
 fn maskLumRN(c:vec3<f32>)->f32{return clamp(addRN(addRN(mulRN(c.x,0.2126),mulRN(c.y,0.7152)),mulRN(c.z,0.0722)),0.,1.);}
@@ -215,20 +215,18 @@ fn progressiveSample(p:vec2<f32>)->vec4<f32>{
 fn u128_shl(a:vec4<u32>,shift:u32)->vec4<u32>{
  if(shift==0u||shift>=128u){return select(a,vec4<u32>(0),shift>=128u);}
  let words=shift>>5u;let bits=shift&31u;var out=vec4<u32>(0);
- for(var i=0u;i<4u;i=i+1u){
-  if(i>=words){
-   let src=i-words;out[i]=a[src]<<bits;
-   if(bits!=0u&&src>0u){out[i]=out[i]|(a[src-1u]>>(32u-bits));}
-  }
- }
+ if(0u>=words){let src=0u-words;var v=a[src]<<bits;if(bits!=0u&&src>0u){v=v|(a[src-1u]>>(32u-bits));}out.x=v;}
+ if(1u>=words){let src=1u-words;var v=a[src]<<bits;if(bits!=0u&&src>0u){v=v|(a[src-1u]>>(32u-bits));}out.y=v;}
+ if(2u>=words){let src=2u-words;var v=a[src]<<bits;if(bits!=0u&&src>0u){v=v|(a[src-1u]>>(32u-bits));}out.z=v;}
+ if(3u>=words){let src=3u-words;var v=a[src]<<bits;if(bits!=0u&&src>0u){v=v|(a[src-1u]>>(32u-bits));}out.w=v;}
  return out;
 }
 fn u128_sub(a:vec4<u32>,b:vec4<u32>)->vec4<u32>{
  var out=vec4<u32>(0);var borrow=0u;
- for(var i=0u;i<4u;i=i+1u){
-  let d=a[i]-b[i];let d2=d-borrow;out[i]=d2;
-  borrow=select(0u,1u,a[i]<b[i]||(a[i]==b[i]&&borrow==1u));
- }
+ {let d=a.x-b.x;out.x=d-borrow;borrow=select(0u,1u,a.x<b.x||(a.x==b.x&&borrow==1u));}
+ {let d=a.y-b.y;out.y=d-borrow;borrow=select(0u,1u,a.y<b.y||(a.y==b.y&&borrow==1u));}
+ {let d=a.z-b.z;out.z=d-borrow;borrow=select(0u,1u,a.z<b.z||(a.z==b.z&&borrow==1u));}
+ {let d=a.w-b.w;out.w=d-borrow;borrow=select(0u,1u,a.w<b.w||(a.w==b.w&&borrow==1u));}
  return out;
 }
 fn u128_gt(a:vec4<u32>,b:vec4<u32>)->bool{
@@ -590,13 +588,11 @@ fn softwareLerpByte(a:u32,b:u32,weight:u32)->u32{
  return u32(i32(a)+select(i32(rounded),-i32(rounded),product<0));
 }
 fn softwareSampleBytes(p0:vec4<u32>,p1:vec4<u32>,p2:vec4<u32>,p3:vec4<u32>,wx:u32,wy:u32)->vec4<u32>{
- var result:vec4<u32>=vec4<u32>(0u);
- for(var channel:u32=0u;channel<4u;channel=channel+1u){
-  let top:u32=softwareLerpByte(p0[channel],p1[channel],wx);
-  let bottom:u32=softwareLerpByte(p2[channel],p3[channel],wx);
-  result[channel]=softwareLerpByte(top,bottom,wy);
- }
- return result;
+ return vec4<u32>(
+  softwareLerpByte(softwareLerpByte(p0.x,p1.x,wx),softwareLerpByte(p2.x,p3.x,wx),wy),
+  softwareLerpByte(softwareLerpByte(p0.y,p1.y,wx),softwareLerpByte(p2.y,p3.y,wx),wy),
+  softwareLerpByte(softwareLerpByte(p0.z,p1.z,wx),softwareLerpByte(p2.z,p3.z,wx),wy),
+  softwareLerpByte(softwareLerpByte(p0.w,p1.w,wx),softwareLerpByte(p2.w,p3.w,wx),wy));
 }
 fn softwareNormalizeByte(value:u32)->f32{return mulRN(f32(value),bitcast<f32>(0x3b808081u));}
 fn softwareByteValue(value:vec4<u32>)->vec4<f32>{
@@ -646,14 +642,14 @@ fn figmaNormalized4(sum:vec4<u32>)->vec4<f32>{
  return vec4<f32>(f32(figmaNormalizedResolveSum(sum.x)),f32(figmaNormalizedResolveSum(sum.y)),f32(figmaNormalizedResolveSum(sum.z)),f32(figmaNormalizedResolveSum(sum.w)))/255.;
 }
 fn matPower5(m:u32)->vec4<u32>{
- var value:vec4<u32>=vec4<u32>(m,0u,0u,0u);
+ var value:array<u32,4>=array<u32,4>(m,0u,0u,0u);
  for(var n:u32=0u;n<4u;n=n+1u){var carry:u32=0u;for(var i:u32=0u;i<4u;i=i+1u){let p:vec2<u32>=wideMultiply(value[i],m);let lo:u32=p.x+carry;carry=p.y+select(0u,1u,lo<p.x);value[i]=lo;}}
- return value;
+ return vec4<u32>(value[0],value[1],value[2],value[3]);
 }
 fn matTop(v:vec4<u32>)->u32{if(v.w!=0u){return 96u+highestBit(v.w);}if(v.z!=0u){return 64u+highestBit(v.z);}if(v.y!=0u){return 32u+highestBit(v.y);}return highestBit(v.x);}
 fn matNormalize(v:vec4<u32>,top:u32)->vec4<u32>{
- let shift:u32=127u-top;let words:u32=shift/32u;let bits:u32=shift%32u;var result:vec4<u32>=vec4<u32>(0u);
- for(var i:u32=0u;i<4u;i=i+1u){if(i>=words){result[i]=v[i-words]<<bits;if(bits!=0u&&i>words){result[i]=result[i]|(v[i-words-1u]>>(32u-bits));}}}return result;
+ let shift:u32=127u-top;let words:u32=shift/32u;let bits:u32=shift%32u;var result:array<u32,4>=array<u32,4>(0u,0u,0u,0u);
+ for(var i:u32=0u;i<4u;i=i+1u){if(i>=words){result[i]=v[i-words]<<bits;if(bits!=0u&&i>words){result[i]=result[i]|(v[i-words-1u]>>(32u-bits));}}}return vec4<u32>(result[0],result[1],result[2],result[3]);
 }
 fn matPowerCompare(m:u32,e:i32,alpha:u32)->i32{
  if(m==0u){return -1;}let value:vec4<u32>=matPower5(m);let top:u32=matTop(value);let ae:u32=(alpha>>23u)&255u;let am:u32=(alpha&0x7fffffu)|select(0u,0x800000u,ae!=0u);let atop:u32=highestBit(am);
@@ -1025,8 +1021,10 @@ fn captureTriangle(p:vec2<f32>)->vec4<f32>{
   if(pair==0.){continue;}
   var left:vec2<f32>=p;var right:vec2<f32>=p;
   let size:f32=u(1)[axis+2u];let step:f32=divideRN(1.,size);let uv:f32=divideRN(p[axis],size);
-  left[axis]=mulRN(divideRN(addRN(mulRN(addRN(uv,-mulRN(step,a)),wa),mulRN(addRN(uv,-mulRN(step,b)),wb)),pair),size);
-  right[axis]=mulRN(divideRN(addRN(mulRN(addRN(uv,mulRN(step,a)),wa),mulRN(addRN(uv,mulRN(step,b)),wb)),pair),size);
+  let lv:f32=mulRN(divideRN(addRN(mulRN(addRN(uv,-mulRN(step,a)),wa),mulRN(addRN(uv,-mulRN(step,b)),wb)),pair),size);
+  let rv:f32=mulRN(divideRN(addRN(mulRN(addRN(uv,mulRN(step,a)),wa),mulRN(addRN(uv,mulRN(step,b)),wb)),pair),size);
+  left=vec2<f32>(select(left.x,lv,axis==0u),select(left.y,lv,axis!=0u));
+  right=vec2<f32>(select(right.x,rv,axis==0u),select(right.y,rv,axis!=0u));
   let value:vec4<f32>=addRN4(captureSample(left),captureSample(right));
   sum=vec4<f32>(positiveFmaRN(value.x,pair,sum.x),positiveFmaRN(value.y,pair,sum.y),positiveFmaRN(value.z,pair,sum.z),positiveFmaRN(value.w,pair,sum.w));
   weight=addRN(weight,mulRN(2.,pair));
@@ -1098,10 +1096,10 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
     let phase:f32=addRN(t,addRN(0.5,-mulRN(f32(channel),0.5)));
     if(BYTE_SURFACE){
      let ray:vec4<f32>=opticalRay(p,field.xy,addRN(1.,mulRN(phase,dispersion)));
-     value[channel]=ray[channel];value.w=max(value.w,ray.w);
+     value=select(value,vec4<f32>(ray[channel]),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.w);
     }else{
      let ray:vec2<f32>=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
-     value[channel]=ray.x;value.w=max(value.w,ray.y);
+     value=select(value,vec4<f32>(ray.x),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.y);
     }
    }
    }
@@ -1161,7 +1159,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
     let phase:f32=addRN(tt,addRN(0.5,-mulRN(f32(ch),0.5)));
     let s:f32=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     let ray:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,s),mulRN(ny,s)));
-    val[ch]=ray[ch];val.w=max(val.w,ray.w);
+    val=select(val,vec4<f32>(ray[ch]),vec4<bool>(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4<f32>(weight)));
    weights=addRN(weights,weight);
@@ -1187,7 +1185,7 @@ fn previewByteRound(value:f32)->u32{
 }
 fn previewStraightBytes(value:vec4<f32>)->vec4<u32>{
  var bytes:vec4<u32>=vec4<u32>(0);bytes.w=previewByteRound(value.w);
- if(value.w>1e-10){for(var c:u32=0u;c<3u;c=c+1u){bytes[c]=previewByteRound(divideRN(value[c],value.w));}}
+ if(value.w>1e-10){bytes=vec4<u32>(previewByteRound(divideRN(value.x,value.w)),previewByteRound(divideRN(value.y,value.w)),previewByteRound(divideRN(value.z,value.w)),bytes.w);}
  return bytes;
 }
 fn previewCDF(edge:f32,lo:f32,scale:f32)->u32{return u32(round(mulRN(clamp(mulRN(addRN(edge,-lo),scale),0.,1.),4096.)));}
@@ -1203,14 +1201,13 @@ fn bytePreview(point:vec2<f32>)->vec4<f32>{
    let wx:u32=previewCDF(f32(x+1),lo.x,scale)-previewCDF(f32(x),lo.x,scale);
    let wy:u32=previewCDF(f32(y+1),lo.y,scale)-previewCDF(f32(y),lo.y,scale);
    let pixel:vec4<u32>=previewStraightBytes(at(sourceA,vec2<f32>(f32(x)+0.5,f32(y)+0.5),u(1)));
-   for(var c:u32=0u;c<3u;c=c+1u){total[c]=total[c]+((pixel[c]*pixel.w+127u)/255u)*wx*wy;}
-   total.w=total.w+pixel.w*wx*wy;
+   total=vec4<u32>(total.x+((pixel.x*pixel.w+127u)/255u)*wx*wy,total.y+((pixel.y*pixel.w+127u)/255u)*wx*wy,total.z+((pixel.z*pixel.w+127u)/255u)*wx*wy,total.w+pixel.w*wx*wy);
   }}
-  for(var c:u32=0u;c<4u;c=c+1u){let whole:u32=total[c]>>24u;let tail:u32=total[c]&0xffffffu;bytes[c]=whole+select(0u,1u,tail>0x800000u||(tail==0x800000u&&(whole&1u)!=0u));}
-  if(bytes.w==0u){bytes=vec4<u32>(0);}else{for(var c:u32=0u;c<3u;c=c+1u){bytes[c]=min(255u,(bytes[c]*510u+bytes.w)/(bytes.w*2u));}}
+  {let w0:u32=total.x>>24u;let t0:u32=total.x&0xffffffu;let w1:u32=total.y>>24u;let t1:u32=total.y&0xffffffu;let w2:u32=total.z>>24u;let t2:u32=total.z&0xffffffu;let w3:u32=total.w>>24u;let t3:u32=total.w&0xffffffu;bytes=vec4<u32>(w0+select(0u,1u,t0>0x800000u||(t0==0x800000u&&(w0&1u)!=0u)),w1+select(0u,1u,t1>0x800000u||(t1==0x800000u&&(w1&1u)!=0u)),w2+select(0u,1u,t2>0x800000u||(t2==0x800000u&&(w2&1u)!=0u)),w3+select(0u,1u,t3>0x800000u||(t3==0x800000u&&(w3&1u)!=0u)));}
+  if(bytes.w==0u){bytes=vec4<u32>(0);}else{let q:u32=bytes.w*2u;bytes=vec4<u32>(min(255u,(bytes.x*510u+bytes.w)/q),min(255u,(bytes.y*510u+bytes.w)/q),min(255u,(bytes.z*510u+bytes.w)/q),bytes.w);}
  }
  var result:vec4<f32>=vec4<f32>(bytes)/255.;
- if(u(4).y>0.5){for(var c:u32=0u;c<3u;c=c+1u){result[c]=mulRN(result[c],result.w);}}
+ if(u(4).y>0.5){result=vec4<f32>(mulRN(result.x,result.w),mulRN(result.y,result.w),mulRN(result.z,result.w),result.w);}
  return result;
 }
 // Image addresses are compiled from the same binary64 transforms as CPU
@@ -1410,7 +1407,7 @@ fn fourBytes(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{return roun
 fn resolveFour(input:vec4<f32>,tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{var sum=input;for(var y=0;y<2;y=y+1){for(var x=0;x<2;x=x+1){sum=addRN4(sum,mulRN4(at(tex,p+vec2<f32>(f32(x),f32(y)),r),vec4<f32>(0.0625)));}}return sum;}
 fn ccEncode(v:f32)->f32 {let x=abs(v);if(x<=0.0031308){return v*12.92;}return sign(v)*(1.055*pow(x,1./2.4)-0.055);}
 fn ccDecode(v:f32)->f32 {let x=abs(v);if(x<=0.04045){return v/12.92;}return sign(v)*pow((x+0.055)/1.055,2.4);}
-fn ccRows(p:vec4<f32>,base:u32)->vec3<f32>{var result=vec3<f32>(0);for(var i=0u;i<3u;i=i+1u){let row=u(base+i);result[i]=addRN(addRN(addRN(mulRN(p.r,row.x),mulRN(p.g,row.y)),mulRN(p.b,row.z)),mulRN(p.a,row.w));}return result;}
+fn ccRows(p:vec4<f32>,base:u32)->vec3<f32>{let r0=u(base);let r1=u(base+1u);let r2=u(base+2u);return vec3<f32>(addRN(addRN(addRN(mulRN(p.r,r0.x),mulRN(p.g,r0.y)),mulRN(p.b,r0.z)),mulRN(p.a,r0.w)),addRN(addRN(addRN(mulRN(p.r,r1.x),mulRN(p.g,r1.y)),mulRN(p.b,r1.z)),mulRN(p.a,r1.w)),addRN(addRN(addRN(mulRN(p.r,r2.x),mulRN(p.g,r2.y)),mulRN(p.b,r2.z)),mulRN(p.a,r2.w)));}
 fn colorControlsPixel(p:vec4<f32>)->vec4<f32>{
  if(p.a==0.){return p;}
  if(u(12).x<0.5){
