@@ -174,6 +174,7 @@ struct Plan {
     page: String,
     children: Arc<Vec<String>>,
     padding: Option<(u64, i32)>,
+    page_paint_rects: Option<(u64, Option<Vec<[f64; 4]>>)>,
 }
 pub(crate) struct Runtime {
     identity: Option<(String, [u8;32], String, String, String)>,
@@ -367,6 +368,7 @@ impl Runtime {
                         page: page.into(),
                         children: Arc::new(doc.nodes[stage].children.clone()),
                         padding: None,
+                        page_paint_rects: None,
                     });
                 } else {
                     self.declined = Some("context-budget");
@@ -392,12 +394,30 @@ impl Runtime {
         };
         let view = query.options.view;
         let camera = Transform([view.zoom, 0., 0., view.zoom, view.x, view.y]);
-        let page_paint_rects=if query.page_background {
-            let bounds=plan.catalog.page_paint_rects(owner.doc.as_ref().unwrap(),&owner.fonts,
-                Transform([view.zoom,0.,0.,view.zoom,0.,0.]));
-            crate::render_cancellation::checkpoint()?;
-            bounds.map(|bounds|bounds.into_iter().map(|b|[b[0]+view.x,b[1]+view.y,b[2]+view.x,b[3]+view.y]).collect::<Vec<_>>())
-        } else {None};
+        let page_paint_rects = if query.page_background {
+            let zoom_bits = view.zoom.to_bits();
+            let cached = match &plan.page_paint_rects {
+                Some((bits, rects)) if *bits == zoom_bits => rects.as_ref(),
+                _ => {
+                    let bounds = plan.catalog.page_paint_rects(
+                        owner.doc.as_ref().unwrap(),
+                        &owner.fonts,
+                        Transform([view.zoom, 0., 0., view.zoom, 0., 0.]),
+                    );
+                    crate::render_cancellation::checkpoint()?;
+                    plan.page_paint_rects = Some((zoom_bits, bounds));
+                    plan.page_paint_rects.as_ref().unwrap().1.as_ref()
+                }
+            };
+            cached.map(|bounds| {
+                bounds
+                    .iter()
+                    .map(|b| [b[0] + view.x, b[1] + view.y, b[2] + view.x, b[3] + view.y])
+                    .collect::<Vec<_>>()
+            })
+        } else {
+            None
+        };
         let mut guard = tile_closure_guard(query.region, None);
         let mut demand = plan.catalog.viewport_for_compile(camera, guard, &AtomicBool::new(false))?;
         let demand_stats=demand.stats();
@@ -507,6 +527,7 @@ impl Runtime {
                             .into_iter()
                             .filter(|(id, _)| id != &stage_id && nodes.contains_key(id)),
                     );
+                    compiler.local_strokes = std::mem::take(&mut previous.local_strokes);
                 }
                 self.compiler = Some(compiler);
                 self.authored_nodes = demand_stats.required_nodes;

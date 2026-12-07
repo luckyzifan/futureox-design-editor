@@ -305,9 +305,8 @@ impl Catalog {
         if document.pages.first().is_none_or(|p| p.children != [stage]) || !neutral_stage(root) {
             return Err("Scene demand requires the neutral source stage".into());
         }
-        let mut support = WorldSupport::build_output(resolved, &[stage.to_owned()], fonts, budget)?
+        let support = WorldSupport::build_output_roots(resolved, stage, &root.children, fonts, budget, cancel)?
             .unwrap_or_else(WorldSupport::disabled);
-        support.retain_roots(&root.children);
         let mut has_parent = std::collections::HashSet::with_capacity(document.nodes.len());
         for n in document.nodes.values() {
             for id in &n.children {
@@ -429,17 +428,72 @@ impl Catalog {
     /// Complete revision-owned output support, reprojected without rebuilding
     /// paths/fonts on every camera. Rare unknown islands use the original
     /// device-space oracle; cold/missing nodes are never treated as empty.
-    pub(crate) fn page_paint_rects(&self,document:&Document,fonts:&Fonts,camera:Transform)->Option<Vec<[f64;4]>> {
-        if !self.page_support_known||self.roots.len()>4096{return None}
-        let mut rects=Vec::with_capacity(self.roots.len());
-        for (id,_) in &self.roots {
+    pub(crate) fn page_paint_rects(&self, document: &crate::renderer::SharedDocument, fonts: &Fonts, camera: Transform) -> Option<Vec<[f64; 4]>> {
+        if !self.page_support_known || self.roots.len() > 4096 { return None }
+        let mut results: Vec<Option<[f64; 4]>> = Vec::with_capacity(self.roots.len());
+        let mut unknown: Vec<usize> = Vec::new();
+        for (idx, (id, _)) in self.roots.iter().enumerate() {
             crate::render_cancellation::checkpoint().ok()?;
-            match self.support.paint_bounds(id,camera) {
-                Some(Some(bounds))=>rects.push(bounds),Some(None)=>(),
-                None=>rects.push(crate::dirty_region::root_paint_rect(document,id,fonts,camera)?),
+            match self.support.paint_bounds(id, camera) {
+                Some(Some(bounds)) => results.push(Some(bounds)),
+                Some(None) => results.push(None),
+                None => {
+                    results.push(None);
+                    unknown.push(idx);
+                }
             }
         }
-        Some(rects)
+        if !unknown.is_empty() {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let pool = crate::worker_pool::global();
+                if unknown.len() >= 4 && pool.concurrency() >= 2 {
+                    let root_ids = Arc::new(unknown.iter().map(|&i| self.roots[i].0.clone()).collect::<Vec<_>>());
+                    let doc_arc = document.clone();
+                    let fonts_clone = fonts.clone();
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let failed = Arc::new(AtomicBool::new(false));
+                    let computed = Arc::new(std::sync::Mutex::new(vec![None::<[f64; 4]>; unknown.len()]));
+                    let ids_ref = Arc::clone(&root_ids);
+                    let failed_ref = Arc::clone(&failed);
+                    let computed_ref = Arc::clone(&computed);
+                    if pool.execute_indexed(unknown.len(), Arc::clone(&cancel), move |slot, flag| {
+                        let id = &ids_ref[slot];
+                        match crate::dirty_region::root_paint_rect(&doc_arc, id, &fonts_clone, camera) {
+                            Some(bounds) => {
+                                if let Ok(mut guard) = computed_ref.lock() {
+                                    guard[slot] = Some(bounds);
+                                }
+                            }
+                            None => {
+                                failed_ref.store(true, std::sync::atomic::Ordering::Release);
+                                flag.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                        }
+                    }).is_err() || failed.load(std::sync::atomic::Ordering::Acquire) {
+                        return None;
+                    }
+                    let computed = match Arc::try_unwrap(computed) {
+                        Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
+                        Err(shared) => shared.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect(),
+                    };
+                    for (idx, bounds) in unknown.into_iter().zip(computed) {
+                        results[idx] = Some(bounds?);
+                    }
+                } else {
+                    for idx in unknown {
+                        crate::render_cancellation::checkpoint().ok()?;
+                        results[idx] = Some(crate::dirty_region::root_paint_rect(document, &self.roots[idx].0, fonts, camera)?);
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            for idx in unknown {
+                crate::render_cancellation::checkpoint().ok()?;
+                results[idx] = Some(crate::dirty_region::root_paint_rect(document, &self.roots[idx].0, fonts, camera)?);
+            }
+        }
+        Some(results.into_iter().flatten().collect())
     }
 
     pub fn viewport(

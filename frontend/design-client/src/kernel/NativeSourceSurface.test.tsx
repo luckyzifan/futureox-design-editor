@@ -114,3 +114,49 @@ test('a large camera jump keeps in-flight coverage of the empty viewport',async(
   expect(calls.jobs).toHaveLength(1);expect(calls.jobs[0].zoom).toBe(1);expect(calls.disposed).toBe(0)
  }finally{await act(async()=>root.unmount());dom.window.close();vi.unstubAllGlobals();calls.defer=false;calls.error='Scene path budget exceeded'}
 })
+
+test.each(['Preparation response exceeds 128 MiB', 'GPU analytic interval program budget exceeded'])(
+  'coarse bootstrap pan strip failure (%s) skips the strip and proceeds to exact viewport tiles without failing the surface',
+  async stripError => {
+    const dom = new JSDOM('<div id="root"></div>'), statuses: NativeSourceStatus[] = []
+    for (const name of ['window', 'document', 'navigator']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('OffscreenCanvas', class {}); vi.stubGlobal('ImageBitmapRenderingContext', class {})
+    Object.defineProperty(dom.window.HTMLCanvasElement.prototype, 'getContext', { value: () => ({ transferFromImageBitmap() {} }) })
+    const root = createRoot(document.getElementById('root')!)
+    const source: SourceCanvasSnapshot = {
+      owner: { documentId: 'source', sessionEpoch: 1 }, revision: 0, token: 'source-token',
+      bytes: 254000000, nodes: 124447, roots: 306, pageId: 'page', stageId: 'stage',
+      bounds: { x: -970, y: -2378, width: 32516, height: 28495 }, warnings: [], rasterProfile: 'analytic', colorManaged: false,
+    }
+    const previousError = calls.error
+    // First non-empty renderSource is the bootstrap panStripOverview (key starts with 'navigation-overview:').
+    // Hold initial admission past SOURCE_QUIET_MS (just like real source admission in test #1) so moving settles
+    // to false and zoom_refine_select schedules StripReason::Bootstrap.
+    // Reject only the strip with stripError; hold the follow-up exact tile request.
+    const seenKeys: string[][] = []
+    let admit: (() => void) | undefined
+    const spy = vi.spyOn((await import('./client')).KernelClient.prototype, 'renderSource').mockImplementation(
+      function (_source, options, _receive, signal) {
+        if (!options.tileViewport?.length) return new Promise(resolve => { admit = () => resolve({} as never) })
+        const keys = options.tileViewport.map(tile => tile.key)
+        seenKeys.push(keys)
+        if (keys.every(key => key.startsWith('navigation-overview:'))) return Promise.reject(Error(stripError))
+        return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(Error('PREVIEW_CANCELLED')), { once: true }))
+      },
+    )
+    try {
+      await act(async () => root.render(
+        <NativeSourceSurface source={source} view={{ x: 61.56815106409152, y: 200.0792071595522, zoom: .022235207282568583 }}
+          width={803} height={928} onStatus={value => statuses.push(value)} />,
+      ))
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); admit?.(); await new Promise(resolve => setTimeout(resolve, 20)) })
+      expect(seenKeys).toEqual([[expect.stringMatching(/^navigation-overview:/)], [expect.stringMatching(/^tile:/)]])
+      expect(statuses.some(status => status.phase === 'error')).toBe(false)
+    } finally {
+      spy.mockRestore()
+      await act(async () => root.unmount()); dom.window.close(); vi.unstubAllGlobals()
+      calls.error = previousError
+    }
+  },
+)

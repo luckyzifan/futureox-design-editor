@@ -58,3 +58,27 @@ test('failed resident frame retirement surfaces the failure and revokes the devi
   },dispose},invalidate,true)).rejects.toThrow(/recovery failed/)
   expect(dispose).toHaveBeenCalledOnce();expect(invalidate).toHaveBeenCalledOnce()
 })
+
+test.each([
+  'GPU analytic interval program budget exceeded',
+  'Scene path budget exceeded',
+  'Preparation response exceeds 128 MiB',
+])(
+  'CPU compiler admission failure (%s) preserves live GPU renderer and tile cache when device is healthy',
+  async message => {
+    const abortFrameAndReleaseFilterScratch = vi.fn(async () => {})
+    const dispose = vi.fn(), invalidate = vi.fn()
+    const healthy = { driver: { lost: false, abortFrameAndReleaseFilterScratch }, dispose }
+    expect(await recoverFailedTileRenderer(Error(message), healthy, invalidate, true)).toBe(true)
+    expect(await recoverFailedTileRenderer(Error(message), healthy, invalidate, false)).toBe(true)
+    retireFailedTileRenderer(Error(message), healthy, invalidate)
+    expect(abortFrameAndReleaseFilterScratch).not.toHaveBeenCalled()
+    expect(dispose).not.toHaveBeenCalled()
+    expect(invalidate).not.toHaveBeenCalled()
+
+    const lostRenderer = { driver: { lost: true, abortFrameAndReleaseFilterScratch }, dispose }
+    expect(await recoverFailedTileRenderer(Error(message), lostRenderer, invalidate, true)).toBe(false)
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(invalidate).toHaveBeenCalledOnce()
+  },
+)
