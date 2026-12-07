@@ -114,6 +114,14 @@ impl Preparation {
             lane.engine.fonts.enable_local_source_fonts();
         }
     }
+    /// Install host-owned platform fallback faces in every preparation lane.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
+        self.lanes
+            .iter_mut()
+            .map(|lane| lane.engine.fonts.install_platform_fallbacks_json(spec))
+            .sum()
+    }
     fn mint(&mut self, index: usize, previous: Option<StateReceipt>, new_document: bool) -> StateReceipt {
         self.sequence = self.sequence.checked_add(1).expect("preparation receipt exhausted");
         let serial = self.sequence.to_string();
