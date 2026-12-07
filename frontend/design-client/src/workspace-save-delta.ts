@@ -68,6 +68,10 @@ export function workspaceSaveDelta(before: DesignDocument, after: DesignDocument
       else if (field === 'transform' && Array.isArray(b) && b.length === 6) change.transform = next.transform
       else if (field === 'opacity' && typeof b === 'number') change.opacity = b
       else if (field === 'visible' && typeof b === 'boolean') change.visible = b
+      else if (field === 'children' && Array.isArray(b) && b.every(child => typeof child === 'string')) change.children = b
+      else if (field === 'width' && typeof b === 'number' && Number.isFinite(b)) change.width = b
+      else if (field === 'height' && typeof b === 'number' && Number.isFinite(b)) change.height = b
+      else if (field === 'locked' && typeof b === 'boolean') change.locked = b
       else {
         scalarOnly = false
         break

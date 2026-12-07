@@ -31,7 +31,7 @@ fn float_and_byte_vector_shaders_parse() {
     let area = futureox_design_kernel::gpu::area_shader();
     let area_module = validate("analytic area shader", &area);
     let filter = futureox_design_kernel::gpu::exact_filter_shader();
-    validate("exact rational filter shader", &filter);
+    let filter_module = validate("exact rational filter shader", &filter);
 
     for (label, source) in [
         ("float vector shader", futureox_design_kernel::gpu::VECTOR_SHADER),
@@ -50,8 +50,8 @@ fn float_and_byte_vector_shaders_parse() {
             "solid-batch shader still retains unisolated symbol `{forbidden}`"
         );
     }
-    // Byte compositor and solid-batch modules must allocate zero private arrays;
-    // float compositor retains only the 4-word bounded bilinear accumulator (`bsCompact`).
+    // Byte compositor, float compositor, area, and exact filter modules allocate zero
+    // module-scope var<private> scratch arrays; solid-batch keeps only its constant descriptor.
     assert!(
         byte_module
             .global_variables
@@ -72,12 +72,28 @@ fn float_and_byte_vector_shaders_parse() {
         .filter(|(_, var)| var.space == naga::AddressSpace::Private)
         .filter_map(|(_, var)| var.name.as_deref())
         .collect();
-    assert_eq!(float_private, vec!["bsCompact"]);
+    assert!(
+        float_private.is_empty(),
+        "float vector shader unexpectedly declares module-scope var<private>: {float_private:?}"
+    );
     let area_private: Vec<&str> = area_module
         .global_variables
         .iter()
         .filter(|(_, var)| var.space == naga::AddressSpace::Private)
         .filter_map(|(_, var)| var.name.as_deref())
         .collect();
-    assert_eq!(area_private, vec!["cvWords"]);
+    assert!(
+        area_private.is_empty(),
+        "analytic area shader unexpectedly declares module-scope var<private>: {area_private:?}"
+    );
+    let filter_private: Vec<&str> = filter_module
+        .global_variables
+        .iter()
+        .filter(|(_, var)| var.space == naga::AddressSpace::Private)
+        .filter_map(|(_, var)| var.name.as_deref())
+        .collect();
+    assert!(
+        filter_private.is_empty(),
+        "exact rational filter shader unexpectedly declares module-scope var<private>: {filter_private:?}"
+    );
 }

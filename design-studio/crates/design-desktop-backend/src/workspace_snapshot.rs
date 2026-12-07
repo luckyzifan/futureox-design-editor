@@ -363,6 +363,119 @@ pub fn encode_owned_with_known(
     let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
     Ok(Encoded { bytes, assets })
 }
+
+/// Encode an envelope in place without cloning or re-hashing unchanged assets.
+/// Temporarily replaces extracted asset leaves with `Value::Null` while writing
+/// the envelope JSON, then restores every leaf before returning so the caller
+/// can retain `document` directly as its next delta cache base.
+pub fn encode_in_place_with_known(
+    document: &mut Value,
+    known_pointers: &BTreeMap<String, (String, Kind)>,
+    verified_assets: &BTreeSet<(String, Kind)>,
+    can_reuse_pointer: impl Fn(&str) -> bool,
+) -> Result<(Encoded, BTreeMap<String, (String, Kind)>)> {
+    let paths = resource_paths(document);
+    let mut resources = Vec::new();
+    let mut assets = BTreeMap::new();
+    let mut next_pointers = BTreeMap::new();
+    let mut restorations: Vec<(String, Value)> = Vec::new();
+    let mut error: Option<BackendError> = None;
+
+    for (pointer, kind) in paths {
+        if can_reuse_pointer(&pointer)
+            && let Some((known_hash, known_kind)) = known_pointers.get(&pointer)
+            && *known_kind == kind
+        {
+            let Some(slot) = document.pointer_mut(&pointer) else {
+                error = Some(corrupt("Resource path disappeared during encoding"));
+                break;
+            };
+            if !slot.is_string() {
+                error = Some(corrupt("Resource target changed during encoding"));
+                break;
+            }
+            let taken = std::mem::take(slot);
+            if !assets.contains_key(known_hash) {
+                let value = if verified_assets.contains(&(known_hash.clone(), kind)) {
+                    String::new()
+                } else {
+                    taken.as_str().unwrap_or_default().to_owned()
+                };
+                assets.insert(
+                    known_hash.clone(),
+                    Asset {
+                        hash: known_hash.clone(),
+                        kind,
+                        value,
+                    },
+                );
+            }
+            restorations.push((pointer.clone(), taken));
+            next_pointers.insert(pointer.clone(), (known_hash.clone(), kind));
+            resources.push(Reference {
+                pointer,
+                hash: known_hash.clone(),
+                kind,
+            });
+            continue;
+        }
+        let Some(value_str) = document.pointer(&pointer).and_then(Value::as_str) else {
+            continue;
+        };
+        if value_str.len() < pointer.len() + 512 || !valid_resource(kind, value_str) {
+            continue;
+        }
+        let digest = asset_hash(kind, value_str.as_bytes());
+        let Some(slot) = document.pointer_mut(&pointer) else {
+            error = Some(corrupt("Resource path disappeared during encoding"));
+            break;
+        };
+        let taken = std::mem::take(slot);
+        if !assets.contains_key(&digest) {
+            let value = if verified_assets.contains(&(digest.clone(), kind)) {
+                String::new()
+            } else {
+                taken.as_str().unwrap_or_default().to_owned()
+            };
+            assets.insert(
+                digest.clone(),
+                Asset {
+                    hash: digest.clone(),
+                    kind,
+                    value,
+                },
+            );
+        }
+        restorations.push((pointer.clone(), taken));
+        next_pointers.insert(pointer.clone(), (digest.clone(), kind));
+        resources.push(Reference {
+            pointer,
+            hash: digest,
+            kind,
+        });
+    }
+
+    let bytes = if let Some(err) = error {
+        Err(err)
+    } else {
+        let envelope = EnvelopeRef {
+            format: "forma-workspace-snapshot",
+            version: 2,
+            document: &*document,
+            resources: &resources,
+        };
+        bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")
+    };
+
+    for (pointer, original) in restorations.into_iter().rev() {
+        if let Some(slot) = document.pointer_mut(&pointer) {
+            *slot = original;
+        }
+    }
+
+    let bytes = bytes?;
+    Ok((Encoded { bytes, assets }, next_pointers))
+}
 pub async fn checked_asset(
     connection: &mut SqliteConnection,
     digest: &str,

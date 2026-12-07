@@ -68,6 +68,18 @@ impl FragmentCache {
         while let Some(id)=stack.pop(){if let Some(node)=doc.nodes.get(&id){stack.extend(node.render_children().iter().cloned());}dirty.insert(id);}
         self.invalidate(&dirty);
     }
+    /// Invalidate only the specified container(s) and their ancestors, retaining
+    /// all descendant fragments when only sibling draw order changed.
+    pub(super) fn invalidate_ancestors(&mut self, ids: impl Iterator<Item = String>, parents: &impl crate::render_index::ParentLookup) {
+        let mut dirty = HashSet::new();
+        for id in ids {
+            parents.for_each_ancestor(&id, |anc| {
+                dirty.insert(anc.to_owned());
+            });
+            dirty.insert(id);
+        }
+        self.invalidate(&dirty);
+    }
     pub(super) fn invalidate(&mut self, dirty:&HashSet<String>) {
         for id in dirty {
             if let Some(old) = self.entries.remove(id) {

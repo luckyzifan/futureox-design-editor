@@ -2,10 +2,10 @@
  * reordering its render passes. The presenter owns a separate encoder/buffers. */
 export class EncodeYield {
   private deadline = 0
-  private sliceMs = 4
+  private sliceMs = 12
   private channel?: MessageChannel
   private resolve?: () => void
-  begin(sliceMs = 4) { this.sliceMs = sliceMs; this.deadline = performance.now() + sliceMs }
+  begin(sliceMs = 12) { this.sliceMs = sliceMs; this.deadline = performance.now() + sliceMs }
   checkpoint(enabled: boolean, force = false): Promise<void> | undefined {
     if (!enabled || !force && performance.now() < this.deadline) return
     this.channel ??= new MessageChannel()

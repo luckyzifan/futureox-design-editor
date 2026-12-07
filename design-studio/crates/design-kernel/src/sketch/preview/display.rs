@@ -552,7 +552,15 @@ impl Projection<'_> {
             {
                 continue;
             }
-            let kind = match num(blur, "type", 0.) as i32 {
+            let blur_type = num(blur, "type", 0.) as i32;
+            if blur_type == 4 {
+                if let Some(mut effect) = crate::interop::sketch_glass(blur, crate::color::ColorSpace::Srgb) {
+                    effect.id = format!("{id}:blur{i}");
+                    n.effects.push(effect);
+                }
+                continue;
+            }
+            let kind = match blur_type {
                 0 => "gaussian-blur",
                 3 => "background-blur",
                 _ => return Err(Error::Unsupported("Sketch motion/zoom blur".into())),

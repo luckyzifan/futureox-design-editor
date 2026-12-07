@@ -24,7 +24,7 @@ import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { figReceipt } from '../fig-document'
-import { interactionDocumentSource } from './interaction-document-source'
+import { interactionDocumentSource, poseOrigin } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
@@ -471,6 +471,33 @@ function recordDamage(damage: TileDamage) {
   if (import.meta.env.DEV)
     console.debug(`[damage] full=${damage.full} reason=${damage.reason ?? '-'} bounds=${JSON.stringify(damage.bounds ?? null)}`)
 }
+// Electron's contextBridge marshals deep-frozen object graphs property-by-property
+// across the isolated world boundary, stalling the renderer main thread for tens
+// of seconds on 10k-40k node documents (vs <1s for direct JSON.stringify). Keep
+// nativeSerializer for small payloads and serialize large documents/patches
+// directly with the exact same JSON.stringify codec.
+const NATIVE_SERIALIZER_MAX_NODES = 2048
+async function serializeDocumentForWorker(
+  document: DesignDocument,
+  serializer?: (value: unknown) => Promise<string>,
+): Promise<string> {
+  const prepared = currentPreparedDocumentJson(document)
+  if (prepared !== undefined) return prepared
+  if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
+    return await serializer(document)
+  }
+  return JSON.stringify(document)
+}
+async function serializePatchForWorker(
+  patch: ReturnType<typeof documentPatch>,
+  serializer?: (value: unknown) => Promise<string>,
+): Promise<string> {
+  if (serializer && Object.keys(patch.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
+    return await serializer(patch)
+  }
+  return JSON.stringify(patch)
+}
+
 export class KernelClient {
   private sourceCanvas = false
   private sourceSnapshotToken?: string
@@ -678,8 +705,7 @@ export class KernelClient {
         void (async () => {
           try {
             if (!captured) throw Error('DERIVATION_CAPTURE_RETIRED')
-            const document = currentPreparedDocumentJson(captured.document) ??
-              (serializer ? await serializer(captured.document) : JSON.stringify(captured.document))
+            const document = await serializeDocumentForWorker(captured.document, serializer)
             const localFonts = hostFonts ? await resolveHostFontPayload(document, hostFonts, captured.document) : undefined
             if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, document, ...(localFonts !== undefined ? { localFonts } : {}) })
           } catch (error) {
@@ -1032,8 +1058,11 @@ export class KernelClient {
           if (!interaction) this.authoredPreparation.invalidate()
           deriveFrom = interaction ? this.authoredPreparation.receiptFor(document) : undefined
           if(interaction&&!deriveFrom){
-            const source=interactionDocumentSource(document)
-            if(source){deriveFrom=this.authoredPreparation.receiptFor(source.document);if(deriveFrom)derivedTransforms=source.transforms}
+            const source=interactionDocumentSource(document) ?? poseOrigin(document)
+            if(source && Object.keys(source.transforms).length<=16){
+              deriveFrom=this.authoredPreparation.receiptFor(source.document)
+              if(deriveFrom)derivedTransforms=source.transforms
+            }
           }
           if (deriveFrom) { /* Empty derivation carries no authored JSON or patch. */ }
           else if (snapshot?.id === document.id) {
@@ -1047,7 +1076,7 @@ export class KernelClient {
               Object.keys(document.nodes).length > 0 &&
               Object.keys(snapshot.nodes).every(id => Object.hasOwn(transition.patch.nodes, id)) &&
               Object.keys(document.nodes).every(id => !!transition.patch.nodes[id])
-            if (completeNativeWorkset) serialized = currentPreparedDocumentJson(document) ?? await nativeSerializer!(document)
+            if (completeNativeWorkset) serialized = await serializeDocumentForWorker(document, nativeSerializer)
             else {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
@@ -1060,17 +1089,21 @@ export class KernelClient {
                   (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
                     supportsExactTransformPatch(snapshot, transition.patch)))
               const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH !== '0' &&
-                options.renderIntent === 'canvas' && options.tileViewport?.length === 0 &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
+                (options.renderIntent === 'preview' || options.renderIntent === 'canvas') &&
                 supportsExactTransformPatch(snapshot,transition.patch)
-              const inline = !interaction && !!nativeSerializer && Object.keys(transition.patch.nodes).length === 1 &&
+              const patchEntries = Object.values(transition.patch.nodes)
+              const smallInlineNodes = patchEntries.length >= 1 && patchEntries.length <= 16 &&
+                patchEntries.every(n => !!n && (!n.network || n.network.vertices.length <= 256) &&
+                  (!n.vectorGeometry || (n.vectorGeometry.fill.length <= 256 &&
+                    (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
+              const inline = !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
               patch = bitmap ? JSON.stringify(bitmap) : inline && boundedPatchWire(inline)
-                ? inline : nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
+                ? inline : await serializePatchForWorker(transition.patch, nativeSerializer)
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
-          } else serialized = currentPreparedDocumentJson(document) ??
-            (nativeSerializer ? await nativeSerializer(document) : JSON.stringify(document))
+          } else serialized = await serializeDocumentForWorker(document, nativeSerializer)
           if (serialized !== undefined && this.hostFonts)
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')

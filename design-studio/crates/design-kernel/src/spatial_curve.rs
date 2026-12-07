@@ -133,7 +133,12 @@ pub(crate) fn project_contours(
                     pen = arc.end;
                 }
             }
-            Command::SmoothCorner(_) => return Err("Projective soft corners require a Bézier outline".into()),
+            Command::SmoothCorner(corner) => {
+                for p in corner.legacy_points() {
+                    pen = p;
+                    push(&mut contour, &mut total, project(p)?.0)?;
+                }
+            }
             Command::Close => {
                 contour.closed = true;
                 if contour.points.len() > 1 && (contour.points[0] - *contour.points.last().unwrap()).length() < 1e-12 {

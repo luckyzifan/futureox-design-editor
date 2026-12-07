@@ -91,11 +91,8 @@ pub(crate) fn count_json_bytes(value: &impl Serialize, limit: usize) -> Result<u
         }
     }
     let mut bytes = 0;
-    {
-        let mut writer = std::io::BufWriter::with_capacity(8192, Counter(&mut bytes, limit));
-        serde_json::to_writer(&mut writer, value)?;
-        std::io::Write::flush(&mut writer).map_err(serde::ser::Error::custom)?;
-    }
+    let mut counter = Counter(&mut bytes, limit);
+    serde_json::to_writer(&mut counter, value)?;
     Ok(bytes)
 }
 
@@ -177,6 +174,9 @@ impl DocumentPatch {
     /// The caller owns a validated baseline and its exact serialization size.
     /// The existing local-property gate excludes graph and document changes.
     pub(crate) fn apply_local_with_size(&self, before: &Document, baseline_bytes: usize) -> Result<Option<AppliedDocument>, EditError> {
+        if let Some(reordered) = self.apply_local_reorder_with_size(before, baseline_bytes)? {
+            return Ok(Some(reordered));
+        }
         if !self.is_local_properties(before) { return Ok(None); }
         fn images(node: &Node) -> impl Iterator<Item=&std::sync::Arc<str>> {
             node.fills.iter().chain(node.strokes.iter().map(|s| &s.paint)).filter_map(|p| p.image.as_ref())
@@ -218,6 +218,62 @@ impl DocumentPatch {
         crate::capacity::check_document_bytes(bytes).map_err(|e| error("document_budget", e))?;
         Ok(Some(AppliedDocument { document, serialized_bytes: bytes,
             local_nodes: Some(self.nodes.keys().cloned().collect()), stable_images }))
+    }
+    fn apply_local_reorder_with_size(&self, before: &Document, baseline_bytes: usize) -> Result<Option<AppliedDocument>, EditError> {
+        if self.fields.len() == 1 && self.fields.contains_key("pages") && self.nodes.is_empty() {
+            let pages: Vec<crate::scene::Page> = serde_json::from_value(self.fields["pages"].clone())
+                .map_err(|e| error("invalid_field", e.to_string()))?;
+            if pages.len() != before.pages.len() { return Ok(None); }
+            let mut changed = false;
+            for (bp, ap) in before.pages.iter().zip(&pages) {
+                if bp.id != ap.id || bp.name != ap.name || bp.background != ap.background || bp.guides != ap.guides {
+                    return Ok(None);
+                }
+                if bp.children == ap.children { continue; }
+                if crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children).is_none() {
+                    return Ok(None);
+                }
+                changed = true;
+            }
+            if !changed { return Ok(None); }
+            let mut document = before.clone();
+            document.pages = pages;
+            return Ok(Some(AppliedDocument {
+                document,
+                serialized_bytes: baseline_bytes,
+                local_nodes: None,
+                stable_images: true,
+            }));
+        }
+        if !self.fields.is_empty() || self.nodes.len() != 1 {
+            return Ok(None);
+        }
+        let Some((id, Some(next))) = self.nodes.first_key_value() else {
+            return Ok(None);
+        };
+        let Some(old) = before.nodes.get(id) else {
+            return Ok(None);
+        };
+        if old.children == next.children
+            || crate::dirty_region::displaced_child_permutation_ids(&old.children, &next.children).is_none()
+        {
+            return Ok(None);
+        }
+        let mut probe = old.clone();
+        probe.children = next.children.clone();
+        if &probe != next {
+            return Ok(None);
+        }
+        let mut document = before.clone();
+        let mut node = old.clone();
+        node.children = next.children.clone();
+        document.nodes.set(id, node);
+        Ok(Some(AppliedDocument {
+            document,
+            serialized_bytes: baseline_bytes,
+            local_nodes: Some(vec![id.clone()]),
+            stable_images: true,
+        }))
     }
     pub(crate) fn apply_with_size(&self, before: &Document) -> Result<AppliedDocument, EditError> {
         let mut result = before.clone();

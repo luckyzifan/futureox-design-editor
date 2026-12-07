@@ -132,7 +132,7 @@ function sameChildPermutation(a: readonly string[], b: readonly string[]): boole
 }
 
 function crossNode(n: DesignNode | undefined): boolean {
-  return !!n && !!(n.autoCorners || n.component || n.componentSet || n.componentKey != null || n.instance || n.instanceOrigin ||
+  return !!n && !!(n.autoCorners || n.component || n.componentSet || n.instance || n.instanceOrigin ||
     n.booleanOperation || n.connector || n.repeat || n.textPath ||
     (n.board?.kind === 'code-block' && n.board.language))
 }

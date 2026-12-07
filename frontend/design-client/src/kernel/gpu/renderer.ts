@@ -56,7 +56,7 @@ import { markRuntimeConfiguration } from '../../../../design-desktop/src/render-
 import { markFailureAllocation } from '../../../../design-desktop/src/render-failure-allocation.mjs'
 import { snapshotSurfaceLedger, surfaceAllocationTag, SurfaceAllocationSite, type SurfaceAllocationTag } from '../../../../design-desktop/src/render-surface-ledger.mjs'
 import { markRenderFailure, renderFailureFields, renderFailureThrownKind } from '../render-failure-telemetry'
-import { backdropEffect, backdropRadius, classifyCompiledSourceReuse } from '../render-dependency'
+import { backdropEffect, backdropRadius, classifyCompiledSourceReuse, evaluatedGlass } from '../render-dependency'
 import { prefixRationalUnsupported } from './prefix-preflight'
 import { renderErrorWithBudget, sanitizeRenderBudget, type RenderBudgetDiagnostic } from '../render-diagnostics'
 import { textureByteLength } from './texture-byte-length'
@@ -433,7 +433,7 @@ export class GpuRenderer {
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
           const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            this.scene.queuedClippedMotion === true ? 1.5 : 4
+            this.scene?.queuedClippedMotion === true ? 1.5 : 4
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
@@ -1946,6 +1946,25 @@ export class GpuRenderer {
     return out
   }
   private copy(s: Surface, r = s.rect) {
+    if (this.optimized && this.driver.name === 'webgpu' && this.driver.managed && this.driver.copyColorRegion &&
+        this.outputFrame?.present === true && this.outputFrame.readback !== true &&
+        !s.logicalBounds && !s.texture.uniformColor && !s.texture.transparentZero &&
+        !s.texture.scalarCoverage && !s.texture.binaryCoverage &&
+        s.rect.w === s.texture.width && s.rect.h === s.texture.height &&
+        r.w > 0 && r.h > 0 && containsRect(s.rect, r) &&
+        [r.x, r.y, r.w, r.h, s.rect.x, s.rect.y].every(Number.isSafeInteger)) {
+      const fromFmt = (s.texture.resource as { format?: string } | undefined)?.format
+      if (fromFmt) {
+        const out = this.acquire(r, false, false, SurfaceAllocationSite.passOutput, 0)
+        const toFmt = (out.texture.resource as { format?: string } | undefined)?.format
+        if (toFmt === fromFmt) {
+          this.driver.copyColorRegion(out.texture, s.texture, { x: r.x - s.rect.x, y: r.y - s.rect.y, w: r.w, h: r.h }, [0, 0])
+          this.passPixels += r.w * r.h
+          return out
+        }
+        this.release(out)
+      }
+    }
     return this.run(0, r, [s])
   }
   // A non-isolated source already contains the backdrop. Interpolate the
@@ -5701,7 +5720,7 @@ export class GpuRenderer {
       if (this.optimized && this.driver.managed && !n.passthrough && n.blend === 'normal' &&
           n.opacity === 1 && !n.children.length && !maskId && leafBackdrop &&
           n.effects.every((fx) => !fx.visible || fx.kind === 'glass' || fx.kind === 'background-blur') &&
-          (leafBackdrop.kind === 'background-blur' || (n.glassShape && leafBackdrop.glass))) {
+          (leafBackdrop.kind === 'background-blur' || (n.glassShape && evaluatedGlass(leafBackdrop)))) {
         targets = await this.drawBackdropLeaf(n, targets, clip, leafBackdrop, opticalInputs)
         continue
       }
@@ -5918,7 +5937,7 @@ export class GpuRenderer {
       const backgrounds = selectedBackdrop ? [selectedBackdrop] : []
       if (backgrounds.length) {
         const replay =
-          !this.driver.managed && n.captureReplay && n.glassShape && backgrounds[0].glass
+          !this.driver.managed && n.captureReplay && n.glassShape && evaluatedGlass(backgrounds[0])
         const cropped = backgrounds.every((e) => e.kind === 'background-blur')
         const box = n.backdropBox
         const capture = cropped && box ? rect(box[0], box[1], box[2], box[3]) : n.rect
@@ -5936,7 +5955,7 @@ export class GpuRenderer {
           this.checkFrameCurrent()
           background = this.colorControls(filtered, fx.colorControls, clampSdr)
           if (background !== filtered) this.release(filtered)
-          if (fx.kind === 'glass' && !(n.glassShape && fx.glass)) {
+          if (fx.kind === 'glass' && !(n.glassShape && evaluatedGlass(fx))) {
             if (this.surfaceNeedsAdmission(n.rect, 2)) await this.reclaimForSurface(n.rect, 2)
             this.checkFrameCurrent()
             const geometry = this.run(23, n.rect, masks)
@@ -5957,7 +5976,7 @@ export class GpuRenderer {
           const fx = backgrounds[0]
           const base = background || targets[i]
           const optical =
-            n.glassShape && fx.glass ? this.glass(base, masks[i], n, fx, true, i) : undefined
+            n.glassShape && evaluatedGlass(fx) ? this.glass(base, masks[i], n, fx, true, i) : undefined
           // Backdrop capture/blur/optics never reads the empty isolation layers.
           // Allocate each only when its sample is actually composed.
           const copies=n.passthrough&&!layers[i]?2:1
@@ -6260,8 +6279,9 @@ export class GpuRenderer {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const cropped = fx.kind === 'background-blur', box = n.backdropBox
     const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
+    const resolvedGlass = evaluatedGlass(fx)
     let capture = cropped && box ? rect(box[0], box[1], box[2], box[3]) : n.rect
-    if (!cropped && fx.glass && !this.scene.disableSparseGlass && !n.opaqueCoverage && n.fill.count && !n.captureReplay &&
+    if (!cropped && resolvedGlass && !fx.sketchBackdrop && !this.scene.disableSparseGlass && !n.opaqueCoverage && n.fill.count && !n.captureReplay &&
         this.driver.name==='webgpu' && this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
         !this.scene.softwareRaster && !this.scene.displayFilters && !this.scene.interactionRetained &&
         !this.painterStagesEnabled() && sigma>0 && sigma<=15 && import.meta.env.VITE_DESIGN_GLASS_BACKDROP_WINDOW!=='0') {
@@ -6271,7 +6291,7 @@ export class GpuRenderer {
       const mask=box && box.every(Number.isFinite) && !n.backdropOutputBox
         ? intersect(n.fill.rect,guardedPixelWindow(rect(box[0],box[1],box[2],box[3])))
         : n.fill.rect
-      capture=glassBackdropWindow(n.rect,mask,n.matrix,fx.glass.depth,fx.glass.refraction,halo) ?? capture
+      capture=glassBackdropWindow(n.rect,mask,n.matrix,resolvedGlass.depth,resolvedGlass.refraction,halo) ?? capture
     }
     this.fastWork.add(cropped?'backdropCapturePixels':'glassCapturePixels',capture.w*capture.h)
     // Read all four original target planes exactly once, before replacing any.
@@ -6301,10 +6321,10 @@ export class GpuRenderer {
       await this.reclaimScratch()
       this.sampleIndex = i
       const mask = ((pendingSurfaceAdmission = this.nodeMask(n, true), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
-      const opticalCopies = n.glassShape && fx.glass ? 2 : 1
+      const opticalCopies = n.glassShape && evaluatedGlass(fx) ? 2 : 1
       if (this.surfaceNeedsAdmission(n.rect, opticalCopies)) await this.reclaimForSurface(n.rect, opticalCopies)
       this.checkFrameCurrent()
-      const optical = n.glassShape && fx.glass ? this.glass(background, mask, n, fx, true, i) : undefined
+      const optical = n.glassShape && evaluatedGlass(fx) ? this.glass(background, mask, n, fx, true, i) : undefined
       const empty = this.empty(n.rect)
       let layer = this.compose(optical || background, empty, 'normal', 1, mask)
       this.release(optical, empty)
@@ -8132,31 +8152,34 @@ export class GpuRenderer {
         }
       } else if (fx.kind === 'noise' || fx.kind === 'texture') {
         const shared = new Map<Texture, Surface>()
-        const addresses = this.textureGrid(n, fx)
+        const procedural = this.canUseCanvasTexture(n, fx)
+        const addresses = procedural ? undefined : this.textureGrid(n, fx)
         const outputs: Surface[] = []
         for (const plane of planes) {
           let next = shared.get(plane.texture)
           if (!next) {
             if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
             this.checkFrameCurrent()
-            next = this.run(
-              fx.kind === 'noise' ? 7 : 8,
-              n.rect,
-              addresses ? [plane, addresses] : [plane],
-              (u) => {
-                this.transform(u, n)
-                if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
-                u.set(
-                  [
-                    fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
-                    fx.opacity,
-                    fx.texture ? 1 : 0,
-                    fx.texture?.clipToShape ? 1 : 0,
-                  ],
-                  40,
+            next = procedural
+              ? this.runCanvasTexture(n, fx, plane)
+              : this.run(
+                  fx.kind === 'noise' ? 7 : 8,
+                  n.rect,
+                  addresses ? [plane, addresses] : [plane],
+                  (u) => {
+                    this.transform(u, n)
+                    if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
+                    u.set(
+                      [
+                        fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
+                        fx.opacity,
+                        fx.texture ? 1 : 0,
+                        fx.texture?.clipToShape ? 1 : 0,
+                      ],
+                      40,
+                    )
+                  },
                 )
-              },
-            )
             shared.set(plane.texture, next)
           } else next = this.retain(next)
           // No four-sample resolve is read by noise/texture. Once this pass is
@@ -8613,6 +8636,15 @@ export class GpuRenderer {
       this.release(horizontal)
       return vertical
     }
+    if (this.canUseCanvasGaussian(input, sigma)) {
+      if (!gaussianRadii(sigma).some(r => r > 0)) return input
+      if (admit) {
+        const pending = this.admitSurface(input.rect, 2, false, !!scalarAlpha, [input],
+          () => this.blur(input, sigma, clampEdges, alphaOnly, displayEligible, false, largeExactSourceAllowed, forceGaussian))
+        if (pending) return pending
+      }
+      return this.runCanvasGaussian(input, sigma, Boolean(clampEdges && forceGaussian), alphaOnly, !!scalarAlpha)
+    }
     if (admit) {
       const kernels: Surface[] = []
       for (const r of gaussianRadii(sigma)) if (r > 0) {
@@ -8642,6 +8674,62 @@ export class GpuRenderer {
     }
     return current
   }
+  private canUseCanvasGaussian(input: Surface, sigma: number): boolean {
+    return import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' &&
+      !!this.driver.canvasGaussianReady && !!this.driver.canvasGaussianPass &&
+      this.canvasBlurEnabled && this.outputFrame?.present === true && !this.outputFrame.readback &&
+      this.driver.name === 'webgpu' && !!this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
+      !this.scene.softwareRaster && !this.scene.displayFilters &&
+      !input.logicalBounds && !input.texture.binaryCoverage &&
+      Number.isFinite(sigma) && sigma > 0 && sigma <= 6 &&
+      input.rect.w > 0 && input.rect.h > 0
+  }
+  private runCanvasGaussian(input: Surface, sigma: number, clampEdge: boolean, alphaOnly: boolean, scalarOutput: boolean): Surface {
+    const radius = Math.min(16, Math.max(1, Math.ceil(2.5 * sigma)))
+    const invTwoSigmaSq = 1 / (2 * sigma * sigma)
+    const horiz = this.acquire(input.rect, false, scalarOutput, SurfaceAllocationSite.passOutput, 22)
+    const uH = parameters(input.rect, input.rect)
+    uH.set([sigma, 0, clampEdge ? 1 : 0, radius], 36)
+    uH.set([invTwoSigmaSq, input.texture.scalarCoverage ? 1 : 0, alphaOnly ? 1 : 0, 0], 40)
+    this.driver.canvasGaussianPass!(horiz.texture, input.texture, uH, scalarOutput)
+    this.passPixels += input.rect.w * input.rect.h
+    const vert = this.acquire(input.rect, false, scalarOutput, SurfaceAllocationSite.passOutput, 22)
+    const uV = parameters(input.rect, horiz.rect)
+    uV.set([sigma, 1, clampEdge ? 1 : 0, radius], 36)
+    uV.set([invTwoSigmaSq, horiz.texture.scalarCoverage ? 1 : 0, alphaOnly ? 1 : 0, 0], 40)
+    this.driver.canvasGaussianPass!(vert.texture, horiz.texture, uV, scalarOutput)
+    this.passPixels += input.rect.w * input.rect.h
+    this.release(horiz)
+    return vert
+  }
+  private canUseCanvasTexture(n: GpuNode, fx: Effect): boolean {
+    if (import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL !== '1' ||
+        fx.kind !== 'texture' || !fx.texture || fx.texture.noise ||
+        !this.driver.canvasTextureReady || !this.driver.canvasTexturePass ||
+        !this.canvasBlurEnabled || this.outputFrame?.present !== true || this.outputFrame.readback ||
+        this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
+        this.scene.softwareRaster || this.scene.displayFilters) return false
+    const src = n.previewSource || n
+    return Number.isFinite(fx.radius) && fx.radius >= 0 && fx.radius <= 4096 &&
+      fx.texture.noiseSize.every(v => Number.isFinite(v) && v > 1e-4 && v <= 65536) &&
+      n.size.every(v => Number.isFinite(v) && v >= 0 && v <= 65536) &&
+      src.matrix.every(Number.isFinite) && src.inverse.every(Number.isFinite) &&
+      Number.isFinite(n.rect.x) && Number.isFinite(n.rect.y) && n.rect.w > 0 && n.rect.h > 0
+  }
+  private runCanvasTexture(n: GpuNode, fx: Effect, input: Surface): Surface {
+    const src = n.previewSource || n
+    const target = this.acquire(n.rect, false, false, SurfaceAllocationSite.passOutput, 8)
+    const u = parameters(n.rect, input.rect)
+    const ox = src.inverse[0] * n.rect.x + src.inverse[2] * n.rect.y + src.inverse[4] - n.size[0] / 2
+    const oy = src.inverse[1] * n.rect.x + src.inverse[3] * n.rect.y + src.inverse[5] - n.size[1] / 2
+    u.set([src.inverse[0], src.inverse[1], src.inverse[2], src.inverse[3]], 36)
+    u.set([ox, oy, 1 / fx.texture!.noiseSize[0], 1 / fx.texture!.noiseSize[1]], 40)
+    u.set([n.rect.x - input.rect.x, n.rect.y - input.rect.y, fx.radius, fx.texture!.clipToShape ? 1 : 0], 44)
+    u.set([src.matrix[0], src.matrix[1], src.matrix[2], src.matrix[3]], 48)
+    this.driver.canvasTexturePass!(target.texture, input.texture, u)
+    this.passPixels += n.rect.w * n.rect.h
+    return target
+  }
   private textureGrid(n: GpuNode, fx: Effect): Surface | undefined {
     if (fx.kind !== 'texture' || (!this.driver.managed && !fx.texture)) return undefined
     const upload = this.driver.uploadParameters || this.driver.uploadLinear
@@ -8659,7 +8747,7 @@ export class GpuRenderer {
       Object.values(input.rect).every(v => Number.isInteger(v) && Math.abs(v) < 1048576)
     const extrema = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && boundedSolidMask &&
       r >= 16 && integerTaps && this.driver.scalarMaskExtrema && this.analyticPaintFusionEnabled() &&
-      !this.scene.colorManagement && !input.logicalBounds
+      !input.logicalBounds
     let current = input
     for (const axis of [0, 1]) {
       if (extrema) {
@@ -8947,9 +9035,11 @@ export class GpuRenderer {
       return this.floatBackdropEndpoints(background, n, fx, cropped)
     }
     const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
-    const blurred = cropped
-      ? await this.blurBackdropRegion(background, sigma, n)
-      : this.blur(background, sigma, false)
+    const blurred = fx.sketchBackdrop && fx.kind === 'glass'
+      ? this.blur(background, fx.radius * scale(n.matrix) * Math.SQRT2, true, false, false, true, false, true)
+      : cropped
+        ? await this.blurBackdropRegion(background, sigma, n)
+        : this.blur(background, sigma, false)
     const surface = blurred instanceof Promise ? await blurred : blurred
     if (surface !== background) this.release(background)
     return surface
@@ -8962,7 +9052,8 @@ export class GpuRenderer {
     unmasked = false,
     sample = -1,
   ) {
-    if (n.glassShape && fx.glass) {
+    const resolvedGlass = evaluatedGlass(fx)
+    if (n.glassShape && resolvedGlass) {
       const region = n.rect
       const upload = this.driver.uploadParameters
       if (!upload) throw new Error('后端不支持玻璃几何参数')
@@ -9057,10 +9148,10 @@ export class GpuRenderer {
     }
     const out = this.run(11, n.rect, [backdrop, field, mask], (u) => {
       u.set([Math.max(4, fx.radius * s * 2), fx.amount * s, fx.opacity, unmasked ? 1 : 0], 36)
-      if (fx.glass) {
+      if (resolvedGlass) {
         const values = glass_material_uniforms(JSON.stringify(fx), s)
         u.set(values.subarray(0, 3), 36)
-        u.set(values.subarray(4, 9), 40)
+        u.set(values.subarray(4, Math.min(values.length, 10)), 40)
       }
     })
     this.release(field)
@@ -9866,23 +9957,29 @@ export class GpuRenderer {
       throw error
     }
     if (background && fill && !directBackdrop && !rotatedSketchProgressive) {
+      const sigma = (backdropRadius(background) * scale(n.matrix)) / 2
       const raw = preAnalyticRaw
         ? preAnalyticRaw
-        : await this.interactionBackdropDisplay(n,backdrop,(backdropRadius(background) * scale(n.matrix)) / 2)
+        : await this.interactionBackdropDisplay(n, backdrop, sigma)
       preAnalyticRaw = undefined
       const clampSdr = Boolean((background.sketchBackdrop || background.gradientBlur?.sketch) && !this.scene.colorManagement)
       if (this.surfaceNeedsAdmission(raw.rect)) await this.reclaimForSurface(raw.rect)
       this.checkFrameCurrent()
       const blur = this.colorControls(raw, background.colorControls, clampSdr)
       if (blur !== raw) this.release(raw)
-      if (this.surfaceNeedsAdmission(layer.rect)) await this.reclaimForSurface(layer.rect)
+      const backdropCopies = background.kind === 'glass' ? 2 : 1
+      if (this.surfaceNeedsAdmission(layer.rect, backdropCopies)) await this.reclaimForSurface(layer.rect, backdropCopies)
       this.checkFrameCurrent()
-      const next =
-        background.kind === 'glass'
-          ? this.glass(blur, fill, n, background)
-          : this.compose(blur, layer, 'normal', 1, fill)
-      this.release(blur, layer)
-      layer = next
+      if (background.kind === 'glass') {
+        const optical = this.glass(blur, fill, n, background, true)
+        const next = this.compose(optical, layer, 'normal', 1, fill)
+        this.release(optical, blur, layer)
+        layer = next
+      } else {
+        const next = this.compose(blur, layer, 'normal', 1, fill)
+        this.release(blur, layer)
+        layer = next
+      }
     }
     for (const p of n.fills) {
       if (!p.visible) continue
@@ -10073,27 +10170,30 @@ export class GpuRenderer {
           layer = next
         }
       } else if (fx.kind === 'noise' || fx.kind === 'texture') {
-        const addresses = this.textureGrid(n, fx)
+        const procedural = this.canUseCanvasTexture(n, fx)
+        const addresses = procedural ? undefined : this.textureGrid(n, fx)
         if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
         this.checkFrameCurrent()
-        const next = this.run(
-          fx.kind === 'noise' ? 7 : 8,
-          n.rect,
-          addresses ? [layer, addresses] : [layer],
-          (u) => {
-            this.transform(u, n)
-            if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
-            u.set(
-              [
-                fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
-                fx.opacity,
-                fx.texture ? 1 : 0,
-                fx.texture?.clipToShape ? 1 : 0,
-              ],
-              40,
+        const next = procedural
+          ? this.runCanvasTexture(n, fx, layer)
+          : this.run(
+              fx.kind === 'noise' ? 7 : 8,
+              n.rect,
+              addresses ? [layer, addresses] : [layer],
+              (u) => {
+                this.transform(u, n)
+                if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
+                u.set(
+                  [
+                    fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
+                    fx.opacity,
+                    fx.texture ? 1 : 0,
+                    fx.texture?.clipToShape ? 1 : 0,
+                  ],
+                  40,
+                )
+              },
             )
-          },
-        )
         this.release(layer)
         layer = next
       }
@@ -10151,7 +10251,7 @@ export class GpuRenderer {
     // color/mip policy, completion and pressure gates still decide every hit.
     // Explicit outputs and unowned loaders keep their established paths.
     const displayImages = present && !readback && !!this.driver.captureDisplay &&
-      this.driver.name === 'webgpu' && !!this.driver.managed && !this.driver.hdr &&
+      this.driver.name === 'webgpu' && !this.driver.hdr &&
       import.meta.env.VITE_DESIGN_RESIDENT_IMAGE_REUSE !== '0'
     this.residentImageRequest = displayImages &&
       (import.meta.env.VITE_DESIGN_RESIDENT_IMAGE_REUSE === '1' || !scene.interactionRetained)

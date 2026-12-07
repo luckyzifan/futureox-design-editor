@@ -28,6 +28,15 @@ export function layerTransition(before: DesignDocument, after: DesignDocument) {
       immutableDocument(before) && immutableDocument(after)) {
     const reverse = transitions.get(before)
     if (reverse?.before.deref() === after) return reverse
+    const common = reverse?.before.deref()
+    if (reverse && value && common && common === value.before.deref()) {
+      return {
+        before: value.before,
+        topology: reverse.topology || value.topology,
+        names: reverse.names || value.names,
+        flow: reverse.flow || value.flow,
+      }
+    }
   }
   return undefined
 }

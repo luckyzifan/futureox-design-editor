@@ -845,7 +845,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
   const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && ['vector','rectangle','line','ellipse','star','polygon'].includes(n.kind)
-  const positionFixedByStack = sketchStyles && constraintFlow && !n.sizing?.absolute
+  const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
     <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
@@ -1109,7 +1109,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </div> : <>
             <h3>{tr("位置")}</h3>
             <AlignmentControls editor={editor} compact />
-            <div className="geometry-position">{positionFields}</div>
+            <fieldset className="geometry-position" disabled={positionFixedByStack}>{positionFields}</fieldset>
             <div className="geometry-rotation">
               {angleField}
               <div className="geometry-actions">
@@ -1618,7 +1618,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onChange={(e) => {
                 const choice = e.currentTarget.value
                 if (choice === 'pose' || choice === 'perspective') {
-                  if (allowSpatial && uiMode === 'figma' && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
+                  if (allowSpatial && addSpatialEffect(editor, n.id, choice)) setSpatialOpen(choice)
                   return
                 }
                 const kind = choice as Effect['kind'] | ''
@@ -1644,7 +1644,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind])}
                 </option>
               ))}
-              {allowSpatial && uiMode === 'figma' && <>
+              {allowSpatial && <>
                 <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
                 <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
               </>}
@@ -1841,7 +1841,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           )}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}
-        {allowSpatial && uiMode === 'figma' && (n.spatial || n.kind === 'frame' && !n.graphic &&
+        {allowSpatial && (n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section>
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
           {(['pose', 'perspective'] as const).map(kind => n.spatial?.[kind] &&

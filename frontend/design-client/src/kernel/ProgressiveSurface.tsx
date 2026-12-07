@@ -1275,7 +1275,7 @@ export function ProgressiveSurfaceImpl(
       acknowledged.current = undefined
       // A cold page may be superseded before its first worker request. An
       // unchanged document and raster scope retain the prior acknowledgement.
-      syncedDoc.current = restored?.length && synchronized ? doc : null
+      syncedDoc.current = synchronized ? doc : null
       lastSubmittedSyncDoc.current = syncedDoc.current
       setTiles(map)
       setDisplayed(null)
@@ -3858,7 +3858,7 @@ export function ProgressiveSurfaceImpl(
           current.animation || current.paused || current.visible === false) return
       // Leave room for a replacement frame and for the cached wide view.
       // Standby history can use the rest of the steady budget during input.
-      trimTileHistory(Math.floor(displayBudget / 2), doc, new Set([...displayed.ids, ...protectedKeys.current]))
+      trimTileHistory(Math.floor(displayBudget / 2), doc, new Set([...displayed.ids, ...protectedKeys.current, ...overviewKeys.current]))
     }, 1000)
     return () => clearTimeout(timer)
   }, [residentDisplay, complete, displayed, hdrCompositing, navigationZoom.suspended, cameraMoving,
@@ -4129,7 +4129,7 @@ export function ProgressiveSurfaceImpl(
       const tile = tileRef.current.get(key)
       return !!tile && Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 &&
         tile.document === doc && tile.revision === contract.revision &&
-        !tile.viewportPreview && !tile.lod && tile.zoom >= detailLevel * 0.999 &&
+        (tile.committedViewport || !tile.viewportPreview && !tile.lod) && tile.zoom >= detailLevel * 0.999 &&
         (!tile.residentDevice || (!!previewDevice.current.key && tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key))
     })
   // The worker can deliver a native viewport for the committed document in
@@ -4138,8 +4138,8 @@ export function ProgressiveSurfaceImpl(
   // queuing a duplicate full-screen composite. commitReady still requires ACK.
   const exactCommitPlan = ((plan && commitTile?.committedViewport && commitTile.gpuTile &&
     commitTile.document === doc && commitTile.revision === contract.revision &&
-    commitTile.zoom === requestedView.zoom * dpr && commitTile.gutter === 0 &&
-    commitTile.x === -requestedView.x * dpr && commitTile.y === -requestedView.y * dpr &&
+    Math.abs(commitTile.zoom - requestedView.zoom * dpr) <= 1e-6 * Math.max(1, requestedView.zoom * dpr) && commitTile.gutter === 0 &&
+    Math.abs(commitTile.x - -requestedView.x * dpr) <= 1e-4 && Math.abs(commitTile.y - -requestedView.y * dpr) <= 1e-4 &&
     commitTile.width === Math.ceil(width * dpr) && commitTile.height === Math.ceil(height * dpr) &&
     !navigationZoom.active && props.visible !== false && !props.paused && !props.interaction?.active &&
     phaseExact && stableDensity === detailLevel && plan.width === width && plan.height === height && plan.dpr === dpr &&

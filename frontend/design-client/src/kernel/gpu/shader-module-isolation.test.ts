@@ -37,7 +37,8 @@ describe('shader module isolation and dead-prototype removal', () => {
 
   test('analytic solid-batch shader preserves exact RNE/scalar-coverage contracts and display-math specialization', () => {
     const exactManaged = analyticSolidBatchWgsl(true, false, false, true)
-    expect(exactManaged).toContain('var<private> cvWords:array<u32,35>;')
+    expect(exactManaged).toContain('fn cvWidth(')
+    expect(exactManaged).not.toContain('cvWords')
     expect(exactManaged).toContain('fn analyticSolidFragment(')
     expect(exactManaged).toContain('coverage_at_C(')
     expect(exactManaged).toContain('coverage_integerSample_A(')

@@ -59,7 +59,7 @@ export function budgetTileLimit(residentBudgetBytes: number, floatCompositing: b
   return Math.max(16, Math.min(256, Math.floor(residentBudgetBytes / (TILE_SIDE * TILE_SIDE * bytesPerPixel))))
 }
 export function tileLevel(zoom: number) {
-  return Math.max(1 / 512, Math.min(128, 2 ** (Math.ceil(Math.log2(zoom) * 4) / 4)))
+  return Math.max(1 / 512, Math.min(512, 2 ** (Math.ceil(Math.log2(zoom) * 4) / 4)))
 }
 export function calculateDynamicDensity(
   requestedDensity: number,

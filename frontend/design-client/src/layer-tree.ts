@@ -1,3 +1,5 @@
+import { documentTransitionNodeIds } from './document-patch'
+import { immutableDocument } from './immutable-document'
 import { displayedLayerChildren, layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import type { DesignDocument, DesignNode } from './model'
 import { layerTransition, sameLayerChildren } from './layer-row-transition'
@@ -74,15 +76,27 @@ export class LayerRowsCache {
           this.stats.certificateHits++
           reusable = !certificate.topology && !certificate.flow && (!query || !certificate.names)
         } else {
-          // Preview, import, skipped publications, and other uncertified paths
-          // must validate all references, not assume a revision implies safety.
-          const ids = Object.keys(doc.nodes)
-          reusable = ids.length === Object.keys(old.doc.nodes).length
-          for (const id of ids) {
-            if (!reusable) break
-            this.stats.nodeChecks++
-            const a = old.doc.nodes[id], b = doc.nodes[id]
-            reusable = !!a && (a === b || (sameLayerChildren(a.children, b.children) && layerFlowOrder(a, figmaFlow) === layerFlowOrder(b, figmaFlow) && (!query || a.name === b.name)))
+          const witnessed = immutableDocument(old.doc) && immutableDocument(doc)
+            ? documentTransitionNodeIds(old.doc, doc)
+            : undefined
+          if (witnessed) {
+            this.stats.certificateHits++
+            for (const id of witnessed) {
+              if (!reusable) break
+              const a = old.doc.nodes[id], b = doc.nodes[id]
+              reusable = !!a && !!b && (a === b || (sameLayerChildren(a.children, b.children) && layerFlowOrder(a, figmaFlow) === layerFlowOrder(b, figmaFlow) && (!query || a.name === b.name)))
+            }
+          } else {
+            // Preview, import, skipped publications, and other uncertified paths
+            // must validate all references, not assume a revision implies safety.
+            const ids = Object.keys(doc.nodes)
+            reusable = ids.length === Object.keys(old.doc.nodes).length
+            for (const id of ids) {
+              if (!reusable) break
+              this.stats.nodeChecks++
+              const a = old.doc.nodes[id], b = doc.nodes[id]
+              reusable = !!a && (a === b || (sameLayerChildren(a.children, b.children) && layerFlowOrder(a, figmaFlow) === layerFlowOrder(b, figmaFlow) && (!query || a.name === b.name)))
+            }
           }
         }
       }

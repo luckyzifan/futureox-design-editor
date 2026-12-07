@@ -1518,22 +1518,36 @@ fn modern_blur(mut blur: Value) -> Value {
 // 8). The original native dictionary and the authored FD receipt are kept
 // independently, including values outside this preview projection.
 const SKETCH_GLASS_DEPTH_SCALE: f64 = 16.;
-fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
-    if blur.get("isCustomGlass").and_then(Value::as_bool) == Some(false) { return None; }
+pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
+    let custom = blur.get("isCustomGlass").and_then(Value::as_bool) != Some(false);
     let number = |key: &str, default: f64, max: f64| {
         let v = match blur.get(key) { Some(v) => v.as_f64()?, None => default };
         (v.is_finite() && (0. ..=max).contains(&v)).then_some(v)
     };
     let light = match blur.get("skipLightingEffects") { Some(v) => !v.as_bool()?, None => true };
-    let controls = crate::color_controls::ColorControls { space: Some(space),
-        brightness: number("brightness",1.,2.)?-1., saturation: number("saturation",1.,2.)?, ..Default::default() };
-    Some(Effect { id: String::new(), kind: "glass".into(), visible: true,
+    let controls = if custom {
+        crate::color_controls::ColorControls { space: Some(space),
+            brightness: number("brightness",1.,2.)?-1., saturation: number("saturation",1.,2.)?, ..Default::default() }
+    } else {
+        crate::color_controls::ColorControls { space: Some(space), ..Default::default() }
+    };
+    let (depth, refraction, dispersion, light_intensity) = if custom {
+        (
+            number("depth", 0.5, 1.)? * SKETCH_GLASS_DEPTH_SCALE,
+            number("distortion", 0.5, 1.)?,
+            number("chromaticAberrationMultiplier", 0., 1.)?,
+            if light { 0.5 } else { 0. },
+        )
+    } else {
+        // Sketch 2025 default Liquid Glass (non-custom) uses balanced optical defaults.
+        (0.5 * SKETCH_GLASS_DEPTH_SCALE, 0.5, 0.0, if light { 0.5 } else { 0. })
+    };
+    Some(Effect { id: String::new(), kind: "glass".into(), visible: sketch_blur_enabled(blur),
         radius: number("radius",0.,1000.)?, x:0., y:0., spread:0., color:"#000000".into(), opacity:1., blend:"normal".into(), amount:0.,
-        glass: Some(crate::scene::GlassParameters { depth:number("depth",0.5,1.)? * SKETCH_GLASS_DEPTH_SCALE,
-            refraction:number("distortion",0.5,1.)?, dispersion:number("chromaticAberrationMultiplier",0.,1.)?,
-            bevel_size:None,splay:None,light_angle:45.,light_intensity:if light {0.5} else {0.} }),
+        glass: Some(crate::scene::GlassParameters { depth, refraction, dispersion,
+            bevel_size:None,splay:None,light_angle:45.,light_intensity }),
         color_controls: (!controls.is_identity()).then_some(controls),
-        texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,zoom_blur:None,motion_angle:0.,motion_zoom_origin:None,show_shadow_behind_node:None,shadow_knockout:false,sketch_backdrop:false })
+        texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,zoom_blur:None,motion_angle:0.,motion_zoom_origin:None,show_shadow_behind_node:None,shadow_knockout:false,sketch_backdrop:true })
 }
 
 fn sketch_blur_value(e: &Effect) -> Value {
@@ -1546,6 +1560,7 @@ fn sketch_blur_value(e: &Effect) -> Value {
         "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
     if let Some(g)=&e.glass {
         value["type"]=json!(4);
+        value["isCustomGlass"]=json!(true);
         value["brightness"]=json!((1.+e.color_controls.map_or(0.,|c|c.brightness)).clamp(0.,2.));
         value["saturation"]=json!(e.color_controls.map_or(1.,|c|c.saturation).clamp(0.,2.));
         value["depth"]=json!((g.depth/SKETCH_GLASS_DEPTH_SCALE).clamp(0.,1.));
@@ -1569,9 +1584,9 @@ fn edited_glass_blurs(source: &Value, current: &[Effect]) -> Option<Vec<Value>> 
     let current = blur_projection(current);
     if old.len()!=current.len() { return None; }
     let mut parts = source.get("blurs")?.as_array()?.clone();
-    let mut enabled = parts.iter_mut().filter(|b| sketch_blur_enabled(b));
+    let mut matched = parts.iter_mut().filter(|b| sketch_blur_enabled(b) || b.get("type").and_then(Value::as_i64) == Some(4));
     for (before,after) in old.iter().zip(&current) {
-        let raw = enabled.next()?;
+        let raw = matched.next()?;
         if before==after { continue; }
         if before.glass.is_none() || after.glass.is_none() || raw["type"]!=4 {return None;}
         let baseline = sketch_blur_value(before);
@@ -1580,7 +1595,7 @@ fn edited_glass_blurs(source: &Value, current: &[Effect]) -> Option<Vec<Value>> 
             if baseline.get(key)!=Some(value) { raw[key]=value.clone(); }
         }
     }
-    if enabled.next().is_some() { return None; }
+    if matched.next().is_some() { return None; }
     Some(parts)
 }
 // Old FD files may contain admitted paints in the former noise-retention
@@ -2179,11 +2194,13 @@ impl<'a> Importer<'a> {
         push_shadow(style.get("innerShadows").and_then(Value::as_array), true);
         for blur in sketch_blurs(style).into_iter().filter(|_| !skip_legacy_group_blur) {
             let enabled = sketch_blur_enabled(blur);
-            let motion_or_zoom = matches!(blur.get("type").and_then(Value::as_i64), Some(1 | 2));
-            let retained = motion_or_zoom && (blur.get("isEnabled").and_then(Value::as_bool) == Some(false)
+            let blur_type = blur.get("type").and_then(Value::as_i64);
+            let motion_or_zoom = matches!(blur_type, Some(1 | 2));
+            let is_glass = blur_type == Some(4);
+            let retained = (motion_or_zoom || is_glass) && (blur.get("isEnabled").and_then(Value::as_bool) == Some(false)
                 || blur.get("isEnabled").and_then(Value::as_u64) == Some(0));
             if !enabled && !retained { continue; }
-            if blur.get("type").and_then(Value::as_i64)==Some(4) {
+            if is_glass {
                 if let Some(effect)=sketch_glass(blur,self.color_space) { out.push(effect); }
                 continue;
             }
@@ -3928,12 +3945,33 @@ impl<'a> Importer<'a> {
                 for (spelling,value) in &modern {
                     let key = spelling.trim_start_matches('_');
                     if key == "flexItem" && stack_item && value.is_object() {
+                        let mut understood = false;
                         if let Some(ignore) = value["ignoreLayout"].as_bool() {
                             node.sizing.get_or_insert_with(Default::default).absolute = ignore;
+                            understood = true;
+                        }
+                        if let Some(align_code) = value.get("alignSelf").and_then(Value::as_u64) {
+                            use crate::layout::Align;
+                            let mapped = match align_code {
+                                0 => Some(Some(Align::Start)),
+                                1 => Some(Some(Align::Center)),
+                                2 => Some(Some(Align::End)),
+                                3 => Some(Some(Align::Stretch)),
+                                4 => Some(Some(Align::Baseline)),
+                                5 => Some(None),
+                                _ => None,
+                            };
+                            if let Some(align_self) = mapped {
+                                node.sizing.get_or_insert_with(Default::default).align_self = align_self;
+                                understood = true;
+                            } else {
+                                import_lossy.push("modern-layout-untranslated-fields-retained".into());
+                            }
+                        }
+                        if understood {
                             modeled.push(spelling.clone());
-                            if value.get("alignSelf").is_some_and(|v| v != 5)
-                                || value.as_object().unwrap().keys().any(|k| !matches!(k.as_str(),
-                                    "_class" | "ignoreLayout" | "preserveSpaceWhenHidden" | "alignSelf"))
+                            if value.as_object().unwrap().keys().any(|k| !matches!(k.as_str(),
+                                "_class" | "ignoreLayout" | "preserveSpaceWhenHidden" | "alignSelf"))
                             {
                                 import_lossy.push("modern-layout-untranslated-fields-retained".into());
                             }
@@ -4711,32 +4749,56 @@ fn import_layout_grid(node: &mut Node, layer: &Value, lossy: &mut Vec<String>) {
             notes(lossy, "layout-grid-totalWidth-approximated");
             let _ = total;
         }
-        if lg
+        let draw_horizontal = lg
             .get("drawHorizontal")
             .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && lg
-                .get("drawVertical")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-        {
-            notes(lossy, "layout-grid-second-axis-omitted");
-        }
+            .unwrap_or(false);
+        let draw_vertical = lg
+            .get("drawVertical")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         if lg.get("drawHorizontalLines").and_then(Value::as_bool) == Some(true) {
             notes(lossy, "layout-grid-baselines-omitted");
         }
         notes(lossy, "layout-grid-color-not-in-sketch-document");
-        node.layout_grid = Some((crate::scene::LayoutGrid {
-            axis: if row { "row".into() } else { "column".into() },
-            count,
-            gutter,
-            margin,
-            color: "#ff0000".into(),
-            visible: true,
-            opacity: 0.1,
-            alignment: None,
-            section_size: None,
-        }).into());
+        if draw_horizontal && draw_vertical {
+            let row_gutter = f64_at(lg, "gutterHeight").max(0.);
+            let col_grid = crate::scene::LayoutGrid {
+                axis: "column".into(),
+                count,
+                gutter,
+                margin,
+                color: "#ff0000".into(),
+                visible: true,
+                opacity: 0.1,
+                alignment: None,
+                section_size: None,
+            };
+            let row_grid = crate::scene::LayoutGrid {
+                axis: "row".into(),
+                count,
+                gutter: row_gutter,
+                margin,
+                color: "#ff0000".into(),
+                visible: true,
+                opacity: 0.1,
+                alignment: None,
+                section_size: None,
+            };
+            node.layout_grids = vec![col_grid, row_grid].into();
+        } else {
+            node.layout_grid = Some((crate::scene::LayoutGrid {
+                axis: if row { "row".into() } else { "column".into() },
+                count,
+                gutter,
+                margin,
+                color: "#ff0000".into(),
+                visible: true,
+                opacity: 0.1,
+                alignment: None,
+                section_size: None,
+            }).into());
+        }
     } else if let Some(sg) = layer.get("grid").filter(|g| bool_at(g, "isEnabled")) {
         let cell = f64_at(sg, "gridSize").max(1.);
         let count = ((node.width.max(1.) / cell).floor() as u32).clamp(1, 64);
@@ -7158,7 +7220,22 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     if document.nodes.values().any(|n|n.bindings.keys().any(|key|key.starts_with("sketchExtendedFill."))) {
         warnings.insert(extended_fills::NOTICE.to_owned());
     }
-    warnings.insert("Sketch compatibility import: unsupported source fields may not be editable or survive export; keep the original .sketch file.".to_owned());
+    let has_unmodeled = document.nodes.values().any(|n| {
+        n.bindings.keys().any(|key| {
+            key == "interopLossy"
+                || key == "interopLimited"
+                || key == "sketchUnmodeled"
+                || key == "sketchForeignSymbolPending"
+                || key.starts_with("sketchExtendedFill.")
+        })
+    }) || document
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("sketchUnmodeled"))
+        .is_some();
+    if has_unmodeled {
+        warnings.insert("Sketch compatibility import: unsupported source fields may not be editable or survive export; keep the original .sketch file.".to_owned());
+    }
     for warning in stale_override_warnings {
         warnings.insert(warning);
     }
@@ -9401,8 +9478,17 @@ fn export_prepared_layer(
                 // explicit Relative/Fill edit still owns the axis when exporting.
                 let changed_dormant_fit = matches!(n.kind.as_str(), "frame" | "group") && key.ends_with("Sizing")
                     && value.as_u64() == Some(1) && current != crate::layout::SizeMode::Fixed;
-                if key == "flexItem" && value.is_object() && (modeled.contains(spelling) || sizing.absolute) {
+                if key == "flexItem" && value.is_object() && (modeled.contains(spelling) || sizing.absolute || sizing.align_self.is_some()) {
                     value["ignoreLayout"] = json!(sizing.absolute);
+                    let align_code = match sizing.align_self {
+                        Some(crate::layout::Align::Start) => 0,
+                        Some(crate::layout::Align::Center) | Some(crate::layout::Align::UnsafeCenter) => 1,
+                        Some(crate::layout::Align::End) | Some(crate::layout::Align::UnsafeEnd) => 2,
+                        Some(crate::layout::Align::Stretch) => 3,
+                        Some(crate::layout::Align::Baseline) => 4,
+                        _ => 5,
+                    };
+                    value["alignSelf"] = json!(align_code);
                 }
                 if modeled.contains(spelling) || changed_dormant_fit {
                     if key.ends_with("Sizing") {

@@ -370,11 +370,15 @@ function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, ce
   </g>
 }
 
-function SelectionResizeHandle({ handle, figma, opacity, onPointerDown }: {
+function SelectionResizeHandle({ handle, figma, opacity, onPointerDown, project }: {
   handle: ReturnType<typeof selectionHandles>[number]; zoom: number; figma: boolean; opacity?: number
   onPointerDown?: React.PointerEventHandler<SVGPolygonElement>
+  project?: (p: Point) => Point
 }) {
-  const points = (corners: readonly Point[]) => corners.map(point => `${point.x},${point.y}`).join(' ')
+  const points = (corners: readonly Point[]) => corners.map(point => {
+    const p = project ? project(point) : point
+    return `${p.x},${p.y}`
+  }).join(' ')
   return <g opacity={opacity}>
     <polygon data-testid={`resize-${handle.index}`} points={points(handle.resizePoints)}
       fill={figma ? SELECTION_BLUE : SKETCH_HANDLE_BORDER} stroke="none"
@@ -1737,13 +1741,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hideSelection && !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
-  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade && !hasSpatialSelection
+  const showTransformHandles = !hideSelection && !hidePanChrome && canTransform && !editingBlur && !editingFade
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
   const shownPose = spatialId && shownSpatialDocument?.nodes[spatialId]?.spatial?.pose
-  const spatialOutline = uiMode === 'figma' && spatialId && selected[0]?.id === spatialId && shownSpatialDocument && shownPose && shownPose.visible
+  const spatialOutline = spatialId && selected[0]?.id === spatialId && shownSpatialDocument && shownPose && shownPose.visible
     ? kernelSpatialSelectionCorners(shownSpatialDocument, spatialId) : undefined
-  const spatialPlane = uiMode === 'figma' && state.tool === 'select' && !selectionFeedback.readOnly &&
+  const spatialPlane = state.tool === 'select' && !selectionFeedback.readOnly &&
     canTransform && !editingBlur && !nativeSource && !openingSource && (!ownedDrag || ownedDrag.spatial) &&
     spatialId && shownSpatialDocument && shownPose && shownPose.visible && state.doc.nodes[spatialId]?.visible
     ? kernelSpatialPivotPlane(shownSpatialDocument, spatialId) : undefined
@@ -5282,7 +5286,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               if (uiMode !== 'sketch' || !node.component || !owner) return null
               const pose = chromeScene.entry(entry.id) ?? entry
               return <g key={entry.id} transform={matrixString(pose.matrix) + ' scale(' + (1 / zoom) + ')'}>
-                <foreignObject x={0} y={-21} width={Math.max(80, node.width * zoom)} height={17} overflow="visible">
+                <foreignObject x={0} y={-21} width={Math.min(Math.max(80, node.width * zoom), Math.max(80, size.width + 256))} height={17} overflow="visible">
                   <SketchVariantPills editor={editor} node={node} owner={owner} english={locale === 'en'}
                     selected={selection.has(node.id) && state.selection.length === 1}
                     editable={state.tool === 'select' && !entry.locked && !state.busy && !editor.interactionActive} />
@@ -5391,7 +5395,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   </g>
                 })
               })()}
-              {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
+              {zoom <= 16 && chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
@@ -5402,7 +5406,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
                   vectorEffect="non-scaling-stroke" shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
               })}
-              {showSelectionChrome && <polygon
+              {zoom <= 16 && showSelectionChrome && <polygon
                 data-testid="canvas-selection-outline"
                 data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
                 data-selection-held={heldRotationMembers ? 'texture' : undefined}
@@ -5418,23 +5422,23 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 pointerEvents="none"
               />}
               <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} />
-              {showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
+              {zoom <= 16 && showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
                 stroke="transparent" strokeWidth={8/zoom} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />)}
-              {showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
+              {zoom <= 16 && showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
                 <polygon data-testid={`rotate-corner-${h.index}`} data-anchor-x={h.rotateAnchor.x} data-anchor-y={h.rotateAnchor.y}
                   points={h.rotatePoints.map(p=>`${p.x},${p.y}`).join(' ')} fill="transparent" pointerEvents="all"
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
-              {showTransformHandles && drawnHandles.map(handle =>
+              {zoom <= 16 && showTransformHandles && drawnHandles.map(handle =>
                 <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom}
                   figma={uiMode === 'figma'} opacity={documentChromeOpacity}
                   onPointerDown={event => {
                     event.stopPropagation()
                     start(event, 'resize', handle.index)
                   }} />)}
-              {showTransformHandles&&origin.current.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
+              {zoom <= 16 && showTransformHandles&&origin.current.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
                 data-testid="rotation-origin" transform={`translate(${p.x} ${p.y}) scale(${1/zoom})`} style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
                 <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
@@ -5626,6 +5630,63 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           {!selectionChromeOn && <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom}
             hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} />}
         </g>
+        {zoom > 16 && selectionChromeOn && (() => {
+          const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
+          return (
+            <g className="selection selection-screen-chrome" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={chromeSelected.length}>
+              {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
+                const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
+                if (!geometric?.length) return null
+                const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
+                const points = geometric.map(point => { const s = toScreen(point); return `${s.x},${s.y}` }).join(' ')
+                return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
+                  opacity={documentChromeOpacity}
+                  data-alignment-reference={reference || undefined} fill="none" stroke={selectionColor}
+                  strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
+                  shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
+              })}
+              {showSelectionChrome && <polygon
+                data-testid="canvas-selection-outline"
+                data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
+                data-selection-held={heldRotationMembers ? 'texture' : undefined}
+                opacity={cropFrame ? 1 : documentChromeOpacity}
+                points={(spatialOutline ?? drawnCorners).map(p => { const s = toScreen(p); return `${s.x},${s.y}` }).join(' ')}
+                fill="none"
+                stroke={selectionColor}
+                strokeWidth={SELECTION_UNION_STROKE_PX}
+                strokeDasharray={cropFrame ? '5 3' : undefined}
+                strokeLinejoin="miter"
+                shapeRendering="crispEdges"
+                pointerEvents="none"
+              />}
+              {showTransformHandles && drawnHandles.map(h => {
+                const a = toScreen(h.point), b = toScreen(h.next)
+                return <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
+                  x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+                  stroke="transparent" strokeWidth={8} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
+                  onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />
+              })}
+              {showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
+                <polygon data-testid={`rotate-corner-${h.index}`} data-anchor-x={h.rotateAnchor.x} data-anchor-y={h.rotateAnchor.y}
+                  points={h.rotatePoints.map(p=>{ const s = toScreen(p); return `${s.x},${s.y}` }).join(' ')} fill="transparent" pointerEvents="all"
+                  style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
+              </g>)}
+              {showTransformHandles && drawnHandles.map(handle =>
+                <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} project={toScreen}
+                  figma={uiMode === 'figma'} opacity={documentChromeOpacity}
+                  onPointerDown={event => {
+                    event.stopPropagation()
+                    start(event, 'resize', handle.index)
+                  }} />)}
+              {showTransformHandles&&origin.current.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
+                data-testid="rotation-origin" transform={`translate(${p.x} ${p.y})`} style={{cursor:'move'}}
+                onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
+                <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
+                <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
+              </g>})()}
+            </g>
+          )
+        })()}
         {spatialPivot && <SpatialCanvasControls pivot={spatialPivot} screen={worldToScreen(displayView, spatialPivot)}
           zoom={zoom} locale={locale} onStart={startSpatialGesture} />}
         <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}

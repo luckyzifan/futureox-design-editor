@@ -157,7 +157,7 @@ export class CameraReprojection {
     const wantHeight = `${active && backing ? backing.height : height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
-    const key = JSON.stringify([active, transform, width, height, backing?.width, backing?.height, shown.x, shown.y, shown.zoom, hasUnderlay])
+    const key = `${active ? 1 : 0}|${transform ? `${transform.x},${transform.y},${transform.scale}` : ''}|${width}|${height}|${backing?.width ?? ''}|${backing?.height ?? ''}|${shown.x}|${shown.y}|${shown.zoom}|${hasUnderlay ? 1 : 0}`
     const changed = key !== this.key
     if (changed) {
       this.canvas.style.transformOrigin = '0 0'
@@ -201,18 +201,29 @@ export class CameraReprojection {
     else this.history.hide()
     return { active: placed, changed, view: shown }
   }
+  private cachedStage: SVGSVGElement | null = null
   /** The selection stage may already use the projected camera while the bitmap
    * still uses its capture camera. Compute the delta from the SVG's own geometry. */
   private syncStageTransform(shown?: CanvasCamera) {
-    const stage = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
-    if (!stage || !('style' in stage)) return
-    const style = (stage as SVGSVGElement).style
+    let stage = this.cachedStage
+    if (!stage || !stage.isConnected) {
+      const found = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
+      stage = found && 'style' in found ? (found as SVGSVGElement) : null
+      this.cachedStage = stage
+    }
+    if (!stage) return
+    const style = stage.style
     if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
-    const scale = shown && `${shown.zoom} / var(--canvas-chrome-zoom)`
-    const delta = shown && style.getPropertyValue('--canvas-chrome-zoom')
-      ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(calc(${scale}))`
-      : this.canvas.style.transform
+    const chromeZoom = Number(style.getPropertyValue('--canvas-chrome-zoom'))
+    const scale = shown && chromeZoom > 0 ? shown.zoom / chromeZoom : 0
+    const safeFallback = !shown || !this.displayedBacking || shown.zoom <= this.displayedBacking.view.zoom * 16
+      ? this.canvas.style.transform : ''
+    const delta = shown && chromeZoom > 0
+      ? (scale > 0 && Number.isFinite(scale) && scale <= 16
+          ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(${scale})`
+          : '')
+      : safeFallback
     if (style.transform !== delta) style.transform = delta
   }
-  dispose() { this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() { this.cachedStage = null; this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

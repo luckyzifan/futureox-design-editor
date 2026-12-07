@@ -215,34 +215,87 @@ export function freezeOwnedDocument(value: object) {
   } catch (error) { if (error === unsupported) return false; throw error }
 }
 
+function prepareTrustedJsonFreeze(value: object, sliceBudgetMs = SLICE_BUDGET_MS) {
+  const pending = [value], ordered: object[] = [], seen = new WeakSet<object>()
+  const bounded = Number.isFinite(sliceBudgetMs)
+  let scan = true
+  return (): boolean => {
+    const deadline = bounded ? performance.now() + sliceBudgetMs : Infinity
+    let ticks = 0
+    for (;;) {
+      if (scan) {
+        const next = pending.pop()
+        if (!next) { scan = false; continue }
+        if (immutable.has(next) || seen.has(next)) continue
+        seen.add(next)
+        ordered.push(next)
+        const prototype = Object.getPrototypeOf(next)
+        if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) throw unsupported
+        if (Array.isArray(next)) {
+          const len = next.length
+          for (let i = 0; i < len; i++) {
+            const child = next[i]
+            if (typeof child === 'function' || typeof child === 'symbol') throw unsupported
+            if (child && typeof child === 'object') pending.push(child)
+          }
+        } else {
+          const keys = Object.keys(next)
+          for (let i = 0; i < keys.length; i++) {
+            const child = (next as Record<string, unknown>)[keys[i]]
+            if (typeof child === 'function' || typeof child === 'symbol') throw unsupported
+            if (child && typeof child === 'object') pending.push(child)
+          }
+        }
+      } else {
+        const next = ordered.pop()
+        if (!next) return true
+        Object.freeze(next)
+        immutable.add(next)
+      }
+      if (bounded && (++ticks & SLICE_CHECK_MASK) === 0 && performance.now() >= deadline) return false
+    }
+  }
+}
+
+async function runFreezeTasks(step: () => boolean, current: () => boolean) {
+  if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
+  if (step()) return true
+  const channel = typeof MessageChannel === 'function' ? new MessageChannel() : undefined
+  try {
+    for (;;) {
+      await new Promise<void>(resolve => {
+        if (channel) {
+          channel.port1.onmessage = () => {
+            channel.port1.onmessage = null
+            resolve()
+          }
+          channel.port2.postMessage(null)
+        } else {
+          setTimeout(resolve, 0)
+        }
+      })
+      if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
+      if (step()) return true
+    }
+  } finally {
+    if (channel) {
+      channel.port1.onmessage = null
+      channel.port1.close()
+      channel.port2.close()
+    }
+  }
+}
+
 export async function freezeOwnedDocumentInTasks(value: object, current: () => boolean) {
   try {
-    const step = prepareFreeze(value, SLICE_BUDGET_MS)
-    if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
-    if (step()) return true
-    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : undefined
-    try {
-      for (;;) {
-        await new Promise<void>(resolve => {
-          if (channel) {
-            channel.port1.onmessage = () => {
-              channel.port1.onmessage = null
-              resolve()
-            }
-            channel.port2.postMessage(null)
-          } else {
-            setTimeout(resolve, 0)
-          }
-        })
-        if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
-        if (step()) return true
-      }
-    } finally {
-      if (channel) {
-        channel.port1.onmessage = null
-        channel.port1.close()
-        channel.port2.close()
-      }
-    }
+    return await runFreezeTasks(prepareFreeze(value, SLICE_BUDGET_MS), current)
+  } catch (error) { if (error === unsupported) return false; throw error }
+}
+
+/** Fast-path deep freeze for documents freshly structured-cloned from an owned
+ * preparation/import worker, avoiding millions of descriptor allocations. */
+export async function freezeTrustedJsonDocumentInTasks(value: object, current: () => boolean) {
+  try {
+    return await runFreezeTasks(prepareTrustedJsonFreeze(value, SLICE_BUDGET_MS), current)
   } catch (error) { if (error === unsupported) return false; throw error }
 }

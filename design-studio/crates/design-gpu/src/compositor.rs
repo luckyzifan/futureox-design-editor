@@ -1284,11 +1284,11 @@ impl Compositor<'_, '_, '_> {
                     fx.opacity as f32,
                     f32::from(unmasked),
                 ]);
-                if fx.glass.is_some() {
+                if fx.evaluated_glass().is_some() {
                     let values =
                         futureox_design_kernel::material::GlassMaterial::new(fx, scale).uniforms();
                     u[36..39].copy_from_slice(&values[..3]);
-                    u[40..45].copy_from_slice(&values[4..9]);
+                    u[40..46].copy_from_slice(&values[4..10]);
                 }
             })?;
         self.frame.release(&[field]);
@@ -3237,12 +3237,12 @@ impl Compositor<'_, '_, '_> {
                         fx.opacity as f32,
                         1.,
                     ]);
-                    if fx.glass.is_some() {
+                    if fx.evaluated_glass().is_some() {
                         let values =
                             futureox_design_kernel::material::GlassMaterial::new(fx, scale)
                                 .uniforms();
                         u[36..39].copy_from_slice(&values[..3]);
-                        u[40..45].copy_from_slice(&values[4..9]);
+                        u[40..46].copy_from_slice(&values[4..10]);
                     }
                 })?;
             self.frame.release(&[background, field, geometry]);

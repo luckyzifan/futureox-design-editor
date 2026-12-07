@@ -138,12 +138,12 @@ import {
 } from './kernel/picking'
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
-import { documentForSchema, hasPoseDisqualifierNodes, pageEditScope, singlePageScope } from './page-edit-scope'
+import { documentForSchema, hasAutoCorners, pageEditScope, singlePageScope } from './page-edit-scope'
 import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
-import {poseDocumentSource,producePoseDocument,retirePoseDocument} from './pose-document'
+import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
 function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
   const n=doc.nodes[id]
@@ -393,8 +393,45 @@ export class Editor {
         ?? (!scope ? captureImmutable(document) : undefined)
       if (captured) {
         inheritDocumentTransition(document, captured)
-        validateDocument(captured, scope)
-        if (!scope) this.validatedPublications.add(captured)
+        let effectiveScope = scope
+        let wholeDocPreserved = false
+        if (witnessed && this.publicationValid(source) && source.pages === captured.pages) {
+          const rootKeys = Object.keys(source) as (keyof DesignDocument)[]
+          const sameRoots = rootKeys.length === Object.keys(captured).length &&
+            rootKeys.every(k => k === 'nodes' || (Object.hasOwn(captured, k) && Object.is(source[k], captured[k])))
+          if (sameRoots) {
+            const scopeSet = scope ? new Set(scope.ids) : undefined
+            let preservesWholeDoc = true
+            let preservesRefsAndGuides = true
+            for (const id of witnessed) {
+              if (scopeSet && !scopeSet.has(id)) { preservesWholeDoc = false; break }
+              const oldNode = source.nodes[id], nextNode = captured.nodes[id]
+              if (!oldNode || !nextNode || oldNode.children.length !== nextNode.children.length) {
+                preservesWholeDoc = false; break
+              }
+              if (oldNode.children !== nextNode.children) {
+                const seen = new Set(oldNode.children)
+                if (seen.size !== oldNode.children.length || nextNode.children.some(c => !seen.delete(c))) {
+                  preservesWholeDoc = false; break
+                }
+              }
+              if (oldNode.guides !== nextNode.guides || oldNode.component !== nextNode.component ||
+                  oldNode.componentSet !== nextNode.componentSet || oldNode.instance !== nextNode.instance ||
+                  oldNode.instanceOrigin !== nextNode.instanceOrigin || oldNode.connector !== nextNode.connector ||
+                  oldNode.mask !== nextNode.mask || oldNode.maskChain !== nextNode.maskChain) {
+                preservesRefsAndGuides = false
+              }
+            }
+            wholeDocPreserved = preservesWholeDoc
+            if (!scope && preservesWholeDoc && preservesRefsAndGuides && witnessed.size > 0 && source.pages.length > 0) {
+              effectiveScope = { pageId: source.pages[0].id, ids: [...witnessed] }
+            }
+          }
+        }
+        validateDocument(captured, effectiveScope)
+        if (!scope || wholeDocPreserved) {
+          this.validatedPublications.add(captured)
+        }
         return captured
       }
     }
@@ -408,9 +445,15 @@ export class Editor {
     if (Object.keys(patches).some(id => !before.nodes[id] || before.nodes[id].mask)) return
     const next=producePoseDocument(before,patches,reuseOwnedPose)
     if(next&&this.publicationValid(before)&&immutableDocument(next))this.validatedPublications.add(next)
-    if (reuseOwnedPose && next && next !== before && poseDocumentSource(before, next)) {
+    const origin = next && next !== before
+      ? (poseDocumentSource(before, next) ? before : (() => {
+          const base = scenePoseSource(next)?.document
+          return base && poseDocumentSource(base, next) ? base : undefined
+        })())
+      : undefined
+    if (reuseOwnedPose && next && origin) {
       this.pickContexts.set(next, { nodes: next.nodes, pages: next.pages, version: this.state.version,
-        parents: new PoseTopology(next, { document: before, topology: this.pickContext(before).parents }),
+        parents: new PoseTopology(next, { document: origin, topology: this.pickContext(origin).parents }),
         matrices: new Map(), ownedPose: true })
     }
     return next
@@ -507,6 +550,9 @@ export class Editor {
     }
   }
   private committedEditReceipts = new WeakMap<object, CommittedEditReceipt>()
+  /** Result of the most recent change() call; used by deferred input fields to
+   * distinguish a legal layout/clamp no-op from a rejected or blocked edit. */
+  lastChangeOutcome: 'idle' | 'committed' | 'unchanged' | 'rejected' = 'idle'
   /** Only this editor's actual change/undo/redo result can resolve a receipt.
    * Copies/JSON never carry receipt authority; this grants no mutation permission. */
   committedEditReceipt(result: unknown): CommittedEditReceipt | undefined {
@@ -954,9 +1000,11 @@ export class Editor {
     // Trusted local admission after materialization, before history/publication.
     admitResolved?: (document: DesignDocument) => void,
   ) {
-    if(this.mutationRestriction){this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
-    if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit'))
+    if(this.mutationRestriction){this.lastChangeOutcome='rejected';this.notify(this.mutationRestriction);return {status:'rejected' as const,revision:this.state.version,message:this.mutationRestriction}}
+    if (!this.propertyPreviewWrite && !this.settleOwnedPropertyPreview('edit')) {
+      this.lastChangeOutcome = 'rejected'
       return { status: 'rejected' as const, revision: this.state.version, message: '请先完成颜色输入' }
+    }
     const before = this.history(label)
     // Rebuild each color draft from the immutable lease base. Reverting an edit
     // also restores text-run colors and instance overrides, with no hidden diff.
@@ -972,7 +1020,7 @@ export class Editor {
       const scope = local ? singlePageScope(before.doc, local.ids) : invalidatedFlowStarts(before.doc, authored).length ? undefined : pageEditScope(before.doc, authored)
       let certifiedPose: DesignDocument | undefined
       let certifiedIds: string[] | undefined
-      if (!local && (!scope || scope.layout) && !this.pausesSmartLayout && before.doc.schemaVersion >= 2 && !!before.doc.rasterProfile &&
+      if (!this.pausesSmartLayout && before.doc.schemaVersion >= 2 && !!before.doc.rasterProfile &&
           before.doc !== authored && before.doc.pages === authored.pages) {
         const rootKeys = Object.keys(before.doc) as (keyof DesignDocument)[]
         const sameRoots = rootKeys.length === Object.keys(authored).length &&
@@ -997,11 +1045,18 @@ export class Editor {
           }
         }
       }
-      if (!local && !scope && !certifiedPose) validateStructure(authored)
+      const authoredWitness = !local && !scope && !certifiedPose && this.publicationValid(before.doc) && before.doc.pages === authored.pages
+        ? documentTransitionNodeIds(before.doc, authored) : undefined
+      const authoredTopologyPreserved = !!authoredWitness && [...authoredWitness].every(id => {
+        const oldNode = before.doc.nodes[id], nextNode = authored.nodes[id]
+        return !!oldNode && !!nextNode && oldNode.children === nextNode.children
+      })
+      if (!local && !scope && !certifiedPose && !authoredTopologyPreserved) validateStructure(authored)
       let cachedFeatureNodes: DesignNode[] | undefined
       let cachedFeatureDoc: DesignDocument | undefined
-      const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (scope ? scope.ids.map(id => authored.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(authored.nodes))
-      const featureDocOf = (_doc: DesignDocument) => cachedFeatureDoc ??= (scope ? documentForSchema(authored, scope.ids) : authored)
+      const featureScopeIds = scope ? scope.ids : (authoredTopologyPreserved ? [...authoredWitness!] : undefined)
+      const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (featureScopeIds ? featureScopeIds.map(id => authored.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(authored.nodes))
+      const featureDocOf = (_doc: DesignDocument) => cachedFeatureDoc ??= (featureScopeIds ? documentForSchema(authored, featureScopeIds) : authored)
       let components = false
       if (!local && !scope && !certifiedPose) {
         const beforeNodes = before.doc.nodes
@@ -1012,7 +1067,7 @@ export class Editor {
       }
       const componentScope = components ? Components.propertyEditScope(before.doc, authored) : undefined
       let detached = false
-      const d = local ? authored : certifiedPose ?? produceDraft(authored, (draft) => {
+      const d = certifiedPose ?? (local ? authored : produceDocumentDraft(authored, (draft) => {
         draft.schemaVersion = Math.max(2, draft.schemaVersion) as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
         if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored))) draft.schemaVersion = 15
         if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry))draft.schemaVersion=16
@@ -1104,7 +1159,8 @@ export class Editor {
           draft.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.arc || k.value.cornerRadius))))) draft.schemaVersion = Math.max(7, draft.schemaVersion) as 7 | 8 | 9 | 10
         if (draft.schemaVersion < 9 && hasGradientBlur(featureDocOf(authored))) draft.schemaVersion = Math.max(9,draft.schemaVersion) as 9 | 10
         if(draft.schemaVersion < 10 && hasLocalTools(featureDocOf(authored)))draft.schemaVersion=Math.max(10,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 11 && hasRulerGuides(featureDocOf(authored)))draft.schemaVersion=Math.max(11,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf(authored)))draft.schemaVersion=Math.max(12,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 13 && hasImageAdjusts(featureDocOf(authored)))draft.schemaVersion=Math.max(13,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 14 && hasPatternTiles(featureDocOf(authored)))draft.schemaVersion=Math.max(14,draft.schemaVersion) as DesignDocument['schemaVersion']
-        if (!scope) {
+        const skipDeletedScan = !!scope || (authoredTopologyPreserved && authored.animations === before.doc.animations && authored.prototype === before.doc.prototype)
+        if (!skipDeletedScan) {
           const authoredNodes = authored.nodes
           for (const id in authoredNodes) {
             const cn = authoredNodes[id].connector
@@ -1121,20 +1177,21 @@ export class Editor {
             }
           }
         }
-        if(draft.reviews && !scope) {
+        if(draft.reviews && !skipDeletedScan) {
           draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId))
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(before.doc.nodes[r.nodeId])r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored)) || hasLayerExports(featureDocOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
-        if (!scope) pruneAnimations(draft as DesignDocument)
-        if (!scope) prunePrototypeReferences(before.doc, draft as DesignDocument)
-      })
+        if (!skipDeletedScan) pruneAnimations(draft as DesignDocument)
+        if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
+      }))
       const paused = this.pausesSmartLayout
       const resolvedLayout = local || certifiedPose || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused)
       const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
-      const inspectIds = certifiedIds ?? validationIds
+      const laidWitness = !certifiedIds && !validationIds ? documentTransitionNodeIds(before.doc, laid) : undefined
+      const inspectIds = certifiedIds ?? validationIds ?? (laidWitness ? [...laidWitness] : undefined)
       const inspect = inspectIds
         ? inspectIds.map(id => laid.nodes[id]).filter((n): n is DesignNode => !!n)
         : Object.values(laid.nodes)
@@ -1145,21 +1202,29 @@ export class Editor {
       let resolved = certifiedPose ?? shareDocument(before.doc, laid)
       for (const n of inspect)
         if ((n.pathOffset || n.vectorBrush) && n !== before.doc.nodes[n.id]) kernelBounds(n)
-      if (!local && !validationIds && !certifiedIds && !this.publicationValid(resolved)) validateStructure(resolved)
+      const resolvedTopologyPreserved = !!laidWitness && authoredTopologyPreserved && before.doc.pages === resolved.pages &&
+        [...laidWitness].every(id => {
+          const oldNode = before.doc.nodes[id], nextNode = resolved.nodes[id]
+          return !!oldNode && !!nextNode && oldNode.children === nextNode.children
+        })
+      if (!local && !validationIds && !certifiedIds && !resolvedTopologyPreserved && !this.publicationValid(resolved)) validateStructure(resolved)
       const pubScope = certifiedIds && scope
         ? { pageId: scope.pageId, ids: certifiedIds }
         : scope && validationIds ? { pageId: scope.pageId, ids: validationIds } : undefined
       resolved=this.validatePublication(resolved,before.doc, pubScope)
       if (local) proveLocalEdit(before.doc,resolved)
       admitResolved?.(resolved)
-      if (resolved === before.doc) { finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
+      if (resolved === before.doc) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
       if (this.transaction) {
         this.transaction.previewBase = resolved
+        renewComponentResolution(resolved)
+        this.lastChangeOutcome = 'committed'
         this.set({ doc: resolved, selection: selection ?? this.state.selection.filter(id => !!resolved.nodes[id]), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
       const committed = this.push(before, resolved, source)
-      if (!committed) { finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
+      if (!committed) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
+      this.lastChangeOutcome = 'committed'
       const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
       const committedPage = this.state.page
       const result = { status: 'committed' as const, revision: editIdentity.revision }
@@ -1178,6 +1243,7 @@ export class Editor {
       return result
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      this.lastChangeOutcome = 'rejected'
       this.notify(message)
       finish('rejected')
       return { status: 'rejected' as const, revision: this.state.version, message }
@@ -1388,14 +1454,15 @@ export class Editor {
     const ids=Object.keys(patches)
     if (!ids.length || ids.length>256 || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
     const key=JSON.stringify(ids),epoch=pickingGeometryEpoch()
-    if(this.posePreview?.base!==base || this.posePreview.epoch!==epoch || this.posePreview.key!==key) {
-      const proto = base.prototype
-      const activeProto = !!proto && (!!proto.startNode || (proto.flows?.length ?? 0) > 0 || Object.keys(proto.interactions || {}).length > 0)
-      this.posePreview={base,epoch,key,plan:new TranslationPreviewPlan(base,ids,this.pickContext(base).parents,'document-pose'),
-        allowed:!activeProto && !base.reviews?.length && !hasPoseDisqualifierNodes(base)}
+    const reusePlan = this.posePreview && this.posePreview.epoch === epoch && this.posePreview.key === key &&
+      (this.posePreview.base === base || (this.posePreview.allowed && poseDocumentSource(this.posePreview.base, base)))
+    if(!reusePlan) {
+      const parents = this.pickContext(base).parents
+      this.posePreview={base,epoch,key,plan:new TranslationPreviewPlan(base,ids,parents,'document-pose'),
+        allowed:parents.permitsPose && !hasAutoCorners(base)}
     }
-    if(this.posePreview.allowed && this.posePreview.plan.acceptsAffine(patches) &&
-        booleanPoseUnchanged(base,this.posePreview.plan.booleanRoots,patches)) return this.posePublication(base,patches,reuseOwnedPose)
+    if(this.posePreview!.allowed && this.posePreview!.plan.acceptsAffine(patches) &&
+        booleanPoseUnchanged(base,this.posePreview!.plan.booleanRoots,patches)) return this.posePublication(base,patches,reuseOwnedPose)
   }
   private publishTranslationPreview(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent, previewOwner: Editor['transaction'], previewStarted: number, reuseOwnedPose = false) {
     const multiple = move.ids.length > 1
@@ -2712,8 +2779,8 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.layer, ActionSource.unknown, 223)
     try {
     const ids = this.topSelection()
+    const parents = this.parentMap()
     this.change('调整图层顺序', (d) => {
-      const parents = allParents(d)
       for (const parent of new Set(ids.map((id) => parents.get(id)!))) {
         const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
         const selected = list.filter((id) => ids.includes(id))

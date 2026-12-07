@@ -3,12 +3,15 @@
 //! fresh affine rasterization still consume the ordinary changed document.
 use crate::{editing::DocumentPatch, layout::{self,Flow,SizeMode}, scene::{Document,Node}};
 
+fn has_active_bindings(n: &Node) -> bool {
+    n.bindings.keys().any(|k| crate::design_system::valid_property(k))
+}
 fn dependency_free(n:&Node)->bool {
-    n.component.is_none() && !n.component_set && n.component_key.is_none() && n.instance.is_none() &&
-        n.instance_origin.is_none() && n.boolean_operation.is_none() && n.bindings.is_empty() &&
+    n.component.is_none() && !n.component_set && n.instance.is_none() &&
+        n.instance_origin.is_none() && n.boolean_operation.is_none() && !has_active_bindings(n) &&
         n.style_refs.is_empty() && n.variable_modes.is_empty() && n.repeat.is_none() &&
         n.text_path.is_none() && n.connector.is_none() && n.board.is_none() &&
-        n.vector_brush.is_none() && n.path_offset==0.
+        n.spatial.is_none() && !n.auto_corners && n.path_offset==0.
 }
 fn ordinary(doc:&Document,n:&Node)->bool {
     dependency_free(n) &&
@@ -23,16 +26,16 @@ fn ordinary(doc:&Document,n:&Node)->bool {
 fn top_level_instance(n:&Node)->bool {
     n.instance.as_ref().is_some_and(|spec| spec.slot_contents.is_empty())
         && n.instance_origin.is_none() && n.component.is_none() && !n.component_set
-        && n.component_key.is_none() && n.boolean_operation.is_none() && n.bindings.is_empty()
+        && n.boolean_operation.is_none() && !has_active_bindings(n)
         && n.style_refs.is_empty() && n.variable_modes.is_empty() && n.repeat.is_none()
         && n.text_path.is_none() && n.connector.is_none() && n.board.is_none()
-        && n.vector_brush.is_none() && n.path_offset==0.
+        && n.spatial.is_none() && !n.auto_corners && n.path_offset==0.
 }
 /// The moved node may keep children, effects, masks and its own flow. Those do
 /// not rewrite its transform when width and height stay put. Ancestors still
 /// use `ordinary`: an auto-layout parent would reflow this node.
 fn pose_subject(n:&Node)->bool { dependency_free(n) || top_level_instance(n) }
-fn transform_only(old:&Node,next:&Node)->Result<bool,String> {
+pub(super) fn transform_only(old:&Node,next:&Node)->Result<bool,String> {
     if old.derived_path.is_some() || next.derived_path.is_some() || old.repeat_origin.is_some() || next.repeat_origin.is_some() {
         return Ok(false);
     }
@@ -49,13 +52,16 @@ pub(super) fn eligible(doc:&Document,patch:&DocumentPatch)->Result<bool,String> 
     // New schemas must explicitly extend this proof. Changing dimensions,
     // topology, or a dependency that full resolution would rewrite still
     // retains the authoritative resolver. An unrelated connector, text path,
-    // repeat, board, mask or slot does not.
-    if doc.schema_version>21 || !patch.fields.is_empty() || patch.nodes.is_empty() || patch.nodes.len()>16 ||
-        !doc.animations.is_empty() || doc.prototype.is_some() {return Ok(false)}
+    // repeat, board, mask, prototype or slot does not.
+    if doc.schema_version>38 || !patch.fields.is_empty() || patch.nodes.is_empty() || patch.nodes.len()>16 ||
+        !doc.animations.is_empty() {return Ok(false)}
+    if doc.schema_version>=38 && doc.nodes.values().any(|n| n.auto_corners) {return Ok(false)}
     for(id,next)in &patch.nodes {
         let (Some(old),Some(next))=(doc.nodes.get(id),next)else{return Ok(false)};
+        let linear_same = old.transform.0[..4].iter().zip(next.transform.0).all(|(a,b)|a.to_bits()==b.to_bits());
+        let hug_text = old.sizing.as_ref().is_some_and(|s| matches!(s.width, SizeMode::Hug) || matches!(s.height, SizeMode::Hug));
         let rigid_text_leaf = old.kind=="text" && old.children.is_empty() &&
-            old.transform.0[..4].iter().zip(next.transform.0).all(|(a,b)|a.to_bits()==b.to_bits()) &&
+            (!hug_text || linear_same) &&
             old.layout.as_ref().is_none_or(|l|l.mode==Flow::None) &&
             old.sizing.as_ref().is_none_or(|s|!matches!(s.width,SizeMode::Fill|SizeMode::Relative) &&
                 !matches!(s.height,SizeMode::Fill|SizeMode::Relative)) &&
@@ -153,7 +159,7 @@ mod tests {
                     assert!(eligible(&doc,&patch(n)).unwrap(),"unrelated text path");
                     continue
                 }
-                _=>doc.schema_version=22,
+                _=>doc.schema_version=39,
             }
             assert!(!eligible(&doc,&patch(n)).unwrap(),"case {case}");
         }
