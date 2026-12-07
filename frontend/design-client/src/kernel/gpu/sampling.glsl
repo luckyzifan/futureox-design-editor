@@ -93,33 +93,28 @@ uint bsCompactRound(uvec4 val,int quantum){
  if(rawExponent>=255u){return sign|0x7f800000u;}
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
-uvec4 bsPositiveTerm(uvec4 acc,uint bits,uvec2 weight,uint minimum){
- uint exponent=(bits>>23u)&255u;
- uint mantissa=(bits&0x7fffffu)|sbSelect(0u,0x800000u,exponent!=0u);
- if(mantissa==0u||(weight.x==0u&&weight.y==0u)){return acc;}
- uvec2 low=bsMultiply(weight.x,mantissa);uvec2 high=bsMultiply(weight.y,mantissa);
- uint middle=low.y+high.x;uvec3 product=uvec3(low.x,middle,high.y+sbSelect(0u,1u,middle<low.y));
- uint shift=max(exponent,1u)-minimum;bool negative=(bits>>31u)!=0u;
- return bsCompactAdd(acc,product,shift,negative);
-}
 uvec2 bsPositiveBoundedWeights(vec4 p,uint xExp,uint yExp,uvec2 w00,uvec2 w10,uvec2 w01,uvec2 w11){
  uvec4 raw=floatBitsToUint(p);
  uint minimum=255u;uint maximum=0u;
- uint e0=(raw.x>>23u)&255u;if(e0==255u){return uvec2(0u,0u);}
- if((raw.x&0x7fffffffu)!=0u){uint eff0=max(e0,1u);minimum=min(minimum,eff0);maximum=max(maximum,eff0);}
- uint e1=(raw.y>>23u)&255u;if(e1==255u){return uvec2(0u,0u);}
- if((raw.y&0x7fffffffu)!=0u){uint eff1=max(e1,1u);minimum=min(minimum,eff1);maximum=max(maximum,eff1);}
- uint e2=(raw.z>>23u)&255u;if(e2==255u){return uvec2(0u,0u);}
- if((raw.z&0x7fffffffu)!=0u){uint eff2=max(e2,1u);minimum=min(minimum,eff2);maximum=max(maximum,eff2);}
- uint e3=(raw.w>>23u)&255u;if(e3==255u){return uvec2(0u,0u);}
- if((raw.w&0x7fffffffu)!=0u){uint eff3=max(e3,1u);minimum=min(minimum,eff3);maximum=max(maximum,eff3);}
+ for(uint i=0u;i<4u;i=i+1u){
+  uint exponent=(raw[i]>>23u)&255u;if(exponent==255u){return uvec2(0u,0u);}
+  if((raw[i]&0x7fffffffu)!=0u){minimum=min(minimum,max(exponent,1u));maximum=max(maximum,max(exponent,1u));}
+ }
  if(maximum==0u){return uvec2(0u,1u);}
  if(maximum-minimum>48u||maximum-minimum+xExp+yExp>102u){return uvec2(0u,0u);}
  uvec4 acc=uvec4(0u);
- acc=bsPositiveTerm(acc,raw.x,w00,minimum);
- acc=bsPositiveTerm(acc,raw.y,w10,minimum);
- acc=bsPositiveTerm(acc,raw.z,w01,minimum);
- acc=bsPositiveTerm(acc,raw.w,w11,minimum);
+ for(uint term=0u;term<4u;term=term+1u){
+  uint bits=raw[term];
+  uint exponent=(bits>>23u)&255u;
+  uint mantissa=(bits&0x7fffffu)|sbSelect(0u,0x800000u,exponent!=0u);
+  uvec2 weight=w00;
+  if(term==1u){weight=w10;}else if(term==2u){weight=w01;}else if(term==3u){weight=w11;}
+  if(mantissa==0u||(weight.x==0u&&weight.y==0u)){continue;}
+  uvec2 low=bsMultiply(weight.x,mantissa);uvec2 high=bsMultiply(weight.y,mantissa);
+  uint middle=low.y+high.x;uvec3 product=uvec3(low.x,middle,high.y+sbSelect(0u,1u,middle<low.y));
+  uint shift=max(exponent,1u)-minimum;bool negative=(bits>>31u)!=0u;
+  acc=bsCompactAdd(acc,product,shift,negative);
+ }
  uint bits=bsCompactRound(acc,int(minimum)-150-int(xExp)-int(yExp));
  return uvec2(bits,sbSelect(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
 }
@@ -217,18 +212,15 @@ float bsBilinearPrepared(vec4 p,float u,float v,uint wordLimit,uint termCount,bo
  return bsBilinearUnbounded(p,u,v,wordLimit,termCount);
 }
 float bsBilinear(vec4 p,float u,float v,uint wordLimit,uint termCount){
- uvec4 raw=floatBitsToUint(p);uvec4 pb=raw;
- if((pb.x&0x7fffffffu)==0u)pb.x=0u;if((pb.y&0x7fffffffu)==0u)pb.y=0u;
- if((pb.z&0x7fffffffu)==0u)pb.z=0u;if((pb.w&0x7fffffffu)==0u)pb.w=0u;
- uint ub=floatBitsToUint(u)&0x7fffffffu,vb=floatBitsToUint(v)&0x7fffffffu;
- if((raw.x&0x7fffffffu)>0x7f7fffffu)return p.x;if((raw.y&0x7fffffffu)>0x7f7fffffu)return p.y;
- if((raw.z&0x7fffffffu)>0x7f7fffffu)return p.z;if((raw.w&0x7fffffffu)>0x7f7fffffu)return p.w;
- if(ub>0x3f800000u||vb>0x3f800000u||floatBitsToUint(u)>0x80000000u||floatBitsToUint(v)>0x80000000u)return uintBitsToFloat((ub&0x7fffffu)|0x7fc00000u);
- if(all(equal(pb,uvec4(pb.x))))return uintBitsToFloat(pb.x);
- if(ub==0u&&vb==0u)return uintBitsToFloat(pb.x);if(ub==0x3f800000u&&vb==0u)return uintBitsToFloat(pb.y);
- if(ub==0u&&vb==0x3f800000u)return uintBitsToFloat(pb.z);if(ub==0x3f800000u&&vb==0x3f800000u)return uintBitsToFloat(pb.w);
- if(wordLimit==19u&&termCount==9u){uvec2 compact=bsBounded(p,u,v);if(compact.y==1u)return uintBitsToFloat(compact.x);}
- return bsBilinearUnbounded(p,u,v,wordLimit,termCount);
+ uvec2 fx=bsFraction(floatBitsToUint(u)),fy=bsFraction(floatBitsToUint(v));
+ bool hasWeights=wordLimit==19u&&termCount==9u&&fx.y<=31u&&fy.y<=31u;
+ uvec2 w00=uvec2(0u),w10=uvec2(0u),w01=uvec2(0u),w11=uvec2(0u);
+ if(hasWeights){
+  uint dx=1u<<fx.y,dy=1u<<fy.y;
+  w00=bsMultiply(dx-fx.x,dy-fy.x);w10=bsMultiply(fx.x,dy-fy.x);
+  w01=bsMultiply(dx-fx.x,fy.x);w11=bsMultiply(fx.x,fy.x);
+ }
+ return bsBilinearPrepared(p,u,v,wordLimit,termCount,hasWeights,fx.y,fy.y,w00,w10,w01,w11);
 }
 // Same ordered nonfinite and signed-zero contract as shared WGSL bsCorner4.
 vec4 bsCorner4(vec4 a,vec4 b,vec4 c,vec4 d){

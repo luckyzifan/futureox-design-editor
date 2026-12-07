@@ -80,6 +80,12 @@ describe('shader module isolation and dead-prototype removal', () => {
     expect(samplingWgsl).toContain('fn bsBilinearUnbounded(')
     expect(samplingWgsl).toContain('fn bsBilinearPrepared(')
     expect(samplingWgsl).toContain('fn bsPositiveBoundedWeights(')
+    // Keep bsPositiveBoundedWeights compact (single bsCompactAdd site, no 4x unroll IR bloat).
+    const positiveBody = samplingWgsl.slice(
+      samplingWgsl.indexOf('fn bsPositiveBoundedWeights('),
+      samplingWgsl.indexOf('fn bsPositiveBounded('),
+    )
+    expect(positiveBody.match(/bsCompactAdd\(/g)).toHaveLength(1)
 
     expect(certifiedWgsl).not.toContain('var<private>')
     expect(certifiedWgsl).not.toContain('cfLower[')
@@ -91,20 +97,27 @@ describe('shader module isolation and dead-prototype removal', () => {
     expect(coverage64Wgsl).not.toContain('var words:array<u32,4>;')
   })
 
-  test('vector shaders defer smp(sourceA), scan gradient stops once, hoist maskAlpha, and obey Metal #1824 straight-line RGBA', () => {
+  test('vector shaders hoist gated smp(sourceA/B) once, scan gradient stops once, hoist maskAlpha, and keep Metal #1824 straight-line RGBA', () => {
     const wgslShade = vectorWgsl.slice(vectorWgsl.indexOf('fn shade('))
     const glslShade = vectorGlsl.slice(vectorGlsl.indexOf('vec4 shade('))
     // Neither WGSL nor GLSL may unconditionally sample sourceA before mode dispatch.
     expect(wgslShade.slice(0, wgslShade.indexOf('if(mode==67)'))).not.toContain('let a=smp(sourceA')
     expect(glslShade.slice(0, glslShade.indexOf('if(mode==67)'))).not.toContain('vec4 a=smp(sourceA')
+    // Hoisted mode-gated sourceA/sourceB loads prevent duplicate smp() inlining in mode 3/25/28/29.
+    expect(wgslShade).toContain('if(mode==3||mode==25||mode==28||mode==29){bDst=smp(sourceB,p,u(2));}')
+    expect(glslShade).toContain('if(mode==3||mode==25||mode==28||mode==29)bDst=smp(sourceB,p,u[2]);')
+    expect(wgslShade.slice(wgslShade.indexOf('if(u(60).x>0.5)')).match(/smp\(sourceB,p,u\(2\)\)/g)).toBeNull()
+    // In vector.glsl, only mode==26 (4-sample rotated backdrop) directly calls smp(sourceB,p,u[2]).
+    expect(glslShade.slice(glslShade.indexOf('if(u[60].x>.5)')).match(/smp\(sourceB,p,u\[2\]\)/g)).toHaveLength(1)
     // Gradient stop mixing scans once for last hit and mixes straight-line RGBA once.
     expect(wgslShade).toContain('var hit:u32=0u;')
     expect(glslShade).toContain('int hit=0;')
     // Mode 2/16 loads sourceA mask alpha once.
     expect(wgslShade).toContain('let maskAlpha=at(sourceA,p,u(1)).a;')
     expect(glslShade).toContain('float maskAlpha=at(sourceA,p,u[1]).a;')
-    // Straight-line 4-channel output on Metal (#1824): no dynamic channel loops in smallExactBox or canvasBlurRgba.
+    // Straight-line 4-channel output on Metal (#1824) in smallExactBox, while canvasBlurRgba
+    // keeps its rare exceptional-channel fallback compact to avoid 8x rfChannel inlining in boxResolve.
     expect(exactFilterWgsl(true, false, false, false, true)).not.toMatch(/for\s*\(\s*var\s+channel\s*=/)
-    expect(canvasBlurRgbaWgsl(false)).not.toMatch(/for\s*\(\s*var\s+channel\s*=/)
+    expect(canvasBlurRgbaWgsl(false)).toContain('for(var channel=0u;channel<4u;channel=channel+1u)')
   })
 })

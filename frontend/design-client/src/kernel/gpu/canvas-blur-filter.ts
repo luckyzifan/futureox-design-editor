@@ -95,10 +95,9 @@ fn canvasBlurRgba(point:vec2<f32>,axis:vec2<f32>)->vec4<f32> {
   let next=sum+value;correction=(next-sum)-value;sum=next;
  }
  var result=select(clamp(sum,vec4<f32>(0),vec4<f32>(1)),bitcast<vec4<f32>>(first),same);
- if(exceptional.r&&!same.r){result.r=exactFilterChannel(point,axis,0u);}
- if(exceptional.g&&!same.g){result.g=exactFilterChannel(point,axis,1u);}
- if(exceptional.b&&!same.b){result.b=exactFilterChannel(point,axis,2u);}
- if(exceptional.a&&!same.a){result.a=exactFilterChannel(point,axis,3u);}
+ for(var channel=0u;channel<4u;channel=channel+1u){
+  if(exceptional[channel]&&!same[channel]){result[channel]=exactFilterChannel(point,axis,channel);}
+ }
  return result;
 }
 `

@@ -157,12 +157,12 @@ test('scalar alpha uses its original single pipeline, never the RGBA batch', asy
   expect(f.passes[0].channels).toEqual([3])
 })
 
-test('smallExactBox uses straight-line 4-channel WGSL and serves exact static, export, and HDR Gaussian box passes', async () => {
+test('smallExactBox uses straight-line 4-channel WGSL and serves exact export/HDR/interaction without stealing canvasBlur or compiling for shadows', async () => {
   const f = await fixture()
   f.driver.pipelines = { prepare: async () => undefined, register() {} }
   f.driver.modePipelines = new Map([[12, {}]])
   const rect = { x: 0, y: 0, w: 16, h: 12 }
-  const scene = {
+  const gaussianScene = {
     nodes: {
       g: {
         id: 'g', fill: { count: 0 }, fills: [], strokes: [], children: [],
@@ -171,11 +171,42 @@ test('smallExactBox uses straight-line 4-channel WGSL and serves exact static, e
     },
     integratedBlur: true,
   } as any
-  for (const { displayOnly, hdr } of [{ displayOnly: false, hdr: false }, { displayOnly: false, hdr: true }, { displayOnly: true, hdr: false }]) {
+  const shadowOnlyScene = {
+    nodes: {
+      s: {
+        id: 's', fill: { count: 0 }, fills: [], strokes: [], children: [],
+        effects: [{ kind: 'shadow', visible: true, radius: 4 }],
+      },
+    },
+    integratedBlur: false,
+  } as any
+  // Shadow-only scenes (e.g. Figma documents with 0 gaussian-blur) never request
+  // 4-channel uniform box or smallExactBox shaders.
+  await f.driver.prepareScene(shadowOnlyScene, true)
+  expect(f.driver.requiresExactBoxFilters).toBe(false)
+  expect(f.driver.smallExactBoxRequested).toBe(false)
+  // Ordinary canvasBlur display scenes do not block cold startup compiling smallExactBox.
+  await f.driver.prepareScene({ ...gaussianScene, canvasBlurApproximation: true }, true)
+  expect(f.driver.canvasBlurRequested).toBe(true)
+  expect(f.driver.requiresExactBoxFilters).toBe(true)
+  expect(f.driver.smallExactBoxRequested).toBe(false)
+  // Exact export, HDR, and fixed-mask interaction scenes DO request smallExactBox.
+  for (const { displayOnly, hdr, canvasBlur, interactionFixedMask } of [
+    { displayOnly: false, hdr: false, canvasBlur: false, interactionFixedMask: false },
+    { displayOnly: false, hdr: true, canvasBlur: false, interactionFixedMask: false },
+    { displayOnly: true, hdr: false, canvasBlur: true, interactionFixedMask: true },
+  ]) {
     f.driver.hdr = hdr
-    await f.driver.prepareScene(scene, displayOnly)
+    await f.driver.prepareScene({
+      ...gaussianScene,
+      canvasBlurApproximation: canvasBlur,
+      ...(interactionFixedMask ? { interactionRetained: true, nativeInteraction: true, interactionFixedMask: true } : {}),
+    }, displayOnly)
     expect(f.driver.smallExactBoxRequested).toBe(true)
   }
+  f.driver.hdr = false
+  f.driver.canvasBlurRequested = false
+  await f.driver.prepareScene(gaussianScene, false)
   await f.driver.prepareFilters()
   const smallBoxDesc = f.descriptors.find(d => d.fragment?.entryPoint === 'fragmentSmallBox')
   expect(smallBoxDesc).toBeDefined()
@@ -188,6 +219,7 @@ test('smallExactBox uses straight-line 4-channel WGSL and serves exact static, e
   for (const value of [f.source, f.target]) Object.assign(value.resource as object, { format: 'rgba32float' })
   for (const value of [f.source, f.target, kernel]) f.driver.textures.add(value)
   f.driver.boxKernels.set(kernel, { radius: 8, resource: kernel.resource, width: kernel.width, height: kernel.height })
+  // When canvasBlur is off, smallExactBox accelerates exact r<=8 passes for policies 1, 2, 3.
   for (const policy of [1, 2, 3]) {
     const before = f.passes.length
     const u = parameters(rect, rect)
@@ -198,4 +230,15 @@ test('smallExactBox uses straight-line 4-channel WGSL and serves exact static, e
     expect(f.passes[before].channels).toEqual([undefined])
     expect(f.pixels).toEqual(f.reducerBits)
   }
+  // When canvasBlur IS active (display canvas), policy 2 (r<=8) MUST keep canvasBlur
+  // (canvasUniformBox / canvasBlurRgba) and never be stolen by smallExactBox!
+  f.driver.canvasBlurRequested = true
+  await f.driver.prepareFilters()
+  f.driver.smallExactBoxRequested = true
+  const beforeCanvas = f.driver.canvasBlurPasses
+  const uCanvas = parameters(rect, rect)
+  uCanvas[16] = 22
+  uCanvas.set([8, 0, 0, 2], 36)
+  f.driver.pass(f.target, uCanvas, [f.source, kernel])
+  expect(f.driver.canvasBlurPasses).toBe(beforeCanvas + 1)
 })

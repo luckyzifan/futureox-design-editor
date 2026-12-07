@@ -90,33 +90,28 @@ fn bsCompactRound(val:vec4<u32>,quantum:i32)->u32{
  if(rawExponent>=255u){return sign|0x7f800000u;}
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
-fn bsPositiveTerm(acc:vec4<u32>,bits:u32,weight:vec2<u32>,minimum:u32)->vec4<u32>{
- let exponent:u32=(bits>>23u)&255u;
- let mantissa:u32=(bits&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
- if(mantissa==0u||(weight.x==0u&&weight.y==0u)){return acc;}
- let low:vec2<u32>=bsMultiply(weight.x,mantissa);let high:vec2<u32>=bsMultiply(weight.y,mantissa);
- let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
- let shift:u32=max(exponent,1u)-minimum;let negative:bool=(bits>>31u)!=0u;
- return bsCompactAdd(acc,product,shift,negative);
-}
 fn bsPositiveBoundedWeights(p:vec4<f32>,xExp:u32,yExp:u32,w00:vec2<u32>,w10:vec2<u32>,w01:vec2<u32>,w11:vec2<u32>)->vec2<u32>{
  let raw:vec4<u32>=bitcast<vec4<u32>>(p);
  var minimum:u32=255u;var maximum:u32=0u;
- let e0:u32=(raw.x>>23u)&255u;if(e0==255u){return vec2<u32>(0u,0u);}
- if((raw.x&0x7fffffffu)!=0u){let eff0:u32=max(e0,1u);minimum=min(minimum,eff0);maximum=max(maximum,eff0);}
- let e1:u32=(raw.y>>23u)&255u;if(e1==255u){return vec2<u32>(0u,0u);}
- if((raw.y&0x7fffffffu)!=0u){let eff1:u32=max(e1,1u);minimum=min(minimum,eff1);maximum=max(maximum,eff1);}
- let e2:u32=(raw.z>>23u)&255u;if(e2==255u){return vec2<u32>(0u,0u);}
- if((raw.z&0x7fffffffu)!=0u){let eff2:u32=max(e2,1u);minimum=min(minimum,eff2);maximum=max(maximum,eff2);}
- let e3:u32=(raw.w>>23u)&255u;if(e3==255u){return vec2<u32>(0u,0u);}
- if((raw.w&0x7fffffffu)!=0u){let eff3:u32=max(e3,1u);minimum=min(minimum,eff3);maximum=max(maximum,eff3);}
+ for(var i:u32=0u;i<4u;i=i+1u){
+  let exponent:u32=(raw[i]>>23u)&255u;if(exponent==255u){return vec2<u32>(0u,0u);}
+  if((raw[i]&0x7fffffffu)!=0u){minimum=min(minimum,max(exponent,1u));maximum=max(maximum,max(exponent,1u));}
+ }
  if(maximum==0u){return vec2<u32>(0u,1u);}
  if(maximum-minimum>48u||maximum-minimum+xExp+yExp>102u){return vec2<u32>(0u,0u);}
  var acc:vec4<u32>=vec4<u32>(0u);
- acc=bsPositiveTerm(acc,raw.x,w00,minimum);
- acc=bsPositiveTerm(acc,raw.y,w10,minimum);
- acc=bsPositiveTerm(acc,raw.z,w01,minimum);
- acc=bsPositiveTerm(acc,raw.w,w11,minimum);
+ for(var term:u32=0u;term<4u;term=term+1u){
+  let bits:u32=raw[term];
+  let exponent:u32=(bits>>23u)&255u;
+  let mantissa:u32=(bits&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
+  var weight:vec2<u32>=w00;
+  if(term==1u){weight=w10;}else if(term==2u){weight=w01;}else if(term==3u){weight=w11;}
+  if(mantissa==0u||(weight.x==0u&&weight.y==0u)){continue;}
+  let low:vec2<u32>=bsMultiply(weight.x,mantissa);let high:vec2<u32>=bsMultiply(weight.y,mantissa);
+  let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
+  let shift:u32=max(exponent,1u)-minimum;let negative:bool=(bits>>31u)!=0u;
+  acc=bsCompactAdd(acc,product,shift,negative);
+ }
  let bits:u32=bsCompactRound(acc,i32(minimum)-150-i32(xExp)-i32(yExp));
  return vec2<u32>(bits,select(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
 }
@@ -218,18 +213,16 @@ fn bsBilinearPrepared(p:vec4<f32>,u:f32,v:f32,wordLimit:u32,termCount:u32,hasWei
  return bsBilinearUnbounded(p,u,v,wordLimit,termCount);
 }
 fn bsBilinear(p:vec4<f32>,u:f32,v:f32,wordLimit:u32,termCount:u32)->f32{
- let raw=bitcast<vec4<u32>>(p);let pb=select(raw,vec4<u32>(0),(raw&vec4<u32>(0x7fffffffu))==vec4<u32>(0));
- let ub=bitcast<u32>(u)&0x7fffffffu;let vb=bitcast<u32>(v)&0x7fffffffu;
- if((raw.x&0x7fffffffu)>0x7f7fffffu){return p.x;}
- if((raw.y&0x7fffffffu)>0x7f7fffffu){return p.y;}
- if((raw.z&0x7fffffffu)>0x7f7fffffu){return p.z;}
- if((raw.w&0x7fffffffu)>0x7f7fffffu){return p.w;}
- if(ub>0x3f800000u||vb>0x3f800000u||(bitcast<u32>(u)>0x80000000u)||(bitcast<u32>(v)>0x80000000u)){return bitcast<f32>((ub&0x7fffffu)|0x7fc00000u);}
- if(all(pb==vec4<u32>(pb.x))){return bitcast<f32>(pb.x);}
- if(ub==0u&&vb==0u){return bitcast<f32>(pb.x);}if(ub==0x3f800000u&&vb==0u){return bitcast<f32>(pb.y);}
- if(ub==0u&&vb==0x3f800000u){return bitcast<f32>(pb.z);}if(ub==0x3f800000u&&vb==0x3f800000u){return bitcast<f32>(pb.w);}
- if(wordLimit==19u&&termCount==9u){let compact:vec2<u32>=bsBounded(p,u,v);if(compact.y==1u){return bitcast<f32>(compact.x);}}
- return bsBilinearUnbounded(p,u,v,wordLimit,termCount);
+ let fx:vec2<u32>=bsFraction(bitcast<u32>(u));let fy:vec2<u32>=bsFraction(bitcast<u32>(v));
+ let hasWeights:bool=wordLimit==19u&&termCount==9u&&fx.y<=31u&&fy.y<=31u;
+ var w00:vec2<u32>=vec2<u32>(0u);var w10:vec2<u32>=vec2<u32>(0u);
+ var w01:vec2<u32>=vec2<u32>(0u);var w11:vec2<u32>=vec2<u32>(0u);
+ if(hasWeights){
+  let dx:u32=1u<<fx.y;let dy:u32=1u<<fy.y;
+  w00=bsMultiply(dx-fx.x,dy-fy.x);w10=bsMultiply(fx.x,dy-fy.x);
+  w01=bsMultiply(dx-fx.x,fy.x);w11=bsMultiply(fx.x,fy.x);
+ }
+ return bsBilinearPrepared(p,u,v,wordLimit,termCount,hasWeights,fx.y,fy.y,w00,w10,w01,w11);
 }
 // Exact k=(0,0) branch shared by scalar sampling and bounded pixel-centre
 // compositor passes. Last selects win, preserving first-nonfinite neighbour

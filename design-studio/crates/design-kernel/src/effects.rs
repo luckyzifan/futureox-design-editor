@@ -2124,7 +2124,7 @@ fn small_gaussian_spreads_an_impulse_without_losing_extended_values() {
 
 #[test]
 fn certified_small_gaussian_kernel_encodes_exact_q48_weights() {
-    for sigma in [0.1, 0.5, 1., 1.5, 2.] {
+    for sigma in [0.1, 0.25, 0.5, 1., 1.5, 2.] {
         let weights = small_gaussian_weights(sigma).unwrap();
         let bytes = certified_small_gaussian_kernel(sigma).unwrap();
         assert_eq!(bytes.len(), (4 + 2 * weights.len()) * 4);
@@ -2142,6 +2142,68 @@ fn certified_small_gaussian_kernel_encodes_exact_q48_weights() {
     }
     assert!(certified_small_gaussian_kernel(0.05).is_none());
     assert!(certified_small_gaussian_kernel(2.5).is_none());
+}
+
+#[test]
+fn certified_small_gaussian_kernel_is_bit_exact_against_rational_convolve() {
+    let mut certified_hits = 0usize;
+    let mut fallback_hits = 0usize;
+    for sigma in [0.1, 0.25, 0.5, 1.0, 1.5, 2.0] {
+        let weights = small_gaussian_weights(sigma).unwrap();
+        let kernel = crate::rational_filter::RationalKernel::from_q24(&weights);
+        let reach = kernel.reach();
+        let len = 2 * reach + 1;
+        // Exercise zero-padded boundaries, clamp-to-edge boundaries, normal SDR,
+        // extended HDR, negative values, -0.0, subnormals, constants, and wide spans.
+        let mut cases: Vec<Vec<f32>> = vec![
+            vec![0.0; len],
+            vec![-0.0; len],
+            vec![1.0; len],
+            vec![0.375; len],
+            vec![-0.25; len],
+            vec![f32::from_bits(1); len],
+            vec![-f32::from_bits(1); len],
+        ];
+        // Impulse at every tap (covers zero-pad boundary & asymmetry)
+        for idx in 0..len {
+            let mut v = vec![0.0; len];
+            v[idx] = 1.0;
+            cases.push(v);
+            let mut clamp_left = vec![0.25; len];
+            for j in idx..len {
+                clamp_left[j] = 0.75;
+            }
+            cases.push(clamp_left);
+        }
+        // Mixed positive/negative, subnormal, HDR, and wide-exponent cancellation
+        let patterns: [fn(usize) -> f32; 4] = [
+            |i| ((i as f32) * 0.137 - 0.41).sin(),
+            |i| if i % 2 == 0 { 1.75 } else { -0.625 },
+            |i| if i == 0 { f32::from_bits(1) } else if i == 1 { -f32::from_bits(2) } else { 0.0 },
+            |i| if i == 0 { f32::from_bits(97 << 23) } else if i == 1 { f32::from_bits(145 << 23) } else { 0.0 },
+        ];
+        for pat in patterns {
+            cases.push((0..len).map(pat).collect());
+        }
+        for values in &cases {
+            let exact = kernel.convolve(values).unwrap();
+            match kernel.certified_convolve(values).unwrap() {
+                Some(cert) => {
+                    certified_hits += 1;
+                    assert_eq!(
+                        cert.to_bits(),
+                        exact.to_bits(),
+                        "certified mismatch for sigma={sigma}, values={values:?}"
+                    );
+                }
+                None => {
+                    fallback_hits += 1;
+                }
+            }
+        }
+    }
+    assert!(certified_hits > 100, "expected certified Q48 hits, got {certified_hits}");
+    assert!(fallback_hits > 0, "expected wide-span fallback hits, got {fallback_hits}");
 }
 fn blur_owned<const CHANNELS: usize>(mut out: Surface, sigma: f64) -> Result<Surface, String> {
     for radius in gaussian_box_radii(sigma)? {

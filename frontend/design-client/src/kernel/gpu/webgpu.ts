@@ -1442,6 +1442,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.gaussianPrefixRequested=false
     this.fullDensityRegionalGaussian=false
     this.requiresExactBoxFilters = false
+    let hasExactColorBoxBlur = false
     const canWarmSmallBox = displayOnly && this.captureDisplay && this.managed && !this.hdr && !this.displayMath &&
       !this.smallExactBoxBuild && !scene.interactionRetained && !scene.softwareRaster &&
       !scene.resolve && !scene.presentation && !scene.displayFilters
@@ -1467,10 +1468,12 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.gaussianPrefixRequested = true
       }
       if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&gaussianPrefixDemand(n))this.gaussianPrefixRequested=true
+      if (n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur'))
+        this.requiresExactBoxFilters = true
       if (n.effects.some(effect => effect.visible && (effect.kind === 'gaussian-blur' ||
           (!scene.integratedBlur && effect.radius > 0 &&
-            (effect.kind === 'blur' || effect.kind === 'background-blur' || effect.kind === 'shadow' || effect.kind === 'inner-shadow')))))
-        this.requiresExactBoxFilters = true
+            (effect.kind === 'blur' || effect.kind === 'background-blur')))))
+        hasExactColorBoxBlur = true
       const field=n.sourceFilterField
       const filterMasks=field?[field,...(field.additional??[])].flatMap(f=>f.masks.map(m=>m.path)):[]
       return [n.fill,...n.strokes.map(s=>s.path),...filterMasks]
@@ -1478,7 +1481,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.variableFilterRequested = displayOnly && hasVariableFilter && !this.hdr && !this.displayMath &&
       !scene.softwareRaster && import.meta.env.VITE_DESIGN_VARIABLE_FILTER_CACHE !== '0'
     this.smallExactBoxRequested = this.managed && !this.displayMath && !scene.displayFilters &&
-      (this.requiresExactBoxFilters || interactionSmallBox)
+      (interactionSmallBox || (!this.canvasBlurRequested && hasExactColorBoxBlur))
     // A masked bitmap can enter the exact small box pipeline on its first
     // rotation. Compile it on this display device while the existing canvas
     // pipelines prepare, without making the ordinary canvas frame await it.
@@ -3831,11 +3834,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const rgbaBlur=canvasBlur&&!target.scalarCoverage&&channels===15&&!!this.canvasBlurRgbaPipeline
     const uniformBox = rgbaBlur && this.canvasUniformBoxPipeline && this.canvasUniformBoxEligible(target, u, inputs)
     const rgbaPipeline = uniformBox ? this.canvasUniformBoxPipeline : this.canvasBlurRgbaPipeline
-    const exactSmallBox = this.smallExactBoxRequested && this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
+    const exactSmallBox = !canvasBlur && !displayFilter && this.smallExactBoxRequested &&
+      this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
       channels===15 && !sourceWindow && !target.scalarCoverage && !target.binaryCoverage &&
       this.canvasUniformBoxEligible(target,u,inputs,true)
-    const pipelines = exactSmallBox ? [this.smallExactBoxPipeline!] : canvasSpatial ? [this.canvasSpatialPipelines.get(u[16])!] : canvasBlur ? (target.scalarCoverage ? [this.canvasBlurScalarPipeline!] : rgbaBlur ? [rgbaPipeline!] : channels===8 ? [this.canvasBlurAlphaPipeline!] : this.canvasBlurPipelines) : target.scalarCoverage ? [u[16]===49?this.alphaResolvePipeline!:u[16]===22?this.scalarFilterPipeline!:u[16]===31?(sampleOnly?this.sampleOnlyScalarPipeline!:this.scalarAreaPipeline!):this.scalarPipelines.get(u[16])!] : displayFilter ? [this.displayFilterPipeline!] : target.binaryCoverage
+    const pipelines = canvasSpatial ? [this.canvasSpatialPipelines.get(u[16])!] : canvasBlur ? (target.scalarCoverage ? [this.canvasBlurScalarPipeline!] : rgbaBlur ? [rgbaPipeline!] : channels===8 ? [this.canvasBlurAlphaPipeline!] : this.canvasBlurPipelines) : target.scalarCoverage ? [u[16]===49?this.alphaResolvePipeline!:u[16]===22?this.scalarFilterPipeline!:u[16]===31?(sampleOnly?this.sampleOnlyScalarPipeline!:this.scalarAreaPipeline!):this.scalarPipelines.get(u[16])!] : displayFilter ? [this.displayFilterPipeline!] : target.binaryCoverage
       ? [u[16] === 31 ? (sampleOnly?this.sampleOnlyBytePipeline!:this.binaryAreaPipeline!) : this.binaryPipelines.get(u[16])!]
+      : exactSmallBox ? [this.smallExactBoxPipeline!]
       : this.managed && u[16] === 22 ? this.filterPipelines : [
       u[16] === IMAGE_RESOLVE_STEP_MODE ? (displayImage ? this.displayImagePipeline! : this.imageResolveStepPipeline!) : u[16] === 50 ? this.shadowOverPipeline! : u[16] === 48 ? this.resolveStepPipeline! : u[16] === 47 ? this.solidPaintOverPipeline! : u[16] === 31 ? (sampleOnly?(this.managed===true?this.sampleOnlyColorPipeline!:this.sampleOnlyBytePipeline!):this.areaPipeline!) : this.managed && u[16] === 3 && u[17] === 0
         ? (integerCentres ? this.normalCornerPipeline! : this.normalPipeline!) :
