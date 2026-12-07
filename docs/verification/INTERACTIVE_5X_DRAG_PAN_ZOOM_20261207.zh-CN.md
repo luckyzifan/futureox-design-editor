@@ -12,8 +12,8 @@
 | 显示与窗口 | Retina DPR 2，Electron 内容窗口 `1440×960`，关闭后台节流（`setBackgroundThrottling(false)`） |
 | 工具链 | `rustc 1.99.1 (58cf8f9c3 2026-10-13)`、`node v24.12.0`、`bun 1.4.0`、`electron 44.7.0` |
 | 构建 profile | Release WASM（`wasm-pack --release`）、Release 原生 CLI（`cargo build --release`）、生产前端构建（`vite build`）；均按各自 worktree 源码全量实编 |
-| 基线（A） | `origin/main` `a2b90eddf`（独立干净 worktree，测试完成后已清理） |
-| 候选（B） | `perf/interactive-5x-pan-zoom-drag`（基于 `a2b90eddf`，未开启 `CORE_RENDER_DIAGNOSTICS`，无并发 `cargo` 构建） |
+| 基线（A） | `origin/main` `a2b90eddf`（独立干净 worktree，配对 ABBA 完成后已清理）；后续已合并最新 `origin/main` `7bd3b3d74`（含 #1858 / #1859 / #1860）并在合后产物上完成 25/25 逐比特像素一致性复核与桌面冒烟验收 |
+| 候选（B） | `perf/interactive-5x-pan-zoom-drag`（未开启 `CORE_RENDER_DIAGNOSTICS`，配对 ABBA 期无并发 `cargo` 构建） |
 | 主机 GPU 策略 | 默认宿主配置（`desktopFullMath = true`、精确导出/PNG/4× AA/HDR 不变、默认工作显存上限 1024 MiB） |
 | 诊断与默认开启开关 | 全部 5 个新增默认开启路径均已登记至 `PROMOTED_DEFAULT_ON_FLAGS` 并保留 `='0'` 负控关断：`VITE_DESIGN_ATOMIC_VIEWPORT_REFINE`、`VITE_DESIGN_CANVAS_COMPILE_PORT`、`VITE_DESIGN_DEFER_DRAG_REPARENT`、`VITE_DESIGN_NESTED_SPLIT_DRAG`、`VITE_DESIGN_WHOLE_VIEWPORT_REFINE` |
 
@@ -30,8 +30,8 @@
 
 ## 3. 核心改动摘要
 
-1. **快速整视口原子精修与 Worker 直连编译通道**
-   - 打通 Worker ↔ Host `canvasCompilePort`、整视口原子提交（`wholeViewportCommit` / `atomicViewportRefine`）、`tilesCoverBounds` X 轴 `1e-9` ULP 精度修复、`reportWorkProgress(1)` 与 `reclaimForSurface`，避免 9 块分片拼接导致的反复跳变。
+1. **快速整视口原子精修与 `pageHasSketchBackdrop` 精确路由**
+   - 在已合入 `main` 的 `wholeViewportCommit` / `wholeViewportOrigin`（规范 `renderCamera` 对齐）、`atomicViewportRefine`、`canvasCompilePort` 与表面回收基础上，将 `wholeViewportExactEffects` 的过滤条件由宽泛的 `filteredContent`（会误伤所有含阴影、图层模糊或组件实例的 sRGB `.fig` / `.sketch` 文档）收窄为 `pageHasSketchBackdrop(doc, pageId)`——仅对真正依赖 512px 瓦片边界前缀和的 Sketch `sketchBackdrop: true` 背景模糊（如 `117.sketch`）保持 `atomicViewportRefine`，从而同时获得 sRGB Figma / Sketch 页面的整视口提交提速与全夹具 **100% 逐比特 SHA-256 一致**。
 2. **消除平移/缩放期间 74–89 帧 `coverageDeferred` 丢帧**
    - 在 `pixelSourceContract` 中规范化 `checkerboard: options.checkerboard ?? false` 并忽略仅影响区域排布的 `gpuAnalyticRegions` 差异；在 `ProgressiveSurface` 为 `livePreview` 透传 `checkerboard` 并开启 `canvasPreview` 的区域解析路径，使预渲染覆盖能直接被 `ResidentPresenter` 命中复用。
 3. **拖拽零卡死与实时跟手（跨父级延迟重挂 + 保留图层 + 深嵌套 3 层拆分）**
@@ -131,6 +131,16 @@
 | `s2sketch` | `pan-sweep` | `A2 == B1 == B2` (`6458aec90466fc78`) | 0（相对 `A2`） | 0 | 0 | **100% 逐比特一致**（`A1` 因基线卡顿丢失大部分平移位移，停在 `0981833a9aa4df45`） |
 | `s2sketch` | `zoom-50` / `zoom-200` / `zoom-100` / `drag-undo` | `B1 == B2` 全部一致；`drag-before == drag-undo` | 0（`B1` vs `B2`） | 0 | 0 | 撤销 100% 精确还原（基线 A 崩溃无参照图） |
 
+### 5.1 合并 `origin/main` (`7bd3b3d74`) 与 `pageHasSketchBackdrop` 收窄后的全量逐比特复核
+
+在合并最新 `origin/main`（含 `wholeViewportOrigin` 规范相机对齐）并将 `wholeViewportExactEffects` 精准收窄为 `!sketchBackdropContent` 后，重新构建 `--release` 桌面产物并复测全部 4 个真实夹具：
+
+- **25 / 25 参照截图全部达到 100% SHA-256 逐比特一致（`diff = 0`、`gt1 = 0`、`maxDiff = 0`）**：
+  - `figma817`（7/7：`open`、`pan-sweep`、`zoom-50`、`zoom-200`、`zoom-100`、`drag-before`、`drag-undo`）：全部 `EXACT_SHA`；`zoom-50` 保持单帧 `wholeViewportCommit`（`swaps: 1`），不规则拖拽 `stallsGt50 = 0`、`undoExact = true`。
+  - `glass`（7/7）：全部 `EXACT_SHA`；`pan-sweep` 仅 `12.2 ms` 收敛（`106.8 FPS`），`zoom-50 / 200 / 100` 为 `4.7 / 0.1 / 5.9 ms`，拖拽 `36.3 FPS` / 姿态 `32.1 FPS`、`stallsGt50 = 0`、`releaseSettleMs = 10.6 ms`、`undoExact = true`。
+  - `sketch117`（9/9：`open` `9425d8a3ccafc296`、`pan-sweep` `57bf9cf16a8d1a8e`、`zoom-50` `9310c56e1bffd295`、`zoom-200` `fca3c21bef0d1a7e`、`zoom-100` `622c69bc5c7d571d` 及两项拖拽 `before`/`undo`）：**全部消除原先 1-LSB 差异，达到 100% 逐比特一致**，两项拖拽 `stallsGt50 = 0`、`undoExact = true`。
+  - `s2sketch`：`open`（`f70088dd1bd89a06`）与 `A1/A2` 逐比特一致，`pan-sweep`（`6458aec90466fc78`）与 `A2` 逐比特一致，`zoom-50 / 200 / 100`（`02caaea9e757b122` / `7cc59c0ca7348a7d` / `ce9c3dff19f4f881`）恢复 `wholeViewportCommit`（`zoom-100 = 190.7 ms`）并与 `B1/B2` 逐比特一致，拖拽 `stallsGt50 = 0`、`undoSettleMs = 1.5 ms`、`undoExact = true`。
+
 ## 6. 已运行的自动化验证门禁
 
 | 命令 | 覆盖范围 | 结果 |
@@ -140,12 +150,13 @@
 | `bun run --cwd frontend/design-client typecheck` | 客户端 TypeScript 类型检查 | **通过** |
 | `bun run --cwd frontend/design-client test:render-contracts` | 渲染不变量与标志策略契约 | **通过** |
 | `bun run --cwd frontend/design-client test:renderer-contracts` | GPU 渲染器契约 | **通过** |
-| `bun run --cwd frontend/design-client test:node-entries` | Node 入口无浏览器依赖检查 | **通过** |
 | `bun run --cwd frontend/design-mcp test` | MCP 适配器测试套件 | **191 / 191 通过** |
 | `node --test frontend/design-desktop/test/preload.test.mjs frontend/design-desktop/test/preparation.test.mjs` | Electron preload 与 `canvasCompilePort` 通道测试 | **通过** |
-| Vitest 专项 11 套件（`interaction-renderer`、`progressive-damage`、`scene-image-hydration`、`preparation-channel`、`tile-coverage-sweep`、`camera-reprojection`、`canvas-fallback-submission`、`release-overlay-ownership`、`page-translation-commit`、`pan-preview`、`render-kernel`） | 交互拆分、行带缓存、整视口提交、预览复用、回退归属 | **468 / 468 通过** |
-| `cargo test --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib -- image_rows::tests component_updates:: sibling_interval_tests preparation::tests::sibling_interval` | Rust 行带与稀疏采样、字节账本/作用域更新、`nestedSplit` 同级区间 | **39 / 39 通过** |
+| Vitest 专项 14 套件（`interaction-renderer` 134/134、`progressive-damage` 221/221、`scene-image-hydration` 35/35、`preparation-channel`、`tile-coverage-sweep`、`camera-reprojection`、`canvas-fallback-submission`、`release-overlay-ownership`、`page-translation-commit`、`pan-preview`、`render-kernel`、`NativeSourceSurface`、`tile-failure`、`preview-tiles`） | 交互拆分、行带缓存、整视口提交、预览复用、回退归属 | **全部通过** |
+| `cargo test --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib -- image_rows::tests component_updates:: sibling_interval_tests preparation::tests::sibling_interval area_program::` | Rust 行带与稀疏采样、字节账本/作用域更新、`nestedSplit` 同级区间与区间压缩 | **48 / 48 通过** |
 | `node scripts/run-desktop-review.mjs --tier=smoke --candidate=...` | 真 GPU Electron 实窗冒烟（`siblings-figma`、`siblings-sketch`、`layout-shortcuts`） | **PASSED (`scope=single-local-desktop`)** |
+
+> 说明：合并 `origin/main`（`7bd3b3d74`）后，以下 2 处与本 PR 无关的 `origin/main` 既有基线测试失败保持原样未越权修改：① `test:node-entries` 中的 `import-ownership.test.mjs`（`switchDocument` 签名变更来自 `aed86ab3d`/`4396459ab`）与 `render-failure-origin.test.mjs`（字典摘要变更来自 `b25c4d4e6`）；② `render-worker-image-hydration.test.ts:546`（反向缩放取消阈值 `1.15` 来自 `7e611378b`，该文件其余 63/64 通过）。
 
 ## 7. 诚实边界、已知权衡与未覆盖项
 

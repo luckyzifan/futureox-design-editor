@@ -3172,7 +3172,7 @@ test('optional navigation preview Compositing memory budget exceeded recovers cl
   expect(onFallback).not.toHaveBeenCalled()
 })
 
-test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/figmaSubpixel filtered pages keep it', async () => {
+test('unmanaged analytic Sketch backdrop-blur pages skip wholeViewportCommit while shadow and managed/figmaSubpixel pages keep it', async () => {
   vi.stubGlobal('WebGL2RenderingContext', class {})
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
@@ -3181,23 +3181,41 @@ test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/f
   worker.dpr = 2
   worker.dynamicPlan = true
 
-  const filteredDoc = blank('unmanaged filtered sketch')
-  filteredDoc.nodes['fx-rect'] = {
-    id: 'fx-rect', kind: 'rectangle', name: 'Card', visible: true, locked: false, opacity: 1, blend: 'normal',
+  const backdropDoc = blank('unmanaged sketch backdrop')
+  backdropDoc.nodes['fx-backdrop'] = {
+    id: 'fx-backdrop', kind: 'rectangle', name: 'Glass', visible: true, locked: false, opacity: 1, blend: 'normal',
     width: 200, height: 120, transform: [1, 0, 0, 1, 0, 0], children: [], fills: [], strokes: [],
-    effects: [{ kind: 'shadow', visible: true, radius: 12, spread: 0, offset: [0, 4], color: [0, 0, 0, 0.25] } as any],
+    effects: [{ kind: 'background-blur', visible: true, radius: 18, spread: 0, offset: [0, 0], color: '#000000', sketchBackdrop: true } as any],
   } as any
-  filteredDoc.pages[0].children = ['fx-rect']
+  backdropDoc.pages[0].children = ['fx-backdrop']
 
-  // Unmanaged analytic + visible shadow -> must NOT request wholeViewportCommit
-  const hSketch = harness(false, filteredDoc)
+  // Unmanaged analytic + Sketch backdrop blur -> must NOT request wholeViewportCommit
+  const hSketch = harness(false, backdropDoc)
   hSketch.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'analytic' })
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
   expect(worker.calls[0].options.wholeViewportCommit).toBeUndefined()
 
-  // Same filtered page under figmaSubpixel (or color-managed) -> keeps wholeViewportCommit with canonical renderCamera
+  // Unmanaged analytic + ordinary shadow (sRGB Figma / Sketch without sketchBackdrop) -> keeps wholeViewportCommit
   worker.calls.length = 0
-  const hFigma = harness(false, { ...filteredDoc, colorManagement: { documentSpace: 'srgb', displaySpace: 'srgb' } as any })
+  const shadowDoc = blank('unmanaged shadow page')
+  shadowDoc.nodes['fx-rect'] = {
+    id: 'fx-rect', kind: 'rectangle', name: 'Card', visible: true, locked: false, opacity: 1, blend: 'normal',
+    width: 200, height: 120, transform: [1, 0, 0, 1, 0, 0], children: [], fills: [], strokes: [],
+    effects: [{ kind: 'shadow', visible: true, radius: 12, spread: 0, offset: [0, 4], color: [0, 0, 0, 0.25] } as any],
+  } as any
+  shadowDoc.pages[0].children = ['fx-rect']
+  const hShadow = harness(false, shadowDoc)
+  hShadow.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'analytic' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  expect(worker.calls[0].options).toMatchObject({
+    wholeViewportCommit: true,
+    wholeViewportOrigin: { x: 80, y: 80 },
+    view: { x: 0, y: 0, zoom: 2 },
+  })
+
+  // Same Sketch backdrop page under figmaSubpixel + colorManagement -> keeps wholeViewportCommit with canonical renderCamera
+  worker.calls.length = 0
+  const hFigma = harness(false, { ...backdropDoc, colorManagement: { documentSpace: 'srgb', displaySpace: 'srgb' } as any })
   hFigma.render({ backend: 'webgpu', width: 905, height: 922, view: { x: 40, y: 40, zoom: 1 }, rasterProfile: 'figmaSubpixel' })
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
   expect(worker.calls[0].options).toMatchObject({

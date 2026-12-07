@@ -21,7 +21,7 @@ import type { ColorPresenter } from './color-presenter'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRingsFromHost } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
-import { pageHasFilteredContent } from './canvas-effect-sampling'
+import { pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
 import { LodSnapshotCache } from './lod-snapshot-cache'
 import { viewportPreviewRole } from './frame-handoff'
@@ -700,6 +700,7 @@ export function ProgressiveSurfaceImpl(
     grid: !!props.grid, checkerboard: !!props.checkerboard, pixelPreview: props.pixelPreview || 0,
     rasterProfile, displayCapability, hdrCompositing })
   const filteredContent = useMemo(() => pageHasFilteredContent(doc, pageId), [doc.nodes, doc.pages, pageId])
+  const sketchBackdropContent = useMemo(() => pageHasSketchBackdrop(doc, pageId), [doc.nodes, doc.pages, pageId])
   const dpr = useDevicePixelRatio()
   const clippedBoardSetting = import.meta.env.VITE_DESIGN_CLIPPED_BOARD_DRAG
   const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES
@@ -1904,10 +1905,11 @@ export function ProgressiveSurfaceImpl(
     const atomicViewportRefine = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
     const physW = Math.ceil(width * dpr), physH = Math.ceil(height * dpr)
     const physicalCamera = { x: view.x * dpr, y: view.y * dpr, zoom: view.zoom * dpr }
-    // Unmanaged analytic pages with visible filtering effects rely on crop-anchored
-    // prefix-sum blur/shadow passes whose 1-LSB rounding and peak intermediate surfaces
-    // depend on the 512px tile lattice; keep them on atomic tiled refinement.
-    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !filteredContent
+    // Unmanaged analytic pages with Sketch backdrop blurs rely on crop-anchored
+    // prefix-sum backdrop passes whose 1-LSB rounding and peak intermediate surfaces
+    // depend on the 512px tile lattice; keep them on atomic tiled refinement while
+    // keeping sRGB Figma/Sketch shadow, layer-blur, and instance pages on wholeViewportCommit.
+    const wholeViewportExactEffects = !!doc.colorManagement || rasterProfile !== 'analytic' || !sketchBackdropContent
     const wholeViewportCropX = renderCamera.x - physicalCamera.x
     const wholeViewportCropY = renderCamera.y - physicalCamera.y
     const wholeViewportCropAligned =
