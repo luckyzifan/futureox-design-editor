@@ -381,6 +381,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       atomicCanvas.current && !p.interaction?.active && !p.zoomInputActive && !p.panGestureActive &&
       !!camera && camera.client === p.client && cameraMatchesTarget &&
+      !(camera.actual.interaction && !moved) &&
       camera.source.document.id === p.sourceDocument.id &&
       camera.source.pageId === p.pageId &&
       camera.source.epoch === p.presentation?.epoch &&
@@ -745,9 +746,13 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
     }
   }, [props.client, props.livePanCamera])
   useLayoutEffect(() => props.subscribeHistoryChanges?.(() => {
-    if (!atomicCanvas.current) return
-    presentation.current.retirePendingBitmaps()
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0') lastFrameSignature.current = ''
+    acceptedChrome.current = undefined
+    if (atomicCanvas.current) {
+      presentation.current.retirePendingBitmaps()
+      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || acceptedCamera.current?.actual.interaction)
+        lastFrameSignature.current = ''
+    }
+    repaint.current()
   }), [props.subscribeHistoryChanges])
   useLayoutEffect(() => {
     canvas.current?.setAttribute('aria-label', props.ariaLabel ?? 'GPU 合成画布')

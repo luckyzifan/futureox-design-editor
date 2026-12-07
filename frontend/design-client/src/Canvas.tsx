@@ -531,7 +531,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const held = heldGpuRelease.current
     if (!held) return
     const shownDoc = frame ? (frame.interactionDocument ?? frame.document) : null
+    const currentTarget = paperDocument(editor.state.doc, editor.state.page, paper)
     if (held.epoch !== editor.sessionGeneration || held.pageId !== editor.state.page ||
+        (held.target !== editor.state.doc && held.target !== currentTarget) ||
         held.ids.length !== editor.state.selection.length || held.ids.some((id, index) => id !== editor.state.selection[index]) ||
         (frame && frame.epoch === held.epoch && frame.pageId === held.pageId && shownDoc === held.target)) {
       restoreGpuOverlays()
@@ -652,7 +654,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (fallbackMove.current?.epoch === editor.sessionGeneration && fallbackMove.current.pageId === state.page)
       fallbackMove.current.document = state.doc
     syncFallbackMove()
-  }, [state.doc, state.selection, state.page, editor.sessionGeneration, presented])
+    syncHeldGpuRelease()
+  }, [state.doc, state.selection, state.page, editor.sessionGeneration, presented, paper])
   useLayoutEffect(() => {
     // A render can recreate selection nodes and drop the hidden flag. Keep the
     // stale outline from painting above the snapshot that is already following.
@@ -683,11 +686,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     })
   }, [editor, endGpuMove])
   useEffect(() => editor.subscribeEdits(event => {
-    if ((event.kind === 'undo' || event.kind === 'redo') &&
-        event.session === editor.sessionGeneration && gestureFollow.current?.leaf) {
-      dropGestureFollow()
+    if ((event.kind === 'undo' || event.kind === 'redo') && event.session === editor.sessionGeneration) {
+      restoreGpuOverlays()
+      clearFallbackMove()
+      if (gestureFollow.current?.leaf || gestureFollow.current?.holding) dropGestureFollow()
+      gpuMove.current?.applyHistoryDocument?.(paperDocument(editor.state.doc, editor.state.page, paper))
+      setRefineDocument(editor.state.doc)
     }
-  }), [editor])
+  }), [editor, paper])
   const subscribeHistoryChanges = useCallback((listener: () => void) => editor.subscribeEdits(event => {
     if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
   }), [editor])
