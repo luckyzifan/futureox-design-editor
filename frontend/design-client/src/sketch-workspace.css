@@ -97,11 +97,11 @@
   .sketch-window-tools button svg { stroke-width: 1.85; }
   .sketch-window-tools [aria-pressed=true] svg, .sketch-prototype-actions [aria-pressed=true] { color: var(--workspace-accent); }
   .editor-header .sketch-window-zoom { grid-column: 3; margin: 0 8px; -webkit-app-region: no-drag; }
-  .editor-header .sketch-window-zoom .view-menu > summary { width: 87px; padding: 0 13px; font-size: 13px; font-weight: 600; }
+  .editor-header .sketch-window-zoom .view-menu > summary { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 87px; padding: 0 13px; font-size: 13px; font-weight: 600; line-height: 1; }
   .editor-header .header-right { grid-column: 4; }
   .sketch-prototype-actions { display: flex; margin-right: auto; flex: none; background: #f8f8f9; box-shadow: none; -webkit-app-region: no-drag; }
   .sketch-prototype-actions > button:hover:enabled { background: #eeeef1; }
-  .editor-header .header-right .locale-switch select { width: 48px; font-size: 11px; padding-left: 3px; background: transparent; border: 0; }
+  .editor-header .header-right .locale-switch select { width: auto; min-width: 58px; font-size: 11px; padding: 0 4px; line-height: normal; background: transparent; border: 0; }
   .editor-header .header-right :is(.design-agent-toggle, .app-settings-button, .workspace-export, .workspace-actions > summary) {
     display: inline-grid; place-items: center; min-width: 0; width: 26px; height: 30px; padding: 0; border-radius: 15px; flex: none;
   }
@@ -229,11 +229,12 @@
   .layout-section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .layout-section-heading .layout-heading-actions { display: flex; align-items: center; gap: 6px; }
   .layout-heading-actions .frame-size-preset { width: auto; color: var(--workspace-muted); font-size: 10px; }
-  .sketch-sizing-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-right: 80px; }
+  .sketch-sizing-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding-right: 68px; }
+  .sketch-sizing-modes:not(:has(+ .figma-minmax-disclosure:not([open]) + .sketch-more-constraints)) { padding-right: 34px; }
   .sketch-sizing-modes:has(.number-field) { padding-right: 0; }
   .sketch-sizing-modes label.labeled-select { display: block; margin: 0; }
   .sketch-sizing-modes .labeled-select > span { display: none; }
-  .inspector .sketch-sizing-modes label.labeled-select select { width: 100%; min-width: 0; padding: 0 4px; font-size: 11px; line-height: normal; }
+  .inspector .sketch-sizing-modes label.labeled-select select { width: 100%; min-width: 0; padding: 0 3px; font-size: 10.5px; line-height: normal; }
   .layout-panel details.layout-options { margin-block: 5px; color: var(--workspace-muted); }
   .sketch-layer-style { position: relative; }
   .sketch-layer-style > label { font-size: 0; gap: 0; }
@@ -552,14 +553,42 @@
     pointer-events: none;
     > :is(summary, .field-grid, .labeled-select) { pointer-events: auto; }
     > summary {
-      display: grid; place-items: center; margin-left: auto; width: 30px; height: 25px;
+      display: grid; place-items: center; margin-left: auto; width: 28px; height: 25px;
       color: var(--workspace-text); background: var(--workspace-field); border-radius: 8px;
       > span { display: none; }
       &[aria-disabled=true] { opacity: .4; cursor: default; }
     }
     &[open] > summary { color: var(--workspace-accent); }
   }
-  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure > summary { margin-right: 40px; }
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure > summary { margin-right: 34px; }
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure:not(:has(+ .sketch-more-constraints)) > summary { margin-right: 0; }
+  :is(.figma-minmax-disclosure, .sketch-more-constraints) > summary {
+    display: inline-flex; align-items: center; gap: 5px; line-height: 1.4;
+    font-size: 11px; color: var(--workspace-muted); list-style: none;
+    &::-webkit-details-marker { display: none; }
+    &::before { content: "▸"; font-size: 9px; line-height: 1; transition: transform 120ms ease; }
+    > svg { flex: none; }
+  }
+  :is(.figma-minmax-disclosure, .sketch-more-constraints)[open] > summary::before { transform: rotate(90deg); }
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure > summary::before,
+  .sketch-sizing-modes:not(:has(.number-field)) + .figma-minmax-disclosure:not([open]) + .sketch-more-constraints > summary::before {
+    display: none;
+  }
+  .font-management-panel {
+    display: grid; gap: 6px;
+    button {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 25px; padding: 0 10px; border-radius: 7px;
+      background: var(--workspace-field); border: 1px solid var(--workspace-border);
+      color: var(--workspace-text); font-size: 11px; justify-self: start;
+      &:hover:not(:disabled) { background: var(--workspace-hover); }
+    }
+    select { line-height: normal; padding-block: 0; }
+    > small { display: block; color: var(--workspace-muted); line-height: 1.45; }
+  }
+  section[aria-label="选区颜色"] > h3 > small,
+  section[aria-label="Selection colors"] > h3 > small { margin-left: 6px; color: var(--workspace-muted); }
+  select { line-height: normal; }
   .sketch-stack-switch { min-height: 24px; gap: 8px; }
   .sketch-stack-switch input:disabled { opacity: .45; }
   .layout-panel h4:has(+ .sketch-stack-switch) { margin: 14px 0 9px; color: var(--workspace-muted); }

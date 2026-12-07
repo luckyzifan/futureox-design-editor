@@ -142,18 +142,38 @@ test.each(['figma', 'sketch'] as const)('%s leaves Escape with the active compos
     expect(editor.state.doc).toBe(before)
     expect(editor.canUndo).toBe(false)
     await act(async () => area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'private' })))
-    if (uiMode === 'figma') {
-      const cancel = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '取消')
-      expect(cancel).toBeDefined()
-      await act(async () => cancel!.click())
-    } else {
-      await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
-    }
+    const cancel = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '取消')
+    expect(cancel).toBeDefined()
+    await act(async () => cancel!.click())
     expect(editor.state.doc).toBe(before); expect(close).toHaveBeenCalledTimes(1)
     const rows = canvasActions(editor).snapshot().rows
     expect(rows.some(r => r.actionOutcome === ActionOutcome.cancelled)).toBe(true)
     expect(rows.every(r => Object.values(r).every(v => v === undefined || typeof v === 'number'))).toBe(true)
     expect(JSON.stringify(rows)).not.toContain('secret-composition-value')
+  } finally {
+    interfacePreference.set({ uiMode: previousMode })
+  }
+})
+
+test('sketch CanvasTextEditor commits on Escape and syncs default text layer name', async () => {
+  const previousMode = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode: 'sketch' })
+  try {
+    editor.change('reset text', doc => {
+      const target = doc.nodes[text.id]
+      target.name = '文字'
+      target.text = '双击编辑文字'
+    })
+    await render([1, 0, 0, 1, 0, 0])
+    const area = input()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'Sketch 标题\n第二行')
+      area.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(editor.state.doc.nodes[text.id].text).toBe('Sketch 标题\n第二行')
+    expect(editor.state.doc.nodes[text.id].name).toBe('Sketch 标题')
   } finally {
     interfacePreference.set({ uiMode: previousMode })
   }

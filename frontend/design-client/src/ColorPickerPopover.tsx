@@ -181,8 +181,36 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   />
 }
 
+/** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
+ * shadows, page background) so clicking a swatch inside the right inspector never
+ * triggers an unpositioned native picker clipped by the right window edge. */
+export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample }: {
+  trigger: RefObject<HTMLElement | null>
+  color: string
+  onCommit: (nextColor: string) => void
+  onCancel: () => void
+  onSample: () => void
+}) {
+  const editor = useContext(PendingEditContext)
+  const [draft, setDraft] = useState<ColorDraft>({ color, opacity: '100' })
+  const [error, setError] = useState('')
+  const managed = !!editor?.state.doc.colorManagement
+  const valid = validColor(draft.color, managed)
+  return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
+    color={draft.color} opacity={draft.opacity} valid={valid} error={error}
+    onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
+    onComposition={() => {}}
+    onCommit={() => {
+      if (!valid) { setError('请输入有效颜色'); return false }
+      onCommit(draft.color); return true
+    }}
+    onCancel={onCancel}
+    onSample={() => { onCancel(); onSample() }}
+  />
+}
+
 function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onSample, onKind, onVideo, isVideo, onBindVariable, onCreateStyle }: {
-  trigger: RefObject<HTMLButtonElement | null>; focusOpacity: boolean; preview: boolean
+  trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
   onUpdate: (patch: Partial<ColorDraft>) => void

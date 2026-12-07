@@ -16,6 +16,10 @@ const peers = ['exactNormal', 'exactPresent', 'exactNormalCorner', 'exactCopyCor
   'exactSolidPaintOver', 'exactResolveStep', 'exactShadowOver', 'exactImageResolveStep'] as const
 const allCompose = [...peers, 'exactAlphaResolve']
 const copies = ['exactPresent', 'exactCopyCorner']
+// The production group leaves the shadow program to the first presented frame
+// (or to an export or readback); the opt-in group below still builds all eight.
+const group = peers.filter(entry => entry !== 'exactShadowOver')
+const groupCompose = [...group, 'exactAlphaResolve']
 type Descriptor = {
   layout: any
   vertex: { module: any; entryPoint: string }
@@ -134,7 +138,8 @@ function startDriver(options: { managed?: boolean; flag?: string; eager?: boolea
   const boundary = deviceBoundary(options.onPipeline), managed = options.managed ?? true
   const driver = new WebGpuDriver(managed, false, managed, false)
   const raw = driver as unknown as { initialize(): Promise<void>; pipelines: PipelineRegistry;
-    copyPipeline?: Pipeline; copyCornerPipeline?: Pipeline; normalPipeline?: Pipeline; overPipeline?: Pipeline }
+    copyPipeline?: Pipeline; copyCornerPipeline?: Pipeline; normalPipeline?: Pipeline; overPipeline?: Pipeline;
+    shadowOverPipeline?: Pipeline }
   const ready = raw.initialize()
   return { driver, raw, boundary, ready }
 }
@@ -196,13 +201,17 @@ describe('strict empty managed topology qualification', () => {
 })
 
 describe('production compose admission at a mocked GPU device', () => {
-  test.each([undefined, '0', 'true', '01'])('flag %s preserves the old full managed compose group', async flag => {
+  test.each([undefined, '0', 'true', '01'])('flag %s keeps the production compose group without the shadow program, which an export or readback asks for itself', async flag => {
     const { driver, raw, boundary } = await createDriver({ flag })
     expect(boundary.composeEntries()).toEqual([])
-    expect([...raw.pipelines.keys()]).toContain('compose')
-    await driver.prepareScene(scene())
-    expect(boundary.composeEntries()).toEqual(allCompose)
+    expect([...raw.pipelines.keys()]).toEqual(expect.arrayContaining(['compose', 'shadow-over', 'analytic-solid']))
+    await driver.prepareScene(scene(), true)
+    expect(boundary.composeEntries()).toEqual(groupCompose)
     expect(raw.overPipeline).toBe(raw.normalPipeline)
+    expect(raw.shadowOverPipeline).toBeUndefined()
+    await driver.prepareScene(scene())
+    expect(boundary.composeEntries()).toEqual([...groupCompose, 'exactShadowOver'])
+    expect(raw.shadowOverPipeline).toBeDefined()
     expect(boundary.compose().every(descriptor => descriptor.fragment.constants === undefined)).toBe(true)
   })
   test.each([undefined, '0', '1'])('unmanaged flag %s retains the ordinary blended compose descriptor', async flag => {
@@ -223,7 +232,7 @@ describe('production compose admission at a mocked GPU device', () => {
     const initial = boundary.starts.length
     expect(boundary.composeEntries()).toEqual([])
     expect([...raw.pipelines.keys()].some(key => key.startsWith('compose:'))).toBe(false)
-    await driver.prepareScene(scene())
+    await driver.prepareScene(scene(), true)
     expect(boundary.starts.slice(initial)).toEqual(boundary.compose())
     expect(boundary.composeEntries()).toEqual(copies)
     for (const descriptor of boundary.compose()) {
@@ -258,28 +267,38 @@ describe('production compose admission at a mocked GPU device', () => {
       const { driver, boundary } = await createDriver()
       const initial = boundary.starts.length
       await driver.prepareScene(scene(overrides), displayOnly)
-      expect(boundary.composeEntries()).toEqual(copies)
+      // An export or a readback asks for the two programs a displayed frame may run ahead of.
+      const upgrades = displayOnly ? 0 : 2
+      expect(boundary.composeEntries()).toEqual(displayOnly ? copies : [...copies, 'exactShadowOver'])
       expect(boundary.starts.slice(initial).map(descriptor => program(descriptor.fragment))
         .filter(program => program.constants !== undefined)
         .map(program => program.constants!.COMPOSITOR_MODE)).toEqual(modes)
-      expect(boundary.starts).toHaveLength(initial + 2 + modes.length)
+      expect(boundary.starts).toHaveLength(initial + 2 + modes.length + upgrades)
     }
   })
   test('fresh full and empty-to-full accounting separates registry dependencies from native pipelines', async () => {
     const fresh = await createDriver()
-    await fresh.driver.prepareScene(scene({ sequentialDisplay: true }))
+    await fresh.driver.prepareScene(scene({ sequentialDisplay: true }), true)
     expect({ builds: fresh.raw.pipelines.builds, ready: fresh.raw.pipelines.ready, native: fresh.boundary.starts.length })
       .toEqual({ builds: 12, ready: 12, native: 11 })
     const warmed = await createDriver()
-    await warmed.driver.prepareScene(scene())
-    await warmed.driver.prepareScene(scene({ sequentialDisplay: true }))
+    await warmed.driver.prepareScene(scene(), true)
+    await warmed.driver.prepareScene(scene({ sequentialDisplay: true }), true)
     expect({ builds: warmed.raw.pipelines.builds, ready: warmed.raw.pipelines.ready, native: warmed.boundary.starts.length })
       .toEqual({ builds: 13, ready: 13, native: 11 })
     const before = warmed.boundary.starts.length
-    await warmed.driver.prepareScene(scene())
+    await warmed.driver.prepareScene(scene(), true)
     expect(warmed.boundary.starts).toHaveLength(before)
     expect(warmed.raw.pipelines.builds).toBe(13)
     expect(warmed.raw.pipelines.ready).toBe(13)
+    // The two programs a displayed frame may run ahead of are registry builds
+    // and native pipelines of their own, not part of the compose group: here
+    // the opt-in group already built the shadow program, so only the analytic
+    // program is a new native pipeline.
+    await warmed.driver.prepareScene(scene())
+    expect(warmed.boundary.composeEntries()).toEqual([...copies, ...peers.filter(entry => !copies.includes(entry)), 'exactAlphaResolve'])
+    expect({ builds: warmed.raw.pipelines.builds, ready: warmed.raw.pipelines.ready, native: warmed.boundary.starts.length })
+      .toEqual({ builds: 15, ready: 15, native: before + 1 })
   })
   test('uncertain but enumerable-empty topology conservatively enters full admission', async () => {
     const hiddenNodes = Object.defineProperty({}, 'hidden', { value: {} })
@@ -290,7 +309,7 @@ describe('production compose admission at a mocked GPU device', () => {
     for (const candidate of candidates) {
       const { driver, boundary } = await createDriver()
       expect(emptyManagedComposeScene(candidate, true)).toBe(false)
-      await driver.prepareScene(candidate)
+      await driver.prepareScene(candidate, true)
       expect(boundary.composeEntries()).toEqual(allCompose)
     }
   })
@@ -332,12 +351,12 @@ describe('production compose admission at a mocked GPU device', () => {
   })
   test('empty, nonempty, then empty reuses both copies instead of recompiling them', async () => {
     const { driver, raw, boundary } = await createDriver()
-    await driver.prepareScene(scene())
+    await driver.prepareScene(scene(), true)
     const firstCopy = raw.copyPipeline, firstCorner = raw.copyCornerPipeline
-    await driver.prepareScene(nonemptyScene())
+    await driver.prepareScene(nonemptyScene(), true)
     expect(boundary.composeEntries()).toEqual([...copies, ...peers.filter(entry => !copies.includes(entry)), 'exactAlphaResolve'])
     const before = boundary.starts.length
-    await driver.prepareScene(scene())
+    await driver.prepareScene(scene(), true)
     expect(boundary.starts).toHaveLength(before)
     expect(raw.copyPipeline).toBe(firstCopy); expect(raw.copyCornerPipeline).toBe(firstCorner)
     for (const entry of allCompose) expect(boundary.composeEntries().filter(value => value === entry)).toHaveLength(1)
@@ -396,12 +415,12 @@ describe('production compose admission at a mocked GPU device', () => {
     const { driver, boundary } = await createDriver({ flag: '1', onPipeline: descriptor => {
       if (isCompose(descriptor) && entryOf(descriptor) === 'exactNormal') throw error
     } })
-    await driver.prepareScene(scene())
+    await driver.prepareScene(scene(), true)
     expect(boundary.composeEntries()).toEqual(copies)
     await expect(driver.prepareScene(scene({ sequentialDisplay: true }))).rejects.toBe(error)
     expect(boundary.composeEntries()).toEqual([...copies, ...peers.filter(entry => !copies.includes(entry))])
     const before = boundary.starts.length
-    await driver.prepareScene(scene())
+    await driver.prepareScene(scene(), true)
     await expect(driver.prepareScene(scene({ sequentialDisplay: true }))).rejects.toBe(error)
     expect(boundary.starts).toHaveLength(before)
   })
@@ -469,7 +488,7 @@ describe('production compose admission at a mocked GPU device', () => {
     const replacement = await createDriver()
     expect(replacement.boundary.device).not.toBe(first.boundary.device)
     expect(replacement.raw.pipelines).not.toBe(first.raw.pipelines)
-    await replacement.driver.prepareScene(scene())
+    await replacement.driver.prepareScene(scene(), true)
     expect(first.boundary.composeEntries()).toEqual(copies)
     expect(replacement.boundary.composeEntries()).toEqual(copies)
     expect(replacement.raw.copyPipeline).toBeDefined()

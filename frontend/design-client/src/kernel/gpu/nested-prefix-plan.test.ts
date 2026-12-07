@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { GpuNode, GpuScene } from './types'
-import { planNestedPrefix } from './nested-prefix-plan'
+import { planAnalyticPrefix, planNestedPrefix } from './nested-prefix-plan'
 
 function node(id: string, children: string[] = []): GpuNode {
   const rect = { x: 0, y: 0, w: 128, h: 96 }
@@ -35,6 +35,18 @@ test('plans the original static prefix of a neutral root without moving its back
   expect(Object.isFrozen(plan.prefixIds)).toBe(true)
   expect(Object.isFrozen(plan.sources)).toBe(true)
   expect(plan.sources.every(Object.isFrozen)).toBe(true)
+})
+
+test('an analytic prefix stops at the branch containing the moving descendant', () => {
+  const { scene, nodes, changing } = fixture()
+  scene.interactionSelection=['label']
+  const children = [...nodes.root.children,'following']
+  const planned = planAnalyticPrefix(scene,nodes.root,children,changing)
+  expect(planned?.selectedId).toBe('moving')
+  expect(planned?.prefixIds).toEqual(['blur','static'])
+  expect(planned?.sources.map(entry=>entry.node)).toEqual([nodes.blur,nodes.static,nodes.glyph])
+  nodes.static.children.push('label')
+  expect(planAnalyticPrefix(scene,nodes.root,children,changing)).toBeUndefined()
 })
 
 test('retains complete ordered known backdrop effects inside the original isolated prefix', () => {

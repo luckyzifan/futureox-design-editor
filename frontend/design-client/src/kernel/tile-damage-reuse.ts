@@ -38,8 +38,49 @@ function sameChildList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, index) => id === b[index])
 }
 
+/** Minimal displaced subset of a same-set child permutation via O(k log k) LIS:
+ * removing the returned IDs leaves identical relative order in `a` and `b`, so
+ * every inverted sibling pair contains at least one returned ID. */
+export function displacedChildPermutationIds(a: readonly string[], b: readonly string[]): string[] | null {
+  if (a.length !== b.length || a.length < 2) return null
+  const posInB = new Map<string, number>()
+  for (let i = 0; i < b.length; i++) posInB.set(b[i], i)
+  if (posInB.size !== b.length) return null
+  const seq = new Int32Array(a.length)
+  for (let i = 0; i < a.length; i++) {
+    const pos = posInB.get(a[i])
+    if (pos === undefined) return null
+    seq[i] = pos
+  }
+  const tails = new Int32Array(a.length)
+  const tailIdx = new Int32Array(a.length)
+  const prevIdx = new Int32Array(a.length).fill(-1)
+  let length = 0
+  for (let i = 0; i < seq.length; i++) {
+    const val = seq[i]
+    let lo = 0, hi = length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (tails[mid] < val) lo = mid + 1
+      else hi = mid
+    }
+    tails[lo] = val
+    tailIdx[lo] = i
+    if (lo > 0) prevIdx[i] = tailIdx[lo - 1]
+    if (lo === length) length++
+  }
+  if (length === a.length) return []
+  const stationary = new Uint8Array(a.length)
+  for (let cur = tailIdx[length - 1]; cur >= 0; cur = prevIdx[cur]) stationary[cur] = 1
+  const displaced: string[] = []
+  for (let i = 0; i < a.length; i++) {
+    if (!stationary[i]) displaced.push(a[i])
+  }
+  return displaced
+}
+
 function hasMaskSemantic(node: DesignNode): boolean {
-  return node.mask || node.maskType != null || node.maskChain != null
+  return node.mask || node.maskChain != null || node.sketchFade != null
 }
 
 function hasVisibleBackdropKind(node: DesignNode, kind: 'background-blur' | 'glass'): boolean {
@@ -257,13 +298,6 @@ function scanPageGraph(
       ) {
         return null
       }
-      // Sibling mask inside an ancestor container clips sibling chains outside `id`.
-      if (anc.children.some(childId => {
-        const child = doc.nodes[childId]
-        return !!child && hasMaskSemantic(child)
-      })) {
-        return null
-      }
       if (requireLayoutResolved && layoutChangedIds.has(id)) {
         if (
           (anc.layout && anc.layout.mode !== 'none') ||
@@ -360,15 +394,7 @@ function scanPageGraph(
   for (const id of subtreeRoots) markAncestors(id)
   for (const id of backdropReaderIds) {
     if (affectedSubtreeIds.has(id)) continue
-    const parent = parentById.get(id)
-    const reader = doc.nodes[id]
-    // For a sibling mask, include its parent container so we check the whole masked sibling group.
-    if (reader && hasMaskSemantic(reader) && parent && parent !== page.id) {
-      markAncestors(parent)
-      backdropReaderIds.add(parent)
-    } else {
-      markAncestors(id)
-    }
+    markAncestors(id)
   }
 
   return { parentById, subtreeRoots, backdropReaderIds, traverseIds, affectedSubtreeIds }
@@ -542,21 +568,54 @@ export function computeLocalizedDocumentDamage(
   const nextPage = nextDoc.pages.find(page => page.id === pageId)
   if (!prevPage || !nextPage) return null
   if (prevPage.background !== nextPage.background) return null
-  if (!sameChildList(prevPage.children, nextPage.children)) return null
-
-  const rawDiff = peekChangedNodes(prevDoc, nextDoc)
   const changedIds: string[] = []
   const layoutChangedIds = new Set<string>()
+  if (!sameChildList(prevPage.children, nextPage.children)) {
+    const displacedRoots = displacedChildPermutationIds(prevPage.children, nextPage.children)
+    if (!displacedRoots) return null
+    for (const rootId of prevPage.children) {
+      if (!prevDoc.nodes[rootId] || !nextDoc.nodes[rootId]) return null
+    }
+    for (const rootId of displacedRoots) {
+      const rn = prevDoc.nodes[rootId], nn = nextDoc.nodes[rootId]
+      if (!rn || !nn || hasMaskSemantic(rn) || hasMaskSemantic(nn)) return null
+    }
+    for (const id of displacedRoots) changedIds.push(id)
+  }
+
+  const rawDiff = peekChangedNodes(prevDoc, nextDoc)
   for (const id of Object.keys(rawDiff)) {
     const prevNode = prevDoc.nodes[id]
     const nextNode = nextDoc.nodes[id]
     // Any node insertion or deletion falls back to full invalidation.
     if (!prevNode || !nextNode) return null
-    if (!sameChildList(prevNode.children, nextNode.children)) return null
-    if (equalValue(prevNode, nextNode)) continue
+    let childOrderOnly = false
+    if (!sameChildList(prevNode.children, nextNode.children)) {
+      if ((prevNode.layout && prevNode.layout.mode !== 'none') ||
+          (nextNode.layout && nextNode.layout.mode !== 'none') ||
+          hasSketchSmartLayout(prevDoc, prevNode) ||
+          hasSketchSmartLayout(nextDoc, nextNode) ||
+          prevNode.booleanOperation != null ||
+          nextNode.booleanOperation != null) {
+        return null
+      }
+      for (const cid of prevNode.children) {
+        if (!prevDoc.nodes[cid] || !nextDoc.nodes[cid]) return null
+      }
+      const displaced = displacedChildPermutationIds(prevNode.children, nextNode.children)
+      if (!displaced) return null
+      for (const cid of displaced) {
+        const cn = prevDoc.nodes[cid], nn = nextDoc.nodes[cid]
+        if (!cn || !nn || hasMaskSemantic(cn) || hasMaskSemantic(nn)) return null
+      }
+      for (const cid of displaced) changedIds.push(cid)
+      childOrderOnly = Object.keys(prevNode).length === Object.keys(nextNode).length &&
+        Object.keys(nextNode).every(k => k === 'children' || Object.is(prevNode[k as keyof DesignNode], nextNode[k as keyof DesignNode]))
+    }
+    if (childOrderOnly || equalValue(prevNode, nextNode)) continue
     changedIds.push(id)
     if (
-      layoutSensitiveKeys.some(k => prevNode[k] !== nextNode[k]) ||
+      layoutSensitiveKeys.some(k => k !== 'children' && prevNode[k] !== nextNode[k]) ||
       prevNode.strokes !== nextNode.strokes
     ) {
       layoutChangedIds.add(id)

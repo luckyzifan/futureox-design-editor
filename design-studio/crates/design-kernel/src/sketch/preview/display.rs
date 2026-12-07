@@ -876,6 +876,7 @@ impl Projection<'_> {
             self.fonts.insert(font_name.into());
             n.text_runs.push(TextRun {
                 variations: None,
+                features: None,
                 paragraph: fixed_paragraph.clone(),
                 text_case: None,
                 start,

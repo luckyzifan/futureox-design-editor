@@ -94,6 +94,7 @@ export type BoxRegion = { input: Rect; output: Rect; axes: { output: Rect; radiu
 export type BackdropPatchGroup = { rect: Rect; nodes: string[] }
 export type BackdropRegion = BoxRegion & { uniformSource?: string; baseColor?: string; sourcePatch?: Rect; patchGroups?: BackdropPatchGroup[]; tiles?: BoxRegion[]; cacheBounds?: Rect }
 export type GpuNode = {
+  uniformInnerShadow?: true
   directPartialGradient?: boolean
   analyticRegion?: { output: Rect; effects: { output: Rect; filter: BoxRegion; smallGaussianSigma?: number }[]; backdrop?: BackdropRegion }
   /** Adjacent consumer sees this lens's ordinary paints without its optics. */
@@ -176,6 +177,7 @@ export type GpuPaint = Paint & {
 export type GpuScene = {
   /** Worker-owned exact regional display request. */
   repairOutput?: boolean
+  canonicalTileDemand?: Rect
   /** Worker-owned proof of a stationary backdrop prefix across ramp edits. */
   progressiveBlurRepair?: { node: string; lease: object; prepared: boolean }
   /** Worker-only SDR layer capture; original linear premultiplication survives. */
@@ -203,6 +205,7 @@ export type GpuScene = {
   interactionRelease?: boolean
   /** Same-device clipped motion. The terminating pose still fences the GPU. */
   queuedClippedMotion?: boolean
+  skipInteractionCacheFill?: boolean
   disableSparseGlass?: boolean
   /** Worker-local proof owner for transform-only recompiles; never a document field. */
   interactionLease?: object
@@ -241,6 +244,7 @@ export type GpuScene = {
   width: number
   height: number
   extent: Rect
+  poseLeafAncestors?: [string, Rect][]
   /** Initial root painter prefix. The global extent also includes independent
    * source/filter support and must not determine the root target allocation. */
   rootInputBox?: [number, number, number, number]
@@ -338,7 +342,8 @@ export interface Driver {
   sourceProgramOffset?(path:PathMesh):number|undefined
   prepareOpaqueSolids?(nodes:readonly {path:PathMesh;bounds:Rect}[],target:Rect,color:readonly number[],region?:Rect):OpaqueSolidBatch|undefined
   drawOpaqueSolids?(batch:OpaqueSolidBatch,target:Texture,sample:number):boolean
-  /** Analytic area/rect coverage fused into exact solid paint-over. One draw. */
+  /** Analytic area/rect coverage fused into exact solid paint-over. One draw.
+   * False until the device's program exists; fixed for a frame at its start. */
   readonly analyticSolidsReady?: boolean
   analyticSolidRemaining?(): number
   relocateCoverageProgram?(first: number): number | undefined
@@ -379,7 +384,7 @@ export interface Driver {
   releasePresented?(ids: number[]): void
   replacePresented?(slot:number,next:number):void
   saveClippedBackground?(slot: number, hole: Rect, sample: { x: number; y: number }): number | undefined
-  snapshotExactClippedViewport?(owner: object, contract: string, view: GpuScene['view'], output: Rect): number | undefined
+  snapshotExactClippedViewport?(owner: object, contract: string, view: GpuScene['view'], output: Rect, allowSubset?: boolean): number | undefined
   /** Private lifetime handle for a prepared terminal pose. No source pixels. */
   reserveRetainedPoseSlot?(width: number, height: number): number | undefined
   saveClippedRegion?(slot: number, rect: Rect): number | undefined
@@ -388,7 +393,8 @@ export interface Driver {
   presentedContentToken?(slot:number):object|undefined
   tagExactTile?(id:number, owner:object, contract:string, gutter:number):void
   forwardPaintDamage?(before:object, after:object, damage:import('../paint-damage').PaintDamage):void
-  beginViewportRepair?(before:object, after:object, contract:string, view:{x:number;y:number;zoom:number}, width:number, height:number, damage:Rect, origin?:{x:number;y:number}):
+  restoreExactRasterOwner?(retained:object, current:object):number
+  beginViewportRepair?(before:object, after:object, contract:string, view:{x:number;y:number;zoom:number}, width:number, height:number, damage:Rect, origin?:{x:number;y:number}, copyRegions?:readonly Rect[], exactTile?:boolean):
     { finish(patch:number, pose?:{texture:object;rect:Rect}):number|undefined; cancel():void } | undefined
   snapshotPresented?(): { gpuTile: number; frame: import('./resident-presenter').ResidentFrame } | undefined
   captureInteractionViewport?(frame: import('./resident-presenter').ResidentFrame):
@@ -414,6 +420,7 @@ export interface Driver {
   /** Finite image paint + transparent normal blend + one exact resolve step. */
   readonly exactImageResolveStep?: boolean
   readonly scalarAlphaFilter?: boolean
+  readonly scalarMaskExtrema?: boolean
   /** Read-only admission for a complete exact-filter source. Verifies this
    * driver's private allocation/format record and prepared exact pipelines;
    * grants no content, finite, opaque, domain or completion certificate. */
@@ -424,6 +431,8 @@ export interface Driver {
    * allocation uses the pre-admitted physical row layout, not logical bytes. */
   uploadExactFilterPacket?(bytes: Uint8Array, width: number, height: number): Texture
   readonly innerShadowPaintOver?: boolean
+  /** Fused shadow-over pass. False until the device's program exists and fixed
+   * for a frame at its start; a driver without it composites shadows step by step. */
   readonly exactShadowOver?: boolean
   readonly scratchBytes?: number
   /** Logically retired table storage still owned until a real completion. */

@@ -346,3 +346,25 @@ test('canDeferActiveZoomComposite defers zoomUnderlay and covered outward revers
   // Uncovered cold zoom-out without outward history is NOT deferred.
   expect(canDeferActiveZoomComposite(underlayActual, { view: { x: 100, y: 80, zoom: 0.7 }, width: 1280, height: 820, dpr: 2 }, [{ gpuTile: 10, zoom: 2 }], false)).toBe(false)
 })
+
+test('hasCapturedCompleteOverview distinguishes full viewport capture from low-res seed', () => {
+  const clearRect = vi.fn(), drawImage = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype as { getContext(kind: '2d'): CanvasRenderingContext2D | null }, 'getContext')
+    .mockReturnValue({ clearRect, drawImage, save() {}, restore() {} } as unknown as CanvasRenderingContext2D)
+  const backing = new NavigationBacking(document.createElement('main'))
+  const bounds = { x: 0, y: 0, width: 400, height: 400 }
+  const scope = {}
+  const frame = { view: { x: 0, y: 0, zoom: 1 }, dpr: 2, width: 500, height: 500, ids: [1], interaction: false, navigationBackingBytes: NAVIGATION_BACKING_BYTES }
+  backing.bind(scope)
+  expect(backing.hasCapturedCompleteOverview).toBe(false)
+  expect(backing.seed(scope, bounds, { width: 200, height: 200 } as ImageBitmap, 0.5, frame)).toBe(true)
+  // Low-res seed leaves hasCapturedCompleteOverview false so high-res tiles can still warm.
+  expect(backing.hasCapturedCompleteOverview).toBe(false)
+  const el = document.createElement('canvas')
+  el.width = 1000; el.height = 1000
+  backing.capture(el, frame, bounds)
+  expect(backing.hasCapturedCompleteOverview).toBe(true)
+  backing.bind({})
+  expect(backing.hasCapturedCompleteOverview).toBe(false)
+  backing.dispose()
+})

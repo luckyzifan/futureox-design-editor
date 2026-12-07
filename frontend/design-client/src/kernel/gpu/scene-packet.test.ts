@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { blank, node, paint } from '../../model'
-import { decodeScenePacket, copyScenePacket, scenePacketWitness, CompiledScenePacket } from './scene-packet'
+import { decodeScenePacket, copyScenePacket, createCurveArenaSlot, scenePacketWitness, CompiledScenePacket } from './scene-packet'
 import { FrameResources, frameResource } from './frame-resources'
 import { decodeFrameValue } from './frame-wire'
 import { emptyFrame, frameValue } from './frame-wire.test-helper'
@@ -180,5 +180,31 @@ test('a changed descendant revokes its containing compiled-source identity',asyn
     f.engine.apply_document_patch_with_damage(JSON.stringify({fields:{},nodes:{[changed.id]:changed}}))
     const next=compile();expect(sameCompiledSource(first.nodes[parent.id],next.nodes[parent.id],first,next)).toBe(false)
     expect(()=>{next.nodes[parent.id].opacity=.5}).toThrow()
+  }finally{f.engine.free()}
+})
+
+test('CurveArenaSlot diff-copy reuse matches fresh decode byte-for-byte across length changes',()=>{
+  const f=fixture(),store=new FrameResources();f.engine.bind_frame_scene_scope('arena-reuse')
+  const arena=createCurveArenaSlot()
+  const compile=()=>{
+    const lease=store.capture()
+    try{
+      const packet=f.engine.compile_gpu_packet(JSON.stringify({...f.options,rasterProfile:'analytic',curveResources:true,frameResources:lease.acknowledgement}))
+      return {fresh:decodeScenePacket(packet.slice(),store,lease),reused:decodeScenePacket(packet,store,lease,arena)}
+    }finally{lease.release()}
+  }
+  try{
+    const a=compile();sameScene(a.reused,a.fresh)
+    const bufA=arena.buffer
+    const b=compile();sameScene(b.reused,b.fresh)
+    expect(arena.buffer).toBe(bufA)
+    const bigger={...f.shape,width:180,height:110,strokes:[{id:'s1',paint:paint('#112233'),visible:true,width:4,align:'center' as const,cap:'round' as const,join:'round' as const}]}
+    store.invalidate()
+    f.engine.apply_document_patch_with_damage(JSON.stringify({fields:{},nodes:{[bigger.id]:bigger}}))
+    const c=compile();sameScene(c.reused,c.fresh)
+    const smaller={...f.shape,width:40,height:30,strokes:[]}
+    store.invalidate()
+    f.engine.apply_document_patch_with_damage(JSON.stringify({fields:{},nodes:{[smaller.id]:smaller}}))
+    const d=compile();sameScene(d.reused,d.fresh)
   }finally{f.engine.free()}
 })

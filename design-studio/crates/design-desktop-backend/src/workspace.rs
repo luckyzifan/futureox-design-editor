@@ -32,8 +32,17 @@ const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Vec<Value>>,
     pub nodes: BTreeMap<String, NodeDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upserted_nodes: Option<BTreeMap<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_nodes: Option<Vec<String>>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -45,12 +54,36 @@ pub struct NodeDelta {
 }
 impl WorkspaceDelta {
     fn apply(&self, document: &mut Value) -> Result<()> {
-        if self.nodes.len() > 128 || (self.name.is_none() && self.nodes.is_empty()) {
+        let upserted_len = self.upserted_nodes.as_ref().map_or(0, BTreeMap::len);
+        let deleted_len = self.deleted_nodes.as_ref().map_or(0, Vec::len);
+        let total_node_ops = self.nodes.len().saturating_add(upserted_len).saturating_add(deleted_len);
+        let empty = self.name.is_none()
+            && self.schema_version.is_none()
+            && self.pages.is_none()
+            && total_node_ops == 0;
+        if total_node_ops > 512 || empty {
             return Err(invalid("Invalid workspace delta"));
         }
         if let Some(name) = &self.name { document["name"] = json!(name); }
+        if let Some(schema_version) = self.schema_version { document["schemaVersion"] = json!(schema_version); }
+        if let Some(pages) = &self.pages { document["pages"] = Value::Array(pages.clone()); }
         let nodes = document.get_mut("nodes").and_then(Value::as_object_mut)
             .ok_or_else(|| corrupt("Missing workspace nodes"))?;
+        if let Some(deleted) = &self.deleted_nodes {
+            for id in deleted {
+                if nodes.remove(id).is_none() {
+                    return Err(invalid("Workspace delta deleted node missing"));
+                }
+            }
+        }
+        if let Some(upserted) = &self.upserted_nodes {
+            for (id, next_node) in upserted {
+                if !next_node.is_object() || next_node.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                    return Err(invalid("Invalid workspace delta upserted node"));
+                }
+                nodes.insert(id.clone(), next_node.clone());
+            }
+        }
         for (id, delta) in &self.nodes {
             let node = nodes.get_mut(id).and_then(Value::as_object_mut)
                 .ok_or_else(|| invalid("Workspace delta node missing"))?;
@@ -81,9 +114,22 @@ impl StagedRevision {
         })
     }
     fn from_owned(document: Value, digest: String) -> Result<Self> {
+        Self::from_owned_with_known(document, digest, &BTreeMap::new(), |_| false)
+    }
+    fn from_owned_with_known(
+        document: Value,
+        digest: String,
+        known_pointers: &BTreeMap<String, (String, AssetKind)>,
+        can_reuse_pointer: impl Fn(&str) -> bool,
+    ) -> Result<Self> {
         let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
         let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
-        Ok(Self { id, name, digest, snapshot: crate::workspace_snapshot::encode_owned(document)? })
+        Ok(Self {
+            id,
+            name,
+            digest,
+            snapshot: crate::workspace_snapshot::encode_owned_with_known(document, known_pointers, can_reuse_pointer)?,
+        })
     }
 }
 
@@ -305,6 +351,44 @@ async fn opened_with_assets(
         ));
     }
     Ok((Opened { entry, document }, verified_assets))
+}
+
+async fn opened_for_delta(
+    connection: &mut sqlx::SqliteConnection,
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<(Opened, BTreeSet<(String, AssetKind)>, BTreeMap<String, (String, AssetKind)>)> {
+    let entry = entry(row)?;
+    let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
+    let bytes = bytes.ok_or_else(|| {
+        BackendError::new(
+            "DOCUMENT_RESOURCE_LIMIT",
+            "Snapshot exceeds this session's working-memory allowance; stored bytes retained",
+        )
+    })?;
+    let encoding: i64 = row.try_get("encoding").map_err(db)?;
+    let (document, verified_assets, pointer_assets) = crate::workspace_snapshot::decode_with_pointer_assets(
+        connection,
+        &bytes,
+        encoding,
+        &entry.id,
+        entry.revision,
+    )
+    .await?;
+    let (_, restored_hash) = crate::bounded_json_hash(&document, crate::document_byte_limit(), "WORKSPACE_CORRUPT")
+        .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
+    if restored_hash != entry.hash {
+        return Err(corrupt(
+            "Document snapshot hash/size mismatch; stored bytes retained",
+        ));
+    }
+    if document["id"].as_str() != Some(entry.id.as_str())
+        || document["name"].as_str() != Some(entry.name.as_str())
+    {
+        return Err(corrupt(
+            "Document snapshot metadata mismatch; stored bytes retained",
+        ));
+    }
+    Ok((Opened { entry, document }, verified_assets, pointer_assets))
 }
 
 pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
@@ -1000,6 +1084,20 @@ impl WorkspaceStore {
             .map_err(db)?;
         Ok(())
     }
+    async fn fold_wal_commit(&self) -> Result<()> {
+        let wal_path = PathBuf::from(format!("{}-wal", self.database.display()));
+        let wal_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        let sql = if wal_bytes >= 16 * 1024 * 1024 {
+            "PRAGMA wal_checkpoint(TRUNCATE)"
+        } else {
+            "PRAGMA wal_checkpoint(PASSIVE)"
+        };
+        sqlx::query(sql)
+            .execute(&self.sqlite().await)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
     /// A durable mutation is acknowledged only when a crash can still reach it.
     /// The held reserve is that crash space. Creating it is filesystem work, so
     /// it stays off the Tokio worker.
@@ -1217,6 +1315,21 @@ impl WorkspaceStore {
         }
         Ok((result, verified))
     }
+    async fn head_for_delta(
+        tx: &mut Transaction<'_, Sqlite>,
+        id: &str,
+        expected: i64,
+    ) -> Result<(Opened, BTreeSet<(String, AssetKind)>, BTreeMap<String, (String, AssetKind)>)> {
+        let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?").bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id).fetch_optional(&mut **tx).await.map_err(db)?;
+        let Some(row) = row else {
+            return Err(conflict());
+        };
+        let (opened_doc, verified, pointer_assets) = opened_for_delta(tx, &row).await?;
+        if opened_doc.entry.revision != expected {
+            return Err(conflict());
+        }
+        Ok((opened_doc, verified, pointer_assets))
+    }
     async fn write_revision(
         tx: &mut Transaction<'_, Sqlite>,
         staged: StagedRevision,
@@ -1374,15 +1487,33 @@ impl WorkspaceStore {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
-        let (base, verified_assets) = Self::head_with_assets(&mut tx, id, Some(expected)).await?;
-        let mut base = base.ok_or_else(not_found)?;
+        let (mut base, verified_assets, pointer_assets) = Self::head_for_delta(&mut tx, id, expected).await?;
         if base.entry.deleted {
             return Err(BackendError::new("WORKSPACE_DELETED", "Restore this deleted document before editing it"));
         }
         tx.commit().await.map_err(db)?;
+        let mut touched_node_segments = std::collections::HashSet::new();
+        for node_id in delta.nodes.keys() {
+            touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+        }
+        if let Some(upserted) = &delta.upserted_nodes {
+            for node_id in upserted.keys() {
+                touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+            }
+        }
+        if let Some(deleted) = &delta.deleted_nodes {
+            for node_id in deleted {
+                touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+            }
+        }
         delta.apply(&mut base.document)?;
         let digest = document_digest(&base.document)?;
-        let staged = StagedRevision::from_owned(base.document, digest)?;
+        let staged = StagedRevision::from_owned_with_known(base.document, digest, &pointer_assets, |pointer| {
+            !pointer
+                .strip_prefix("/nodes/")
+                .and_then(|rest| rest.split('/').next())
+                .is_some_and(|seg| touched_node_segments.contains(seg))
+        })?;
         self.publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash, &verified_assets).await
     }
 
@@ -1406,7 +1537,7 @@ impl WorkspaceStore {
         if current.as_ref().map(entry).transpose()? != admitted { return Err(conflict()); }
         let entry = Self::write_revision(&mut tx, staged, expected, false, mutation, request_hash, verified_assets).await?;
         tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal().await;
+        let _ = self.fold_wal_commit().await;
         Ok(entry)
     }
     pub async fn trash(
@@ -1444,7 +1575,7 @@ impl WorkspaceStore {
         )
         .await?;
         tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal().await;
+        let _ = self.fold_wal_commit().await;
         Ok(entry)
     }
     pub async fn restore(

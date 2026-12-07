@@ -96,6 +96,40 @@ fn nested_mask_material_edit_dirties_its_consumers_but_not_other_roots(){
 }
 
 #[test]
+fn moving_one_painted_sketch_mask_consumer_keeps_other_consumers_unchanged() {
+    let mut before = fixture();
+    before.nodes.get_mut("stack").unwrap().layout = None;
+    let mask = before.nodes.get_mut("a").unwrap();
+    mask.transform.0[4] = 0.;
+    mask.transform.0[5] = 0.;
+    mask.width = 150.;
+    mask.mask = true;
+    mask.mask_type = Some("shape".into());
+    let stationary = before.nodes.get_mut("far").unwrap();
+    stationary.transform.0[4] = 100.;
+    stationary.transform.0[5] = 0.;
+    stationary.width = 30.;
+    before.pages[0].children.pop();
+    before.nodes.get_mut("stack").unwrap().children.push("far".into());
+    let mut after = before.clone();
+    let moved = after.nodes.get_mut("b").unwrap();
+    moved.transform.0[4] = 18.25;
+    moved.transform.0[5] = 7.5;
+    let transform = moved.transform;
+    let damage = verify(&before, &after, true);
+    let [x, _, width, _] = damage.bounds.unwrap();
+    assert!(x + width < 120., "the stationary mask consumer is outside damage");
+
+    let mut engine = load(&before);
+    let options = engine.parse_options(options()).unwrap();
+    engine.render_linear(&options).unwrap();
+    assert!(engine.apply_interaction_transforms(&[("b".into(), transform)].into()).unwrap());
+    let moved = engine.render_linear(&options).unwrap();
+    let fresh = load(&after).render_linear(&options).unwrap();
+    assert!(moved.iter().zip(&fresh).all(|(a, b)| a.0.map(f32::to_bits) == b.0.map(f32::to_bits)));
+}
+
+#[test]
 fn page_root_mask_material_edit_keeps_unbounded_sibling_guard(){
     let mut before=fixture();before.pages[0].children=vec!["far".into(),"stack".into()];
     before.nodes.get_mut("far").unwrap().mask=true;

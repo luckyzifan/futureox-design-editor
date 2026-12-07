@@ -319,7 +319,7 @@ fn resize(n: &mut Node, width: f64, height: f64) {
         n.transform.0[5] += n.transform.0[1] * shift;
     }
 }
-fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
+pub(crate) fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
     let s = n.sizing_value();
     let w = width.clamp(s.min_width, s.max_width);
     let h = height.clamp(s.min_height, s.max_height);

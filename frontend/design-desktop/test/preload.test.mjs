@@ -88,6 +88,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'openPendingDocument',
       'acceptDocument',
       'saveDocument',
+      'saveDocumentDeflate',
       'exportProductFile',
       'readRecovery',
       'acceptRecovery',
@@ -549,6 +550,18 @@ test('preload transfers one pose port only from its own window and issued sessio
  send(window,'session');await api.preparation.open();send({},'session');send(window,'other')
  assert.equal(calls.length,1);send(window,'session');send(window,'session')
  assert.equal(calls.length,2);assert.equal(calls[1][0],'native-preparation:terminal-port');assert.equal(calls[1][2][0],port)
+ await api.preparation.open();await api.preparation.close('session');send(window,'session');assert.equal(calls.length,4)
+})
+
+test('preload transfers one canvas patch port only from its own window and issued session',async()=>{
+ let handle
+ const window={addEventListener(name,listener){if(name==='message')handle=listener}}
+ const {api,calls}=load([],'session',window)
+ const port={},send=(source,session)=>handle({source,data:{type:'futureox-canvas-patch-port-v1',session},ports:[port]})
+ assert.equal(api.preparation.canvasPatchPortV1,true)
+ send(window,'session');await api.preparation.open();send({},'session');send(window,'other')
+ assert.equal(calls.length,1);send(window,'session');send(window,'session')
+ assert.equal(calls.length,2);assert.equal(calls[1][0],'native-preparation:canvas-patch-port');assert.equal(calls[1][2][0],port)
  await api.preparation.open();await api.preparation.close('session');send(window,'session');assert.equal(calls.length,4)
 })
 

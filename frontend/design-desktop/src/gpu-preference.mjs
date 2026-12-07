@@ -45,3 +45,31 @@ export function selectGpuColdStartFallbackMs(value, { platform } = {}) {
   if (configured !== undefined || value === 'off') return configured
   return platform === 'win32' ? WINDOWS_GPU_COLD_START_FALLBACK_MS : undefined
 }
+
+// With Chromium's default cache limits no compiled WebGPU program larger than
+// about 0.7 MB was kept on disk (Electron 44, Windows; measured on the canvas
+// programs). This Chromium feature doubles the cache limits, so the heaviest
+// programs are stored too. It changes where compiled programs are kept, never what they do.
+export const GPU_SHADER_CACHE_FEATURES = Object.freeze(['AggressiveShaderCacheLimits'])
+export const GPU_SHADER_CACHE_LIMITS = Object.freeze(['auto', 'on', 'off'])
+
+export function parseGpuShaderCacheLimits(value) {
+  if (value === undefined || value === 'auto') return 'auto'
+  if (typeof value !== 'string' || !GPU_SHADER_CACHE_LIMITS.includes(value)) throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
+  return value
+}
+
+/** Chromium features of the larger program cache. Enabled where it was
+ * measured (Windows) until the host names a value for every platform. */
+export function selectGpuShaderCacheFeatures(value, { platform } = {}) {
+  const limits = parseGpuShaderCacheLimits(value)
+  return limits === 'on' || (limits === 'auto' && platform === 'win32') ? [...GPU_SHADER_CACHE_FEATURES] : []
+}
+
+/** The value of one enable-features switch: the features already on the command
+ * line, then the ones the host adds, each named once. */
+export function mergedChromiumFeatures(current, added) {
+  const features = typeof current === 'string' ? current.split(',').map(name => name.trim()).filter(Boolean) : []
+  for (const name of added) if (!features.includes(name)) features.push(name)
+  return features.join(',')
+}

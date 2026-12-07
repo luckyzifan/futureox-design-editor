@@ -4,7 +4,7 @@ import { HandledTileDeliveryError } from './tile-admission'
 import { FrameMeasurements } from './frame-measurements'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
-import { boundedPatchWire, prepareAuthoredPatchTransition } from './authored-patch-transition'
+import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
 import { bitmapRotationPatch } from './interaction-patch-transforms'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
@@ -28,6 +28,7 @@ import { interactionDocumentSource } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { retireWorker } from './retired-worker'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -246,6 +247,7 @@ export type KernelOptions = {
   interactionBaseFill?: { x:number;y:number;width:number;height:number }
   gpuPageBackground?: boolean;
   gpuAnalyticRegions?: boolean;
+  gpuCullEmptyGaussian?: boolean;
   zoomFocusCapture?: string;
   progressiveBlurRepair?: boolean;
   /** Optional stationary capture to prepare when the blur controls open. */
@@ -292,6 +294,11 @@ export type KernelOptions = {
   interactionFixedMask?: boolean
   /** A local interaction capture may need different pixels at final tile boundaries. */
   interactionLocalFootprint?: boolean
+  interactionLocalIdleCapture?: true
+  interactionColdBootstrap?: true
+  interactionFirstMovedCapture?: true
+  /** The ordinary localized leaf proof owns the entire bounded capture. */
+  interactionBoundedLeaf?: boolean
   /** Ancestors of a moving nested object must remain live compositions. */
   interactionSelection?: string[]
   /** Visible interior of a guarded transient capture, in capture pixels. */
@@ -300,6 +307,8 @@ export type KernelOptions = {
   interactionWindow?: import('./gpu/types').Rect
   previewTileFallback?: boolean
   tileViewport?: RasterTile[]
+  /** Candidate visible canonical tiles for single-round-trip pose repair during sync. */
+  canonicalRepairTiles?: RasterTile[]
   /** Apply an empty canvas plan without producing a replacement viewport. */
   synchronizeCanvasOnly?: true
   /** Optional bounded native display bands for one committed clipped drag. */
@@ -563,10 +572,14 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
+  /** Set once this worker announced GPU program construction. From then on the
+   * client never ends it, only asks it to end itself (see reset). */
+  private workerBuildsPrograms = false
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
   private nativeSubmission: Promise<void> = Promise.resolve()
+  private nativeSubmissionIdle = true
   private previewEpochs = { canvas: 0, interaction: 0 }
   private tileFillEpoch = 0
   private next = 0
@@ -616,6 +629,7 @@ export class KernelClient {
     if (this.worker || this.disposed) return
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
+    this.workerBuildsPrograms = false
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
@@ -716,6 +730,9 @@ export class KernelClient {
         }
         return
       }
+      // Announced before every device creation, for any request: the worker may
+      // hold GPU programs from here on, whatever becomes of that request.
+      if (e.data.gpuBuild !== undefined) this.workerBuildsPrograms = true
       const p = this.pending.get(e.data.id)
       if (!p) {
         this.terminalDiagnostics.record('stale-drop',{requestId:e.data.id,reasonCode:1})
@@ -827,17 +844,23 @@ export class KernelClient {
       this.presentationAttached=false
       this.onPresentation?.({error:`GPU 显示线程已重置: ${error.message}`})
     }
-    // The worker (and any device it held) is gone: release the page GPU slot
-    // and hand it to the next queued client.
+    // This client no longer uses its worker: release the page GPU slot and hand
+    // it to the next queued client.
     this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const worker = this.worker
     this.worker = undefined
+    // A worker that started constructing GPU programs may still be doing so,
+    // and a device dropped with builds in flight stalls every later frame: it
+    // is asked to finish and end itself, this client closing or not. Any other
+    // worker is ended.
+    if (worker) { if (this.workerBuildsPrograms) retireWorker(worker); else worker.terminate() }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
     this.closeNativePreparation = undefined
     this.serializeNative = undefined
     this.nativeSubmission = Promise.resolve()
+    this.nativeSubmissionIdle = true
     this.authoredPreparation.invalidate()
     for (const captured of this.synchronizationInputs.values()) captured.settled?.()
     this.synchronizationInputs.clear()
@@ -1034,8 +1057,21 @@ export class KernelClient {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
               bitmapRotation = !!bitmap
-              patch = bitmap ? JSON.stringify(bitmap) :
-                nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
+              // Small certified leaf writes use the same JSON codec without
+              // waiting for the native serializer's separate IPC turn.
+              const inlineHistory = import.meta.env.VITE_DESIGN_NATIVE_HISTORY_INLINE_PATCH !== '0' &&
+                options.synchronizeCanvasOnly === true &&
+                (transition.canAcknowledge ||
+                  (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+                    supportsExactTransformPatch(snapshot, transition.patch)))
+              const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH !== '0' &&
+                options.renderIntent === 'canvas' && options.tileViewport?.length === 0 &&
+                !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
+                supportsExactTransformPatch(snapshot,transition.patch)
+              const inline = !interaction && !!nativeSerializer && Object.keys(transition.patch.nodes).length === 1 &&
+                (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
+              patch = bitmap ? JSON.stringify(bitmap) : inline && boundedPatchWire(inline)
+                ? inline : nativeSerializer ? await nativeSerializer(transition.patch) : JSON.stringify(transition.patch)
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
           } else serialized = currentPreparedDocumentJson(document) ??
@@ -1142,8 +1178,14 @@ export class KernelClient {
       // Serialize/submit in revision order. Transient and empty-plan canvas
       // mutations release on the real synchronization ACK, not pixel completion.
       if (nativeSerializer) {
-        const pending = this.nativeSubmission.then(prepare)
-        this.nativeSubmission = pending.then(({ synchronized }) => synchronized, () => undefined)
+        const runSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.nativeSubmissionIdle
+        this.nativeSubmissionIdle = false
+        const pending = runSync ? prepare() : this.nativeSubmission.then(prepare)
+        const next = pending.then(({ synchronized }) => synchronized, () => undefined)
+        const tracked = next.finally(() => {
+          if (this.nativeSubmission === tracked) this.nativeSubmissionIdle = true
+        })
+        this.nativeSubmission = tracked
         return pending.then(({ result }) => result)
       }
       return prepare().then(({ result }) => result)

@@ -102,3 +102,29 @@ test('auto-layout on the current page resolves that island and keeps other pages
   expect(fast.nodes[frameId].width).toBe(oracle.nodes[frameId].width)
   expect(fast.nodes[childId]).toEqual(oracle.nodes[childId])
 })
+
+test('settled design-system token bindings keep single-page edits scoped without touching cold pages', () => {
+  const { doc, text, coldIds } = assetFile()
+  doc.designSystem = {
+    ...emptySystem(),
+    collections: { typeScale: { name: 'Type', modes: ['Default'], defaultMode: 'Default' } },
+    variables: {
+      size64: { name: 'size-64', collection: 'typeScale', kind: 'number', values: { Default: 64 } },
+      gold: { name: 'gold', collection: 'typeScale', kind: 'color', values: { Default: '#e5a000' } },
+    },
+    activeModes: { typeScale: 'Default' },
+  }
+  doc.nodes[text.id].fontSize = 64
+  doc.nodes[text.id].sizing = { ...defaultSizing(), width: 'fixed', height: 'hug' }
+  doc.nodes[text.id].bindings = { fontSize: 'size64', 'fills.0.color': 'gold' }
+
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = editor.state.doc
+  const full = vi.spyOn(VectorEngine.prototype, 'resolve_components_full')
+
+  const moved = editor.change('移动绑定文本', d => { d.nodes[text.id].transform[4] += 20 })
+  expect(moved.status).toBe('committed')
+  expect(full).not.toHaveBeenCalled()
+  for (const id of coldIds) expect(editor.state.doc.nodes[id]).toBe(before.nodes[id])
+})

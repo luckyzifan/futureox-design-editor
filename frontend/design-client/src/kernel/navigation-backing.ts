@@ -408,6 +408,12 @@ export class NavigationBacking {
     return true
   }
 
+  /** True when the current scope already captured the full page overview from a
+   * presented viewport framebuffer, making per-tile overview readbacks redundant. */
+  get hasCapturedCompleteOverview() {
+    return !!this.atlas?.complete && this.lastCapture !== ''
+  }
+
   /** Copy already-rasterized page tiles while the display worker is available.
    * Their own raster origins, phases and gutters position the content. The
    * atlas extent sets the scale only; unpopulated sections never cover a gap. */
@@ -415,6 +421,7 @@ export class NavigationBacking {
     copy: (id: number, consume: (bitmap: ImageBitmap) => void) => Promise<void>, refresh: () => void) {
     if (!this.granted || !this.scope || !bounds || bounds.width <= 0 || bounds.height <= 0 ||
         ![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite)) return
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && this.hasCapturedCompleteOverview) return
     this.useBounds(bounds)
     if (this.copying) return
     const generation = this.generation

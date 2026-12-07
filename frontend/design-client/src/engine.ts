@@ -139,10 +139,10 @@ import {
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { documentForSchema, hasPoseDisqualifierNodes, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
-import {captureImmutable,immutableDocument} from './immutable-document'
+import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument} from './pose-document'
 function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
@@ -385,12 +385,16 @@ export class Editor {
   private validatePublication(document:DesignDocument,source:DesignDocument,scope?:import('./model').DocumentValidationScope):DesignDocument{
     if(this.publicationValid(document))return document
     // Validate the private copy itself before certifying it. A page-scoped
-    // check never mints a whole-document validation receipt.
-    if (!scope && immutableDocument(source)) {
-      const captured=captureImmutable(document)
+    // check never mints a whole-document validation receipt, while still
+    // preserving immutable node sharing and producer transition witnesses.
+    if (immutableDocument(source)) {
+      const witnessed = documentTransitionNodeIds(source, document)
+      const captured = (witnessed ? captureImmutableTransition(source, document, [...witnessed]) : undefined)
+        ?? (!scope ? captureImmutable(document) : undefined)
       if (captured) {
-        validateDocument(captured)
-        this.validatedPublications.add(captured)
+        inheritDocumentTransition(document, captured)
+        validateDocument(captured, scope)
+        if (!scope) this.validatedPublications.add(captured)
         return captured
       }
     }
@@ -615,6 +619,7 @@ export class Editor {
     return true
   }
   private panelState: Omit<EditorState, 'view'> | undefined
+  private clearDeferredPanelCommit() {}
   /** Panels do not consume the camera. Preserve their immutable snapshot during
    * navigation so a pointer sample does not rebuild the layer tree/inspector. */
   panelSnapshot = () => {
@@ -1416,9 +1421,10 @@ export class Editor {
       previewOwner.placement = { ...move, ids: [...move.ids], point: { ...move.point }, document: resolved }
       if (move.ids.length === 1 && Object.keys(patches).length === 1 && !previewOwner.copy && !previewOwner.flow) {
         const plan = this.movePlacement(candidate, move)
+        const parents = this.pickContext(resolved).parents
         previewOwner.movePreview = { source: base, document: resolved, published: resolved, key: plan.key,
-          parents: this.parentMap(resolved), epoch: pickingGeometryEpoch(),
-          translation: new TranslationPreviewPlan(resolved, move.ids) }
+          parents, epoch: pickingGeometryEpoch(),
+          translation: new TranslationPreviewPlan(resolved, move.ids, parents) }
       }
     }
     if (this.diagnosticOperation !== null) this.operationDiagnostics.preview(this.diagnosticOperation, true)
@@ -1741,6 +1747,7 @@ export class Editor {
   private readonly sketchTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
   load(value: unknown, preserveView=false, restoreSketchTab=false) {
     if (this.disposed) return false
+    this.clearDeferredPanelCommit()
     if (!this.settleOwnedPropertyPreview('navigation') || !commitPendingEdits(this)) return false
     const previous=this.state
     const previousView = this.temporaryZoom?.view ?? this.effectiveView()
@@ -4050,6 +4057,7 @@ export class Editor {
     this.releaseCameraLifecycle = undefined
     if (this.propertyPreview) this.cancelProperty(this.propertyPreview.lease)
     this.disposed = true
+    this.clearDeferredPanelCommit()
     closeCanvasActions(this)
     this.operationDiagnostics.close()
     this.diagnosticOperation = null

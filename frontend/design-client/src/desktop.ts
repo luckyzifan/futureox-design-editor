@@ -43,7 +43,11 @@ export type WorkspaceDocument = {
 export type WorkspaceOpened = WorkspaceDocument & { documentJson: string }
 export type WorkspaceSaveDelta = {
   name?: string
+  schemaVersion?: number
+  pages?: import('./model').DesignDocument['pages']
   nodes: Record<string, { name?: string; transform?: [number, number, number, number, number, number]; opacity?: number; visible?: boolean }>
+  upsertedNodes?: Record<string, import('./model').DesignNode>
+  deletedNodes?: string[]
 }
 export type DesktopCloudStatus = { enabled: boolean; baseUrl?: string; handle?: string; remembersToken: boolean }
 export type DesktopCloudCursor = {
@@ -402,6 +406,7 @@ export interface DesktopBridge {
   readonly documentCodec?: { readonly decoding?: 'json-parse-v1'; readonly encoding?: 'json-stringify-v1'; encode(document: unknown): Promise<string>; decode(json: string): Promise<unknown>; encodeIncremental?(request: import('./resident-document-encoder').CodecDelta): Promise<import('./resident-document-encoder').CodecReceipt> }
   readonly preparation?: {
     readonly terminalPortV1?: boolean
+    readonly canvasPatchPortV1?: boolean
     cancel?(session: string, cancellationId: number): Promise<void>
     open(): Promise<string>
     request(session: string, request: { lane: string; method: string; args: unknown[]; cancellationId?: number; diagnostics?: { originChannelId: number; requestId: number; preparationId: number } }): Promise<import('./kernel/preparation-channel').PreparationReply>
@@ -457,6 +462,11 @@ export interface DesktopBridge {
   saveDocument(request: {
     handle?: string
     documentJson: string
+    saveAs?: boolean
+  }): Promise<DesktopResult<DesktopFile>>
+  saveDocumentDeflate?(request: {
+    handle?: string
+    documentDeflate: Uint8Array
     saveAs?: boolean
   }): Promise<DesktopResult<DesktopFile>>
   /** Writes one validated panel export. The host chooses the dialog and extension. */

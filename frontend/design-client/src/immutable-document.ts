@@ -91,6 +91,76 @@ export function captureImmutableTransforms(before: DesignDocument,
   return after
 }
 
+/** Freeze only changed node records and altered root properties over an already
+ * immutable base document, avoiding O(N) Object.defineProperty scans over
+ * untouched nodes on scoped edits. */
+export function captureImmutableTransition(
+  before: DesignDocument,
+  after: DesignDocument,
+  changedIds: readonly string[],
+): DesignDocument | undefined {
+  if (!immutableDocument(before)) return
+  try {
+    assertSupportedObject(after)
+    assertSupportedObject(after.nodes)
+  } catch (error) {
+    if (error === unsupported) return
+    throw error
+  }
+  const rootCopy: Record<string, unknown> = {}
+  const afterKeys = Object.getOwnPropertyNames(after)
+  for (let i = 0; i < afterKeys.length; i++) {
+    const key = afterKeys[i]
+    if (key === 'nodes') continue
+    const desc = Object.getOwnPropertyDescriptor(after, key)
+    if (!desc || !desc.enumerable || !('value' in desc)) return
+    const prevVal = (before as unknown as Record<string, unknown>)[key]
+    const nextVal = Object.is(prevVal, desc.value) ? prevVal : captureImmutable(desc.value)
+    if (nextVal === undefined && desc.value !== undefined) return
+    Object.defineProperty(rootCopy, key, {
+      value: nextVal,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  }
+  let nodes: DesignDocument['nodes']
+  if (after.nodes === before.nodes || changedIds.length === 0) {
+    if (after.nodes !== before.nodes && Object.keys(after.nodes).length !== Object.keys(before.nodes).length) return
+    nodes = before.nodes
+  } else {
+    const table = { ...before.nodes }
+    for (let i = 0; i < changedIds.length; i++) {
+      const id = changedIds[i]
+      if (!Object.hasOwn(after.nodes, id)) {
+        delete table[id]
+      } else if (after.nodes[id] !== before.nodes[id]) {
+        const frozenNode = captureImmutable(after.nodes[id])
+        if (!frozenNode) return
+        Object.defineProperty(table, id, {
+          value: frozenNode,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+    }
+    if (Object.keys(table).length !== Object.keys(after.nodes).length) return
+    Object.freeze(table)
+    immutable.add(table)
+    nodes = table
+  }
+  Object.defineProperty(rootCopy, 'nodes', {
+    value: nodes,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+  const frozenDoc = Object.freeze(rootCopy) as unknown as DesignDocument
+  immutable.add(frozenDoc)
+  return frozenDoc
+}
+
 function prepareFreeze(value: object, sliceBudgetMs = SLICE_BUDGET_MS) {
   const pending = [value], ordered: object[] = [], seen = new WeakSet<object>()
   const bounded = Number.isFinite(sliceBudgetMs)

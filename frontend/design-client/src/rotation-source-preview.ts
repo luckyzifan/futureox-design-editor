@@ -212,6 +212,26 @@ function proveRotationBackdrop(
   return clip ? { holes, clip } : { holes }
 }
 
+/** Fast static check before scanning sibling bounds on 40k-node pages. */
+export function rotationSourceCandidateBox(
+  node: DesignNode | undefined,
+  world: Matrix | undefined,
+  documentSpace: ColorSpace,
+  grid: boolean,
+  checkerboard: boolean,
+  pixelPreview: boolean,
+): Bounds | null {
+  if (!node || !world || documentSpace !== 'srgb' || grid || checkerboard || pixelPreview) return null
+  if (!node.visible || !(node.opacity >= 1 - 1e-9) || (node.blend !== 'normal' && node.blend !== 'pass-through')) return null
+  if (node.kind !== 'rectangle' && node.kind !== 'frame') return null
+  if (node.children.length || node.mask || node.repeat || node.network || node.vectorGeometry || node.booleanOperation || node.arc || node.textPath || node.pathOffset != null) return null
+  if ((node.cornerRadius ?? 0) > 1e-6 || node.radii.some(radius => radius > 1e-6) || node.smoothing > 1e-6) return null
+  const fills = node.fills.filter(paint => paint.visible && paint.opacity > 0)
+  if (fills.length !== 1 || fills[0].blend !== 'normal') return null
+  if (fills[0].kind !== 'solid' && !(fills[0].kind === 'image' && fills[0].image)) return null
+  return axisAlignedBox(node, world)
+}
+
 export function rotationSourcePlan(input: RotationSourceInput): RotationSourcePlan | null {
   const { node } = input
   // CSS paint has sRGB semantics. A parent is allowed only when the backdrop

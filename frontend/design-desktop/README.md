@@ -133,11 +133,44 @@ and reference output do not pass through it. It shortens only the wait before th
 first frame. It does not make the GPU finish compiling, and it never applies to
 exports, native reference requests or a strict CPU launch.
 
+The reset that hands over to the CPU canvas does not end a worker that has
+announced it is constructing GPU programs. It asks that worker to finish the
+builds in flight and end itself (within 180 s at most), and the worker keeps its
+device and memory until then but no GPU slot. Chromium's GPU process waits for
+every task a dropped device still has pending, on the thread that presents
+frames: ended at once, the worker froze the first CPU picture for the rest of
+those builds, 2–31 s per fallback measured on the machine above.
+
 The budget is a trade-off for a machine whose first frame compiles in more than
 the budget but less than 30 s: that canvas shows the exact CPU frame sooner, yet
 does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
 disk cache for later launches. On such a machine raise the budget or set `off`.
 A machine that needs minutes gets the CPU frame either way, only sooner.
+
+Whether a compiled program fits in that disk cache depends on Chromium's cache
+limits. With the default limits no compiled WebGPU program larger than about
+0.7 MiB was kept on disk (Electron 44, Windows; the largest stored entry was
+698 KiB in every measured profile without the feature). The heaviest canvas
+programs on that machine are 0.93–1.25 MiB (975–1277 KiB) and were compiled
+again on every launch. On Windows the host therefore enables Chromium's
+`AggressiveShaderCacheLimits` feature, which doubles the limits of each of
+Chromium's GPU disk caches, the WebGPU program cache among them: each may grow
+to 12 MiB instead of 6 MiB, a single entry to 1.5 MiB instead of 768 KiB. On the
+one machine this was measured on, those programs were then stored and were not
+compiled again on later launches. The feature changes where compiled programs
+are kept, never what they compute. The same limit also bounds what the GPU
+process loads back: at startup it loads the newest entries, keys included, up to
+12 MiB. A document whose whole program set is larger compiles its newest
+programs again on every launch (13.39 MiB measured for a Sketch UI kit on the
+machine above, against 11.71 MiB for the `.fig` file beside it).
+
+```sh
+CORE_GPU_SHADER_CACHE_LIMITS=off npm start   # keep Chromium's default cache limits
+CORE_GPU_SHADER_CACHE_LIMITS=on npm start    # enable the feature on any platform
+```
+
+The value accepts `auto` (enabled on Windows), `on` or `off`; invalid values
+fail with a clear launch error. A strict CPU launch has no GPU programs to keep.
 
 Specialization shortens the compile; it does not reorder the first frame. The
 first desktop canvas request still prepares its whole program set before the
@@ -166,6 +199,12 @@ canvas presentation path. The SDR canvas uses Electron's local WebGPU device for
 both raster work and resident presentation, retaining exact desktop arithmetic;
 it does not send frame pixels through the sidecar. A missing utility binary is not fatal: the IPC handlers
 report `{ ok: false }` and the editor stays on the worker path.
+
+Use `design-render --cpu-tiled` with `--backend auto` or `--backend cpu` to
+select the CPU tile host before native GPU initialization. A batch render with
+`--compare-cpu` requires a native GPU frame. On Windows, an `auto` comparison
+returns the GPU initialization error when the adapter or its programs fail to
+start. Ordinary `auto` retains the Windows CPU fallback.
 
 Isolated shared-renderer checks can be built and opened without a remote debugger:
 

@@ -3095,6 +3095,7 @@ impl<'a> Importer<'a> {
                                 a.pointer("/MSAttributedStringFontAttribute/attributes/variation"),
                                 &mut import_lossy,
                             ),
+                            features: None,
                             text_case,
                             start,
                             end: start + len,
@@ -13698,6 +13699,7 @@ mod tests {
         text.text_runs = vec![
             crate::font::TextRun {
                 variations: None,
+                features: None,
                 paragraph: None,
                 text_case: None,
                 start: 5,
@@ -13715,6 +13717,7 @@ mod tests {
             },
             crate::font::TextRun {
                 variations: None,
+                features: None,
                 paragraph: None,
                 text_case: None,
                 start: 8,

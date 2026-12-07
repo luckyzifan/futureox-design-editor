@@ -167,7 +167,7 @@ import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, 
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, type GroupDragPreviewPlan } from './group-drag-preview'
-import { mountRotationSource, rotationSourcePlan } from './rotation-source-preview'
+import { mountRotationSource, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection } from './selection-hierarchy'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
@@ -301,8 +301,10 @@ type Drag = {
   rotationDegrees?: number
   /** Group or multi-layer bitmap. Null means this drag cannot use one. */
   groupFollow?: GroupDragPreviewPlan | null
-  /** This gesture's own-paint image failed to load. Do not mount it again. */
+  /** This gesture's own-paint image failed to load or static preconditions rejected it. */
   rotationSourceRejected?: boolean
+  rotationSourceOthers?: Bounds[]
+  rotationSourceAncestors?: { node: DesignNode; matrix: Matrix }[]
   renderRotationRaster?: boolean
   rotationCenter?: Point
   originalPivot?: Point
@@ -689,6 +691,27 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const subscribeHistoryChanges = useCallback((listener: () => void) => editor.subscribeEdits(event => {
     if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
   }), [editor])
+  const documentCommitListeners = useRef(new Set<(event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void>())
+  const preflightSurfaceEligible = useRef(false)
+  const notifyDocumentCommit = (kind: 'edit' | 'undo' | 'redo') => {
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' ||
+        !preflightSurfaceEligible.current || editor.interactionActive) return
+    const event = { kind, document: editor.state.doc, pageId: editor.state.page, session: editor.sessionGeneration }
+    for (const listener of documentCommitListeners.current) listener(event)
+  }
+  const subscribeDocumentCommits = useCallback((listener: (event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void) => {
+    documentCommitListeners.current.add(listener)
+    const unsubscribe = editor.subscribeEdits(event => {
+      if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo') &&
+          preflightSurfaceEligible.current && !editor.interactionActive) {
+        listener({ kind: event.kind, document: editor.state.doc, pageId: editor.state.page, session: event.session })
+      }
+    })
+    return () => {
+      documentCommitListeners.current.delete(listener)
+      unsubscribe()
+    }
+  }, [editor])
   useEffect(() => {
     if (!import.meta.env.DEV || !host.current) return
     const element = host.current
@@ -772,10 +795,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const showStartup = !screenPaper && !!startupPreview && startupConsumed !== startupPreview &&
     (loading && untouchedStartup || sameStartup && startupDocument.current?.document === state.doc &&
       startupDocument.current.session === editor.sessionGeneration && startupDocument.current.preview === startupPreview)
+  const lastCapturedPreviewRef = useRef<{ docId: string; version: number; pageId: string } | null>(null)
   useEffect(() => {
     if (screenPaper || loading || !onCapturePreview || !exactCurrent || state.grid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
+    if (lastCapturedPreviewRef.current &&
+        lastCapturedPreviewRef.current.docId === state.doc.id &&
+        lastCapturedPreviewRef.current.version === state.version &&
+        lastCapturedPreviewRef.current.pageId === state.page) return
     let cancelled = false
-    const snapshot = state.doc, version = state.version
+    const snapshot = state.doc, version = state.version, pageId = state.page
     const timer = setTimeout(async () => {
       const canvas = host.current?.querySelector<HTMLCanvasElement>('.kernel-compositor')
       if (!canvas || !canvas.width || !canvas.height || editor.state.doc !== snapshot || editor.interactionActive) return
@@ -788,12 +816,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       scratch.width = Math.max(1, Math.round(canvas.width * scale)); scratch.height = Math.max(1, Math.round(canvas.height * scale))
       const context = scratch.getContext('2d')
       if (!context) {captured.bitmap.close();return}
-      const background = snapshot.pages.find(p => p.id === state.page)?.background || '#eeeff3'
+      const background = snapshot.pages.find(p => p.id === pageId)?.background || '#eeeff3'
       context.fillStyle = background; context.fillRect(0, 0, scratch.width, scratch.height)
       context.drawImage(captured.bitmap, 0, 0, scratch.width, scratch.height);captured.bitmap.close()
       scratch.toBlob(image => {
         if (cancelled || !image || image.size > 1_048_576 || editor.state.doc !== snapshot) return
-        void onCapturePreview(snapshot, version, { image, pageId: state.page, view: { ...state.view },
+        lastCapturedPreviewRef.current = { docId: snapshot.id, version, pageId }
+        void onCapturePreview(snapshot, version, { image, pageId, view: { ...state.view },
           width: size.width, height: size.height, background }).catch(error => console.warn('[startup-preview] 保存预览失败', error))
       }, 'image/webp', .85)
     }, 600)
@@ -1466,7 +1495,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       editor.hoverLayer(null, 'canvas')
       return
     }
-    const rect = host.current?.getBoundingClientRect()
+    let rect = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? hostRect.current : null
+    if (!rect || rect.width === 0 || rect.height === 0) {
+      rect = host.current?.getBoundingClientRect() ?? null
+      if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && rect && rect.width > 0 && rect.height > 0)
+        hostRect.current = rect
+    }
     const point = rect ? { x: client.x - rect.left, y: client.y - rect.top } : null
     if (point && rect && point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height &&
         frameHoverActive()) {
@@ -1486,7 +1520,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   useLayoutEffect(() => {
     const previous = hoverView.current; hoverView.current = state.view
     if (previous.x !== state.view.x || previous.y !== state.view.y || previous.zoom !== state.view.zoom) suspendNavigationHover()
-    else refreshHover.current()
+    else if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && presentationScopeMatches && presented) {
+      if (presented.document !== state.doc) return
+      const timer = setTimeout(() => refreshHover.current(), 32)
+      return () => clearTimeout(timer)
+    } else refreshHover.current()
   }, [editor, state.view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
   const selection = useMemo(() => new Set(state.selection), [state.selection])
   const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc)),
@@ -1774,10 +1812,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
   }, [])
   const screenPoint = (e: { clientX: number; clientY: number }) => {
-    let b = drag.current ? hostRect.current : null
+    const reuseRect = drag.current || import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0'
+    let b = reuseRect ? hostRect.current : null
     if (!b || b.width === 0 || b.height === 0) {
       b = host.current!.getBoundingClientRect()
-      if (drag.current && b.width > 0 && b.height > 0) hostRect.current = b
+      if (reuseRect && b.width > 0 && b.height > 0) hostRect.current = b
     }
     return { x: e.clientX - b.left, y: e.clientY - b.top }
   }
@@ -1800,8 +1839,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const filterGesture = progressiveBlurCanvas && editor.interactionActive &&
     (ownedDrag?.parameter === 'blurEndpoint' || ownedDrag?.parameter === 'blurStop')
   const refineScope = refineDocument.id === renderedDocument.id && refineDocument.pages.some(page => page.id === state.page)
-  const surfaceDocument = (editPreviewSupported || filterGesture) && refineScope ? refineDocument : renderedDocument
+  const immediateSurface = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+    !filterGesture && !editor.interactionActive && gpuPreviewAvailable
+  const surfaceDocument = !immediateSurface && (editPreviewSupported || filterGesture) && refineScope ? refineDocument : renderedDocument
   const displayedSurface = useMemo(() => paperDocument(surfaceDocument, state.page, paper), [surfaceDocument, state.page, paper])
+  preflightSurfaceEligible.current = !paper && !textEdit && !drawingPreview && !utility.preview && !filterGesture &&
+    (!editPreviewSupported || gpuPreviewAvailable)
   const refineOverview = snapshots.refineOverview(displayedSurface, state.page)
   const editBaseDocument = useRef(renderedDocument)
   if (ownedDrag?.sourceDocument) editBaseDocument.current = ownedDrag.sourceDocument
@@ -2377,7 +2420,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return
       }
-      if (e.key === 'Tab' && !mod && !e.altKey && e.target === host.current) {
+      const tabTarget = e.target
+      const allowsSiblingTab =
+        !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') && (
+          tabTarget === host.current ||
+          tabTarget === document.body ||
+          tabTarget === document.documentElement ||
+          (tabTarget instanceof Element &&
+            !tabTarget.closest('input, textarea, select, button, a[href], summary, [contenteditable], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]') &&
+            !!tabTarget.closest('.layer-row'))
+        )
+      if (e.key === 'Tab' && !mod && !e.altKey && allowsSiblingTab) {
         const hasSelection = editor.state.selection.length > 0
         if (!hasSelection && (mode !== 'sketch' || editor.state.tool !== 'select' || drag.current || editor.state.busy)) return
         if (penRef.current) { e.preventDefault(); finishPen(); return }
@@ -3324,30 +3377,63 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const source = d.sourceDocument || state.doc
     const node = source.nodes[id]
     const world = d.matrices[id]
+    const documentSpace = source.colorManagement?.documentSpace ?? 'srgb'
+    const candidateBox = rotationSourceCandidateBox(
+      node, world, documentSpace, state.grid, state.checkerboard, state.pixelPreview !== 0,
+    )
+    if (!candidateBox || !node || !world) {
+      d.rotationSourceRejected = true
+      dropGestureFollow()
+      return
+    }
     const page = source.pages.find(item => item.id === state.page)
-    const listed = d.sourceEntries || entries
-    const self = listed.find(entry => entry.id === id)
-    if (!self) { dropGestureFollow(); return }
-    const ancestors: { node: DesignNode; matrix: Matrix }[] = []
-    for (const ancestorId of self.ancestors) {
-      const item = listed.find(entry => entry.id === ancestorId)
-      const ancestor = source.nodes[ancestorId]
-      if (!item || !ancestor) { dropGestureFollow(); return }
-      ancestors.push({ node: ancestor, matrix: item.matrix })
+    if (!page) {
+      d.rotationSourceRejected = true
+      dropGestureFollow()
+      return
+    }
+    const center = d.rotationCenter || { x: d.box.x + d.box.width / 2, y: d.box.y + d.box.height / 2 }
+    let ancestors = d.rotationSourceAncestors
+    let others = d.rotationSourceOthers
+    if (!ancestors || !others) {
+      const listed = d.sourceEntries || entries
+      const self = listed.find(entry => entry.id === id)
+      if (!self) { d.rotationSourceRejected = true; dropGestureFollow(); return }
+      ancestors = []
+      for (const ancestorId of self.ancestors) {
+        const item = listed.find(entry => entry.id === ancestorId)
+        const ancestor = source.nodes[ancestorId]
+        if (!item || !ancestor) { d.rotationSourceRejected = true; dropGestureFollow(); return }
+        ancestors.push({ node: ancestor, matrix: item.matrix })
+      }
+      const moving = new Set(d.ids)
+      const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
+      const maxCornerRadius = Math.max(
+        Math.hypot(candidateBox.x - center.x, candidateBox.y - center.y),
+        Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y - center.y),
+        Math.hypot(candidateBox.x - center.x, candidateBox.y + candidateBox.height - center.y),
+        Math.hypot(candidateBox.x + candidateBox.width - center.x, candidateBox.y + candidateBox.height - center.y),
+      ) + 2
+      const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
+      const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
+      others = []
+      for (let i = 0; i < listed.length; i++) {
+        const entry = listed[i]
+        if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
+        const b = entry.bounds
+        if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
+        others.push(b)
+      }
+      d.rotationSourceAncestors = ancestors
+      d.rotationSourceOthers = others
     }
     const parent = ancestors.at(-1)?.node ?? null
-    const moving = new Set(d.ids)
-    const ancestorIds = new Set(ancestors.map(ancestor => ancestor.node.id))
-    const others = listed
-      .filter(entry => entry.id !== id && !ancestorIds.has(entry.id) && !entry.ancestors.some(ancestor => moving.has(ancestor)))
-      .map(entry => entry.bounds)
-    const center = d.rotationCenter || { x: d.box.x + d.box.width / 2, y: d.box.y + d.box.height / 2 }
-    const plan = node && world && page ? rotationSourcePlan({
+    const plan = rotationSourcePlan({
       node, world, others, center, degrees: degrees ?? 0, pageBackground: page.background, parent, ancestors,
       nodes: source.nodes,
-      documentSpace: source.colorManagement?.documentSpace ?? 'srgb',
+      documentSpace,
       grid: state.grid, checkerboard: state.checkerboard, pixelPreview: state.pixelPreview !== 0,
-    }) : null
+    })
     if (!plan) { dropGestureFollow(); return }
     // A browser transform gives solid edges different coverage. Use the
     // document renderer throughout this gesture when Figma sampling is set.
@@ -4102,12 +4188,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     cancelQueuedMove()
     const release = screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
+    const suppressReleaseRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && d.kind === 'move' && !!d.moved
+    if (suppressReleaseRepaint) gpuMove.current?.setReleasingForCommit?.(true)
+    let committedPointerEdit = false
+    try {
     measureCpuStage(CpuStage.releaseFlush, () => {
       // Every gesture must consume the release position when a final move was
       // coalesced or absent. A no-motion handle click must remain a no-op.
       const changedModifiers = modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
         modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)
-      if (d.kind !== 'create' && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
+      const skipUnchangedMove = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+        d.kind === 'move' && !!d.moved && release.x === last.x && release.y === last.y && !changedModifiers
+      if (d.kind !== 'create' && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
         (changedModifiers && d.sampledMovement))) move(e)
       if (d.kind==='move' && import.meta.env.VITE_DESIGN_CLIPPED_EARLY_RELEASE === '1')
         gpuMove.current?.prioritizeClippedRelease?.()
@@ -4281,6 +4373,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         !d.moveFromAnywhere && deepSelectChord(e, shortcutPlatform()), shortcutPlatform() === 'mac' && e.ctrlKey, space.current,
         uiMode === 'figma' && !d.duplicating) : undefined
       const commitResult = editor.commit()
+      committedPointerEdit = commitResult?.status === 'committed'
       gestureFollow.current?.waitFor(editor.state.doc)
       if (heldGpuRelease.current) {
         heldGpuRelease.current = {
@@ -4301,6 +4394,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.rememberDuplication(commitResult, d.ids, new Map(d.ids.map(id => [id, d.matrices[id]])))
     }
     endGpuMove()
+    } finally {
+      if (suppressReleaseRepaint) gpuMove.current?.setReleasingForCommit?.(false)
+    }
+    if (committedPointerEdit) notifyDocumentCommit('edit')
     if (heldGpuRelease.current && !['pan', 'zoom', 'pivot', 'marquee', 'crop', 'create'].includes(d.kind) && !(d.kind === 'move' && !d.moved))
       syncHeldGpuRelease()
     else
@@ -4469,6 +4566,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     ? worldToScreen(displayView, keyboardPlacementPoint(displayView, size,
       geometryReadyRef.current && (state.snapPixels || state.tool === 'frame' || state.tool === 'section')))
     : undefined
+  const wasObjectDragging = useRef(false)
+  const activeObjectDragging = ownedDrag?.kind === 'move' && ownedDrag.moved && !ownedDrag.duplicating
+  const holdObjectDragging = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+    !activeObjectDragging && wasObjectDragging.current && !editor.interactionActive &&
+    presentationScopeMatches && !!presented && !presented.preview && presented.document !== renderedDocument
+  wasObjectDragging.current = activeObjectDragging || holdObjectDragging
   return (
     <div
       ref={host}
@@ -4478,7 +4581,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       aria-label={chromeCopy.canvasEditor}
       className={`canvas canvas-${state.tool}${state.tool==='zoom'&&measureKeys.alt?' canvas-zoom-out':''}${(ownedDrag?.duplicating ||
         (measureKeys.alt && state.tool === 'select' && !spaceHeld && !ownedDrag?.moveFromAnywhere &&
-          !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${ownedDrag?.kind==='move'&&ownedDrag.moved&&!ownedDrag.duplicating?' canvas-object-dragging':''}`}
+          !(uiMode === 'sketch' && shortcutPlatform() === 'mac' && measureKeys.deep && selected.length))) ? ' canvas-alt-duplicate' : ''}${spaceHeld ? ' canvas-space-held' : ''}${panning ? ' canvas-panning' : ''}${activeObjectDragging || holdObjectDragging ? ' canvas-object-dragging' : ''}`}
       data-testid="canvas" data-pen-affordance={affordance || undefined} aria-busy={state.busy}
       data-dev-mode={devInspect ? 'on' : 'off'}
       data-creation-kind={shapePreview?.kind}
@@ -4550,9 +4653,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (!host.current?.contains(e.target as Node)) return
         if (shortcutTargetOwnsKeyboard(e.target)) return
         e.preventDefault()
-        if (devInspect || drag.current || pencil.current || !geometryReady || !displayedSnapshot) return
+        if (devInspect || drag.current || pencil.current || editor.interactionActive || !geometryReady || !displayedSnapshot) return
+        if (!commitPendingEdits(editor)) return
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) return
+        if (document.activeElement instanceof HTMLElement && document.activeElement !== host.current) {
+          document.activeElement.blur()
+        }
         host.current?.focus({ preventScroll: true })
         const point = world(e)
         const shown = displayedSnapshot.document, parents = editor.parentMap(), shownParents = editor.parentMap(shown)
@@ -4868,6 +4975,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }}/>:<KernelSurface
         navigationInputOwner={editor}
         subscribeHistoryChanges={subscribeHistoryChanges}
+        subscribeDocumentCommits={import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? subscribeDocumentCommits : undefined}
         commandCamera={editor.isCommandView(state.view)}
         panGestureActive={panning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}

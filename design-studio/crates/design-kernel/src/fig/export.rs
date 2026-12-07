@@ -1353,10 +1353,13 @@ impl<'a> FigExporter<'a> {
 
         // Export Settings
         if !n.export_settings.is_empty() {
+            let format_fields: Option<Vec<Value>> = crate::interop::sketch_binding(self.doc, n, "sketchExportFormatFields")
+                .and_then(|raw| serde_json::from_str(raw).ok());
             let exps: Vec<Value> = n
                 .export_settings
                 .iter()
-                .filter_map(|es| {
+                .enumerate()
+                .filter_map(|(index, es)| {
                     let img_type = match es.format.to_ascii_lowercase().as_str() {
                         "png" => "PNG",
                         "jpg" | "jpeg" => "JPG",
@@ -1367,10 +1370,25 @@ impl<'a> FigExporter<'a> {
                             return None;
                         }
                     };
+                    let constraint = if es.scale == 0. {
+                        let fields = format_fields
+                            .as_ref()
+                            .and_then(|list| list.iter().find(|entry| entry["index"].as_u64() == Some(index as u64)))
+                            .and_then(|entry| entry.get("fields"));
+                        let abs = fields.and_then(|f| f.get("absoluteSize")).and_then(Value::as_f64);
+                        let stype = fields.and_then(|f| f.get("visibleScaleType")).and_then(Value::as_u64);
+                        match (stype, abs) {
+                            (Some(1), Some(px)) if px > 0. => json!({ "type": "CONTENT_WIDTH", "value": px }),
+                            (Some(2), Some(px)) if px > 0. => json!({ "type": "CONTENT_HEIGHT", "value": px }),
+                            _ => json!({ "type": "CONTENT_SCALE", "value": es.scale }),
+                        }
+                    } else {
+                        json!({ "type": "CONTENT_SCALE", "value": es.scale })
+                    };
                     Some(json!({
                         "suffix": es.suffix,
                         "imageType": img_type,
-                        "constraint": { "type": "CONTENT_SCALE", "value": es.scale },
+                        "constraint": constraint,
                     }))
                 })
                 .collect();
@@ -1742,6 +1760,9 @@ impl<'a> FigExporter<'a> {
                 }
                 if let Some(url) = &run.link {
                     entry.insert("hyperlink".into(), json!({ "url": url, "openInNewTab": true }));
+                }
+                if let Some(run_feats) = run.features.as_deref().filter(|fs| !fs.is_empty()) {
+                    encode_open_type(run_feats, &mut entry);
                 }
                 table.push(Value::Object(entry));
             }
@@ -3358,7 +3379,11 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             || n["textData"]["styleOverrideTable"].as_array()
                 .is_some_and(|rows| rows.iter().any(|r| r.get("fontVariations").is_some())));
     let open_type = node_changes.iter().any(|n|
-        n.get("toggledOnOTFeatures").is_some() || n.get("toggledOffOTFeatures").is_some());
+        n.get("toggledOnOTFeatures").is_some()
+            || n.get("toggledOffOTFeatures").is_some()
+            || n["textData"]["styleOverrideTable"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| r.get("toggledOnOTFeatures").is_some() || r.get("toggledOffOTFeatures").is_some())
+            }));
     let types = build_export_schema(extended_text, open_type, has_internal_page);
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);

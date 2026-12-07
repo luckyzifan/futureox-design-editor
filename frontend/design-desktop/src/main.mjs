@@ -60,7 +60,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference } from './gpu-preference.mjs'
+import { gpuPreferenceSwitches, mergedChromiumFeatures, selectGpuColdStartFallbackMs, selectGpuPreference, selectGpuShaderCacheFeatures } from './gpu-preference.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -92,12 +92,15 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+const gpuShaderCacheFeatures = selectGpuShaderCacheFeatures(process.env.CORE_GPU_SHADER_CACHE_LIMITS, { platform: process.platform })
 if (cpuOnly) {
   app.disableHardwareAcceleration()
   app.commandLine.appendSwitch('disable-gpu')
   app.commandLine.appendSwitch('disable-software-rasterizer')
 } else {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
+  if (gpuShaderCacheFeatures.length)
+    app.commandLine.appendSwitch('enable-features', mergedChromiumFeatures(app.commandLine.getSwitchValue('enable-features'), gpuShaderCacheFeatures))
 }
 const applicationName = app.isPackaged ? app.getName() : 'futureox-desgin'
 app.setName(applicationName)
@@ -886,7 +889,7 @@ register('workspace-commit', async (value) => {
 register('workspace-commit-delta', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'delta'])
   workspaceIdentity(r.id); workspaceRevision(r.expectedRevision); workspaceIdentity(r.mutationId)
-  assertDocumentSerialization(r.delta, 32 * 1024)
+  assertDocumentSerialization(r.delta, 256 * 1024)
   return workspacePublic(await backend.request('workspace.commitDelta', r))
 })
 register('workspace-trash', async (value) => {
@@ -1086,12 +1089,23 @@ register('document-accept', async (value) => {
   return { status: 'ok' }
 })
 register('save', async (value) => {
-  const params = record(value, ['handle', 'documentJson', 'saveAs'])
+  const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'saveAs'])
   if (params.saveAs !== undefined && typeof params.saveAs !== 'boolean')
     throw new Error('Invalid save mode')
   if (params.handle !== undefined && !validHandle(params.handle))
     throw new Error('Invalid file handle')
-  const document = documentFromString(params.documentJson)
+  const useOffthreadDeflate = params.documentDeflate !== undefined
+  let eagerDocument
+  if (!useOffthreadDeflate) {
+    const bytes = typeof params.documentJson === 'string' ? Buffer.byteLength(params.documentJson, 'utf8') : Infinity
+    if (bytes > DOCUMENT_BYTE_LIMIT)
+      throw new Error('Document exceeds the available document working-memory allowance')
+    if (bytes < SQLITE_OFFTHREAD_BYTES)
+      eagerDocument = documentFromString(params.documentJson)
+  } else if (params.documentJson !== undefined || !(params.documentDeflate instanceof Uint8Array) ||
+      !params.documentDeflate.byteLength || params.documentDeflate.byteLength > DOCUMENT_BYTE_LIMIT) {
+    throw new Error('Invalid compressed document')
+  }
   let target = params.handle ? await lookup(params.handle, params.saveAs === true) : null
   const sourcePath = target?.sourcePath
   let handle = params.handle
@@ -1126,12 +1140,14 @@ register('save', async (value) => {
     handle = undefined
   }
   await assertIndependentExport(target.path,sourcePath)
-  const saved = await backend.request('save', {
+  const saveParams = {
     path: target.path,
-    document,
     expectedHash: target.hash,
     ...(target.directoryHandle ? { directoryId: (await directoryGrants.lookup(target.directoryHandle)).directoryId } : {}),
-  })
+  }
+  const saved = eagerDocument !== undefined
+    ? await backend.request('save', { ...saveParams, document: eagerDocument })
+    : await requestDocumentWrite('save', params, saveParams)
   if (handle) grants.set(handle, { ...target, path: saved.path, hash: saved.hash })
   else handle = grant(saved.path, saved.hash, undefined, undefined, sourcePath ?? null)
   activeHandle = handle
