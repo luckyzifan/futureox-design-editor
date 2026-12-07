@@ -99,7 +99,7 @@ if (cpuOnly) {
 } else {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
 }
-const applicationName = app.isPackaged ? app.getName() : 'futureox-desgin'
+const applicationName = app.isPackaged ? app.getName() : 'futureox-design'
 app.setName(applicationName)
 app.enableSandbox()
 protocol.registerSchemesAsPrivileged([
@@ -154,7 +154,7 @@ if(peerWindowId!==undefined){
 const localChildren=new Set()
 let pendingPeerLaunches = 0
 if (!desktopProfile && peerWindowId === undefined) {
-  // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
+  // 3917bba91 renamed the app (Forma* → futureox-design*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
   // workspace, recovery and window state forward once — before the sidecar
   // opens the databases — so a rename never looks like lost work.
@@ -1021,7 +1021,7 @@ register('sketch-session-undo', value => sketchSessions.undo(value))
 register('sketch-session-redo', value => sketchSessions.redo(value))
 register('sketch-session-close', value => sketchSessions.close(value))
 
-// A separate, read-only native admission lane. It never grants a futureox-desgin save handle.
+// A separate, read-only native admission lane. It never grants a futureox-design save handle.
 register('sketch-inspect', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   if (sketchInspectionEpoch >= Number.MAX_SAFE_INTEGER) throw new Error('Sketch inspection epoch exhausted')

@@ -80,13 +80,13 @@ test('a private home keeps the current X11 display authority outside that home',
 test('a mounted macOS app and its containing directory resolve the same executable', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'fx-macos-app-'))
   try {
-    const app = path.join(root, 'futureox-desgin.app')
-    const executable = path.join(app, 'Contents', 'MacOS', 'futureox-desgin')
+    const app = path.join(root, 'futureox-design.app')
+    const executable = path.join(app, 'Contents', 'MacOS', 'futureox-design')
     await mkdir(path.dirname(executable), { recursive: true })
     await writeFile(executable, 'fixture')
     assert.equal(bundleExecutable(app, 'darwin'), executable)
     assert.equal(bundleExecutable(root, 'darwin'), executable)
-    assert.equal(bundleExecutable(root, 'linux'), path.join(root, 'futureox-desgin'))
+    assert.equal(bundleExecutable(root, 'linux'), path.join(root, 'futureox-design'))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 

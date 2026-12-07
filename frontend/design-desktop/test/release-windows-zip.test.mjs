@@ -7,7 +7,7 @@ import { checkWindowsCandidateResourceDelta, hashPackageIdentity } from '../scri
 import { portableWindowsBundleRoot, stageWindowsSidecarCandidate } from '../scripts/release-windows-zip.mjs'
 
 test('portable archive inspection requires one unambiguous Windows file tree', () => {
-  const rows = ['futureox-win/', 'futureox-win/futureox-desgin.exe', 'futureox-win/resources/app.asar']
+  const rows = ['futureox-win/', 'futureox-win/futureox-design.exe', 'futureox-win/resources/app.asar']
   assert.equal(portableWindowsBundleRoot(rows, ['drwx', '-rwx', '-rw-']), 'futureox-win')
   assert.throws(() => portableWindowsBundleRoot([...rows, 'another/'], ['drwx','-rwx','-rw-','drwx']), /one distribution directory/)
   assert.throws(() => portableWindowsBundleRoot([...rows, rows[2].toUpperCase()], ['drwx','-rwx','-rw-','-rw-']), /Duplicate/)
@@ -19,7 +19,7 @@ test('the candidate replaces only its own sidecar and retains both tree identiti
   t.after(() => rm(output, { recursive: true, force: true }))
   const directory = path.join(output, 'published')
   const resources = path.join(directory, 'resources')
-  const executable = path.join(directory, 'futureox-desgin.exe')
+  const executable = path.join(directory, 'futureox-design.exe')
   const sidecar = path.join('sidecar', 'futureox-design-desktop-backend.exe')
   await mkdir(path.join(resources, 'sidecar'), { recursive: true })
   await writeFile(executable, 'published executable')

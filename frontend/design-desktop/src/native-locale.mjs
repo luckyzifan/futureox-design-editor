@@ -100,10 +100,10 @@ export function localizeNativeMenu(template, locale) {
   })
 }
 const en = {
-  designFileFilter: 'futureox-desgin design', sketchFileFilter: 'Sketch native document', exportFileFilter: 'Design export',
-  openDesign: 'Open futureox-desgin design', saveDesign: 'Save futureox-desgin design',
-  chooseProjectFolder: 'Choose a local futureox-desgin project folder', inspectSketch: 'Inspect native Sketch document (editing unavailable)',
-  replaceTitle: 'Replace existing futureox-desgin file?', replaceMessage: name => `Replace “${name}”?`,
+  designFileFilter: 'Futureox Design design', sketchFileFilter: 'Sketch native document', exportFileFilter: 'Design export',
+  openDesign: 'Open a Futureox Design document', saveDesign: 'Save this Futureox Design document',
+  chooseProjectFolder: 'Choose a local Futureox Design project folder', inspectSketch: 'Inspect native Sketch document (editing unavailable)',
+  replaceTitle: 'Replace the existing Futureox Design file?', replaceMessage: name => `Replace “${name}”?`,
   replaceDetail: path => `The .fd extension was added. The existing file at ${path} will be replaced.`, cancel: 'Cancel', replace: 'Replace',
   recoverTitle: 'Recover unsaved design?', recoverMessage: name => `Recover “${name}” as an unsaved copy?`,
   recoverDetail: 'The recovered design is an independent working copy and will be saved automatically. The original file stays unchanged.',
@@ -141,10 +141,10 @@ const en = {
   openPlugin: 'Open a Figma plugin folder',
 }
 const zhCN = {
-  designFileFilter: 'futureox-desgin 设计文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
-  openDesign: '打开 futureox-desgin 设计', saveDesign: '保存 futureox-desgin 设计',
-  chooseProjectFolder: '选择本机 futureox-desgin 项目文件夹', inspectSketch: '查看原生 Sketch 文档（暂不支持编辑）',
-  replaceTitle: '替换现有的 futureox-desgin 文件？', replaceMessage: name => `替换“${name}”？`,
+  designFileFilter: 'Futureox Design 设计文件', sketchFileFilter: 'Sketch 原生文档', exportFileFilter: '设计导出文件',
+  openDesign: '打开 Futureox Design 设计', saveDesign: '保存此 Futureox Design 设计',
+  chooseProjectFolder: '选择本机 Futureox Design 项目文件夹', inspectSketch: '查看原生 Sketch 文档（暂不支持编辑）',
+  replaceTitle: '替换现有的 Futureox Design 文件？', replaceMessage: name => `替换“${name}”？`,
   replaceDetail: path => `已补充 .fd 扩展名。现有文件 ${path} 将被替换。`, cancel: '取消', replace: '替换',
   recoverTitle: '恢复未保存的设计？', recoverMessage: name => `将“${name}”恢复为未保存的副本？`,
   recoverDetail: '恢复的设计是独立工作副本，编辑会自动保存，原文件保持不变。',

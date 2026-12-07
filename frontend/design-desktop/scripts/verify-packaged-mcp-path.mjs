@@ -68,23 +68,23 @@ export async function verifySameTargetPackagedMcp() {
     const staging = path.join(temp, 'app')
     const mcp = path.join(temp, 'design-mcp')
     await mkdir(path.join(staging, 'src'), { recursive: true })
-    await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'futureox-desgin', productName: 'futureox-desgin', version: metadata.version, private: true, main: 'src/main.mjs' }))
+    await writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'futureox-design', productName: 'futureox-design', version: metadata.version, private: true, main: 'src/main.mjs' }))
     await writeFile(path.join(staging, 'src/main.mjs'), 'process.exit(0)\n')
     for (const name of ['automation-bridge.mjs', 'document-capacity.mjs', 'figma-mcp-host.mjs', 'workspace-automation.mjs']) {
       await cp(path.join(desktop, 'src', name), path.join(staging, 'src', name))
     }
     await stageMcp(core, mcp)
     const outputs = await packager({
-      dir: staging, name: 'futureox-desgin', executableName: 'futureox-desgin',
+      dir: staging, name: 'futureox-design', executableName: 'futureox-design',
       platform: process.platform, arch: process.arch, electronVersion: version, electronZipDir,
       out: path.join(temp, 'out'), overwrite: true, asar: true, prune: false, extraResource: [mcp], quiet: true,
     })
     const bundle = outputs[0]
     const executable = process.platform === 'darwin'
-      ? path.join(bundle, 'futureox-desgin.app/Contents/MacOS/futureox-desgin')
-      : path.join(bundle, process.platform === 'win32' ? 'futureox-desgin.exe' : 'futureox-desgin')
+      ? path.join(bundle, 'futureox-design.app/Contents/MacOS/futureox-design')
+      : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-design')
     const resources = process.platform === 'darwin'
-      ? path.join(bundle, 'futureox-desgin.app/Contents/Resources')
+      ? path.join(bundle, 'futureox-design.app/Contents/Resources')
       : path.join(bundle, 'resources')
     const asar = await import('@electron/asar')
     const extracted = path.join(temp, 'asar')

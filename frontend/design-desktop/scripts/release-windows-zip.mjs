@@ -48,8 +48,8 @@ export async function stageWindowsZip(zip, output, verification, arch = process.
     const root = portableWindowsBundleRoot(names, types)
     const directory = path.join(destination, root)
     const resources = path.join(directory, 'resources')
-    const executable = path.join(directory, 'futureox-desgin.exe')
-    if (!names.includes(root + '/futureox-desgin.exe') || !names.includes(root + '/resources/app.asar')) {
+    const executable = path.join(directory, 'futureox-design.exe')
+    if (!names.includes(root + '/futureox-design.exe') || !names.includes(root + '/resources/app.asar')) {
       throw new Error('Windows executable or application archive is absent from the portable ZIP')
     }
     await mkdir(destination, { mode: 0o700 })

@@ -79,7 +79,9 @@ jobs:
         run: |
           $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
           if (-not $package) { throw 'No packaged Windows directory to sign' }
-          node frontend/design-desktop/scripts/windows-sign.mjs --root=$($package.FullName)
+          $report = Join-Path $env:RUNNER_TEMP 'futureox-current/sign-report.json'
+          New-Item -ItemType Directory (Split-Path $report) -Force | Out-Null
+          node frontend/design-desktop/scripts/windows-sign.mjs --root=$($package.FullName) --report=$report --require-signed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Produce the portable ZIP and its verification record from this build
         shell: pwsh
@@ -100,6 +102,30 @@ jobs:
             "| app.asar SHA256 | ``$($record.packages.'win32-x64'.appAsarSha256)`` |",
             "| Signing | recorded by the session; unsigned when no certificate is configured |") |
             Out-File -Append $env:GITHUB_STEP_SUMMARY
+      - name: Install NSIS for the per-user installer
+        shell: pwsh
+        run: |
+          choco install nsis --no-progress -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Generate the update feed metadata and the Windows installer
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP futureox-current
+          $record = Get-Content -Raw (Join-Path $out release-verification.json) | ConvertFrom-Json
+          $zip = Join-Path $out $record.packages.'win32-x64'.file
+          $version = (Get-Content -Raw frontend/design-desktop/package.json | ConvertFrom-Json).version
+          node frontend/design-desktop/scripts/windows-update-feed.mjs --zip=$zip --out-dir=$out --version=$version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
+          node frontend/design-desktop/scripts/windows-installer.mjs --package-dir=$($package.FullName) --out-dir=(Join-Path $out installer)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = Get-Content -Raw (Join-Path $out installer/installer-report.json) | ConvertFrom-Json
+          if ($installer.status -ne 'compiled') { throw "The installer was not compiled: $($installer.status)" }
+          @('| Installer | Value |','| --- | --- |',
+            "| Installer | ``$($installer.installer)`` |",
+            "| Installer SHA256 | ``$($installer.installerSha256)`` |",
+            "| AUMID | ``$($installer.aumid)`` |",
+            "| Associations | $($installer.fileAssociations -join ', ') |") | Out-File -Append $env:GITHUB_STEP_SUMMARY
       - name: Exercise the sandboxed Electron application built here
         shell: pwsh
         run: |
@@ -167,6 +193,10 @@ jobs:
             ${{ runner.temp }}/futureox-windows-summary.json
             ${{ runner.temp }}/futureox-current/release-verification.json
             ${{ runner.temp }}/futureox-current/SHA256SUMS.txt
+            ${{ runner.temp }}/futureox-current/update-feed.json
+            ${{ runner.temp }}/futureox-current/update-config.json
+            ${{ runner.temp }}/futureox-current/installer/installer-report.json
+            ${{ runner.temp }}/futureox-current/sign-report.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Retain the last private-profile startup checkpoint

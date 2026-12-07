@@ -8,7 +8,7 @@ import path from 'node:path'
 // first run under the new name the durable document stores are carried forward
 // from the most recent legacy profile. Old profiles are copied, never deleted,
 // and disposable caches/session state stay behind: they are profile-bound.
-export const LEGACY_PRODUCT_NAMES = ['Forma Local', 'Forma', 'Forma Preview', 'Forma Exact']
+export const LEGACY_PRODUCT_NAMES = ['Forma Local', 'Forma', 'Forma Preview', 'Forma Exact', 'futureox-desgin']
 export const LEGACY_MIGRATION_MARKER = 'legacy-migration-v1.json'
 
 const DB_STEMS = ['catalog-v1', 'workspace-v1']
