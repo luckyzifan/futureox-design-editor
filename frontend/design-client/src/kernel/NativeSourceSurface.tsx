@@ -483,7 +483,8 @@ export function NativeSourceSurface(props:Props){
         // A full-source viewport can take seconds to finish its exact tiles.
         // After input stops, keep replacing the coarse backing region by
         // region wherever the still-resident tiles cover the whole viewport.
-        const settledDetail=!moving&&exact&&refining&&!source.materialKeys&&!source.viewportSubset &&
+        const atomicViewportRefine=import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE!=='0'
+        const settledDetail=!atomicViewportRefine&&!moving&&exact&&refining&&!source.materialKeys&&!source.viewportSubset &&
           (zoomingIn||pipelineFullSource&&translationFollow)
         const wantSharper=(moving&&continuousZoom&&zoomingIn||settledDetail)&&backing&&bitmapContext&&!focal&&!planIsNative
         const promoted=wantSharper?(refining?sharperCoverageFrame(cache.values(),backingTiles,p.view,p):zoomInFramePastPlan(cache.values(),backingTiles,p.view,p,raster.scale)):undefined
