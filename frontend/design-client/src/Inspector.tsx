@@ -340,6 +340,7 @@ function PaintEditor({
           </>}
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
           onVideo={chooseVideo} isVideo={!!p.video}
+          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
       {p.kind !== 'solid' && (
@@ -577,37 +578,28 @@ function PaintEditor({
           </details>
           <details className="image-adjust" open={!!p.image}>
             <summary>{tr("图片调整")}</summary>
-            <div className="field-grid">
-              {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
-                const adjust = { ...defaultImageAdjust(), ...p.adjust }
-                const value = Math.round((adjust[key] as number) * 100)
-                const resetOne = () => onChange({ ...p, adjust: updateImageAdjustField(p.adjust, key, 0) })
-                return (
-                  <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr("双击复位")} onDoubleClick={resetOne}>
-                    <span>{tr(zh)}</span>
-                    <input
-                      type="range"
-                      min={-100}
-                      max={100}
-                      step={1}
-                      value={value}
-                      onDoubleClick={resetOne}
-                      onChange={(e) => onChange({
-                        ...p,
-                        adjust: updateImageAdjustField(p.adjust, key, Number(e.target.value)),
-                      })}
-                    />
-                    <span className="adjust-value">{value}</span>
-                  </label>
-                )
-              })}
-              <button type="button" onClick={() => onChange({ ...p, adjust: undefined })}>{tr("重置调整")}</button>
-            </div>
+            <ImageAdjustControls paint={p} onChange={onChange} />
           </details>
         </>
       )}
     </div>
   )
+}
+function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (next: Paint) => void }) {
+  const { tr } = usePropertyText()
+  const adjust = { ...defaultImageAdjust(), ...paint.adjust }
+  return <div className="field-grid" data-testid="image-adjust-controls">
+    {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
+      const value = Math.round((adjust[key] ?? 0) * 100)
+      const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
+      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => set(0)}>
+        <span>{tr(zh)}</span>
+        <input type="range" min={-100} max={100} step={1} value={value} onChange={event => set(Number(event.target.value))} />
+        <span className="adjust-value">{value}</span>
+      </label>
+    })}
+    <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>
+  </div>
 }
 function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
   const { tr } = usePropertyText()
