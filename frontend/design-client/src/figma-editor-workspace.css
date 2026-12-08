@@ -1243,3 +1243,71 @@
   padding: 8px 0 4px;
   border-bottom: 0;
 }
+
+/* Stroke and fill option labels stay on one line. A two-column grid plus a
+   fixed select width otherwise shrinks each Chinese label to one character. */
+.editor-shell[data-ui-mode="figma"] .paint-options .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .paint-options .labeled-select {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .paint-options .labeled-select select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body {
+  max-height: calc(100dvh - 96px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b7b1a6 transparent;
+}
+.editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body::-webkit-scrollbar {
+  width: 10px;
+}
+.editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body::-webkit-scrollbar-thumb {
+  background: #b7b1a6;
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.editor-shell[data-ui-mode="figma"] .inspector .layout-guide-popover .field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  gap: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field > .number-scrub {
+  flex: 1 1 auto;
+  max-width: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field > .number-unit {
+  flex: none;
+  max-width: none;
+  margin-right: 2px;
+  overflow: visible;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .layout-guide-popover .number-field input {
+  width: 4.5em;
+  min-width: 2.5em;
+  flex: 0 1 4.5em;
+}
