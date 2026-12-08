@@ -191,9 +191,12 @@ export function pinRenderPolicy(current: RenderPolicy | undefined, incoming: unk
   if (budgetRaw !== undefined && !validGpuWorkingBudgetMiB(budgetRaw))
     throw Error('Invalid GPU working budget in render execution policy')
   const gpuWorkingBudgetMiB = budgetRaw as number | undefined
+  const displayDither = (incoming as { displayDither?: unknown }).displayDither === true
   if (current && (current.cpuOnly !== cpuOnly || current.hdrCompositing !== hdrCompositing ||
       current.imageMips !== imageMips || current.imageAtlas !== imageAtlas || current.desktopFullMath !== desktopFullMath ||
-      current.desktopDisplay !== desktopDisplay || current.gpuWorkingBudgetMiB !== gpuWorkingBudgetMiB))
+      current.desktopDisplay !== desktopDisplay || current.gpuWorkingBudgetMiB !== gpuWorkingBudgetMiB ||
+      (current.displayDither === true) !== displayDither))
     throw new Error('Render execution policy cannot change within a worker')
-  return current ?? createRenderPolicy(cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay, gpuWorkingBudgetMiB)
+  return current ?? createRenderPolicy(cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,
+    gpuWorkingBudgetMiB, displayDither)
 }
