@@ -28,6 +28,7 @@ import { DevInspector } from './DevInspector'
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
+import { classifyEditorDrop } from './editor-drop'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
@@ -1810,6 +1811,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowHome(false)
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
   }
+  async function openDroppedDesign(file: File) {
+    if (/\.fd$/i.test(file.name) && importMode.current === 'open' && desktopSession && desktop?.openPickedFile) {
+      setHomeImportError('')
+      try {
+        const opened = await desktopSession.openPicked(file)
+        if (opened) resumeEditor()
+        else if (showHome && desktopSession.status.error) setHomeImportError(desktopSession.status.error)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        if (showHome) setHomeImportError(reason)
+        else editor.notify(reason)
+      }
+      return
+    }
+    void importDesignFile(file)
+  }
   function enterHome() {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
     setMenu(false); setShowMove(false); setShowRegions(false); setShowShapes(false); setShowDrawing(false); setShowUtility(false)
@@ -2223,20 +2240,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       onDragOverCapture={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()}}
       onDropCapture={e=>{
         const files=[...e.dataTransfer.files]
-        const designFiles=files.filter(f=>/\.(fd|json|svg|svgz|fig|sketch|pdf)$/i.test(f.name))
-        const imageFiles=files.filter(f=>RASTER_IMPORT_EXTENSION.test(f.name))
-        if(!designFiles.length&&!imageFiles.length)return
+        const decision=classifyEditorDrop(files, showHome)
+        if(decision.kind==='ignore')return
         e.preventDefault();e.stopPropagation()
-        // A design file dropped onto the home screen opens as a document via
-        // the same path as the home import button; images still need an open
-        // canvas and keep the previous home-screen ignore.
-        if(showHome){ if(designFiles.length===1) void importDesignFile(designFiles[0]); return }
-        if(designFiles.length>0){
-          if(designFiles.length!==1){editor.notify('请一次导入一个设计文件', { key: 'singleDesignFileRequired' });return}
-          void importDesignFile(designFiles[0])
-        }else if(imageFiles.length>0){
-          void importImageFiles(imageFiles)
+        if(decision.kind==='reject'){
+          const message=decision.reason==='multiple-design'?'请一次导入一个设计文件':'请先打开画布，再导入图片'
+          const key=decision.reason==='multiple-design'?'singleDesignFileRequired':'openCanvasBeforeImageImport'
+          if(showHome)setHomeImportError(message)
+          else editor.notify(message,{key})
+          return
         }
+        if(decision.kind==='import-images'){void importImageFiles(decision.indexes.map(index=>files[index]));return}
+        void openDroppedDesign(files[decision.index])
       }}
       onPointerDownCapture={(e) => {
         const target = e.target as Element
