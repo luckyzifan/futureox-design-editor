@@ -21,7 +21,7 @@ function saveLocalReview(editor: Editor, text: string): boolean {
   const message = { id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now() }
   if (draft) {
     const id = uid()
-    editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
+    const result = editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
       const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
       const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
       ;(doc.reviews ??= []).push({
@@ -34,14 +34,15 @@ function saveLocalReview(editor: Editor, text: string): boolean {
         messages: [message],
       })
     })
+    if (result.status === 'rejected') return false
     editor.set({ commentDraft: undefined, commentSelection: id })
     return true
   }
   if (!current) return false
-  editor.change('回复本地评论', (doc) => {
+  const result = editor.change('回复本地评论', (doc) => {
     doc.reviews!.find((review) => review.id === current.id)!.messages.push(message)
   })
-  return true
+  return result.status !== 'rejected'
 }
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { tr } = useProfessionalDialogText()
@@ -187,8 +188,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
               composing.current = false
               pendingEditsChanged(editor)
             }}
-            aria-label={tr(draft ? '评论正文' : '回复正文')}
-            placeholder={tr(draft ? '添加评论…' : '回复…')}
+            aria-label={tr('回复正文')}
+            placeholder={tr('回复…')}
             maxLength={10000}
             value={text}
             onChange={(e) => {
@@ -199,21 +200,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
             autoFocus
           />
           <button type="submit" disabled={!text.trim()}>
-            {tr(current ? '保存回复' : draft?.kind === 'annotation' ? '保存标注' : '保存评论')}
+            {tr('保存回复')}
           </button>
-          {draft && (
-            <button
-              type="button"
-              onClick={() => {
-                dirty.current = ''
-                setText('')
-                editor.set({ commentDraft: undefined })
-                pendingEditsChanged(editor)
-              }}
-            >
-              {tr('取消')}
-            </button>
-          )}
         </form>
       )}
     </aside>
