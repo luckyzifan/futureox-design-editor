@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { electronAppDirectory } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import {
-  acceptanceChord, commandModifier, invokeNativeSketchTool, nativeSketchToolInvocation, nativeSketchToolReport,
+  acceptanceChord, commandModifier, invokeNativeSketchTool, nativeSketchToolInvocation, nativeSketchToolReport, sketchAcceptanceLaunchArgs,
 } from './lib/acceptance-host.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
@@ -55,7 +55,7 @@ try {
   const profile = path.join(scratch.root, 'profile'), output = path.join(scratch.root, 'edited.sketch')
   await mkdir(profile, { mode: 0o700 })
   app = await _electron.launch({ executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
-    args: [desktop, '--desktop-acceptance-profile=' + profile], cwd: desktop, env: scratch.environment(), timeout: 60000 })
+    args: sketchAcceptanceLaunchArgs(desktop, profile), cwd: desktop, env: scratch.environment(), timeout: 60000 })
   const page = await app.firstWindow()
   page.setDefaultTimeout(30000)
   await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 90000 })
