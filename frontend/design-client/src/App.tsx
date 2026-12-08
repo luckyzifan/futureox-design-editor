@@ -2652,7 +2652,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               else {
                 setShowCommands(false)
                 setShowToolPanel(false)
-                setVariableWorkspace('expanded')
+                setVariableWorkspace('floating')
               }
             }} />}
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}

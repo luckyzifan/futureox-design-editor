@@ -1,6 +1,8 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
+import { replaceTextRange } from './text'
+import { commitPendingEdits } from './pending-edits'
 
 /** Find classifications. Empty `types` means every classification. */
 export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'section', 'other'] as const
@@ -21,6 +23,8 @@ export type LayerFindOptions = {
   wholeWords: boolean
   /** Empty includes every type. A non-empty set keeps only those classifications. */
   types: ReadonlySet<LayerFindType>
+  /** Replace mode lists text layers whose copy matches. Names are ignored. */
+  textOnly?: boolean
 }
 
 const shapeKinds = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector'])
@@ -72,11 +76,28 @@ function loweredNode(node: DesignNode) {
   return entry
 }
 
-function nodeMatches(node: DesignNode, match: Matcher) {
+function nodeMatches(node: DesignNode, match: Matcher, textOnly = false) {
   const lower = loweredNode(node)
-  if (match(node.name, lower.lowerName)) return true
+  if (!textOnly && match(node.name, lower.lowerName)) return true
   // Only text layers have searchable copy. Other kinds keep a placeholder string.
   return node.kind === 'text' && !!node.text && match(node.text, lower.lowerText ?? '')
+}
+
+/** Spans of `query` in `text`. Case-insensitive search uses the Unicode `i` flag
+ * so indexes stay on the original string. */
+export function layerFindTextSpans(text: string, query: string, matchCase: boolean, wholeWords: boolean): Array<[number, number]> {
+  const needle = query.trim()
+  if (!needle || !text) return []
+  const body = wholeWords
+    ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(needle)}(?![\\p{L}\\p{N}_])`
+    : escapeRegExp(needle)
+  const pattern = new RegExp(body, matchCase ? 'gu' : 'giu')
+  const spans: Array<[number, number]> = []
+  for (const found of text.matchAll(pattern)) {
+    if (found.index === undefined || !found[0]) continue
+    spans.push([found.index, found.index + found[0].length])
+  }
+  return spans
 }
 
 /**
@@ -103,7 +124,8 @@ export function layerFindResults(doc: DesignDocument, options: LayerFindOptions)
       const node = doc.nodes[id]
       if (!node) continue
       const type = layerFindType(node)
-      if (nodeMatches(node, match) && (options.types.size === 0 || options.types.has(type))) {
+      if (nodeMatches(node, match, options.textOnly) && (!options.textOnly || type === 'text') &&
+          (options.types.size === 0 || options.types.has(type))) {
         results.push({ id, pageId: page.id, pageName: page.name, name: node.name, type })
       }
       if (node.children.length) frames.push({ ids: displayedLayerChildren(node, node.children, true), index: 0 })
@@ -151,6 +173,47 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
   return editor.state.doc === before && editor.state.version === version && editor.canUndo === undo
     && editor.revealSnapshot()?.pageId === result.pageId
     && editor.revealSnapshot()?.ids.includes(result.id) === true
+}
+
+function ancestorLocked(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
+  let at: string | undefined = id
+  while (at && doc.nodes[at]) {
+    if (doc.nodes[at].locked) return true
+    at = parents.get(at)
+  }
+  return false
+}
+
+/**
+ * Replace every match in the given text layers with one undoable edit.
+ * Locked layers are skipped. A grapheme-unsafe edit rejects the whole change.
+ * Returns how many layers changed.
+ */
+export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean): number {
+  const needle = query.trim()
+  if (!needle || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return 0
+  if (replacement.length > 100000) return 0
+  const parents = editor.parentMap()
+  const ids = [...new Set(targets.map(target => target.id))].filter(id => {
+    const node = editor.state.doc.nodes[id]
+    return !!node && node.kind === 'text' && !ancestorLocked(editor.state.doc, id, parents) &&
+      layerFindTextSpans(node.text, needle, matchCase, wholeWords).length > 0
+  })
+  if (!ids.length) return 0
+  const before = editor.state.doc
+  const result = editor.change(ids.length === 1 ? '替换文字' : '全部替换文字', draft => {
+    for (const id of ids) {
+      const node = draft.nodes[id]
+      if (!node || node.kind !== 'text') continue
+      const spans = layerFindTextSpans(node.text, needle, matchCase, wholeWords)
+      for (let index = spans.length - 1; index >= 0; index--) {
+        const [start, end] = spans[index]
+        replaceTextRange(node, start, end, replacement)
+      }
+    }
+  })
+  if (result?.status !== 'committed') return 0
+  return ids.filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length
 }
 
 /** Next is direction 1, previous is -1. No current hit starts at the corresponding end. */

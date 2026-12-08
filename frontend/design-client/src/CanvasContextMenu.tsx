@@ -31,6 +31,8 @@ export type CanvasContextMenuProps = {
   onClose: () => void
   onEditText?: (id: string) => void
   onToggleUi?: () => void
+  /** Figma layer rows. Collapses the tree; it does not edit the document. */
+  onCollapseLayers?: () => void
 }
 
 const sketchBranches = {
@@ -44,9 +46,9 @@ const sketchBranches = {
   transform: ['rotate-90-left', 'rotate-90-right', 'rotate-180', 'flip-horizontal', 'flip-vertical', 'rotate-copies'],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
-type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection'
+type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry'
 const sketchPrimary: EditorCommand[][] = [
-  ['sketch-replace-layer-style','cut'], ['duplicate', 'duplicate-behind'], ['auto-layout','remove-auto-layout'],
+  ['sketch-replace-layer-style','cut'], ['duplicate', 'delete', 'duplicate-behind'], ['auto-layout','remove-auto-layout'],
   ['rename','lock-selection','unlock-selection','hide-selection','show-selection','sketch-ignore-stack'],
   ['create-component','sketch-replace-with-component','detach-instance','sketch-detach-all-contents'], ['mask-selection','ignore-underlying-mask'],
 ]
@@ -78,7 +80,7 @@ function menuButtons(menu: HTMLElement) {
 }
 
 export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.state.selection.length ? 'canvas' : 'empty-canvas',
-  candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi }: CanvasContextMenuProps) {
+  candidates = [], layerPickerOnly = false, onLayerPreview, onClose, onEditText, onToggleUi, onCollapseLayers }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const root = useRef<HTMLDivElement>(null), submenu = useRef<HTMLDivElement>(null), close = useRef(onClose)
@@ -102,6 +104,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     group: locale === 'en' ? 'Group' : '编组', move: locale === 'en' ? 'Move' : '移动',
     align: locale === 'en' ? 'Align' : '对齐', transform: locale === 'en' ? 'Transform' : '变换',
     more: locale === 'en' ? 'More' : '更多',
+    order: locale === 'en' ? 'Arrange' : '排列',
+    geometry: locale === 'en' ? 'Geometry' : '几何',
     layers: figma || layerPickerOnly ? text.selectLayer : locale === 'en' ? 'Select' : '选择', pages: send ? (locale === 'en' ? 'Send To' : '发送至') : text.moveToPage, plugins: text.plugins, 'copy-as': text.copyAs, selection: text.selectSame,
   }
   const items = layerPickerOnly ? [] : canvasContextItems(editor, { profile, platform: shortcutPlatform(), desktop: !!desktopBridge() }, uiMode, origin)
@@ -302,8 +306,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     </>
   }
 
+  // Layer rows fold stacking, geometry, and transforms so Cut/Duplicate/Delete
+  // fit without the menu running to the bottom of the window.
+  const foldedGroups = origin === 'layers' && figma
+    ? ['copy-as', 'selection', 'order', 'transform', 'geometry']
+    : ['copy-as', 'selection']
   const visibleItems = items.filter((item, index) =>
-    !['copy-as', 'selection'].includes(item.group) || !state.selection.length || items.findIndex(other => other.group === item.group) === index)
+    !foldedGroups.includes(item.group) || !state.selection.length || items.findIndex(other => other.group === item.group) === index)
   const commands = visibleItems.map(item => item.command)
   const menuLabel = origin === 'layers' ? text.layerMenu : origin === 'inspector' ? text.layerActions : text.menu
   let previousGroup = ''
@@ -338,8 +347,19 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         </> : visibleItems.map((item, index) => {
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group
-          if (state.selection.length && (item.group === 'copy-as' || item.group === 'selection'))
-            return <div key={item.group} role="none">{separator && <div role="separator" />}{branchButton(item.group)}</div>
+          if (state.selection.length && foldedGroups.includes(item.group)) {
+            const name = item.group as MenuBranch
+            return <div key={item.group} role="none">
+              {separator && <div role="separator" />}
+              {origin === 'layers' && item.group === 'transform' && onCollapseLayers &&
+                <button type="button" role="menuitem" data-menu-command="collapse-layers"
+                  onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
+                  <span className="context-label">{locale === 'en' ? 'Collapse layers' : '折叠图层'}</span>
+                  <kbd>{shortcutPlatform() === 'mac' ? '⌥ L' : 'Alt+L'}</kbd>
+                </button>}
+              {branchButton(name)}
+            </div>
+          }
           const pageSlot = figma && !empty && index === moveToPageIndex(commands)
           const pluginSlot = figma && !empty && index === pluginsMenuIndex(commands)
           return <div key={item.command} role="none">
