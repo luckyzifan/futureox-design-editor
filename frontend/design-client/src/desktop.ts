@@ -414,7 +414,7 @@ export interface DesktopBridge {
   petConfigure?(mode: import('./desktop-pet').PetMode): Promise<unknown>
   petEvent?(event: import('./desktop-pet').PetEvent): Promise<unknown>
   readonly automation?: import('./automation/bridge').DesktopAutomationTransport
-  readonly documentCodec?: { readonly decoding?: 'json-parse-v1'; readonly encoding?: 'json-stringify-v1'; encode(document: unknown): Promise<string>; decode(json: string): Promise<unknown>; encodeIncremental?(request: import('./resident-document-encoder').CodecDelta): Promise<import('./resident-document-encoder').CodecReceipt> }
+  readonly documentCodec?: { readonly decoding?: 'json-parse-v1'; readonly encoding?: 'json-stringify-v1'; encode(document: unknown): Promise<string>; decode(json: string): Promise<unknown>; encodeIncremental?(request: import('./resident-document-encoder').CodecDelta): Promise<import('./resident-document-encoder').CodecReceipt>; reset?(): Promise<boolean> }
   readonly preparation?: {
     readonly terminalPortV1?: boolean
     readonly canvasPatchPortV1?: boolean

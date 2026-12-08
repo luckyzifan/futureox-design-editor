@@ -254,13 +254,16 @@ export class DesktopSession {
       return true
     })
   }
-  /** Home-level duplicate of a non-open document: fresh head read, new id and
-   * 副本 name, commit with a null expected revision so SQLite creates the row.
-   * Mirrors saveCopy's encoding and head bookkeeping without editor adoption. */
+  /** Home-level duplicate: fresh head read, new id and 副本 name, commit with a
+   * null expected revision so SQLite creates the row. The open dirty document
+   * is flushed first so the copy is not the pre-edit SQLite row. */
   async duplicateWorkspaceFile(id: string): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     return this.run('save', async () => {
+      if (id === this.currentDocument.id && (this.dirty || hasPendingEdits(this.editor))) {
+        if (!(await this.saveCurrent()) || this.dirty) return false
+      }
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
       if (head.deleted || head.id !== id) throw new Error('本机文档响应无效')
@@ -640,6 +643,18 @@ export class DesktopSession {
       (!!this.editor.interactionActive && (this.editor.authoredDocument ?? this.editor.state.doc) !== this.currentDocument)
   }
   private residentEncoder?: ResidentDocumentEncoder
+  private codecReset: Promise<unknown> = Promise.resolve()
+  private resetResidentCodec() {
+    this.residentEncoder = undefined
+    const reset = this.bridge.documentCodec?.reset
+    this.codecReset = reset ? Promise.resolve(reset()).catch(() => undefined) : Promise.resolve()
+  }
+  /** Drop the incremental codec mirror after leaving a large document. */
+  releaseRetainedDocumentMemory() {
+    if (this.disposed || this.active || this.workspacePending || this.workspaceDeltaPending) return false
+    this.resetResidentCodec()
+    return true
+  }
   private async encode(document: DesignDocument) {
     return materializeDocumentJson(await this.encodeText(document))
   }
@@ -648,7 +663,14 @@ export class DesktopSession {
     const codec = this.bridge.documentCodec
     if (codec?.encoding === 'json-stringify-v1' && codec.encodeIncremental) {
       this.residentEncoder ??= new ResidentDocumentEncoder(request => codec.encodeIncremental!(request))
-      return documentStageAsync(DocumentStage.encode, () => this.residentEncoder!.encodeText(document))
+      const encoder = this.residentEncoder
+      const reset = this.codecReset
+      return documentStageAsync(DocumentStage.encode, async () => {
+        await reset
+        if (this.disposed) throw new DOMException('Aborted', 'AbortError')
+        if (this.residentEncoder !== encoder) return this.encodeText(document)
+        return encoder.encodeText(document)
+      })
     }
     return documentStageAsync(DocumentStage.encode, async () => ({
       json: await (codec?.encode(document) ?? Promise.resolve(JSON.stringify(document))),
@@ -1151,6 +1173,7 @@ export class DesktopSession {
 
   dispose() {
     this.disposed = true
+    this.resetResidentCodec()
     this.wakePostAdoptDeferral?.()
     this.workspaceCopyPending = undefined
     this.cancelTabRequest()
@@ -1352,6 +1375,8 @@ export class DesktopSession {
     const previousId = this.currentDocument.id
     if (previousId !== this.editor.state.doc.id && !this.workspaceHeads.has(previousId))
       this.tabsValue = this.tabsValue.filter(t => t.id !== previousId)
+    const adoptedId = this.editor.state.doc.id
+    if (previousId !== adoptedId) this.resetResidentCodec()
     this.currentDocument = this.editor.authoredDocument ?? this.editor.state.doc
     this.currentVersion = this.editor.state.version
     this.advanceGeneration()
@@ -1474,6 +1499,7 @@ export class DesktopSession {
         this.baselineGeneration = generation
         this.baselineDocument = undefined
         this.setBaselineText(null)
+        this.residentEncoder?.releaseRetainedText()
         this.displayName = result.name
         this.error = undefined
         this.conflict = false
