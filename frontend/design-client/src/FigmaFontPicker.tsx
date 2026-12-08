@@ -406,6 +406,11 @@ export function FigmaFontPicker({
   useEffect(() => {
     if (!open) return
     const onResize = () => updatePopoverPosition()
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null
+      if (target && popoverRef.current?.contains(target)) return
+      updatePopoverPosition()
+    }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
@@ -420,10 +425,12 @@ export function FigmaFontPicker({
       }
     }
     window.addEventListener('resize', onResize)
+    document.addEventListener('scroll', onScroll, true)
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKeyDown, true)
     return () => {
       window.removeEventListener('resize', onResize)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown, true)
     }

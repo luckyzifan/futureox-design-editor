@@ -36,7 +36,17 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       const moved = toolbar.style.left !== left
       if (moved) toolbar.style.left = left
       if (figma && capsule) {
-        const offset = figmaViewCapsuleOffset(canvasBox, moved ? toolbar.getBoundingClientRect() : toolBox, capsule.getBoundingClientRect())
+        const helpBtn = canvas.querySelector<HTMLElement>(':scope > .figma-help-trigger')
+        const helpBox = helpBtn?.getBoundingClientRect()
+        const rightReserve = helpBox && helpBox.width > 0 ? Math.ceil(canvasBox.right - helpBox.left + 8) : 0
+        const offset = figmaViewCapsuleOffset(
+          canvasBox,
+          moved ? toolbar.getBoundingClientRect() : toolBox,
+          capsule.getBoundingClientRect(),
+          16,
+          16,
+          rightReserve,
+        )
         const right = offset ? `${offset.right}px` : ''
         const bottom = offset ? `${offset.bottom}px` : ''
         if (capsule.style.right !== right) capsule.style.right = right

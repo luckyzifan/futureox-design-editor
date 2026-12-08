@@ -10,6 +10,15 @@ body:has(.editor-shell[data-ui-mode="figma"]) :is(
   .frame-preset-backdrop,
   .batch-rename-backdrop,
   .shape-builder-backdrop,
+  .command-search-backdrop,
+  .page-menu,
+  .rotate-copies-floating-layer,
+  .multi-boolean-menu,
+  .figma-font-popover,
+  .nomi-settings-backdrop,
+  .nomi-settings-modal,
+  .nomi-model-popover,
+  .nomi-ctx-ring-tip,
   .local-window-popover
 ) {
   --workspace-panel: #ffffff;
@@ -34,6 +43,15 @@ body:has(.editor-shell[data-ui-mode="figma"]) :is(
   .frame-preset-backdrop,
   .batch-rename-backdrop,
   .shape-builder-backdrop,
+  .command-search-backdrop,
+  .page-menu,
+  .rotate-copies-floating-layer,
+  .multi-boolean-menu,
+  .figma-font-popover,
+  .nomi-settings-backdrop,
+  .nomi-settings-modal,
+  .nomi-model-popover,
+  .nomi-ctx-ring-tip,
   .local-window-popover
 ) {
   --workspace-panel: #ffffff;
@@ -48,6 +66,39 @@ body:has(.editor-shell[data-ui-mode="figma"]) :is(
   --workspace-selected-ink: #004c9e;
   --workspace-danger: #c92a2a;
   --workspace-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-sketch-appearance=dark] body:has(.editor-shell[data-ui-mode="sketch"]) :is(
+  .modal-backdrop,
+  .settings-backdrop,
+  .feature-backdrop,
+  .plugin-panel-backdrop,
+  .frame-preset-backdrop,
+  .batch-rename-backdrop,
+  .shape-builder-backdrop,
+  .command-search-backdrop,
+  .page-menu,
+  .rotate-copies-floating-layer,
+  .multi-boolean-menu,
+  .figma-font-popover,
+  .nomi-settings-backdrop,
+  .nomi-settings-modal,
+  .nomi-model-popover,
+  .nomi-ctx-ring-tip,
+  .local-window-popover
+) {
+  --workspace-panel: #242426;
+  --workspace-text: #f3f3f6;
+  --workspace-muted: #a1a1a8;
+  --workspace-border: #3a3a3d;
+  --workspace-hover: #36363a;
+  --workspace-field: #2e2e31;
+  --workspace-accent: #6e70ff;
+  --workspace-accent-hover: #595bff;
+  --workspace-selected: #383842;
+  --workspace-selected-ink: #ffffff;
+  --workspace-danger: #f0655c;
+  --workspace-shadow: 0 16px 40px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.36);
 }
 
 /* Unified calm backdrop & strict modal z-index tier (1200+) */
@@ -109,7 +160,7 @@ body:has(.editor-shell[data-window-controls="inset"]) :is(.modal-backdrop, .sett
 
 .shortcut-reference {
   z-index: 70;
-  bottom: 62px;
+  bottom: calc(max(82px, var(--floating-toolbar-status-clearance, 82px)) + var(--editor-bottom-chrome, 0px));
   border-radius: 12px;
   box-shadow: var(--workspace-shadow, 0 12px 32px rgba(15, 23, 42, 0.14));
 }
@@ -1318,7 +1369,7 @@ fieldset.dialog-card > legend + * {
 
 .figma-font-popover {
   position: fixed;
-  z-index: 1210;
+  z-index: 980;
   width: 300px;
   max-width: calc(100vw - 16px);
   max-height: min(430px, calc(100vh - 16px));

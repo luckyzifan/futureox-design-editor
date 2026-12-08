@@ -49,13 +49,15 @@ export function placeColorPopover(input: {
   viewportWidth: number
   viewportHeight: number
   inspectorLeft?: number
+  bottomClearance?: number
 }) {
   const gap = 8
   const width = Math.min(252, Math.max(0, input.viewportWidth - 16))
   const docked = input.inspectorLeft === undefined ? input.triggerLeft - width - gap : input.inspectorLeft - gap - width
+  const bottomLimit = Math.max(gap, input.viewportHeight - input.panelHeight - Math.max(gap, input.bottomClearance ?? gap))
   return {
     left: Math.max(gap, Math.min(docked, input.viewportWidth - width - gap)),
-    top: Math.max(gap, Math.min(input.triggerTop, input.viewportHeight - input.panelHeight - gap)),
+    top: Math.max(gap, Math.min(input.triggerTop, bottomLimit)),
   }
 }
 
@@ -327,18 +329,34 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect()
+      const toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
+      const toolbarBox = toolbar?.getBoundingClientRect()
+      const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
+      const width = Math.min(252, Math.max(0, window.innerWidth - 16))
+      const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
+      const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
+      const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
       setPosition(placeColorPopover({
         triggerLeft: rect?.left ?? 8,
         triggerTop: rect?.top ?? 8,
         panelHeight: box?.height || 520,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
-        inspectorLeft: inspectorDockLeft(rect?.left ?? 8, window.innerWidth),
+        inspectorLeft: dockLeft,
+        bottomClearance,
       }))
+    }
+    const onScroll = (event: Event) => {
+      if (panel.current && event.target instanceof Node && panel.current.contains(event.target)) return
+      place()
     }
     place()
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
+    document.addEventListener('scroll', onScroll, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      document.removeEventListener('scroll', onScroll, true)
+    }
   }, [trigger, tab, notation, variablesOpen, namingStyle])
   useLayoutEffect(() => {
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })

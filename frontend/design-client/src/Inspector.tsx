@@ -1688,7 +1688,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </div>
                   <details className="layout-options figma-stroke-advanced" open={hasAdvancedStroke || undefined}>
                     <summary>{locale === 'en' ? 'Advanced stroke' : '高级描边选项'}</summary>
-                    {advancedStrokeBody}
+                    <div className="figma-stroke-advanced-body">{advancedStrokeBody}</div>
                   </details>
                 </div>
               )
