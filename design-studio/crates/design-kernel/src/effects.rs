@@ -144,14 +144,14 @@ pub fn variable_endpoint_tent(
     current.quantize_rgba8();
     let r0 = start_radius as f32;
     let r1 = end_radius as f32;
-    if r0 == r1 && r0 <= 0. {
+    if current.pixels.is_empty() || (r0 == r1 && r0 <= 0.) {
         return Ok(current);
     }
     // The second pass reads pixels the first pass already filtered. Those
     // pixels share this pass's radius only when the first pass ran along the
     // segment. `|b| > |a|` is a vertical segment.
     let passes = if field.b.abs() > field.a.abs() { [false, true] } else { [true, false] };
-    let max_scan = current.rect.w.max(current.rect.h).max(0) as usize;
+    let max_scan = current.rect.w.max(current.rect.h) as usize;
     let _scanline = current.reserve_scratch::<Pixel>(max_scan)?;
     let _prefix = current.reserve_scratch::<[f64; 4]>((max_scan + 1) * 2)?;
     let mut line_pixels = vec![Pixel::default(); max_scan];
@@ -487,7 +487,7 @@ fn tent_blur_impl_core(
     dither_pass2: Option<RasterProfile>,
     trailing_samples: [Option<&[Pixel]>; 2],
 ) -> Result<Surface, String> {
-    if radius <= 0. {
+    if radius <= 0. || current.pixels.is_empty() {
         return Ok(current);
     }
     let reach = radius.ceil() as i32;
@@ -534,7 +534,7 @@ fn tent_blur_impl_core(
     }
     // Both passes share one scanline snapshot and write back in place.
     // Prefix index 0 stays zero; the fill loop rewrites 1..=len each pass.
-    let max_scan = current.rect.w.max(current.rect.h).max(0) as usize;
+    let max_scan = current.rect.w.max(current.rect.h) as usize;
     let _scanline = current.reserve_scratch::<Pixel>(max_scan)?;
     let _prefix = current.reserve_scratch::<[f64; 4]>((max_scan + 1) * 2)?;
     let mut line_pixels = vec![Pixel::default(); max_scan];
@@ -2050,6 +2050,9 @@ pub(crate) fn gaussian_surface_owned(mut out: Surface, sigma: f64, byte: bool) -
 }
 
 fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result<Surface, String> {
+    if out.pixels.is_empty() {
+        return Ok(out);
+    }
     let [width, height] = [out.rect.w as usize, out.rect.h as usize];
     let reach = weights.len() - 1;
     let kernel = (!byte).then(|| crate::rational_filter::RationalKernel::from_q24(weights));
@@ -2148,6 +2151,26 @@ fn small_gaussian_reused_scanline_preserves_transparent_rectangular_edges() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn reused_blur_scratch_is_not_reserved_for_an_empty_surface() {
+    use crate::{gradient_blur::CompositeField, memory::Budget};
+
+    let budget = Budget::new(0);
+    let rect = Rect::new(0, 0, 65_536, 0);
+    let input = Surface::new_in(rect, &budget).unwrap();
+    let field = CompositeField { a: 0.25, b: 0., c: 0., start_count: 4., end_count: 1., smooth: false };
+    let origin = crate::math::Point { x: 0., y: 0. };
+    let blurred = [
+        tent_blur(&input, 3.).unwrap(),
+        variable_endpoint_tent(&input, &field, 1., 3., origin, false).unwrap(),
+        gaussian_surface(&input, 1., true).unwrap(),
+    ];
+    for surface in blurred {
+        assert_eq!(surface.rect, rect);
+        assert!(surface.pixels.is_empty());
     }
 }
 
