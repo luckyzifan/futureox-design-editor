@@ -38,3 +38,8 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.nsi text eol=crlf
+
+# Grant evidence and the diagnostic dictionary are pinned to checkout hashes.
+testing/fixtures/design/io/provenance.json text eol=lf
+testing/fixtures/design/io/generate.py text eol=lf
+frontend/design-client/src/kernel/render-failure-telemetry.ts text eol=lf
