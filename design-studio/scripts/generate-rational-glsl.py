@@ -84,6 +84,12 @@ def translate(source):
         name,kind=p.strip().split(':');return kinds[kind]+' '+name
     source=re.sub(r'fn (\w+)\(([^)]*)\)->([^\s{]+)',lambda m:kinds[m[3]]+' '+m[1]+'('+','.join(parameter(p)for p in m[2].split(',') if p.strip())+')',source)
     source=re.sub(r'var(?:<private>)? (\w+):array<u32,(\d+)>;',r'uint \1[\2];',source)
+    # GLSL puts fixed-array sizes after the name and uses a typed array
+    # constructor. Keep the WGSL initializer and its lane order verbatim.
+    source=re.sub(r'\b(?:let|var) (\w+):array<(u32|i32|f32),([1-9]\d*)>(?==)',
+                  lambda m:f'{kinds[m[2]]} {m[1]}[{m[3]}]',source)
+    source=re.sub(r'\barray<(u32|i32|f32),([1-9]\d*)>(?=\()',
+                  lambda m:f'{kinds[m[1]]}[{m[2]}]',source)
     source=re.sub(r'\b(?:let|var) (\w+):([^=;]+)',lambda m:kinds[m[2]]+' '+m[1],source)
     source=source.replace('bitcast<vec2<u32>>','floatBitsToUint').replace('bitcast<u32>','floatBitsToUint').replace('bitcast<f32>','uintBitsToFloat')
     for a,b in sorted(kinds.items(),key=lambda x:-len(x[0])):
@@ -121,6 +127,7 @@ if __name__=='__main__':
     source=wgsl.split('// BEGIN GENERATED MATERIAL MATH SOURCE\n',1)[1].split('// END GENERATED MATERIAL MATH SOURCE',1)[0]
     text=replace_block(text,'MATERIAL MATH','uint materialSelect(uint a,uint b,bool s){return s?b:a;}\nint materialSelect(int a,int b,bool s){return s?b:a;}\n'+translate(material_source(source)).replace('rfSelect(', 'materialSelect('))
     source=wgsl.split('// BEGIN GENERATED BLEND MATH SOURCE\n',1)[1].split('// END GENERATED BLEND MATH SOURCE',1)[0]
+    source=source.replace('let d=max(addRN(', 'let d:f32=max(addRN(').replace('let k=addRN(', 'let k:f32=addRN(')
     text=replace_block(text,'BLEND MATH',translate(source))
     source=wgsl[wgsl.index('fn blendRN('):wgsl.index('fn fixedLinear(')]
     for name,kind in [('cb','vec3<f32>'),('cs','vec3<f32>'),('components','vec3<f32>'),('m','vec4<f32>'),('left','vec4<f32>'),('middle','vec4<f32>'),('right','vec4<f32>'),('rgb','vec4<f32>')]:

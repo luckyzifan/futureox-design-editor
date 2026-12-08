@@ -55,32 +55,26 @@ uvec4 cvShl128(uvec4 v,uint shift){
  if(shift==0u){return v;}
  uint words=shift>>5u;uint bits=shift&31u;
  uvec4 res=uvec4(0u,0u,0u,0u);
- for(uint i=0u;i<4u;i=i+1u){
-  if(i>=words){
-   uint src=i-words;
-   uint word=v[src]<<bits;
-   if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}
-   res[i]=word;
-  }
- }
+ {if(0u>=words){uint src=0u-words;uint word=v[src]<<bits;if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}res.x=word;}}
+ {if(1u>=words){uint src=1u-words;uint word=v[src]<<bits;if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}res.y=word;}}
+ {if(2u>=words){uint src=2u-words;uint word=v[src]<<bits;if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}res.z=word;}}
+ {if(3u>=words){uint src=3u-words;uint word=v[src]<<bits;if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}res.w=word;}}
  return res;
 }
 uvec4 cvAdd128(uvec4 a,uvec4 b){
  uvec4 res=uvec4(0u,0u,0u,0u);uint carry=0u;
- for(uint i=0u;i<4u;i=i+1u){
-  uint s0=a[i]+b[i];uint s1=s0+carry;
-  carry=rfSelect(0u,1u,s0<a[i]||s1<s0);
-  res[i]=s1;
- }
+ {uint s0=a.x+b.x;uint s1=s0+carry;carry=rfSelect(0u,1u,s0<a.x||s1<s0);res.x=s1;}
+ {uint s0=a.y+b.y;uint s1=s0+carry;carry=rfSelect(0u,1u,s0<a.y||s1<s0);res.y=s1;}
+ {uint s0=a.z+b.z;uint s1=s0+carry;carry=rfSelect(0u,1u,s0<a.z||s1<s0);res.z=s1;}
+ {uint s0=a.w+b.w;uint s1=s0+carry;carry=rfSelect(0u,1u,s0<a.w||s1<s0);res.w=s1;}
  return res;
 }
 uvec4 cvSub128(uvec4 a,uvec4 b){
  uvec4 res=uvec4(0u,0u,0u,0u);uint borrow=0u;
- for(uint i=0u;i<4u;i=i+1u){
-  uint d0=a[i]-b[i];uint d1=d0-borrow;
-  borrow=rfSelect(0u,1u,a[i]<b[i]||d0<borrow);
-  res[i]=d1;
- }
+ {uint d0=a.x-b.x;uint d1=d0-borrow;borrow=rfSelect(0u,1u,a.x<b.x||d0<borrow);res.x=d1;}
+ {uint d0=a.y-b.y;uint d1=d0-borrow;borrow=rfSelect(0u,1u,a.y<b.y||d0<borrow);res.y=d1;}
+ {uint d0=a.z-b.z;uint d1=d0-borrow;borrow=rfSelect(0u,1u,a.z<b.z||d0<borrow);res.z=d1;}
+ {uint d0=a.w-b.w;uint d1=d0-borrow;borrow=rfSelect(0u,1u,a.w<b.w||d0<borrow);res.w=d1;}
  return res;
 }
 bool cvGe128(uvec4 a,uvec4 b){
@@ -176,10 +170,10 @@ uvec3 cvWidth(uint integer,uvec2 right,uvec2 left){
  if(aNeg==cNeg){return cvRound128(ab,abTopLocal,q+int(abTopLocal),true,false);}
  uint guard=abTopLocal-53u;uint gw=guard>>5u;uint gb=guard&31u;
  uvec4 tail=uvec4(0u,0u,0u,0u);
- for(uint j=0u;j<4u;j=j+1u){
-  if(j<gw){tail[j]=ab[j];}
-  else if(j==gw){tail[j]=ab[j]&((1u<<gb)-1u);}
- }
+ {if(0u<gw){tail.x=ab.x;}else if(0u==gw){tail.x=ab.x&((1u<<gb)-1u);}}
+ {if(1u<gw){tail.y=ab.y;}else if(1u==gw){tail.y=ab.y&((1u<<gb)-1u);}}
+ {if(2u<gw){tail.z=ab.z;}else if(2u==gw){tail.z=ab.z&((1u<<gb)-1u);}}
+ {if(3u<gw){tail.w=ab.w;}else if(3u==gw){tail.w=ab.w&((1u<<gb)-1u);}}
  bool forceSticky=false;bool tailBorrow=false;
  if(cvIsZero128(tail)){tailBorrow=true;}
  else{
@@ -193,10 +187,10 @@ uvec3 cvWidth(uint integer,uvec2 right,uvec2 left){
    else if(scaled.y<t2.y||(scaled.y==t2.y&&scaled.x<t2.x)){tailBorrow=true;}
    else{
     // Exact tail cancellation: zero out ab's tail so cvRound128 sees sticky==false.
-    for(uint j=0u;j<4u;j=j+1u){
-     if(j<gw){ab[j]=0u;}
-     else if(j==gw){ab[j]=ab[j]&~((1u<<gb)-1u);}
-    }
+    if(0u<gw){ab.x=0u;}else if(0u==gw){ab.x=ab.x&~((1u<<gb)-1u);}
+    if(1u<gw){ab.y=0u;}else if(1u==gw){ab.y=ab.y&~((1u<<gb)-1u);}
+    if(2u<gw){ab.z=0u;}else if(2u==gw){ab.z=ab.z&~((1u<<gb)-1u);}
+    if(3u<gw){ab.w=0u;}else if(3u==gw){ab.w=ab.w&~((1u<<gb)-1u);}
    }
   }
  }
