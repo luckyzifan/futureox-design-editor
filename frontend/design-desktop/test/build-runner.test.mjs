@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { quoteForCmd, resolveCommand, runBuildCommand, spawnPlan } from '../scripts/lib/run-command.mjs'
 import { runBoundedCommand } from '../../../scripts/lib/bounded-command.mjs'
+import { buildProfile, buildTarget, cargoArtifactDirectory, targetDetails } from '../scripts/build-inputs.mjs'
+import { installSidecar, peFileArchitecture, peMachineArchitecture } from '../scripts/install-sidecar.mjs'
 
 async function toolDirectory(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'fx-run-command-'))
@@ -69,4 +71,73 @@ test('a missing tool, an empty PATH, and a failing command fail loudly', async t
   }), /ENOENT/)
   const plan = spawnPlan('bash', ['--list'], { platform: 'linux', env: { PATH: shims } })
   assert.deepEqual(plan, { command: 'bash', args: ['--list'], shell: false })
+})
+
+test('the native build target is the host unless --target or CARGO_BUILD_TARGET names one', () => {
+  // No triple: every path and artifact stays exactly the host build.
+  assert.equal(buildTarget([], {}), null)
+  assert.deepEqual(targetDetails(null, 'win32', 'x64'), { platform: 'win32', arch: 'x64', windows: true })
+  assert.equal(cargoArtifactDirectory('C:\\design\\target', null, 'release'), path.join('C:\\design\\target', 'release'))
+  assert.equal(buildProfile(['--release']), 'release')
+
+  assert.equal(buildTarget(['--target', 'aarch64-pc-windows-msvc'], {}), 'aarch64-pc-windows-msvc')
+  assert.equal(buildTarget(['--target=x86_64-pc-windows-msvc'], {}), 'x86_64-pc-windows-msvc')
+  assert.equal(buildTarget([], { CARGO_BUILD_TARGET: 'aarch64-pc-windows-msvc' }), 'aarch64-pc-windows-msvc')
+  assert.deepEqual(targetDetails('aarch64-pc-windows-msvc', 'win32', 'x64'), { platform: 'win32', arch: 'arm64', windows: true })
+  assert.deepEqual(targetDetails('x86_64-pc-windows-msvc', 'win32', 'x64'), { platform: 'win32', arch: 'x64', windows: true })
+  assert.deepEqual(targetDetails('aarch64-apple-darwin', 'win32', 'x64'), { platform: 'darwin', arch: 'arm64', windows: false })
+  // Cargo writes the triple into the artifact path for a cross build only.
+  assert.equal(cargoArtifactDirectory('C:\\design\\target', 'aarch64-pc-windows-msvc', 'release'),
+    path.join('C:\\design\\target', 'aarch64-pc-windows-msvc', 'release'))
+
+  assert.throws(() => buildTarget(['--target'], {}), /requires a Rust target triple/)
+  assert.throws(() => buildTarget(['--target', '--release'], {}), /requires a Rust target triple/)
+  assert.throws(() => buildTarget(['--target=a', '--target=b'], {}), /Choose one --target/)
+  assert.throws(() => buildTarget(['--target=aarch64-pc-windows-msvc'], { CARGO_BUILD_TARGET: 'x86_64-pc-windows-msvc' }), /not both/)
+  assert.throws(() => buildTarget(['--target=../../etc'], {}), /Unsupported Rust target triple/)
+  assert.throws(() => targetDetails('x86_64-unknown-freebsd', 'win32', 'x64'), /Unsupported Rust target platform/)
+  assert.throws(() => targetDetails('riscv64-pc-windows-msvc', 'win32', 'x64'), /Unsupported Rust target architecture/)
+})
+
+/** A minimal but structurally valid PE32+ header: MZ, e_lfanew, PE signature, Machine. */
+function peHeader(machine, { lfanew = 0x80 } = {}) {
+  const buffer = Buffer.alloc(4096)
+  buffer.writeUInt16LE(0x5a4d, 0) // "MZ"
+  buffer.writeUInt32LE(lfanew, 60) // e_lfanew
+  buffer.writeUInt32LE(0x4550, lfanew) // "PE\0\0"
+  buffer.writeUInt16LE(machine, lfanew + 4)
+  buffer.writeUInt16LE(0x20b, lfanew + 24) // PE32+ optional header magic
+  return buffer
+}
+
+test('a staged sidecar must carry the architecture the build targets', async t => {
+  assert.equal(peMachineArchitecture(peHeader(0x8664)), 'x64')
+  assert.equal(peMachineArchitecture(peHeader(0xaa64)), 'arm64')
+  assert.equal(peMachineArchitecture(peHeader(0x14c)), 'x86')
+  // A script or Mach-O sidecar has no PE header to compare and is not rejected.
+  assert.equal(peMachineArchitecture(Buffer.from('#!/bin/sh\nexit 0\n')), null)
+  assert.equal(peMachineArchitecture(Buffer.from('')), null)
+  assert.throws(() => peMachineArchitecture(peHeader(0x1c0)), /Unsupported PE machine/)
+  const noSignature = peHeader(0x8664)
+  noSignature.writeUInt32LE(0, 0x80)
+  assert.throws(() => peMachineArchitecture(noSignature), /Missing PE signature/)
+
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-sidecar-pe-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const arm = path.join(root, 'backend-arm64.exe')
+  await writeFile(arm, peHeader(0xaa64))
+  assert.equal(await peFileArchitecture(arm), 'arm64')
+
+  const destination = path.join(root, 'backend.exe')
+  await assert.rejects(installSidecar(arm, destination, { expectedArch: 'x64' }), /is a arm64 image, expected x64/)
+  await assert.rejects(readFile(destination), /ENOENT/)
+  await installSidecar(arm, destination, { expectedArch: 'arm64' })
+  assert.equal((await readFile(destination)).readUInt16LE(0x84), 0xaa64)
+
+  // A JavaScript sidecar is staged unexamined under any expected architecture.
+  const script = path.join(root, 'tool.mjs')
+  await writeFile(script, 'console.log(1)\n')
+  const staged = path.join(root, 'staged.mjs')
+  await installSidecar(script, staged, { expectedArch: 'x64' })
+  assert.equal(await readFile(staged, 'utf8'), 'console.log(1)\n')
 })
