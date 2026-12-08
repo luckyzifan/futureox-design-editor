@@ -121,9 +121,11 @@ impl BackendError {
             | "IO_ERROR"
             | "WORKSPACE_ERROR"
             | "WORKSPACE_UNAVAILABLE"
+            | "WORKSPACE_JOURNAL_UNAVAILABLE"
             | "CATALOG_ERROR"
             | "CATALOG_UNAVAILABLE"
             | "AUTOMATION_STORAGE_ERROR"
+            | "PLUGIN_STORAGE_JOURNAL_UNAVAILABLE"
             | "PLUGIN_STORAGE_FAILED" => "io_error",
             "WORKSPACE_NOT_FOUND" | "NOT_FOUND" | "FONT_NOT_FOUND" => "not_found",
             "WORKSPACE_DELETED" => "deleted",
@@ -257,6 +259,7 @@ impl Backend {
             "WORKSPACE_WRITE_FAILED" => "WORKSPACE_WRITE_FAILED",
             "WORKSPACE_MIGRATION" => "WORKSPACE_MIGRATION",
             "WORKSPACE_BUSY" => "WORKSPACE_BUSY",
+            "WORKSPACE_JOURNAL_UNAVAILABLE" => "WORKSPACE_JOURNAL_UNAVAILABLE",
             _ => "WORKSPACE_ERROR",
         });
         self
@@ -268,6 +271,12 @@ impl Backend {
             return BackendError::new(
                 reason,
                 "Local workspace storage is full. Free space and reopen the workspace to recover the last committed revision. The database is retained.",
+            );
+        }
+        if reason == "WORKSPACE_JOURNAL_UNAVAILABLE" {
+            return BackendError::new(
+                reason,
+                "This location cannot provide the write-ahead journal the local document library requires. Move the library to a local disk volume and reopen it; network shares and some removable file systems are unsupported. The existing library was not modified.",
             );
         }
         BackendError::new(

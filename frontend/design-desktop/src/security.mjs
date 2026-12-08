@@ -102,6 +102,7 @@ export function resultError(error) {
     SOURCE_STORAGE_FULL: '源工作副本空间不足，这次没有写入。原文件和上一份一致副本都未改动。',
     SOURCE_WRITE_FAILED: '源工作副本没有写入。原文件和上一份一致副本都未改动。',
     WORKSPACE_UNAVAILABLE: '本机文档库不可用，当前画布已保留，可另存为便携文件。',
+    WORKSPACE_JOURNAL_UNAVAILABLE: '此位置无法提供本机文档库所需的预写日志。请把文档库移到本地磁盘后重开；网络共享和部分可移动磁盘不受支持。原数据库未修改。',
     WORKSPACE_NOT_FOUND: '本机文档或版本不存在。',
     WORKSPACE_INVALID: '本机文档库无法读取，原数据库已保留。',
     WORKSPACE_FUTURE_VERSION: '本机文档库来自更新的应用版本，原数据库已保留。',

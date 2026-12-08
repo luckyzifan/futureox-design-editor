@@ -221,6 +221,15 @@ fn db(error: sqlx::Error) -> BackendError {
     };
     BackendError::new(code, message)
 }
+/// The reopen reserve, checkpoint, and read-only replay all assume committed
+/// frames sit in a WAL, so a volume that refuses WAL is refused explicitly
+/// rather than run in rollback-journal mode with different recovery rules.
+fn journal_unavailable() -> BackendError {
+    BackendError::new(
+        "WORKSPACE_JOURNAL_UNAVAILABLE",
+        "This location cannot provide the write-ahead journal the local document library requires. Move the library to a local disk volume and reopen it; network shares and some removable file systems are unsupported. The existing library was not modified.",
+    )
+}
 fn migration_failure(error: BackendError) -> BackendError {
     match error.code {
         "WORKSPACE_STORAGE_FULL" | "WORKSPACE_WRITE_FAILED" | "WORKSPACE_BUSY" | "WORKSPACE_FUTURE_SCHEMA" | "WORKSPACE_MIGRATION" => error,
@@ -817,10 +826,7 @@ impl WorkspaceStore {
                 .await
                 .map_err(db)?;
             if !journal.eq_ignore_ascii_case("wal") {
-                return Err(BackendError::new(
-                    "WORKSPACE_ERROR",
-                    "WAL journal mode is unavailable; workspace retained",
-                ));
+                return Err(journal_unavailable());
             }
             Ok(())
         }
@@ -1099,10 +1105,7 @@ impl WorkspaceStore {
             .map_err(db)?;
         if !journal.eq_ignore_ascii_case("wal") {
             fresh.close().await;
-            return Err(BackendError::new(
-                "WORKSPACE_ERROR",
-                "WAL journal mode is unavailable; workspace retained",
-            ));
+            return Err(journal_unavailable());
         }
         let old = {
             let mut slot = self.pool.lock().await;
