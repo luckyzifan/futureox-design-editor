@@ -13,7 +13,7 @@ import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
@@ -155,6 +155,7 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientStopPoint, gradientSupportsCrossAxis, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEditing, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { ellipseArcClosed, ellipseHandlePoints, rectangleCornerIndices, shapeParameterCaption, showEllipseHandles, showPolygonStarHandles } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -209,6 +210,7 @@ type FrameTitleEditState = {
   initial: string
 }
 type CanvasPointerInput = React.PointerEvent | PointerEvent
+const shapeParameters = new Set(['arcStart', 'arcSweep', 'arcInner', 'cornerRadius', 'points', 'innerRadius'])
 type Drag = {
   renderFallbackCount?: number
   actionSamples?: number
@@ -354,9 +356,10 @@ class PresentedSignal {
     this.listeners.forEach((listener) => listener())
   }
 }
-function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, centered = false, tone = 'paper' }: {
+function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, centered = false, tone = 'paper', chipFill }: {
   testId: string; x: number; y: number; text: string; size: number; zoom: number; fill: string; opacity: number; centered?: boolean
   tone?: 'paper' | 'accent' | 'measure'
+  chipFill?: string
 }) {
   const width = selectionChromeChipWidth(text, size), pad = tone === 'measure' ? DISTANCE_PILL_PAD_X : 6
   const boxW = (width + pad * 2) / zoom, boxH = (size + (tone === 'measure' ? DISTANCE_PILL_EXTRA_HEIGHT : 8)) / zoom
@@ -365,7 +368,7 @@ function SelectionChromeChip({ testId, x, y, text, size, zoom, fill, opacity, ce
     : tone === 'measure' ? 'selection-chrome-frame measurement-distance-pill'
     : 'selection-chrome-frame'
   return <g data-testid={testId} data-pill={tone} opacity={opacity} pointerEvents="none">
-    <rect className={frame} vectorEffect="non-scaling-stroke"
+    <rect className={frame} vectorEffect="non-scaling-stroke" style={tone === 'accent' && chipFill ? { fill: chipFill } : undefined}
       x={centered ? x - boxW / 2 : x - pad / zoom} y={y - (size + (tone === 'measure' ? DISTANCE_PILL_BASELINE_LEAD : 3)) / zoom}
       width={boxW} height={boxH} rx={(tone === 'measure' ? DISTANCE_PILL_RADIUS : 4) / zoom} />
     <text x={x} y={y} textAnchor={centered ? 'middle' : 'start'} fontSize={size / zoom} fill={textFill}>{text}</text>
@@ -390,6 +393,40 @@ function SelectionResizeHandle({ handle, figma, opacity, onPointerDown, project 
     <polygon data-selection-resize-inset={handle.index} points={points(handle.resizeInsetPoints)}
       fill={figma ? 'white' : selectionStroke('sketch')} shapeRendering="crispEdges" pointerEvents="none" />
   </g>
+}
+
+function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize, project }: {
+  handles: ReturnType<typeof selectionHandles>
+  figma: boolean
+  zoom: number
+  opacity?: number
+  project?: (point: Point) => Point
+  onResize: (event: React.PointerEvent<SVGCircleElement | SVGPolygonElement>, index: number) => void
+}) {
+  if (figma) return handles.map(handle =>
+    <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} figma opacity={opacity} project={project}
+      onPointerDown={event => onResize(event, handle.index)} />)
+  const screen = !!project
+  const outer = screen ? SELECTION_HANDLE_PX / 2 : SELECTION_HANDLE_PX / 2 / zoom
+  const inner = screen ? SELECTION_HANDLE_PX / 2 - 1 : (SELECTION_HANDLE_PX / 2 - 1) / zoom
+  const place = (point: Point) => project ? project(point) : point
+  const knob = (index: number, point: Point, cursor: string) => {
+    const at = place(point)
+    return <g key={index} opacity={opacity}>
+      <circle data-testid={`resize-${index}`} cx={at.x} cy={at.y} r={outer}
+        fill="#ffffff" stroke="none" pointerEvents="all" style={{ cursor }}
+        onPointerDown={event => onResize(event, index)} />
+      <circle data-selection-resize-inset={index} cx={at.x} cy={at.y} r={Math.max(inner, outer * 0.25)}
+        fill={selectionStroke('sketch')} pointerEvents="none" />
+    </g>
+  }
+  return handles.map(handle => {
+    const mid = { x: (handle.point.x + handle.next.x) / 2, y: (handle.point.y + handle.next.y) / 2 }
+    return <g key={handle.index}>
+      {knob(handle.index, handle.point, handle.resizeCursor)}
+      {knob(handle.index + 4, mid, handle.edgeCursor)}
+    </g>
+  })
 }
 
 function MeasurementGuides({ measurements, labels, zoom, hidden, crisp, testId = 'canvas-measurement', pillPrefix = 'canvas-distance-pill' }: {
@@ -4690,7 +4727,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             e.target.closest(canvasChromeSelector) || shortcutTargetOwnsKeyboard(e.target)) return
         cancelQueuedMove(); start(e, 'marquee'); e.stopPropagation()
       }}
-      onPointerDown={(e) => { if (!drag.current) cancelQueuedMove(); start(e) }}
+      onPointerDown={(e) => {
+        // A handle that already claimed this pointer must keep its gesture.
+        if (drag.current) return
+        cancelQueuedMove()
+        start(e)
+      }}
       onPointerMoveCapture={e => {
         if ((e.target as Element).closest('[data-frame-adjacent]')) return
         // Scrollbar gestures stop propagation. Clear a previous canvas
@@ -5490,13 +5532,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   points={h.rotatePoints.map(p=>`${p.x},${p.y}`).join(' ')} fill="transparent" pointerEvents="all"
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
-              {zoom <= 16 && showTransformHandles && drawnHandles.map(handle =>
-                <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom}
-                  figma={uiMode === 'figma'} opacity={documentChromeOpacity}
-                  onPointerDown={event => {
-                    event.stopPropagation()
-                    start(event, 'resize', handle.index)
-                  }} />)}
+              {zoom <= 16 && showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
+                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity}
+                onResize={(event, index) => {
+                  event.stopPropagation()
+                  start(event, 'resize', index)
+                }} />}
               {zoom <= 16 && showTransformHandles&&origin.current.visible&&(()=>{const p=drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld();return <g
                 data-testid="rotation-origin" style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
@@ -5508,23 +5549,36 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               {showTransformHandles && state.tool !== 'scale' && chromeSelected.length === 1 && ['ellipse', 'polygon', 'star'].includes(chromeDocument.nodes[chromeSelected[0].id].kind) && !chromeDocument.nodes[chromeSelected[0].id].network && (() => {
                 const n = chromeDocument.nodes[chromeSelected[0].id]
                 const angle = Math.PI / n.points - Math.PI / 2
-                const arc = n.arc ?? { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
-                const onEllipse = (angle: number, radius: number) => ({ x: n.width / 2 + Math.cos(angle) * n.width / 2 * radius, y: n.height / 2 + Math.sin(angle) * n.height / 2 * radius })
-                const handles: { field: NonNullable<Drag['parameter']>; point: Point; history: string; title: string }[] = n.kind === 'ellipse' ? [
-                  { field: 'arcStart', point: onEllipse(arc.startAngle, 0.85), history: '拖动调整圆弧起始角', title: chromeCopy.arcStart },
-                  { field: 'arcSweep', point: onEllipse(arc.startAngle + arc.sweepAngle, 1), history: '拖动调整圆弧扫过角', title: chromeCopy.arcSweep },
-                  { field: 'arcInner', point: onEllipse(arc.startAngle + arc.sweepAngle / 2, Math.max(0.15, arc.innerRadius)), history: '拖动调整圆环内径', title: chromeCopy.arcInner },
-                ] : [
-                  { field: 'cornerRadius', point: { x: n.width / 2, y: Math.min(n.height / 3, 12 + (n.cornerRadius ?? 0)) }, history: '拖动调整顶点圆角', title: chromeCopy.cornerRadiusHandle },
-                  { field: 'points', point: { x: n.width, y: n.height / 2 }, history: '拖动调整顶点数量', title: chromeCopy.vertexCount },
-                  ...(n.kind === 'star' ? [{ field: 'innerRadius' as const,
-                    point: { x: n.width / 2 + Math.cos(angle) * n.width / 2 * n.innerRadius, y: n.height / 2 + Math.sin(angle) * n.height / 2 * n.innerRadius },
-                    history: '拖动调整星形内半径', title: chromeCopy.starInner }] : []),
-                ]
+                const liveDrag = drag.current
+                const draggingShape = liveDrag?.kind === 'parameter' && liveDrag.node?.id === n.id &&
+                  liveDrag.parameter !== undefined && shapeParameters.has(liveDrag.parameter)
+                if (liveDrag && !draggingShape) return null
+                const hovered = hover === n.id
+                const handles: { field: NonNullable<Drag['parameter']>; point: Point; history: string; title: string }[] = []
+                if (n.kind === 'ellipse') {
+                  const closed = ellipseArcClosed(n.arc)
+                  if (!showEllipseHandles(closed, hovered, draggingShape)) return null
+                  const copy = {
+                    arcStart: ['拖动调整圆弧起始角', chromeCopy.arcStart],
+                    arcSweep: ['拖动调整圆弧扫过角', chromeCopy.arcSweep],
+                    arcInner: ['拖动调整圆环内径', chromeCopy.arcInner],
+                  } as const
+                  for (const handle of ellipseHandlePoints(n.width, n.height, n.arc, closed, 14 / zoom))
+                    handles.push({ field: handle.field, point: handle.point, history: copy[handle.field][0], title: copy[handle.field][1] })
+                } else if (showPolygonStarHandles(hovered, draggingShape)) {
+                  handles.push(
+                    { field: 'cornerRadius', point: { x: n.width / 2, y: Math.min(n.height / 3, 12 + (n.cornerRadius ?? 0)) }, history: '拖动调整顶点圆角', title: chromeCopy.cornerRadiusHandle },
+                    { field: 'points', point: { x: n.width, y: n.height / 2 }, history: '拖动调整顶点数量', title: chromeCopy.vertexCount },
+                    ...(n.kind === 'star' ? [{ field: 'innerRadius' as const,
+                      point: { x: n.width / 2 + Math.cos(angle) * n.width / 2 * n.innerRadius, y: n.height / 2 + Math.sin(angle) * n.height / 2 * n.innerRadius },
+                      history: '拖动调整星形内半径', title: chromeCopy.starInner }] : []),
+                  )
+                }
+                if (!handles.length) return null
                 return handles.map(({ field, point, history, title }) => {
                   const p = apply(chromeSelected[0].matrix, point)
                   return <circle key={field} data-testid={`shape-${field}-handle`} data-node-id={n.id} cx={p.x} cy={p.y} r={5 / zoom}
-                    fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: field === 'points' ? 'ns-resize' : 'crosshair' }}
+                    fill="white" stroke={selectionColor} strokeWidth={1 / zoom} style={{ cursor: field === 'points' ? 'ns-resize' : 'crosshair' }}
                     onPointerDown={e => {
                       e.stopPropagation(); start(e, 'parameter', undefined, n.id)
                       if (drag.current?.kind === 'parameter') { drag.current.parameter = field; editor.begin(history) }
@@ -5618,7 +5672,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 const marks: React.ReactNode[] = []
                 // Zero-radius rectangles must still support direct corner rounding.
                 if (rectangleCornerTarget(n) && !(uiMode === 'sketch' && n.autoCorners)) {
-                  const corners: readonly CornerIndex[] = uiMode === 'figma' && n.radii.every(radius => radius === n.radii[0]) ? [0] : [0, 1, 2, 3]
+                  const cornerDrag = drag.current?.kind === 'parameter' && drag.current.parameter === 'rectangleCorner' && drag.current.node?.id === n.id
+                  const corners = rectangleCornerIndices(uiMode, n.radii, hover === n.id, !!cornerDrag)
                   corners.forEach((index) => {
                     const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
                     marks.push(<circle key={`corner-${index}`}
@@ -5732,11 +5787,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 }
                 return marks.length ? <g data-testid="material-handles">{marks}</g> : null
               })()}
-              {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent"
+              {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent" chipFill={selectionColor}
                 x={chromeSelectionBox.x + chromeSelectionBox.width / 2}
                 y={chromeSelectionBox.y + chromeSelectionBox.height + 21 / zoom}
                 text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeSelectionBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
                 size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />}
+              {(() => {
+                const live = drag.current
+                if (!live || live.kind !== 'parameter' || !live.sampledMovement || !live.node || !cursorPoint.current) return null
+                const node = editor.state.doc.nodes[live.node.id]
+                const text = node && shapeParameterCaption(live.parameter, node, live.handle, locale)
+                if (!text) return null
+                return <SelectionChromeChip testId="shape-parameter-readout" opacity={1} tone="accent" chipFill={selectionColor}
+                  x={cursorPoint.current.x + 16 / zoom} y={cursorPoint.current.y - 18 / zoom}
+                  text={text} size={11} zoom={zoom} fill={SIZE_PILL_TEXT} />
+              })()}
               {(overlay.commands.labels ?? []).filter(label => label.kind === 'selection-name').map(label => (
                 <SelectionChromeChip key="selection-name" testId="canvas-selection-name" opacity={gpuOverlay ? 0 : 1}
                   x={label.anchor.x} y={label.anchor.y + label.offset.y / zoom}
@@ -5788,13 +5853,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   points={h.rotatePoints.map(p=>{ const s = toScreen(p); return `${s.x},${s.y}` }).join(' ')} fill="transparent" pointerEvents="all"
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
-              {showTransformHandles && drawnHandles.map(handle =>
-                <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} project={toScreen}
-                  figma={uiMode === 'figma'} opacity={documentChromeOpacity}
-                  onPointerDown={event => {
-                    event.stopPropagation()
-                    start(event, 'resize', handle.index)
-                  }} />)}
+              {showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
+                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity} project={toScreen}
+                onResize={(event, index) => {
+                  event.stopPropagation()
+                  start(event, 'resize', index)
+                }} />}
               {showTransformHandles&&origin.current.visible&&(()=>{const p=toScreen(drag.current?.kind==='rotate'?drag.current.rotationCenter!:originWorld());return <g
                 data-testid="rotation-origin" transform={`translate(${p.x} ${p.y})`} style={{cursor:'move'}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'pivot')}} onDoubleClick={e=>{e.stopPropagation();setOrigin({x:.5,y:.5},true)}}>
