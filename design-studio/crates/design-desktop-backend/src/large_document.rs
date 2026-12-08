@@ -1142,6 +1142,17 @@ enum HistoryRollback {
     },
 }
 
+fn restore_edit_history(undo: &mut Vec<State>, mut evicted_undo: Vec<State>) -> State {
+    // Eviction removes oldest entries first. If nothing remains, the last
+    // eviction captured the original current state.
+    let previous = undo.pop().or_else(|| evicted_undo.pop()).expect("previous edit state was journaled");
+    if !evicted_undo.is_empty() {
+        evicted_undo.append(undo);
+        *undo = evicted_undo;
+    }
+    previous
+}
+
 fn commit(
     s: &mut Session,
     mut next: State,
@@ -1239,16 +1250,11 @@ fn commit(
     if let Err(error) = result {
         match rollback {
             HistoryRollback::PushEdit {
-                mut evicted_undo,
+                evicted_undo,
                 previous_redo,
             } => {
-                let restored_state = s.undo.pop().expect("pushed edit state");
-                if !evicted_undo.is_empty() {
-                    evicted_undo.append(&mut s.undo);
-                    s.undo = evicted_undo;
-                }
+                s.state = restore_edit_history(&mut s.undo, evicted_undo);
                 s.redo = previous_redo;
-                s.state = restored_state;
             }
             HistoryRollback::Undo { popped_undo } => {
                 let restored_state = s.redo.pop().expect("pushed redo state");
