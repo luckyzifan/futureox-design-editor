@@ -1926,6 +1926,8 @@ footer button {
 .canvas-hotspot { cursor: crosshair; }
 
 .node-export-setting { display:grid; grid-template-columns:1fr 60px; gap:6px; margin:8px 0; }
+.node-export-scale-preset { display:block; width:100%; margin-top:8px; }
+.node-export-span { grid-column:1 / -1; }
 .node-export-encoding { display:flex; align-items:center; gap:8px; margin:8px 0; }
 .node-export-encoding select { flex:1; min-width:0; }
 .node-export-setting input { min-width:0; }

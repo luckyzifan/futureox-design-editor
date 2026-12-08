@@ -1,0 +1,82 @@
+import type { SketchExportSize } from './export-metadata'
+import type { ExportSetting } from './model'
+
+/** Sketch keeps every executable preset plus the round-trip EPS marker.
+ * Figma's export row is PNG, JPG, SVG, and PDF. */
+export const SKETCH_LAYER_EXPORT_FORMATS = [
+  'png', 'svg', 'jpeg', 'jpg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic', 'eps',
+] as const satisfies readonly ExportSetting['format'][]
+
+export const FIGMA_LAYER_EXPORT_FORMATS = [
+  'png', 'jpeg', 'svg', 'pdf',
+] as const satisfies readonly ExportSetting['format'][]
+
+export function layerExportFormatOptions(
+  figmaMode: boolean,
+  current: ExportSetting['format'],
+): ExportSetting['format'][] {
+  if (!figmaMode) return [...SKETCH_LAYER_EXPORT_FORMATS]
+  const options: ExportSetting['format'][] = [...FIGMA_LAYER_EXPORT_FORMATS]
+  if (!options.includes(current)) options.push(current)
+  return options
+}
+
+export function layerExportFormatLabel(
+  format: ExportSetting['format'],
+  figmaMode: boolean,
+  tr: (value: string) => string,
+): string {
+  switch (format) {
+    case 'png': return 'PNG'
+    case 'svg': return 'SVG'
+    case 'jpeg': return figmaMode ? 'JPG' : 'JPEG'
+    case 'jpg': return tr('JPG（Sketch）')
+    case 'webp': return 'WebP'
+    case 'pdf': return 'PDF'
+    case 'pdf-vector': return tr('PDF（矢量）')
+    case 'tiff': return 'TIFF'
+    case 'heic': return 'HEIC'
+    case 'eps': return tr('EPS（仅 Sketch 往返）')
+    default: return format
+  }
+}
+
+export const FIGMA_EXPORT_SCALE_PRESETS: readonly SketchExportSize[] = [
+  { unit: 'x', value: 0.5 },
+  { unit: 'x', value: 0.75 },
+  { unit: 'x', value: 1 },
+  { unit: 'x', value: 1.5 },
+  { unit: 'x', value: 2 },
+  { unit: 'x', value: 3 },
+  { unit: 'x', value: 4 },
+  { unit: 'w', value: 512 },
+  { unit: 'h', value: 512 },
+]
+
+export function exportScalePresetId(size: SketchExportSize): string {
+  return size.unit === 'x' ? `${size.value}x` : `${size.value}${size.unit}`
+}
+
+export function matchingExportScalePreset(size: SketchExportSize): string {
+  const id = exportScalePresetId(size)
+  return FIGMA_EXPORT_SCALE_PRESETS.some(preset => exportScalePresetId(preset) === id) ? id : ''
+}
+
+/** Figma fills @2x (and the other multiplier suffixes) only for its scale presets. */
+export function figmaMultiplierSuffix(value: number): string | undefined {
+  if (value === 1) return ''
+  if (value === 0.5 || value === 0.75 || value === 1.5 || value === 2 || value === 3 || value === 4)
+    return `@${value}x`
+  return undefined
+}
+
+/** Keep a hand-written suffix. Replace only an empty suffix or the suffix of the previous preset. */
+export function nextFigmaExportSuffix(current: string, previous: SketchExportSize, next: SketchExportSize): string {
+  const previousAuto = previous.unit === 'x' ? figmaMultiplierSuffix(previous.value) : undefined
+  const automatic = previousAuto !== undefined && current === previousAuto
+  if (next.unit !== 'x') return automatic ? '' : current
+  const auto = figmaMultiplierSuffix(next.value)
+  if (auto === undefined) return current
+  if (current === '' || automatic) return auto
+  return current
+}
