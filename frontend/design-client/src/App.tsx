@@ -1517,7 +1517,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         event.stopPropagation()
         return
       }
-      if ((!editable || componentSearchFocused) && onMac && event.ctrlKey && !event.metaKey && !event.altKey &&
+      if ((!editable || componentSearchFocused) && !event.shiftKey && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {
           event.preventDefault()
@@ -2428,7 +2428,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <UiModeSwitch disabled={editor.interactionActive || s.busy} />
           <button className="sketch-asset-switch" type="button"
             aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
-            title={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas · ⌃1' : '显示画布 · ⌃1') : (locale === 'en' ? 'Show assets · ⌃2' : '显示资源 · ⌃2')}
+            title={sketchComponentsVisible
+              ? (locale === 'en' ? `Show canvas · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}` : `显示画布 · ${shortcutContext.platform === 'mac' ? '⌃1' : 'Ctrl+1'}`)
+              : (locale === 'en' ? `Show assets · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}` : `显示资源 · ${shortcutContext.platform === 'mac' ? '⌃2' : 'Ctrl+2'}`)}
             aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
             <Box size={20} />
           </button>
