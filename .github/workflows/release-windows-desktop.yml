@@ -133,7 +133,7 @@ jobs:
         # setup executable afterwards, so it needs its own signature and its own
         # verify. Without a certificate nothing here runs and the retained report
         # stays explicitly unsigned.
-        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+        if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
