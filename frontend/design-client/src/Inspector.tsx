@@ -874,7 +874,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, units)
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
-  const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && ['vector','rectangle','line','ellipse','star','polygon'].includes(n.kind)
+  const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
+  const sketchPoints = sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
+  const figmaVectorPoints = !sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
+  const booleanParentId = parents.get(n.id)
+  const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined
+  const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
     <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
@@ -1127,7 +1132,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
+        {insideBooleanParent && (
+          <div className="boolean-parent-banner" data-testid="boolean-parent-banner" data-parent-id={insideBooleanParent.id}>
+            <span>{locale === 'en' ? `Operand of ${insideBooleanParent.name}` : `布尔组合「${insideBooleanParent.name}」的子层`}</span>
+            <button type="button" onClick={() => editor.select([insideBooleanParent.id])}>
+              {locale === 'en' ? 'Select Boolean' : '返回布尔组'}
+            </button>
+          </div>
+        )}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
+        {figmaVectorPoints && <SketchPointControls editor={editor} node={n} />}
         {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
         <section className="geometry-position-section" data-property-section="position">
           {sketchStyles ? <div className="sketch-position-fields">
@@ -1409,8 +1423,25 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </label>
         )}
         {n.booleanOperation && (
-          <section>
+          <section className="boolean-section" data-testid="boolean-inspector-section" data-boolean-operation={n.booleanOperation}>
             <h3>{tr("可编辑布尔组合")}</h3>
+            <div className="boolean-op-strip" role="group" aria-label={locale === 'en' ? 'Boolean operation' : '布尔运算'}>
+              {(['union', 'subtract', 'intersect', 'exclude'] as const).map(op => (
+                <button
+                  key={op}
+                  type="button"
+                  data-boolean-op={op}
+                  aria-pressed={n.booleanOperation === op}
+                  disabled={s.busy || editor.interactionActive || n.locked}
+                  onClick={() => {
+                    if (n.booleanOperation === op) return
+                    update(target => { target.booleanOperation = op }, '切换布尔运算')
+                  }}
+                >
+                  {booleanOperationLabel(op, locale)}
+                </button>
+              ))}
+            </div>
             <select
               aria-label={tr("布尔运算")}
               value={n.booleanOperation}
@@ -1426,8 +1457,31 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <option key={op} value={op}>{booleanOperationLabel(op, locale)}</option>
               ))}
             </select>
+            {n.children.length > 0 && (
+              <div className="boolean-children-list" data-testid="boolean-children-list">
+                <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>
+                <div className="boolean-children-chips">
+                  {n.children.map((childId, index) => {
+                    const child = s.doc.nodes[childId]
+                    if (!child) return null
+                    return (
+                      <button key={childId} type="button" className="boolean-child-chip" data-testid="boolean-child" data-node-id={childId}
+                        onClick={() => editor.select([childId])}>
+                        {index + 1}. {child.name}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             <p>{tr("在图层树选择原图形可继续修改；组合会重新计算。")}</p>
-            <button onClick={() => editor.ungroup()}>{tr("释放原图形")}</button>
+            <div className="boolean-actions-row">
+              <button type="button" onClick={() => editor.ungroup()}>{tr("释放原图形")}</button>
+              <button type="button" data-testid="boolean-flatten" disabled={s.busy || editor.interactionActive || n.locked}
+                onClick={() => void dispatchEditorCommand(editor, 'flatten')}>
+                {locale === 'en' ? 'Flatten' : '展平为矢量'}
+              </button>
+            </div>
           </section>
         )}
         {n.kind!=='slice' && <>
