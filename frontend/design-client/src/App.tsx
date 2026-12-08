@@ -1928,6 +1928,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     onImport={(file, mode) => void importDesignFile(file, mode)} />
   const inlineFigmaTabs = uiMode === 'figma' && !source && !!desktopSession?.supportsWorkspace
   const figmaTabs = inlineFigmaTabs && desktopSession && <WorkspaceTabs session={desktopSession} activeId={s.doc.id}
+    editor={source ? undefined : editor}
     onOpenNewTab={openFigmaNewTab}
     newDocumentTab={newDocumentTab ? { selected: documentChooserActive, select: openFigmaNewTab, close: () => {
       if (documentChooserActive) resumeEditor()

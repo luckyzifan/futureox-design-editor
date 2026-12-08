@@ -6,7 +6,7 @@ import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
 import { container, type Point } from './model'
 import { userPages } from './fig-document'
-import { shortcutLabel, shortcutPlatform, type ShortcutContext } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
 import { getShortcutProfile } from './shortcut-preference'
 import { desktopBridge } from './desktop'
 import { selectionCommandAdmission } from './commands/selection-command'
@@ -26,7 +26,7 @@ import { sketchComponentAction, sketchComponentActionLabel } from './sketch-vari
 import { canChangeSketchContainer } from './sketch-sections'
 import { sketchActionCommandLabel } from './tool-registry'
 
-export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean }
+export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
 export function lockedSelectionIds(editor: Editor): string[] {
   const doc = editor.state.doc, parents = editor.parentMap(), locked = new Set<string>()
@@ -272,6 +272,51 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
   return sketchActionCommandLabel(command, locale) ?? sketchLabels[command]?.[locale === 'en' ? 1 : 0]
 }
+function menuShortcut(command: ShortcutAction, context: ShortcutContext, prefer?: string) {
+  const labels = shortcutLabels(command, context).split(' / ').filter(Boolean)
+  if (!prefer) return labels[0]
+  const wanted = formatShortcutCombo(prefer, context.platform)
+  return labels.includes(wanted) ? wanted : labels[0]
+}
+/** Blank-canvas rows follow Mac Figma 126 and Sketch 2026: paste, view toggles, zoom, and Sketch insert. */
+function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMode): CanvasMenuItem[] {
+  const locale = interfacePreference.getSnapshot().locale
+  const text = (zh: string, en: string) => locale === 'en' ? en : zh
+  const disabled = editor.state.busy || editor.interactionActive
+  const pageChildren = editor.state.doc.pages.find(page => page.id === editor.state.page)?.children.length ?? 0
+  const layoutShortcut = uiMode === 'sketch'
+    ? (context.platform === 'mac' ? formatShortcutCombo('Ctrl+L', 'mac') : undefined)
+    : menuShortcut('toggle-layout-guides', context)
+  const row = (command: EditorCommand, zh: string, en: string, group: string, extra: Partial<CanvasMenuItem> = {}): CanvasMenuItem => ({
+    command, group, label: text(zh, en), checked: extra.checked,
+    disabled: disabled || !!extra.disabled,
+    shortcut: 'shortcut' in extra ? extra.shortcut : menuShortcut(command, context),
+  })
+  if (uiMode === 'figma') return [
+    row('paste-here', '粘贴到此处', 'Paste here', 'clipboard'),
+    row('select-all', '全选', 'Select all', 'selection', { disabled: !pageChildren }),
+    row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
+    row('toggle-layout-grids', '布局参考线', 'Layout guides', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
+    row('toggle-pixel-grid', '像素网格', 'Pixel grid', 'view', { checked: !!editor.state.pixelGrid }),
+    row('toggle-outlines', '轮廓', 'Outlines', 'view', { checked: !!editor.state.outlines, shortcut: menuShortcut('toggle-outlines', context, 'Mod+Y') }),
+    row('toggle-pixel-snapping', '对齐像素网格', 'Snap to pixel grid', 'view', { checked: !!editor.state.snapPixels }),
+    row('zoom-fit', '缩放至全部', 'Zoom to fit', 'zoom'),
+    row('zoom-100', '缩放至 100%', 'Zoom to 100%', 'zoom'),
+  ]
+  return [
+    row('paste-here', '粘贴', 'Paste', 'clipboard'),
+    row('select-all', '全选', 'Select All', 'selection', { disabled: !pageChildren }),
+    row('zoom-100', '缩放至实际尺寸', 'Actual Size', 'zoom'),
+    row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
+    row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
+    row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
+    row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
+    row('set-tool-frame', '插入画板', 'Insert Artboard', 'insert'),
+    row('set-tool-rectangle', '矩形', 'Rectangle', 'insert'),
+    row('set-tool-ellipse', '椭圆', 'Oval', 'insert'),
+    row('set-tool-text', '文本', 'Text', 'insert'),
+  ]
+}
 function contextPresentation(item: CanvasMenuItem, locale: 'zh-CN' | 'en'): CanvasMenuItem {
   if (item.command === 'hide-selection' || item.command === 'show-selection')
     return { ...item, label: locale === 'en' ? 'Show/Hide' : '显示/隐藏' }
@@ -294,17 +339,11 @@ function disabledOutlineItem(editor: Editor, context: ShortcutContext): CanvasMe
 }
 export function canvasContextItems(editor: Editor, context: ShortcutContext, uiMode: UiMode = 'figma',
   origin: ContextMenuOrigin = editor.state.selection.length ? 'canvas' : 'empty-canvas'): CanvasMenuItem[] {
+  if (origin === 'empty-canvas') return emptyCanvasMenu(editor, { ...context, uiMode }, uiMode)
   const available = new Map(canvasMenuItems(editor, { ...context, uiMode }).map(item => [item.command, item]))
   const { busy, selection } = editor.state
   const disabled = busy || editor.interactionActive
   const locale = interfacePreference.getSnapshot().locale
-  if (origin === 'empty-canvas') {
-    const paste = available.get('paste-here')!
-    return uiMode === 'figma' ? [paste] : [paste, ...(['paste-in-place', 'select-all', 'select-all-force', 'select-all-top-level', 'zoom-fit'] as const).flatMap(command => {
-      const item = available.get(command)
-      return item ? [item] : []
-    })]
-  }
   if (uiMode === 'sketch') {
     const commands = sketchSelectionCommands(editor)
     if (selection.length) available.set('move-to-page', {
