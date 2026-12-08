@@ -13,6 +13,23 @@ export const colorSpaces = [
   'xyz-d65',
 ] as const
 export type ColorSpace = (typeof colorSpaces)[number]
+/** Profile names shown in the color panel. Values stay the document slugs. */
+export const colorSpaceNames: Record<ColorSpace, string> = {
+  srgb: 'sRGB IEC61966-2.1',
+  'srgb-linear': 'Linear sRGB',
+  'display-p3': 'Display P3',
+  'display-p3-linear': 'Linear Display P3',
+  rec2020: 'Rec.2020',
+  'rec2100-linear': 'Rec.2100 Linear',
+  'rec2100-pq': 'Rec.2100 PQ',
+  'rec2100-hlg': 'Rec.2100 HLG',
+  'a98-rgb': 'Adobe RGB (1998)',
+  'prophoto-rgb': 'ProPhoto RGB',
+  'xyz-d50': 'CIE XYZ D50',
+  'xyz-d65': 'CIE XYZ D65',
+}
+export const colorSpaceName = (space: string) =>
+  colorSpaceNames[space as ColorSpace] ?? space
 export type ColorSettings = {
   documentSpace: ColorSpace
   referenceWhiteNits: number

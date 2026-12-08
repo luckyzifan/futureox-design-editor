@@ -3,7 +3,9 @@ import { validColor } from './color'
 /** sRGB field math for the color popover and the eyedropper readout.
  * Document colors stay `#rrggbb` or authored CSS. These helpers only format
  * the Mac-style Hex / RGB / HSL / HSB fields. */
-export type ColorNotation = 'HEX' | 'RGB' | 'HSB' | 'HSL'
+export type ColorNotation = 'HEX' | 'RGB' | 'CSS' | 'HSB' | 'HSL'
+type ChannelNotation = Exclude<ColorNotation, 'HEX' | 'CSS'>
+const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
 export function normalizePaintHex(input: string) {
   const value = input.trim()
@@ -11,7 +13,7 @@ export function normalizePaintHex(input: string) {
 }
 
 export function parseHex(color: string): [number, number, number] | null {
-  if (!/^#[0-9a-f]{6}$/i.test(color)) return null
+  if (!HEX_COLOR.test(color)) return null
   return [1, 3, 5].map(at => Number.parseInt(color.slice(at, at + 2), 16)) as [number, number, number]
 }
 
@@ -79,7 +81,7 @@ export function eyedropperReadout(hex: string, notation: ColorNotation = 'HSB'):
   return `HSB ${Math.round(hsb.h)}° ${Math.round(hsb.s * 100)} ${Math.round(hsb.b * 100)}`
 }
 
-export function notationChannels(hex: string, notation: Exclude<ColorNotation, 'HEX'>): [number, number, number] {
+export function notationChannels(hex: string, notation: ChannelNotation): [number, number, number] {
   const rgb = parseHex(hex) ?? [0, 0, 0]
   if (notation === 'RGB') return [Math.round(rgb[0]), Math.round(rgb[1]), Math.round(rgb[2])]
   if (notation === 'HSB') {
@@ -90,13 +92,386 @@ export function notationChannels(hex: string, notation: Exclude<ColorNotation, '
   return [Math.round(hsl.h), Math.round(hsl.s * 100), Math.round(hsl.l * 100)]
 }
 
-export function applyNotationChannel(hex: string, notation: Exclude<ColorNotation, 'HEX'>, index: number, raw: number): string {
+export function applyNotationChannel(hex: string, notation: ChannelNotation, index: number, raw: number): string {
   const channels = notationChannels(hex, notation)
   const max = notation === 'RGB' ? 255 : index === 0 ? 360 : 100
   channels[index] = Math.max(0, Math.min(max, Math.round(raw)))
   if (notation === 'RGB') return formatHex(channels)
   if (notation === 'HSB') return formatHex(hsbToRgb(channels[0], channels[1] / 100, channels[2] / 100))
   return formatHex(hslToRgb(channels[0], channels[1] / 100, channels[2] / 100))
+}
+
+export type PickerSpace = 'srgb' | 'display-p3'
+export type ChannelDepth = 8 | 16
+export type PickerColor = {
+  space: PickerSpace
+  /** Encoded channels in the color's own space. */
+  rgb: [number, number, number]
+  alpha?: number
+  /** Unit-cube channels the saturation square can represent. */
+  editable: boolean
+}
+
+const UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
+const PICKER_COLOR = new RegExp(
+  `^color\\(\\s*(srgb|display-p3)\\s+(${UNIT})\\s+(${UNIT})\\s+(${UNIT})(?:\\s*/\\s*(${UNIT}))?\\s*\\)$`,
+  'i',
+)
+const RGBA_COLOR = new RegExp(
+  `^rgba?\\(\\s*(${UNIT})\\s*,\\s*(${UNIT})\\s*,\\s*(${UNIT})(?:\\s*[,/]\\s*(${UNIT}))?\\s*\\)$`,
+  'i',
+)
+
+type Matrix = [[number, number, number], [number, number, number], [number, number, number]]
+// CSS Color 4 matrices shared with the kernel. The picker and document retag
+// use them only to author color() tags. Export and compositing stay in Rust.
+const SRGB_TO_XYZ: Matrix = [
+  [0.4123907992659595, 0.357584339383878, 0.1804807884018343],
+  [0.2126390058715104, 0.715168678767756, 0.0721923153607337],
+  [0.0193308187155919, 0.119194779794626, 0.9505321522496607],
+]
+const P3_TO_XYZ: Matrix = [
+  [0.4865709486482162, 0.2656676931690931, 0.1982172852343625],
+  [0.2289745640697488, 0.6917385218365064, 0.079286914093745],
+  [0, 0.0451133818589026, 1.043944368900976],
+]
+
+function multiply(matrix: Matrix, value: readonly [number, number, number]): [number, number, number] {
+  return matrix.map(row => row[0] * value[0] + row[1] * value[1] + row[2] * value[2]) as [number, number, number]
+}
+function invert(matrix: Matrix): Matrix {
+  const [[a, b, c], [d, e, f], [g, h, i]] = matrix
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+  const cofactor: Matrix = [
+    [e * i - f * h, c * h - b * i, b * f - c * e],
+    [f * g - d * i, a * i - c * g, c * d - a * f],
+    [d * h - e * g, b * g - a * h, a * e - b * d],
+  ]
+  return cofactor.map(row => row.map(value => value / det)) as Matrix
+}
+const XYZ_TO_SRGB = invert(SRGB_TO_XYZ)
+const XYZ_TO_P3 = invert(P3_TO_XYZ)
+
+function signed(value: number) {
+  return value < 0 || Object.is(value, -0) ? -1 : 1
+}
+function srgbDecode(value: number) {
+  const magnitude = Math.abs(value)
+  return signed(value) * (magnitude <= 0.04045 ? magnitude / 12.92 : ((magnitude + 0.055) / 1.055) ** 2.4)
+}
+function srgbEncode(value: number) {
+  const magnitude = Math.abs(value)
+  return signed(value) * (magnitude <= 0.0031308 ? 12.92 * magnitude : 1.055 * magnitude ** (1 / 2.4) - 0.055)
+}
+
+export function convertEncoded(rgb: readonly [number, number, number], from: PickerSpace, to: PickerSpace): [number, number, number] {
+  if (from === to) return [rgb[0], rgb[1], rgb[2]]
+  const linear = rgb.map(srgbDecode) as [number, number, number]
+  const xyz = multiply(from === 'srgb' ? SRGB_TO_XYZ : P3_TO_XYZ, linear)
+  return multiply(to === 'srgb' ? XYZ_TO_SRGB : XYZ_TO_P3, xyz).map(srgbEncode) as [number, number, number]
+}
+
+export function outsideSrgb(rgb: readonly [number, number, number], space: PickerSpace) {
+  const encoded = space === 'srgb' ? rgb : convertEncoded(rgb, 'display-p3', 'srgb')
+  return encoded.some(channel => channel < -1e-4 || channel > 1 + 1e-4)
+}
+
+function finite(value: number) {
+  return Number.isFinite(value)
+}
+
+/** Untagged #rrggbb follows the document profile. Explicit color() keeps its own space. */
+export function documentPickerColor(color: string, documentSpace: string | undefined): PickerColor | null {
+  const parsed = parsePickerColor(color)
+  if (!parsed) return null
+  if (documentSpace === 'display-p3' && HEX_COLOR.test(color.trim())) {
+    return { ...parsed, space: documentSpace }
+  }
+  return parsed
+}
+
+export function parsePickerColor(value: string): PickerColor | null {
+  const text = value.trim()
+  const hex = parseHex(text)
+  if (hex) return { space: 'srgb', rgb: [hex[0] / 255, hex[1] / 255, hex[2] / 255], editable: true }
+  const match = PICKER_COLOR.exec(text)
+  if (!match) return null
+  const rgb = [Number(match[2]), Number(match[3]), Number(match[4])] as [number, number, number]
+  if (rgb.some(channel => !finite(channel) || Math.abs(channel) > 65504)) return null
+  const alpha = match[5] === undefined ? undefined : Number(match[5])
+  if (alpha !== undefined && (!finite(alpha) || alpha < 0 || alpha > 1)) return null
+  return { space: match[1].toLowerCase() as PickerSpace, rgb, alpha, editable: rgb.every(channel => channel >= 0 && channel <= 1) }
+}
+
+export function inferChannelDepth(rgb: readonly [number, number, number]): ChannelDepth {
+  return rgb.every(channel => channel >= -1e-6 && channel <= 1 + 1e-6 && Math.abs(channel * 255 - Math.round(channel * 255)) <= 1e-4) ? 8 : 16
+}
+
+function quantizeUnit(value: number, depth: ChannelDepth) {
+  const steps = depth === 8 ? 255 : 65535
+  return Math.round(Math.min(1, Math.max(0, value)) * steps) / steps
+}
+
+export function formatUnit(value: number) {
+  if (!finite(value)) return '0'
+  const text = (Math.round(value * 1e8) / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
+  return text === '-0' ? '0' : text
+}
+
+export function formatPickerColor(space: PickerSpace, rgb: readonly [number, number, number], depth: ChannelDepth | 'full', alpha?: number, documentSpace = 'srgb') {
+  const channels = (depth === 'full' ? rgb.map(channel => Math.min(1, Math.max(0, channel))) : rgb.map(channel => quantizeUnit(channel, depth))) as [number, number, number]
+  if (space === 'srgb' && documentSpace === 'srgb' && depth === 8 && alpha === undefined) {
+    return formatHex([channels[0] * 255, channels[1] * 255, channels[2] * 255])
+  }
+  const text = channels.map(formatUnit).join(' ')
+  return alpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(alpha)})`
+}
+
+export function pickerCss(parsed: PickerColor) {
+  if (!parsed.editable || parsed.space === 'display-p3' || parsed.alpha !== undefined || inferChannelDepth(parsed.rgb) === 16) {
+    return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')})`
+  }
+  return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255])
+}
+
+export function swatchPaint(value: string, documentSpace?: string) {
+  if (documentSpace !== 'display-p3' && HEX_COLOR.test(value)) return value
+  const parsed = documentPickerColor(value, documentSpace)
+  if (parsed) return pickerCss(parsed)
+  return /^color\(/i.test(value.trim()) ? value.trim() : null
+}
+
+export type GamutMark = { space: PickerSpace | 'hdr'; label: 'P3' | 'sRGB' | 'HDR'; out: boolean }
+export function gamutMark(color: string, documentSpace?: string): GamutMark | null {
+  if (documentSpace !== 'display-p3' && HEX_COLOR.test(color)) return null
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed) return /^color\(/i.test(color.trim()) ? { space: 'hdr', label: 'HDR', out: false } : null
+  const hexLike = parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8
+  if (hexLike) return null
+  return {
+    space: parsed.space,
+    label: parsed.space === 'display-p3' ? 'P3' : 'sRGB',
+    out: parsed.space === 'display-p3' && outsideSrgb(parsed.rgb, 'display-p3'),
+  }
+}
+
+export function paintReadout(color: string) {
+  const text = color.trim()
+  if (HEX_COLOR.test(text)) return text.slice(1).toUpperCase()
+  const parsed = parsePickerColor(color)
+  if (!parsed) return color.startsWith('#') ? color.slice(1).toUpperCase() : color
+  if (parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8) {
+    return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255]).slice(1).toUpperCase()
+  }
+  return parsed.rgb.map(formatUnit).join(' ')
+}
+
+export function commitPaintReadout(text: string, previous: string, documentSpace?: string) {
+  const trimmed = text.trim()
+  const hex = normalizePaintHex(trimmed)
+  const hexRgb = parseHex(hex)
+  const prior = documentPickerColor(previous, documentSpace)
+  if (hexRgb) {
+    if (prior?.space === 'srgb' && /^color\(/i.test(previous.trim())) {
+      return formatPickerColor('srgb', [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255], 8, prior.alpha, documentSpace)
+    }
+    return hex.toLowerCase()
+  }
+  if (/^color\(/i.test(trimmed)) return trimmed
+  const parts = trimmed.split(/[\s,]+/)
+  if (parts.length === 3 && parts.every(part => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(part))) {
+    const rgb = parts.map(Number) as [number, number, number]
+    if (rgb.some(channel => !finite(channel) || channel < 0 || channel > 1)) return trimmed
+    return formatPickerColor(prior?.space ?? 'srgb', rgb, inferChannelDepth(rgb), prior?.alpha, documentSpace)
+  }
+  return trimmed
+}
+
+export function reencodeParsed(parsed: PickerColor, space: PickerSpace, depth: ChannelDepth, documentSpace?: string) {
+  if (!parsed.editable) return null
+  const converted = convertEncoded(parsed.rgb, parsed.space, space)
+  const clipped = converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4)
+  const rgb = converted.map(channel => Math.min(1, Math.max(0, channel))) as [number, number, number]
+  return { color: formatPickerColor(space, rgb, depth, parsed.alpha, documentSpace), clipped }
+}
+
+export function reencodePickerColor(color: string, space: PickerSpace, depth: ChannelDepth) {
+  const parsed = parsePickerColor(color)
+  return parsed ? reencodeParsed(parsed, space, depth) : null
+}
+
+export function rgbChannelText(channel: number, depth: ChannelDepth) {
+  return depth === 8 ? String(Math.round(Math.min(1, Math.max(0, channel)) * 255)) : formatUnit(Math.min(1, Math.max(0, channel)))
+}
+
+export function notationReadout(color: string, notation: ChannelNotation, depth: ChannelDepth): [string, string, string] {
+  const rgb = parsePickerColor(color)?.rgb ?? [0, 0, 0]
+  if (notation === 'RGB') return rgb.map(channel => rgbChannelText(channel, depth)) as [string, string, string]
+  if (notation === 'HSB') {
+    const hsb = rgbToHsb(rgb[0] * 255, rgb[1] * 255, rgb[2] * 255)
+    return [String(Math.round(hsb.h)), String(Math.round(hsb.s * 100)), String(Math.round(hsb.b * 100))]
+  }
+  const hsl = rgbToHsl(rgb[0] * 255, rgb[1] * 255, rgb[2] * 255)
+  return [String(Math.round(hsl.h)), String(Math.round(hsl.s * 100)), String(Math.round(hsl.l * 100))]
+}
+
+export function colorWithRgbChannel(color: string, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed?.editable || index < 0 || index > 2) return color
+  const rgb = [...parsed.rgb] as [number, number, number]
+  rgb[index] = depth === 8 ? Math.min(255, Math.max(0, Math.round(raw))) / 255 : Math.min(1, Math.max(0, raw))
+  return formatPickerColor(parsed.space, rgb, depth, parsed.alpha, documentSpace)
+}
+
+export function colorWithNotation(color: string, notation: Exclude<ChannelNotation, 'RGB'>, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed?.editable || index < 0 || index > 2) return color
+  const limit = index === 0 ? 360 : 100
+  const next = Math.max(0, Math.min(limit, raw))
+  if (notation === 'HSB') {
+    const hsb = rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255)
+    const channels = [hsb.h, hsb.s * 100, hsb.b * 100]
+    channels[index] = next
+    const encoded = hsbToRgb(channels[0], channels[1] / 100, channels[2] / 100)
+    return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace)
+  }
+  const hsl = rgbToHsl(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255)
+  const channels = [hsl.h, hsl.s * 100, hsl.l * 100]
+  channels[index] = next
+  const encoded = hslToRgb(channels[0], channels[1] / 100, channels[2] / 100)
+  return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace)
+}
+
+export function hueCss(space: PickerSpace, hue: number) {
+  const rgb = hsbToRgb(hue, 1, 1)
+  if (space === 'display-p3') return `color(display-p3 ${rgb.map(channel => formatUnit(channel / 255)).join(' ')})`
+  return `hsl(${hue} 100% 50%)`
+}
+
+export function formatCssColor(color: string, opacityPercent: string, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed?.editable) return color
+  if (parsed.alpha !== undefined) return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(parsed.alpha)})`
+  const opacity = Number(opacityPercent)
+  const alpha = finite(opacity) ? Math.min(1, Math.max(0, opacity / 100)) : 1
+  if (parsed.space === 'srgb' && inferChannelDepth(parsed.rgb) === 8) {
+    const [r, g, b] = parsed.rgb.map(channel => Math.round(channel * 255))
+    return `rgba(${r}, ${g}, ${b}, ${formatUnit(alpha)})`
+  }
+  return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(alpha)})`
+}
+
+export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
+  const rgba = RGBA_COLOR.exec(text.trim())
+  if (rgba) {
+    const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
+    if (channels.some(channel => !finite(channel) || channel < 0 || channel > 255)) return null
+    const alpha = rgba[4] === undefined ? undefined : Number(rgba[4])
+    if (alpha !== undefined && (!finite(alpha) || alpha < 0 || alpha > 1)) return null
+    return {
+      color: formatPickerColor('srgb', channels.map(channel => channel / 255) as [number, number, number], depth, undefined, documentSpace),
+      opacity: alpha === undefined ? undefined : String(alpha * 100),
+    }
+  }
+  const parsed = parsePickerColor(text.trim())
+  if (!parsed?.editable) return null
+  const prior = parsePickerColor(previous)
+  if (parsed.alpha !== undefined && prior?.alpha === undefined) {
+    return { color: formatPickerColor(parsed.space, parsed.rgb, depth, undefined, documentSpace), opacity: String(parsed.alpha * 100) }
+  }
+  return { color: formatPickerColor(parsed.space, parsed.rgb, depth, parsed.alpha, documentSpace) }
+}
+
+function srgbLuminance(rgb: readonly [number, number, number]) {
+  const linear = rgb.map(channel => {
+    const value = Math.min(1, Math.max(0, channel))
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+}
+
+export function contrastRatio(foreground: readonly [number, number, number], background: readonly [number, number, number]) {
+  const lighter = Math.max(srgbLuminance(foreground), srgbLuminance(background))
+  const darker = Math.min(srgbLuminance(foreground), srgbLuminance(background))
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+export function contrastGrade(ratio: number) {
+  if (ratio >= 7) return 'AAA'
+  if (ratio >= 4.5) return 'AA'
+  if (ratio >= 3) return 'AA 大字'
+  return '不足'
+}
+
+function srgbOf(parsed: PickerColor): [number, number, number] {
+  const encoded = parsed.space === 'srgb' ? parsed.rgb : convertEncoded(parsed.rgb, 'display-p3', 'srgb')
+  return encoded.map(channel => Math.min(1, Math.max(0, channel))) as [number, number, number]
+}
+
+export function pageBackgroundRgb(background: string, documentSpace?: string) {
+  const parsed = documentPickerColor(background, documentSpace)
+  return parsed?.editable ? srgbOf(parsed) : null
+}
+
+export function contrastAgainst(parsed: PickerColor, background: readonly [number, number, number]) {
+  const ratio = contrastRatio(srgbOf(parsed), background)
+  return { ratio, grade: contrastGrade(ratio) }
+}
+
+export function aaBoundary(hue: number, space: PickerSpace, background: readonly [number, number, number], target = 4.5) {
+  const points: string[] = []
+  const at = (saturation: number, brightness: number) => {
+    const rgb = hsbToRgb(hue, saturation, brightness).map(channel => channel / 255) as [number, number, number]
+    return contrastRatio(srgbOf({ space, rgb, editable: true }), background)
+  }
+  for (let step = 0; step <= 24; step++) {
+    const brightness = step / 24
+    const low = at(0, brightness)
+    const high = at(1, brightness)
+    if ((low - target) * (high - target) > 0) continue
+    let start = 0
+    let end = 1
+    for (let pass = 0; pass < 10; pass++) {
+      const mid = (start + end) / 2
+      if ((at(mid, brightness) >= target) === (high >= target)) end = mid
+      else start = mid
+    }
+    points.push(`${((start + end) / 2 * 100).toFixed(2)},${((1 - brightness) * 100).toFixed(2)}`)
+  }
+  return points.join(' ')
+}
+
+function rewrittenHex(hex: string, from: PickerSpace, to: PickerSpace) {
+  const bytes = parseHex(hex)
+  if (!bytes || from === to) return hex
+  const unit = [bytes[0] / 255, bytes[1] / 255, bytes[2] / 255] as [number, number, number]
+  const converted = convertEncoded(unit, from, to)
+  if (converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4)) return formatPickerColor(from, unit, 'full')
+  if (to === 'srgb' && inferChannelDepth(converted) === 8) return formatPickerColor('srgb', converted, 8)
+  return formatPickerColor(to, converted, 'full')
+}
+
+/** Retag untagged #rrggbb when the document profile changes. Explicit color() stays put. */
+export function rewriteUntaggedHex(root: unknown, from: PickerSpace, to: PickerSpace) {
+  if (from === to) return
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(visit); return }
+    const record = node as Record<string, unknown>
+    if (record.kind === 'color' && record.values && typeof record.values === 'object' && !Array.isArray(record.values)) {
+      const values = record.values as Record<string, unknown>
+      for (const [mode, value] of Object.entries(values)) {
+        if (typeof value === 'string' && HEX_COLOR.test(value)) values[mode] = rewrittenHex(value, from, to)
+      }
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (key === 'values' && record.kind === 'color') continue
+      if (typeof value === 'string' && (key === 'color' || key === 'background' || key === 'secondaryColor') && HEX_COLOR.test(value)) {
+        record[key] = rewrittenHex(value, from, to)
+      } else if (value && typeof value === 'object') visit(value)
+    }
+  }
+  visit(root)
 }
 
 export function nearestStopIndex(stops: readonly { offset: number }[], offset: number) {
