@@ -187,6 +187,10 @@ if (!desktopProfile && peerWindowId === undefined) {
     console.warn(`Legacy user data migration skipped: ${error}`)
   }
 }
+if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'function') {
+  app.setPath('userData', app.getPath('userData'))
+}
+if (process.platform === 'darwin') app.setName('Futureox Design')
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
 const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')
@@ -1867,7 +1871,7 @@ async function buildWindow() {
           { label: 'Collapse All Groups', click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
-        { label: 'Canvas', submenu: [
+        { label: 'Canvas Display', submenu: [
           { label: 'Layer Selection', type:'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
           { label: 'Layer Highlight', type:'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
           { label: 'All Guides', type:'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
@@ -1961,6 +1965,10 @@ async function buildWindow() {
             click: () => sendCommand('export-all-assets'),
           },
           {
+            label: 'Export Frames to PDF…',
+            click: () => sendCommand('export-frames-pdf'),
+          },
+          {
             label: 'Export PNG @2x',
             click: () => sendCommand('export-png'),
           },
@@ -1977,8 +1985,10 @@ async function buildWindow() {
         ],
       },
       { label: 'Edit', submenu: [
-        { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
-        { type: 'separator' },
+        ...(process.platform !== 'darwin' ? [
+          { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), click: () => sendCommand('settings') },
+          { type: 'separator' },
+        ] : []),
         { label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: () => sendCommand('undo') },
         { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: () => sendCommand('redo') },
         { type: 'separator' },
@@ -1986,17 +1996,22 @@ async function buildWindow() {
         { label: 'Copy', accelerator: 'CmdOrCtrl+C', click: () => sendCommand('copy') },
         { label: 'Copy as PNG', accelerator: interfaceMode === 'figma' ? 'CmdOrCtrl+Shift+C' : undefined,
           registerAccelerator: false, click: () => sendCommand('copy-as-png') },
-        { label: 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
-        { label: 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
+        { label: sketchMenu ? 'Copy Style' : 'Copy Properties', accelerator:'CmdOrCtrl+Alt+C',click:()=>sendCommand('copy-properties') },
+        { label: sketchMenu ? 'Paste Style' : 'Paste Properties', accelerator:'CmdOrCtrl+Alt+V',click:()=>sendCommand('paste-properties') },
         ...(sketchMenu ? [
           { id:'sketch-copy-css', label:'Copy CSS Attributes', click: () => sendCommand('sketch-copy-css') },
         ] : []),
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
-        { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+        ...(!sketchMenu ? [
+          { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+        ] : []),
         { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
+        ...(!sketchMenu ? [
+          { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
+        ] : []),
         ...(sketchMenu ? [
           { id:'sketch-find-color', label:'Find and Replace Color…', click:()=>sendCommand('sketch-find-color') },
           { id:'sketch-replace-selected-library', label:'Replace Library for Selected Items…',
@@ -2150,10 +2165,10 @@ async function buildWindow() {
       }, {
         label: 'Arrange',
         submenu: [
-          { label: 'Bring Forward', accelerator: 'CmdOrCtrl+]', click: () => sendCommand('bring-forward') },
-          { label: 'Bring to Front', accelerator: 'CmdOrCtrl+Alt+]', click: () => sendCommand('bring-to-front') },
-          { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
-          { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
+          { label: 'Move Forward', accelerator: 'Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-forward') },
+          { label: 'Move to Front', accelerator: 'Control+Alt+Command+Up', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
+          { label: 'Move Backward', accelerator: 'Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-backward') },
+          { label: 'Move to Back', accelerator: 'Control+Alt+Command+Down', registerAccelerator: false, click: () => sendCommand('send-to-back') },
           { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
           { label: 'Send To', submenu: [
             { id: 'sketch-send-to', label: 'Page or Section…', click: () => sendCommand('sketch-send-to') },
