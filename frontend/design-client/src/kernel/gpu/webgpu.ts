@@ -4158,9 +4158,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. Read statistics only at an existing
-    // completion boundary; never map the same staging buffer while in flight.
-    const readPrefixCounters = !!this.prefix?.scratchBytes && !!waitReason
+    // certified result or exact fallback. HDR reads the counters only for
+    // enabled diagnostics and keeps the same completion fence.
+    const prefixCounterBoundary = !!this.prefix?.scratchBytes && !!waitReason
+    const readPrefixCounters = prefixCounterBoundary && (!this.hdr || gpuDiagnosticsEnabled())
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()
@@ -4174,7 +4175,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // Let the compositor enqueue its read while the periodically fenced work
     // drains. The next raster still waits, and no scratch is retired early.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
-      !readPrefixCounters && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
       const completion = this.waitForQueue('periodic', undefined, true)
@@ -4218,7 +4219,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       recordGpuDiagnostic('prefix',counters)
       if (!retainFilterScratch) this.prefix!.releaseScratch()
     } else if (this.prefix?.scratchBytes) {
-      this.prefixCounterDeferredFrames++
+      if (!prefixCounterBoundary) this.prefixCounterDeferredFrames++
+      else if (!retainFilterScratch) this.prefix.releaseScratch()
     }
     if(waitReason&&!retainFilterScratch&&!deferRelease)this.boxPrefix?.release()
     if (timingRead) {

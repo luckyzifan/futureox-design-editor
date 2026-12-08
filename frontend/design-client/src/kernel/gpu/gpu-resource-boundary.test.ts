@@ -678,8 +678,11 @@ test('resident composition covers the clipped raster submitted before its own fe
   } finally { await f.close() }
 })
 
-test('resident prefix scratch stays owned across submitted frames and samples counters only at periodic completion', async () => {
+test('resident prefix scratch stays owned across submitted frames and samples counters only at periodic completion when diagnostics are enabled', async () => {
   const f = await residentPrefixBoundary()
+  const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
+  const recorded: { event: string; fields: any }[] = []
+  setGpuDiagnosticSink((event, fields) => recorded.push({ event, fields }))
   try {
     for (let i = 1; i <= 3; i++) {
       await f.finish()
@@ -697,11 +700,38 @@ test('resident prefix scratch stays owned across submitted frames and samples co
     expect(f.prefix.releaseScratch).not.toHaveBeenCalled(); expect(f.driver.stats().prefixCounterSamples).toBe(1)
     expect(f.driver.stats().queueWaits.reasons.periodic.completed).toBe(1)
     expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].started).toBe(0)
+    expect(recorded.some(r => r.event === 'prefix' && r.fields.acceptedLines === 1)).toBe(true)
+    expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
+})
+
+test.each([false, true])('HDR prefix counters respect the diagnostic switch (%s)', async enabled => {
+  const f = await residentPrefixBoundary(false)
+  f.driver.hdr = true
+  if (enabled) setGpuDiagnosticSink(() => {})
+  try {
+    await f.finish(false)
+    expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
+    expect(f.prefix.encodeCountersReadback).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(f.prefix.readCounters).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
+    expect(f.driver.scratchBytes).toBe(0)
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
+})
+
+test('the SDR prefix path retains its original counter and release sequence', async () => {
+  const f = await residentPrefixBoundary(false)
+  try {
+    await f.finish()
+    expect(f.prefix.encodeCountersReadback).toHaveBeenCalledOnce()
+    expect(f.prefix.readCounters).toHaveBeenCalledOnce()
+    expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
   } finally { await f.close() }
 })
 
 test.each(['negative-control', 'nonresident'] as const)('%s preserves the original prefix completion and release', async mode => {
   const f = await residentPrefixBoundary(mode !== 'negative-control')
+  setGpuDiagnosticSink(() => {})
   try {
     f.boundary.holdWait(); const finished = f.finish(mode !== 'nonresident'); await Promise.resolve()
     expect(f.driver.completedResourceEpoch).toBe(0); expect(f.prefix.releaseScratch).not.toHaveBeenCalled()
@@ -709,19 +739,21 @@ test.each(['negative-control', 'nonresident'] as const)('%s preserves the origin
     expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
     expect(f.prefix.readCounters).toHaveBeenCalledOnce(); expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
     expect(f.driver.scratchBytes).toBe(0)
-  } finally { await f.close() }
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
 test('failed periodic completion preserves prefix ownership and never maps uncompleted counter storage', async () => {
   const f = await residentPrefixBoundary()
+  setGpuDiagnosticSink(() => {})
   try {
     for (let i = 0; i < 3; i++) await f.finish()
     f.boundary.rejectWait(true)
     await expect(f.finish()).rejects.toThrow('completion rejection')
     expect(f.driver.completedResourceEpoch).toBe(0); expect(f.prefix.readCounters).not.toHaveBeenCalled()
     expect(f.prefix.releaseScratch).not.toHaveBeenCalled(); expect(f.driver.scratchBytes).toBe(4 * 1024 * 1024)
-  } finally { f.boundary.rejectWait(false); await f.close() }
+  } finally { setGpuDiagnosticSink(undefined); f.boundary.rejectWait(false); await f.close() }
 })
+
 
 
 test('admission context rides the existing fence event without advancing completion early', async () => {
