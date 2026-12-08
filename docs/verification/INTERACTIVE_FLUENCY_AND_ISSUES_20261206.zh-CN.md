@@ -25,4 +25,5 @@
 - **实机 Electron（macOS arm64 WebGPU，`--release`，零实验环境变量）**：
   - 对 `111.sketch`（`#1791` Retina `200%`）、`117.sketch`（`100%` 与 `3200%`）、`Figma-817-native-original.fig`（`9,403` 节点）、`01有料素材 (Copy).fig`（`20,082` 节点）、`uswds-design-kit-beta.fig`（`40,811` 节点）、`Figma Draw Playground (Community).fig`（`75.86 MB`）及 `test.sketch`（`228.10 MB`）在内的本地全部 50 个唯一 `.fig` / `.sketch` 样本逐一完成背景拖动、图层拖动、旋转、改层级、检查器编辑与保存实测，所有源文件 SHA-256 校验零改动。
 - **平台/宿主边界诚实声明**：
-  - Windows DirectComposition / D3D11 冷启动与安装包验证（`#84`、`#85`、`#91`、`#1696`）、Linux DEB/RPM 桌面验证（`#88`）、macOS Apple Developer ID 正式签名公证（`#85`）以及跨平台系统字体度量对齐（`#131`）依赖对应原生宿主或签名凭据，不在本次 macOS 本地未签名构建验证范围内。
+  - 这次 macOS 未签名本地构建没有关闭发布验收：`#84` 是安装包上的外部 AI 客户端连接，`#85` 是正式 release 包的完整桌面流程（含签名公证），`#88` 是 release 组件与 notice 清单。
+  - `#91` 与 `#131` 是覆盖索引。Windows 画布 GPU 冷启动的单独记录见 [2026-12-05](WINDOWS_GPU_COLD_START_20261205.zh-CN.md)。`#1696` 是本地 Mac 编辑器相对 Sketch 2026.4.1 的完整度跟踪。上述票的当前开关状态见 [2026-12-08 对账](ISSUE_131_COVERAGE_20261208.zh-CN.md)。

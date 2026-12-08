@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-08 #131 覆盖对账](ISSUE_131_COVERAGE_20261208.zh-CN.md)（对照当时的 main 与开放 Issue；不替代更早记录）
 - [2026-12-04 CPU 叶子拖拽跟手](CPU_LEAF_DRAG_FOLLOW_20261204.zh-CN.md)
 - [2026-12-04 组与多图层拖拽预览](GROUP_DRAG_PREVIEW_20261204.zh-CN.md)
 - [2026-12-04 FIG 透视与 3D 变换导入](FIG_SPATIAL_IMPORT_1772_20261204.zh-CN.md)
