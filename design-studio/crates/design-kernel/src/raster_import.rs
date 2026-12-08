@@ -8,12 +8,13 @@
 //! or re-encodes the stored bytes.
 use image::metadata::Orientation;
 
-pub const EMBEDDED_IMAGE_PREFIXES: [&str; 5] = [
+pub const EMBEDDED_IMAGE_PREFIXES: [&str; 6] = [
     "data:image/png;base64,",
     "data:image/jpeg;base64,",
     "data:image/webp;base64,",
     "data:image/gif;base64,",
     "data:image/tiff;base64,",
+    "data:image/heic;base64,",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,15 +24,17 @@ pub enum RasterKind {
     Webp,
     Gif,
     Tiff,
+    Heic,
 }
 
 pub fn declared_kind(uri: &str) -> Option<RasterKind> {
-    const KINDS: [RasterKind; 5] = [
+    const KINDS: [RasterKind; 6] = [
         RasterKind::Png,
         RasterKind::Jpeg,
         RasterKind::Webp,
         RasterKind::Gif,
         RasterKind::Tiff,
+        RasterKind::Heic,
     ];
     EMBEDDED_IMAGE_PREFIXES
         .iter()
@@ -47,10 +50,11 @@ pub fn has_embedded_image_prefix(uri: &str) -> bool {
 pub(crate) struct Container {
     pub gif: bool,
     pub tiff_orientation: Option<Orientation>,
+    pub heic: bool,
 }
 
-/// Reject a declared GIF/TIFF whose bytes are a different format, and reject a
-/// PNG/JPEG/WebP declaration that is actually a GIF or TIFF. Other corrupt
+/// Reject a declared GIF/TIFF/HEIC whose bytes are a different format, and reject a
+/// PNG/JPEG/WebP declaration that is actually a GIF, TIFF or HEIC. Other corrupt
 /// PNG/JPEG/WebP bytes keep the existing decoder error.
 pub(crate) fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(), String> {
     if is_bigtiff(bytes) {
@@ -58,12 +62,15 @@ pub(crate) fn admit_declared_bytes(kind: RasterKind, bytes: &[u8]) -> Result<(),
     }
     let gif = is_gif(bytes);
     let tiff = is_classic_tiff(bytes);
+    let heic = is_heic(bytes);
     match kind {
         RasterKind::Gif if gif => Ok(()),
         RasterKind::Gif => Err("GIF bytes do not match the declared image type".into()),
         RasterKind::Tiff if tiff => Ok(()),
         RasterKind::Tiff => Err("TIFF bytes do not match the declared image type".into()),
-        RasterKind::Png | RasterKind::Jpeg | RasterKind::Webp if gif || tiff => {
+        RasterKind::Heic if heic => Ok(()),
+        RasterKind::Heic => Err("HEIC bytes do not match the declared image type".into()),
+        RasterKind::Png | RasterKind::Jpeg | RasterKind::Webp if gif || tiff || heic => {
             Err("Image bytes do not match the declared type".into())
         }
         RasterKind::Png | RasterKind::Jpeg | RasterKind::Webp => Ok(()),
@@ -78,17 +85,27 @@ pub(crate) fn inspect_container(bytes: &[u8]) -> Result<Container, String> {
         return Ok(Container {
             gif: true,
             tiff_orientation: None,
+            heic: false,
         });
     }
     if is_classic_tiff(bytes) {
         return Ok(Container {
             gif: false,
             tiff_orientation: Some(tiff_single_page(bytes)?),
+            heic: false,
+        });
+    }
+    if is_heic(bytes) {
+        return Ok(Container {
+            gif: false,
+            tiff_orientation: None,
+            heic: true,
         });
     }
     Ok(Container {
         gif: false,
         tiff_orientation: None,
+        heic: false,
     })
 }
 
@@ -97,9 +114,20 @@ pub(crate) fn decode_failure(container: &Container, error: impl std::fmt::Displa
         format!("GIF decode failed: {error}")
     } else if container.tiff_orientation.is_some() {
         format!("TIFF decode failed: {error}")
+    } else if container.heic {
+        format!("HEIC decode failed: {error}")
     } else {
         error.to_string()
     }
+}
+
+fn is_heic(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && matches!(
+            &bytes[8..12],
+            b"heic" | b"heif" | b"heix" | b"mif1" | b"msf1" | b"miaf"
+        )
 }
 
 fn is_gif(bytes: &[u8]) -> bool {

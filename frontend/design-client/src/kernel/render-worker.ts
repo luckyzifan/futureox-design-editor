@@ -2382,7 +2382,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
 const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles,
-tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
+tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, exportQuality, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, ...renderOptions } = request.options
       if (synchronizeCanvasOnly !== undefined &&
           (synchronizeCanvasOnly !== true || channel !== 'canvas' || renderIntent !== 'canvas' ||
@@ -4661,7 +4661,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
       const header = request.png && request.options.exportRegion?.trimTransparentPixels
         ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : undefined
       const exportSize = header && { width: header.getUint32(16), height: header.getUint32(20) }
-      if (request.png && exportFormat) bytes = transcode_export_png(bytes, exportFormat, request.options.exportRegion?.scale ?? request.options.view.zoom)
+      if (request.png && exportFormat) bytes = transcode_export_png(bytes, exportFormat, request.options.exportRegion?.scale ?? request.options.view.zoom, exportFormat === 'jpeg' ? exportQuality : undefined)
       // Color encoding above is CPU sRGB SDR (clip). Explicit readback keeps
       // the original float buffer even when GPU presentation is disabled.
       const displayLinear =

@@ -3702,3 +3702,89 @@ html[data-reduced-motion=true] .animation-modal * {
   opacity: 0.4;
   cursor: default;
 }
+.node-export-options-trigger {
+  min-width: 24px;
+  padding: 0 4px;
+  font-weight: 700;
+}
+.node-export-options-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 6px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e2e5ec);
+  background: var(--workspace-field, #f5f7fa);
+  font-size: 11px;
+}
+.node-export-live-preview {
+  margin-top: 8px;
+  border-top: 1px solid var(--workspace-border, #e2e5ec);
+  padding-top: 6px;
+  font-size: 11px;
+}
+.node-export-live-preview summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--workspace-text, #1f2329);
+}
+.node-export-live-preview-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.export-checkerboard-thumb {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--workspace-border, #e2e5ec);
+  border-radius: 6px;
+  overflow: hidden;
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #e6e8ec 25%, transparent 25%),
+    linear-gradient(-45deg, #e6e8ec 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e6e8ec 75%),
+    linear-gradient(-45deg, transparent 75%, #e6e8ec 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+.node-export-live-preview-box .export-checkerboard-thumb {
+  width: 100%;
+  min-height: 84px;
+  max-height: 150px;
+  padding: 8px;
+}
+.node-export-live-preview-box .export-checkerboard-thumb img {
+  max-width: 100%;
+  max-height: 132px;
+  object-fit: contain;
+}
+.all-assets-thumb {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+}
+.all-assets-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.all-assets-thumb-tag {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--workspace-muted, #6e6e73);
+}
+.all-assets-layer-focus {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.all-assets-layer-focus:hover strong {
+  text-decoration: underline;
+}

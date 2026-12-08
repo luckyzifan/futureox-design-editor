@@ -8,8 +8,8 @@ import {
   type AllAssetScope,
   type AllAssetTask,
 } from './all-assets-plan'
-import { createExportSession, exportImage, type ExportSession } from './export'
-import { fitSketchExport, layerExportColorOutput, sliceExportTarget } from './export-metadata'
+import { createExportSession, exportImage, layerExportTarget, type ExportSession } from './export'
+import { fitSketchExport, layerExportColorOutput, readLayerExportOptions } from './export-metadata'
 import type { DesignDocument } from './model'
 
 export type AllAssetEncoded = { bytes: Uint8Array; width?: number; height?: number }
@@ -98,12 +98,20 @@ export async function encodeAllAssetTask(
   if (!node) throw new Error('图层不存在')
   if (task.format === 'eps' || task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
-  const target = fitSketchExport(node.kind === 'slice' ? sliceExportTarget(document, node.id)
-    : { kind: 'selection', nodeIds: [node.id] }, task.absoluteSize, remainingPixels)
-  const colorOutput = layerExportColorOutput(document, node.id, encoding)
+  const settingIndex = node.exportSettings?.findIndex(s => s.id === task.settingId) ?? -1
+  const target = fitSketchExport(layerExportTarget(document, task.pageId, node, settingIndex), task.absoluteSize, remainingPixels)
+  const rowOptions = settingIndex >= 0 ? readLayerExportOptions(document, node, settingIndex) : undefined
+  const runOptions = rowOptions ? {
+    jpegQuality: format === 'jpeg' ? rowOptions.jpegQuality : undefined,
+    svgIncludeId: format === 'svg' ? rowOptions.svgIncludeId : undefined,
+    svgOutlineText: format === 'svg' ? rowOptions.svgOutlineText : undefined,
+  } : undefined
+  const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
+    : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding
+  const colorOutput = layerExportColorOutput(document, node.id, effectiveEncoding)
   const asset = session
-    ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target)
-    : await exportImage(document, task.pageId, format, task.scale, colorOutput, signal, target)
+    ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target, runOptions)
+    : await exportImage(document, task.pageId, format, task.scale, colorOutput, signal, target, runOptions)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const bytes = new Uint8Array(await asset.blob.arrayBuffer())
   return { bytes, width: asset.width, height: asset.height }

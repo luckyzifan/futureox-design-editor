@@ -156,7 +156,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopCloudStatus, type DesktopPendingFile, type DesktopResult, type LargeDocumentStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { renderExecutionPolicy } from './kernel/client'
 import { PluginPanel } from './plugins/PluginPanel'
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
@@ -1146,9 +1146,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (desktopSession) {
       void initializePicking().then(async () => {
         if (!active) return
-        await desktopSession.start(() => {
-          if (active) setShowHome(false)
-        }, { deferLatest: true })
+        await desktopSession.start(undefined, { deferLatest: true, deferPending: true })
         if (active) setReady(true)
       }).catch((e) => {
         if (active) { setStartupError(`设计内核载入失败：${String(e)}`); const detail = String(e); editor.notify(`设计内核载入失败：${detail}`, { key: 'kernelStartupFailed', error: detail }) }
@@ -1190,6 +1188,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       active = false
     }
   }, [editor, desktopSession, saver])
+  useEffect(() => {
+    if (!ready || !desktopSession) return
+    let active = true
+    void desktopSession.openPending(async payload => {
+      if (active) await handlePendingImport(payload)
+    }).then(opened => {
+      if (active && opened) resumeEditor()
+    }).catch(error => {
+      if (active) editor.notify(String(error))
+    })
+    return () => { active = false }
+  }, [ready, desktopSession])
   useEffect(() => {
     if (!ready || desktopSession || source) return
     const editing = () => hasPendingEdits(editor) || editor.interactionActive || editor.state.busy
@@ -1656,11 +1666,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
-      if (name === 'export-png') {
+      if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
           setMenu(false)
-          void generateExport('png')
+          if (name === 'export-png') void generateExport('png')
+          else if (name === 'export-fig') void generateFigExport()
+          else void generateSketchExport()
+        }
+        return
+      }
+      if (name === 'place-image') {
+        if (ready && !showHome && !switching && !desktopStatus.busy && !editor.interactionActive &&
+            !modalOwnsKeyboard(document.activeElement)) {
+          setMenu(false)
+          void dispatchEditorCommand(editor, 'place-image')
         }
         return
       }
@@ -1671,7 +1691,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!commitPendingEdits(editor)) return
         if (name === 'new') void switchDocument(blank())
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
-        else if (name === 'openPending' && desktopSession) void desktopSession.openPending().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
+        else if (name === 'openPending' && desktopSession) void desktopSession.openPending(handlePendingImport).then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
       }
       if (!ready || !desktopSession) return
@@ -1690,7 +1710,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'open' || name === 'openPending' || name === 'new' || name === 'recover') fileImports.invalidate()
       setMenu(false)
       if (name === 'open') void openLocalDesign().catch(error => editor.notify(String(error)))
-      else if (name === 'openPending') void desktopSession.openPending()
+      else if (name === 'openPending') void desktopSession.openPending(handlePendingImport)
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
@@ -1823,6 +1843,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard])
+  async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
+    if (payload.kind === 'large') {
+      setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+      return
+    }
+    const bytes = new Uint8Array(payload.bytes.byteLength)
+    bytes.set(payload.bytes)
+    await importDesignFile(new File([bytes], payload.displayName), 'open')
+  }
+
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)
@@ -2623,6 +2653,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <FolderOpen size={15} />
               {menuText.importFormats}
             </button>
+            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
+              setMenu(false)
+              void dispatchEditorCommand(editor, 'place-image')
+            }}>
+              <ImagePlus size={15} />
+              {menuText.placeImage}
+              <kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd>
+            </button>
             {!source&&desktop?.largeDocument&&<button type="button" disabled={!ready||switching||desktopStatus.busy||editor.interactionActive} onClick={()=>{if(!commitPendingEdits(editor))return;setMenu(false);setLargeDocument({ openingToken: beginOpening('open') })}}>{menuText.openLarge}</button>}
             {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode}
               disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]}
@@ -2644,11 +2682,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             >
               {menuText.openSample}
             </button>
-            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
+            {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
               if (!commitPendingEdits(editor)) return
               setMenu(false)
               setShowSketchData(true)
-            }}>{menuText.sketchData}</button>
+            }}>{menuText.sketchData}</button>}
             <button type="button" disabled={!ready || exportAsset !== null}
               title={menuText.exportFigTitle}
               onClick={() => void generateFigExport()}>{menuText.exportFig}</button>

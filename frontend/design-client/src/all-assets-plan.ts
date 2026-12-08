@@ -1,6 +1,6 @@
-import { filename, rasterExportBounds } from './export'
+import { filename, layerExportTarget, rasterExportBounds } from './export'
 import { kernelExportPlan } from './kernel/picking'
-import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
@@ -33,6 +33,8 @@ export type AllAssetTask = {
   executable: boolean
   blockReason?: string
   pixelCount: number
+  width?: number
+  height?: number
 }
 export type AllAssetPlan = {
   documentId: string
@@ -52,23 +54,31 @@ export function allAssetPath(
   mode: ExportAffixMode = 'suffix',
 ): string {
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+  const separator = mode === 'prefix' ? setting.suffix.lastIndexOf('/') : -1
+  if (separator !== -1) {
+    const directory = setting.suffix.slice(0, separator).split('/').map(segment => filename(segment)).join('/')
+    const basename = filename(setting.suffix.slice(separator + 1) + nodeName)
+    return `${directory}/${basename}.${extension}`
+  }
   return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
 }
 
-function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
+function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
-    const target = node.kind === 'slice' ? sliceExportTarget(doc, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
+    const target = layerExportTarget(doc, pageId, node, index)
     const bounds = rasterExportBounds(doc, pageId, target, setting.format)
     const scale = sketchExportScale(size, bounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
     const raster = RASTER.has(setting.format) ? kernelExportPlan(bounds, scale) : undefined
     const pixelCount = raster ? raster.width * raster.height : 0
     if (!Number.isFinite(pixelCount) || pixelCount < 0) throw new Error('导出尺寸无效')
-    return { executable: true, pixelCount, scale }
+    const width = raster ? raster.width : Math.max(1, Math.round(bounds.width * scale))
+    const height = raster ? raster.height : Math.max(1, Math.round(bounds.height * scale))
+    return { executable: true, pixelCount, scale, width, height }
   } catch (error) {
     return { executable: false, blockReason: error instanceof Error ? error.message : String(error), pixelCount: 0 }
   }
@@ -84,7 +94,7 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
     if (!selected || selected.has(id)) node.exportSettings?.forEach((setting, index) => {
       const size = readSketchExportSize(doc, node, index)
       const absoluteSize = size.unit === 'x' ? undefined : size
-      const classified = classify(doc, pageId, node, setting, size, nextHidden)
+      const classified = classify(doc, pageId, node, setting, index, size, nextHidden)
       into.push({
         id: `${pageId}:${node.id}:${index}:${setting.id}`,
         documentId: doc.id,

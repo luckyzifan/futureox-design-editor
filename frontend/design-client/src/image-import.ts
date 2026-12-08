@@ -7,7 +7,7 @@ export {
 } from './embedded-raster'
 
 const STILL_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
-const TRUSTED_MIME = new Set(['image/gif', 'image/tiff'])
+const TRUSTED_MIME = new Set(['image/gif', 'image/tiff', 'image/heic'])
 
 /** Preserve the original encoded asset. Import admission must never silently
  * resize, canvas-reencode, remove color metadata or introduce a lossy format.
@@ -23,7 +23,7 @@ export async function imageData(
     throw new Error('无效的图片像素预算')
   const mime = declaredMime(file)
   if (!mime || file.size > 8 * 1024 * 1024)
-    throw new Error('请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF 或 TIFF 图片')
+    throw new Error('请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片')
   const raw = await readDataUrl(file)
   if (raw.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
   const data = canonicalDataUrl(raw, mime)
@@ -41,11 +41,13 @@ export async function imageData(
 
 function declaredMime(file: File): string | null {
   if (file.type === 'image/x-tiff') return 'image/tiff'
+  if (file.type === 'image/heif') return 'image/heic'
   if (STILL_MIME.has(file.type) || TRUSTED_MIME.has(file.type)) return file.type
   if (file.type && file.type !== 'application/octet-stream') return null
   const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase()
   if (extension === 'gif') return 'image/gif'
   if (extension === 'tif' || extension === 'tiff') return 'image/tiff'
+  if (extension === 'heic' || extension === 'heif') return 'image/heic'
   return null
 }
 
@@ -66,7 +68,7 @@ function canonicalDataUrl(data: string, mime: string): string {
   if (comma < 0 || !header.includes('base64')) throw new Error('图片读取结果无效')
   const prefix = `data:${mime};base64,`
   if (data.startsWith(prefix)) return data
-  if (mime === 'image/gif' || mime === 'image/tiff') return prefix + data.slice(comma + 1)
+  if (mime === 'image/gif' || mime === 'image/tiff' || mime === 'image/heic') return prefix + data.slice(comma + 1)
   return data
 }
 
@@ -77,7 +79,7 @@ async function browserSize(data: string): Promise<{ width: number; height: numbe
   return { width: image.naturalWidth, height: image.naturalHeight }
 }
 
-async function trustedRasterSize(data: string): Promise<{ width: number; height: number }> {
+export async function trustedRasterSize(data: string): Promise<{ width: number; height: number }> {
   const { VectorEngine } = await import('./generated/design-kernel/design_kernel.js')
   const engine = new VectorEngine()
   try {

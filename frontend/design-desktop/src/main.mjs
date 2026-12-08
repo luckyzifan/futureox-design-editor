@@ -48,7 +48,9 @@ import {
   HTML_ZIP_BYTE_LIMIT,
   exportDialogName,
   normalizeExportChoice,
+  publishAssetsDirectory,
   publishProductExport,
+  validateAssetDirectoryEntries,
   validateProductExport,
 } from './product-export.mjs'
 import { registerVideoEncode } from './ffmpeg-encode.mjs'
@@ -301,14 +303,14 @@ const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
 const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.sketch', '.pdf'])
-const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff'])
+const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff', '.heic', '.heif'])
 const RASTER_IMPORT_BYTE_LIMIT = 64 * 1024 * 1024
 const LARGE_DOCUMENT_BYTES = 64 * 1024 * 1024
 const openFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
   ...fileFilters(),
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
-  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'tif', 'tiff'] },
+  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) },
   { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 let sketchInspectionEpoch = 0
@@ -338,13 +340,22 @@ function requireFd(filePath) {
   }
   return filePath
 }
+const NATIVE_PENDING_IMPORT_EXTENSIONS = new Set(['.sketch', '.fig'])
+function isNativeOpenablePath(filePath) {
+  if (typeof filePath !== 'string' || filePath.length > 32 * 1024 || filePath.includes('\0') || !path.isAbsolute(filePath)) return false
+  const ext = path.extname(filePath).toLowerCase()
+  return ext === '.fd' || NATIVE_PENDING_IMPORT_EXTENSIONS.has(ext)
+}
+const windowlessOpenFilters = () => [
+  { name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd', 'sketch', 'fig'] },
+]
 function noteRecent(filePath) {
   if (process.platform === 'darwin' || process.platform === 'win32') {
     try { app.addRecentDocument(filePath) } catch (error) { console.warn('Could not update recent documents:', error.message) }
   }
 }
 function enqueueNativeFile(filePath) {
-  try { requireFd(filePath) } catch { return false }
+  if (!isNativeOpenablePath(filePath)) return false
   if (pendingFiles.includes(filePath)) return true
   if (pendingFiles.length >= 16) {
     pendingOverflow = true
@@ -713,7 +724,7 @@ async function openFromFileMenu() {
     const selected = await dialog.showOpenDialog({
       title: desktopText[interfaceLocale].openDesign,
       properties: ['openFile'],
-      filters: fileFilters(),
+      filters: windowlessOpenFilters(),
     })
     if (!selected.canceled && selected.filePaths.length === 1 && !quitRequested && !shutdownComplete) {
       enqueueNativeFile(selected.filePaths[0])
@@ -1108,6 +1119,10 @@ register('open-file-dialog', async (value) => {
     const opened = await readPortableDesign(selected)
     return { ...opened, kind: 'fd' }
   }
+  return readNativeImport(selected, extension)
+})
+
+async function readNativeImport(selected, extension) {
   const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
   if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
     throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
@@ -1148,12 +1163,25 @@ register('open-file-dialog', async (value) => {
   } finally {
     await file.close()
   }
-})
+}
 register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   const selected = pendingFiles[0]
   if (!selected) return cancelled()
+  const ext = path.extname(selected).toLowerCase()
+  if (NATIVE_PENDING_IMPORT_EXTENSIONS.has(ext)) {
+    try {
+      const imported = await readNativeImport(selected, ext)
+      if (imported.status !== 'ok') return imported
+      if (pendingFiles[0] === selected) pendingFiles.shift()
+      noteRecent(selected)
+      return { ...imported, pendingCount: pendingFiles.length }
+    } catch (error) {
+      if (['ENOENT', 'NOT_FOUND', 'INVALID_PATH', 'DOCUMENT_TOO_LARGE'].includes(error?.code) && pendingFiles[0] === selected) pendingFiles.shift()
+      throw error
+    }
+  }
   let opened
   try { opened = await backend.request('open', { path: selected }) }
   catch (error) {
@@ -1246,6 +1274,32 @@ register('save', async (value) => {
     handle,
     displayName: path.basename(saved.path),
     ...(saved.warning ? { warning: saved.warning } : {}),
+  }
+})
+register('export-assets-directory', async value => {
+  const params = record(value, ['entries'])
+  const text = desktopText[interfaceLocale]
+  let validated
+  try { validated = validateAssetDirectoryEntries(params.entries) }
+  catch (error) {
+    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('assets-zip') }
+    }
+    throw error
+  }
+  const selection = await dialog.showOpenDialog(window, {
+    title: text.chooseExportFolder,
+    properties: ['openDirectory', 'createDirectory'],
+  })
+  if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
+  try {
+    const published = await publishAssetsDirectory(selection.filePaths[0], validated)
+    return { status: 'ok', count: published.count, displayName: published.displayName }
+  } catch (error) {
+    if (error?.code === 'PRODUCT_EXPORT_REJECTED') {
+      return { status: 'error', code: 'PRODUCT_EXPORT_REJECTED', message: text.productExportRejected('assets-zip') }
+    }
+    throw error
   }
 })
 // Panel FD and ZIP exports. This does not adopt the file, grant a path, or
@@ -1938,6 +1992,11 @@ async function buildWindow() {
             label: 'Export PNG @2x',
             click: () => sendCommand('export-png'),
           },
+          ...(figmaMenu ? [
+            { label: 'Place Image…', accelerator: 'CmdOrCtrl+Shift+K', registerAccelerator: false, click: () => sendCommand('place-image') },
+          ] : []),
+          { label: 'Export Figma (.fig)', click: () => sendCommand('export-fig') },
+          { label: 'Export Sketch (.sketch)', click: () => sendCommand('export-sketch') },
           ...(interfaceMode === 'sketch' ? [
             { label: 'Command Bar', registerAccelerator:false,
               accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
@@ -2030,6 +2089,7 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
           { label: 'Slice', click: () => sendCommand('set-tool-slice') },
+          { label: 'Image…', click: () => sendCommand('place-image') },
         ],
       }, {
         // Native Sketch order: Edit, Create Symbol, Transform/Path/Combine,

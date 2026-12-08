@@ -2184,6 +2184,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.ok(!('path' in fdResult))
     assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 设计')
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
+    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('heic') && filter.extensions.includes('heif')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
 
     nextPath = svgPath
@@ -2198,6 +2199,65 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     const rejected = await state.invoke('open-file-dialog')
     assert.equal(rejected.status, 'error')
     assert.equal(rejected.code, 'UNSUPPORTED_FORMAT')
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('#1946: export-assets-directory writes nested relative subdirectories safely and rejects traversal', async () => {
+  const state = await host()
+  try {
+    const outDir = path.join(state.root, 'exported-assets')
+    await mkdir(outDir, { recursive: true })
+    state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [outDir] })
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const ok = await state.invoke('export-assets-directory', {
+      entries: [
+        { path: 'mdpi/Icon.png', bytes: pngBytes },
+        { path: 'xhdpi/Icon.png', bytes: pngBytes },
+      ],
+    })
+    assert.equal(ok.status, 'ok')
+    assert.equal(ok.count, 2)
+    assert.equal(ok.displayName, 'exported-assets')
+    assert.ok(!('path' in ok))
+    assert.deepEqual(await readFile(path.join(outDir, 'mdpi', 'Icon.png')), Buffer.from(pngBytes))
+    assert.deepEqual(await readFile(path.join(outDir, 'xhdpi', 'Icon.png')), Buffer.from(pngBytes))
+
+    const bad = await state.invoke('export-assets-directory', {
+      entries: [{ path: '../escape.png', bytes: pngBytes }],
+    })
+    assert.equal(bad.status, 'error')
+    assert.equal(bad.code, 'PRODUCT_EXPORT_REJECTED')
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('#1946: Finder open-file queues .sketch and .fig alongside .fd and exposes native menu export/place entries', async () => {
+  const state = await host({ platform: 'darwin' })
+  try {
+    const figPath = path.join(state.root, 'sample.fig')
+    const figBytes = Buffer.from('fig-kiwi-test')
+    await writeFile(figPath, figBytes)
+    state.electron.app.emit('open-file', { preventDefault() {} }, figPath)
+    const pending = await state.invoke('open-pending')
+    assert.equal(pending.status, 'ok')
+    assert.equal(pending.kind, 'import')
+    assert.equal(pending.displayName, 'sample.fig')
+    assert.deepEqual(Buffer.from(pending.bytes), figBytes)
+    assert.ok(!('path' in pending))
+
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    const figmaFile = state.menu.find(item => item.label === 'File').submenu
+    assert.ok(figmaFile.find(item => item.label === 'Place Image…'))
+    assert.ok(figmaFile.find(item => item.label === 'Export…'))
+    assert.ok(figmaFile.find(item => item.label === 'Export Figma (.fig)'))
+    assert.ok(figmaFile.find(item => item.label === 'Export Sketch (.sketch)'))
+
+    assert.equal((await state.invoke('set-interface-mode', 'sketch')).status, 'ok')
+    const sketchInsert = state.menu.find(item => item.label === 'Insert').submenu
+    assert.ok(sketchInsert.find(item => item.label === 'Image…'))
   } finally {
     await state.dispose()
   }
