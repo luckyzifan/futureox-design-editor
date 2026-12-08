@@ -66,7 +66,7 @@ import { exactTilePayloadBytes, OwnerTileCache, ownsExactTileBytes } from './own
 import { tileComputationDependsOnCamera } from './tile-computation-key'
 import { recoverFailedTileRenderer } from './tile-failure'
 import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budget-recovery'
-import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, prepareWindowRetriable } from './preview-tiles'
+import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError } from './gpu/display-budget'
 import { applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
 import type { DesignDocument, Matrix } from '../model'
@@ -3800,7 +3800,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // regional renderer subdivide it; a compiler admission error
                 // must not bypass the same recovery as a GPU allocation error.
                 if (!/GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(String(error)) &&
-                    !isCompilerSpatialBudget(error)) throw error
+                    !isCompilerSpatialBudget(error) && !isSamplingFieldBudget(error)) throw error
                 wholeCompileFailure = error
               }
               const verifyMs = performance.now() - compileStarted + speculativeSavedMs, cached = !!result
@@ -4837,12 +4837,14 @@ async function renderTiledPreview(
   const managedOutput = !!(executionPolicy?.hdrCompositing && color)
   const admissionKey=JSON.stringify(activeLane) + "/" + JSON.stringify([laneState.documentGeneration,laneState.resourceGeneration,options.pageId,options.view.zoom,
     options.rasterProfile,options.interactiveEffects,backend,managedOutput,canvasDisplayFilters,boundedDisplayLimit,canvasMaterialSource,canvasMath,canvasTentRadius,referenceGpu,
-    !!preparedScene?.zoomFocusNode])
-  let admission=regionAdmissions.get(admissionKey)
-  if(!admission){
-    admission=new PreviewAdmission();regionAdmissions.set(admissionKey,admission)
-    if(regionAdmissions.size>16)regionAdmissions.delete(regionAdmissions.keys().next().value!)
-  }
+    !!preparedScene?.zoomFocusNode,crop?[crop.x,crop.y,crop.width,crop.height]:null])
+  // A successful crop has no sizing information to retain. Frequent camera
+  // changes must not evict the learned split for a genuinely oversized crop.
+  const admission = regionAdmissions.get(admissionKey) ?? new PreviewAdmission(failed => {
+    if (abortSignal?.aborted || isCurrent?.() === false || regionAdmissions.has(admissionKey)) return
+    regionAdmissions.set(admissionKey, failed)
+    if (regionAdmissions.size > 64) regionAdmissions.delete(regionAdmissions.keys().next().value!)
+  })
   const start = performance.now(),
     nodes = new Set<string>()
   let compileMs = 0,
@@ -4987,7 +4989,7 @@ async function renderTiledPreview(
   if (wholeCompileFailure !== undefined && crop) admission.observe(wholeCompileFailure, { x: 0, y: 0, width: crop.width, height: crop.height })
   if (wholeCompileFailure !== undefined && prepareWindowRetriable(wholeCompileFailure)) prepareViewport = undefined
   let skipFailedRegion = (recoverySide === tileSide || width <= recoverySide && height <= recoverySide) &&
-    (wholeCompileFailure !== undefined || /GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(presentationFailure))
+    (wholeCompileFailure !== undefined || /GPU surface budget exceeded|GPU 表面内存预算超限|Invalid GPU viewport/.test(presentationFailure) || isSamplingFieldBudget(presentationFailure))
   const rasterize = async (tile: import('./preview-tiles').PreviewTile) => {
       let bitmap: ImageBitmap | undefined
       let compiled = false
