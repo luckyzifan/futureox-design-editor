@@ -382,6 +382,12 @@ impl Sessions {
         }
     }
     pub(crate) fn open(&self, request: Open, cancel: &AtomicBool) -> Result<Value> {
+        // Host sources beyond MAX_PATH are readable only through `\\?\`; the
+        // normalized path is used for every later stat, hash and copy.
+        let request = Open {
+            path: crate::storage::normalize_long_path(&request.path),
+            ..request
+        };
         let mut slot = self.current.lock().map_err(issue)?;
         if slot.is_some() {
             return Err(issue(
@@ -1847,6 +1853,9 @@ fn write_export(
     let path = request
         .path
         .ok_or_else(|| issue("Missing export destination"))?;
+    // A deep export directory takes the extended-length prefix before the
+    // temporary file is created beside it.
+    let path = crate::storage::normalize_long_path(&path);
     if !path.is_absolute()
         || path.exists()
         || path
