@@ -473,7 +473,7 @@ pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        if !path.has_root() {
+        if !path.has_root() || path.components().any(|part| matches!(part, Component::ParentDir)) {
             return path.to_path_buf();
         }
         let mut components = path.components();
@@ -489,7 +489,7 @@ pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
         };
         match prefix {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
-                Prefix::Verbatim(_) | Prefix::VerbatimUNC(_, _) | Prefix::VerbatimDisk(_) => {
+                Prefix::Verbatim(_) | Prefix::VerbatimUNC(_, _) | Prefix::VerbatimDisk(_) | Prefix::DeviceNS(_) => {
                     path.to_path_buf()
                 }
                 Prefix::UNC(server, share) => {
@@ -501,7 +501,7 @@ pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
                     append(&mut normalized, &mut components);
                     PathBuf::from(normalized)
                 }
-                Prefix::Disk(_) | Prefix::DeviceNS(_) => {
+                Prefix::Disk(_) => {
                     let mut normalized = std::ffi::OsString::from(r"\\?\");
                     normalized.push(prefix.as_os_str());
                     append(&mut normalized, &mut components);
@@ -650,6 +650,8 @@ mod tests {
                 normalize_long_path(Path::new(r"\\server\share\dir\file.fd")),
                 Path::new(r"\\?\UNC\server\share\dir\file.fd")
             );
+            let with_parent = Path::new(r"C:\dir\..\file.fd");
+            assert_eq!(normalize_long_path(with_parent), with_parent);
         }
         #[cfg(not(windows))]
         assert_eq!(normalized, local);
