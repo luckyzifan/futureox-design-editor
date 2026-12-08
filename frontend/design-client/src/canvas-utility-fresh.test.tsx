@@ -18,6 +18,9 @@ function Harness(){utility=useUtilityTools(editor,editor.state.tool,()=>target,1
 const event=(x=40,y=40)=>({pointerId:1,button:0,isPrimary:true,clientX:x,clientY:y,shiftKey:false,altKey:false,ctrlKey:false,metaKey:false} as React.PointerEvent)
 function fire(el:Element,type:string,x=40,y=40){const e=new dom.window.MouseEvent(type,{bubbles:true,clientX:x,clientY:y,button:0});Object.defineProperty(e,'pointerId',{value:1});el.dispatchEvent(e)}
 const outcomes=(code:number)=>canvasActions(editor).snapshot().rows.filter(r=>r.actionCode===code&&r.actionPhase===2)
+async function hoverSmart(x = 40, y = 40) {
+  await act(async () => window.dispatchEvent(new dom.window.MouseEvent('pointermove', { clientX: x, clientY: y, bubbles: true })))
+}
 beforeEach(()=>{dom=new JSDOM('<!doctype html><body></body>',{url:'https://design.invalid'});for(const n of ['window','document','navigator','HTMLElement','Node','Element','Event','KeyboardEvent'])vi.stubGlobal(n,n==='window'?dom.window:dom.window[n]);vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);dom.window.coreDesktop={renderDiagnostics:true,renderDiagnosticsDetail:true};vi.spyOn(console,'log').mockImplementation(()=>{});dom.window.Element.prototype.setPointerCapture=()=>{};dom.window.Element.prototype.hasPointerCapture=()=>false;dom.window.Element.prototype.releasePointerCapture=()=>{};host=document.createElement('div');document.body.append(host);root=createRoot(host);editor=new Editor(blank('fresh'));target=null})
 afterEach(async()=>{await act(async()=>root.unmount());editor.dispose();interfacePreference.reset();dom.window.close();vi.restoreAllMocks();vi.unstubAllGlobals()})
 async function renderUtility(tool:any){editor.set({tool});await act(async()=>root.render(<Harness/>))}
@@ -31,7 +34,7 @@ test('layout padding gesture resolves snap and commits actual layout change',asy
 
 test('eraser cannot remove locked targets',async()=>{const line=node('line');line.fills=[];line.locked=true;editor.change('fixture',d=>{d.nodes[line.id]=line;d.pages[0].children.push(line.id)});target=line.id;await renderUtility('eraser');const version=editor.state.version;await gesture();expect(editor.state.version).toBe(version);expect(editor.state.doc.nodes[line.id]).toBeDefined();expect(outcomes(CanvasAction.eraser).at(-1)?.actionOutcome).toBe(ActionOutcome.blocked)})
 test('lasso selection and bend use real authored scene state, not handler returns',async()=>{const line=node('line',20,20,80,80);line.fills=[];editor.change('fixture',d=>{d.nodes[line.id]=line;d.pages[0].children.push(line.id)});await renderUtility('vector-lasso');await act(async()=>{utility.start(event(0,0),{x:0,y:0},1);for(const [x,y] of [[200,0],[200,200],[0,200],[0,0]])utility.move(event(x,y),{x,y});utility.end(event(0,0),{x:0,y:0})});expect(editor.state.selection).toContain(line.id);expect(outcomes(CanvasAction.lasso).at(-1)?.selectionChanged).toBe(1);target=line.id;await renderUtility('bend');const version=editor.state.version;await act(async()=>{utility.start(event(60,60),{x:60,y:60},1);utility.end(event(80,40),{x:80,y:40})});expect(editor.state.version).toBeGreaterThan(version);expect(outcomes(CanvasAction.bend).at(-1)?.actionOutcome).toBe(ActionOutcome.committed)})
-test('smart selection gap handle snaps, commits and undo restores transforms',async()=>{const {CanvasSmartSelection}=await import('./CanvasSmartSelection');const nodes=[node('rectangle',20,20,40,40),node('rectangle',100,20,40,40),node('rectangle',180,20,40,40)];editor.change('fixture',d=>{for(const n of nodes){d.nodes[n.id]=n;d.pages[0].children.push(n.id)}});editor.select(nodes.map(n=>n.id));const before=editor.state.doc;await act(async()=>root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible/>));const layer=host.querySelector('.canvas-smart-selection')!,handle=host.querySelector('[data-testid=smart-gap-x]')!;expect(handle).not.toBeNull();await act(async()=>{fire(handle,'pointerdown',80,40);fire(layer,'pointermove',95.4,40);fire(layer,'pointerup',95.4,40)});expect(editor.state.doc.nodes[nodes[1].id].transform[4]-editor.state.doc.nodes[nodes[0].id].transform[4]).toBe(95);expect(outcomes(CanvasAction.smartSelection).at(-1)?.actionOutcome).toBe(ActionOutcome.committed);editor.undo();expect(editor.state.doc).toBe(before)})
+test('smart selection gap handle snaps, commits and undo restores transforms',async()=>{const {CanvasSmartSelection}=await import('./CanvasSmartSelection');const nodes=[node('rectangle',20,20,40,40),node('rectangle',100,20,40,40),node('rectangle',180,20,40,40)];editor.change('fixture',d=>{for(const n of nodes){d.nodes[n.id]=n;d.pages[0].children.push(n.id)}});editor.select(nodes.map(n=>n.id));const before=editor.state.doc;await act(async()=>root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible/>));await hoverSmart(80,40);const layer=host.querySelector('.canvas-smart-selection')!,handle=host.querySelector('[data-testid=smart-gap-x]')!;expect(handle).not.toBeNull();await act(async()=>{fire(handle,'pointerdown',80,40);fire(layer,'pointermove',95.4,40);fire(layer,'pointerup',95.4,40)});expect(editor.state.doc.nodes[nodes[1].id].transform[4]-editor.state.doc.nodes[nodes[0].id].transform[4]).toBe(95);expect(outcomes(CanvasAction.smartSelection).at(-1)?.actionOutcome).toBe(ActionOutcome.committed);editor.undo();expect(editor.state.doc).toBe(before)})
 
 test('Sketch spacing controls hide when a selection fits inside a handle and return on zoom', async () => {
   const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
@@ -50,6 +53,8 @@ test('Sketch spacing controls hide when a selection fits inside a handle and ret
   await render(0.02)
   expect(handles()).toHaveLength(0)
   await render(1)
+  expect(handles()).toHaveLength(0)
+  await hoverSmart(40, 30)
   expect(handles()).toHaveLength(5)
   expect(editor.state.selection).toEqual(shapes.map(shape => shape.id))
 })
@@ -71,6 +76,7 @@ test('a selected Sketch layer exposes and edits the rest of its evenly spaced ro
   editor.select([shapes[0].id])
   const before = editor.state.doc
   await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(45, 30)
   const overlay = host.querySelector('.canvas-smart-selection')!
   const handle = host.querySelector('[data-testid="smart-gap-x"]')
   expect(handle).not.toBeNull()
@@ -98,6 +104,7 @@ test('smart selection gap handle supports negative spacing without clamping to z
   editor.select(nodes.map(n => n.id))
   const before = editor.state.doc
   await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await hoverSmart(70, 40)
   const layer = host.querySelector('.canvas-smart-selection')!
   const handle = host.querySelector('[data-testid="smart-gap-x"]')!
   expect(handle).not.toBeNull()
@@ -153,4 +160,58 @@ test('ruler menu stays inert without guides of that axis and Escape closes it',a
  await act(async()=>menu.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})))
  expect(document.querySelector('.guide-ruler-menu')).toBeNull()
  expect(editor.state.version).toBe(version);expect(editor.state.doc.pages[0].guides?.length).toBe(1)
+})
+
+test('uneven multi-select shows Tidy Up on hover and equal spacing reveals gap bands while dragging', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  const nodes = [node('rectangle', 0, 20, 40, 40), node('rectangle', 100, 20, 40, 40), node('rectangle', 180, 20, 40, 40)]
+  editor.change('fixture', doc => {
+    for (const shape of nodes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  editor.select(nodes.map(shape => shape.id))
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  expect(host.querySelector('[data-testid="canvas-tidy-up"]')).toBeNull()
+  expect(host.querySelector('[data-testid="smart-gap-x"]')).toBeNull()
+  await hoverSmart(40, 40)
+  const tidy = host.querySelector<HTMLButtonElement>('[data-testid="canvas-tidy-up"]')
+  expect(tidy).not.toBeNull()
+  await act(async () => tidy!.click())
+  expect(nodes.map(shape => editor.state.doc.nodes[shape.id].transform[4])).toEqual([0, 90, 180])
+  expect(host.querySelector('[data-testid="canvas-tidy-up"]')).toBeNull()
+  expect(host.querySelectorAll('[data-testid="smart-gap-x"]')).toHaveLength(2)
+  const layer = host.querySelector('.canvas-smart-selection')!
+  const handle = host.querySelector('[data-testid="smart-gap-x"]')!
+  await act(async () => {
+    fire(handle, 'pointerdown', 70, 40)
+    fire(layer, 'pointermove', 90, 40)
+  })
+  expect(host.querySelectorAll('[data-testid="smart-gap-band-x"]')).toHaveLength(2)
+  expect(host.querySelector('text')?.textContent).toBe('70')
+  await act(async () => fire(layer, 'pointerup', 90, 40))
+  expect(host.querySelector('[data-testid="smart-gap-band-x"]')).toBeNull()
+})
+
+test('layout padding hover draws the padding band and a value capsule', async () => {
+  const frame = node('frame', 0, 0, 300, 200)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal' }
+  editor.change('fixture', doc => {
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children.push(frame.id)
+  })
+  editor.select([frame.id])
+  await act(async () => root.render(<CanvasLayoutHandles editor={editor} view={view} size={size} visible />))
+  const handle = host.querySelector('[data-testid="layout-handle-top"]')!
+  expect(host.querySelector('[data-testid="layout-highlight-top"]')).toBeNull()
+  await act(async () => fire(handle, 'pointerover', 150, 16))
+  const band = host.querySelector('[data-testid="layout-highlight-top"]')
+  expect(band).not.toBeNull()
+  expect(band!.getAttribute('fill')).toBe('rgba(242,78,170,0.28)')
+  expect(host.querySelector('[data-testid="layout-value-capsule"]')?.textContent).toBe('16')
+  interfacePreference.set({ uiMode: 'sketch' })
+  await act(async () => root.render(<CanvasLayoutHandles editor={editor} view={view} size={size} visible uiMode="sketch" />))
+  await act(async () => fire(host.querySelector('[data-testid="layout-handle-top"]')!, 'pointerover', 150, 16))
+  expect(host.querySelector('[data-testid="layout-highlight-top"]')?.getAttribute('fill')).toBe('url(#layout-band-hatch)')
 })

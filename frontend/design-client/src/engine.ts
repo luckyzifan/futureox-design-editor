@@ -1604,6 +1604,10 @@ export class Editor {
             }
           }
         }
+        if (candidate.schemaVersion < 4 && featureNodesOf().some(n =>
+          n.fills.some(p => p.transform || p.kind === 'angular' || p.kind === 'diamond') ||
+          n.strokes.some(s => s.paint.transform || s.paint.kind === 'angular' || s.paint.kind === 'diamond')))
+          candidate.schemaVersion = 4
         if (candidate.schemaVersion < 6 && hasLocalVariableModes(featureDocOf())) candidate.schemaVersion = Math.max(candidate.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
         if (candidate.schemaVersion < 7 && featureNodesOf().some(n => n.arc || n.cornerRadius || n.constrainProportions)) candidate.schemaVersion = Math.max(7, candidate.schemaVersion) as 7 | 8 | 9 | 10
         if (candidate.schemaVersion < 9 && hasGradientBlur(featureDocOf())) candidate.schemaVersion = Math.max(9,candidate.schemaVersion) as 9 | 10
@@ -2240,6 +2244,9 @@ export class Editor {
       if (doc.id !== documentId || this.sessionGeneration !== session || this.state.version !== revision) throw new Error('Layout command owner was superseded')
     }
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    const createdName = sketch
+      ? (interfacePreference.getSnapshot().locale === 'en' ? 'Stack' : '层叠')
+      : '自动布局'
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
     if (requestedMode === undefined) {
@@ -2278,7 +2285,7 @@ export class Editor {
       const outset = interfacePreference.getSnapshot().uiMode === 'figma' ? 0 : 16
       const chosen = new Set(roots), box = unionBounds(this.entries().filter(entry => chosen.has(entry.id)).map(entry => entry.bounds)),
         pm = worldMatrix(this.state.doc, parent), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
-      frame.name = '自动布局'; frame.fills = []; frame.clip = false
+      frame.name = createdName; frame.fills = []; frame.clip = false
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
@@ -2317,11 +2324,13 @@ export class Editor {
       return result
     }
     const options = { mode: requestedMode === 'vertical' ? 'vertical' as const : 'horizontal' as const }
-    const initial = prepareLayoutAdd(this.state.doc, ids, options, state, sketch)
+    const singleContainer = ids.length === 1 && !!this.state.doc.nodes[ids[0]] && container(this.state.doc.nodes[ids[0]])
+    const named = singleContainer ? options : { ...options, name: createdName }
+    const initial = prepareLayoutAdd(this.state.doc, ids, named, state, sketch)
     const wrapperId = initial.wrapper?.id
     const result = this.change('设置自动布局', doc => {
       assertOwner(doc)
-      const plan = prepareLayoutAdd(doc, ids, { ...options, ...(wrapperId ? { id: wrapperId } : {}) }, state, sketch)
+      const plan = prepareLayoutAdd(doc, ids, { ...named, ...(wrapperId ? { id: wrapperId } : {}) }, state, sketch)
       applyLayoutAdd(doc, plan)
       if (requestedMode === 'grid') doc.nodes[plan.target].layout!.mode = 'grid'
     }, [initial.target])

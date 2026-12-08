@@ -3,27 +3,57 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from
 import { unionBounds, type SceneEntry } from './geometry'
 import { useInterfacePreferences } from './interface-preference'
 import type {Editor} from './engine'
-import type {DesignDocument,Point} from './model'
+import type {Bounds, DesignDocument,Point} from './model'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
 import {smartSelection,smartSelectionForLayer,smartSpacing,smartReorder,type SmartSelection} from './smart-selection'
+import { canTidySelection, tidySelection } from './alignment-availability'
 
 const gapHandleSize = 12
 
+function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y'): Bounds {
+  const length = axis === 'x' ? 'width' : 'height'
+  const cross = axis === 'x' ? 'y' : 'x'
+  const crossLength = axis === 'x' ? 'height' : 'width'
+  const start = prev[axis] + prev[length]
+  const end = next[axis]
+  const crossStart = Math.min(prev[cross], next[cross])
+  const crossEnd = Math.max(prev[cross] + prev[crossLength], next[cross] + next[crossLength])
+  const main = Math.abs(end - start)
+  const origin = Math.min(start, end)
+  return axis === 'x'
+    ? { x: origin, y: crossStart, width: main, height: Math.max(0, crossEnd - crossStart) }
+    : { x: crossStart, y: origin, width: Math.max(0, crossEnd - crossStart), height: main }
+}
+
 function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];visible:boolean}){
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, locale } = useInterfacePreferences()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
-  const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null)
+  const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';marked:string[];moved:boolean}|null>(null)
+  const hoverBox=useRef<{left:number;top:number;right:number;bottom:number}|null>(null)
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setMarked([])},[session,page,selectionKey,panel.tool])
+  useEffect(()=>{cancel();setMarked([]);setHover(false)},[session,page,selectionKey,panel.tool])
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
     window.addEventListener('keydown',key,true);window.addEventListener('blur',cancel)
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}
   },[editor])
+  useEffect(()=>{
+    const move=(event:PointerEvent)=>{
+      if(active.current)return
+      const hostEl=host.current,area=hoverBox.current
+      if(!hostEl||!area){setHover(value=>value?false:value);return}
+      const rect=hostEl.getBoundingClientRect()
+      const x=event.clientX-rect.left,y=event.clientY-rect.top
+      const inside=x>=area.left&&x<=area.right&&y>=area.top&&y<=area.bottom
+      setHover(value=>value===inside?value:inside)
+    }
+    window.addEventListener('pointermove',move)
+    return()=>window.removeEventListener('pointermove',move)
+  },[])
   const {doc,selection} = panel
   const selectionModel = useMemo(() => {
     if (selection.length > 1) {
@@ -34,13 +64,30 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       ? smartSelectionForLayer(doc, page, selection[0], entries) : null
   }, [editor, doc, page, selection, entries, uiMode])
   const model = selectionModel || active.current?.model
-  if(!model||panel.tool!=='select')return null
-  if (uiMode === 'sketch' && !active.current) {
+  const tidyOffer = !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor)
+  const areaBox = model
+    ? unionBounds(model.ids.map(id => model.boxes[id]))
+    : tidyOffer ? editor.selectionBounds() : null
+  if (areaBox && Number.isFinite(areaBox.width) && Number.isFinite(areaBox.height)) {
+    const pad = 16
+    const extra = tidyOffer ? 40 : 0
+    hoverBox.current = {
+      left: areaBox.x * view.zoom + view.x - pad,
+      top: areaBox.y * view.zoom + view.y - pad,
+      right: (areaBox.x + areaBox.width) * view.zoom + view.x + pad + extra,
+      bottom: (areaBox.y + areaBox.height) * view.zoom + view.y + pad + extra,
+    }
+  } else hoverBox.current = null
+  if((!model&&!tidyOffer)||panel.tool!=='select')return null
+  if (uiMode === 'sketch' && model && !active.current) {
     const { width, height } = unionBounds(model.ids.map(id => model.boxes[id]))
     if (Math.max(width, height) * view.zoom < gapHandleSize) return null
   }
+  const showHandles = !!model && !model.unevenAxis && (hover || !!active.current)
+  const showTidy = tidyOffer && hover && !active.current
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const begin=(e:React.PointerEvent,axis?:'x'|'y',id?:string)=>{
+    if(!model)return
     e.stopPropagation();const action=utilityAction(editor,CanvasAction.smartSelection);if(e.button!==0||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
     e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)
     const next=id?(e.shiftKey&&model.x.length*model.y.length===Math.max(model.x.length,model.y.length)?marked.includes(id)?marked.filter(k=>k!==id):[...marked,id]:marked.includes(id)?marked:[id]):marked
@@ -66,10 +113,25 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   }
   const end=(e:React.PointerEvent)=>{const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setLabel(null);const resolved=a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform);if(a.session===editor.sessionGeneration&&a.page===editor.state.page)editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:JSON.stringify(resolved)===JSON.stringify(a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform))?1:2})}
   const screen=(p:Point)=>({x:p.x*view.zoom+view.x,y:p.y*view.zoom+view.y})
+  const tidyCorner = showTidy && areaBox ? screen({ x: areaBox.x + areaBox.width, y: areaBox.y + areaBox.height }) : null
+  const dragAxis = active.current?.axis
+  const labelWidth = label ? Math.max(36, label.text.length * 7 + 14) : 0
   return <div ref={host} className="canvas-smart-selection" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
+    {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
+      aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
+      style={{ left: tidyCorner.x + 6, top: tidyCorner.y + 6 }}
+      onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
+      onClick={event => { event.stopPropagation(); tidySelection(editor) }}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="5" height="5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4"/>
+        <rect x="9.5" y="1.5" width="5" height="5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4"/>
+        <rect x="1.5" y="9.5" width="5" height="5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4"/>
+        <rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4"/>
+      </svg>
+    </button>}
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
-      {model.ids.map(id=>{const b=model.boxes[id],p=screen({x:b.x+b.width/2,y:b.y+b.height/2});return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={p.x} cy={p.y} r={4} fill={marked.includes(id)?'#f24eaa':'white'} stroke="#f24eaa" strokeWidth={1.5} pointerEvents="all" style={{cursor:'move'}} onPointerDown={e=>begin(e,undefined,id)}/>})}
-      {(['x','y'] as const).flatMap(axis=>model[axis].slice(1).map((t,i)=>{
+      {showHandles && model && model.ids.map(id=>{const b=model.boxes[id],p=screen({x:b.x+b.width/2,y:b.y+b.height/2});return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={p.x} cy={p.y} r={4} fill={marked.includes(id)?'#f24eaa':'white'} stroke="#f24eaa" strokeWidth={1.5} pointerEvents="all" style={{cursor:'move'}} onPointerDown={e=>begin(e,undefined,id)}/>})}
+      {showHandles && model && (['x','y'] as const).flatMap(axis=>model[axis].slice(1).map((t,i)=>{
         const prev=model[axis][i].bounds,b=t.bounds,length=axis==='x'?'width':'height'
         const across=axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2
         const mid=(prev[axis]+prev[length]+b[axis])/2,p=screen(axis==='x'?{x:mid,y:across}:{x:across,y:mid})
@@ -78,7 +140,18 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
           <line x1={p.x-(axis==='y'?5:0)} y1={p.y-(axis==='x'?5:0)} x2={p.x+(axis==='y'?5:0)} y2={p.y+(axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
         </g>
       }))}
-      {label&&<g pointerEvents="none" transform={`translate(${screen(label.point).x+15} ${screen(label.point).y-20})`}><rect width={60} height={24} rx={4} fill="#f24eaa"/><text x={6} y={16} fill="white" fontSize={12}>{label.text}</text></g>}
+      {dragAxis && model && model[dragAxis].slice(1).map((track, index) => {
+        const band = gapBand(model[dragAxis][index].bounds, track.bounds, dragAxis)
+        if (band.width <= 0.01 || band.height <= 0.01) return null
+        const points = [
+          { x: band.x, y: band.y },
+          { x: band.x + band.width, y: band.y },
+          { x: band.x + band.width, y: band.y + band.height },
+          { x: band.x, y: band.y + band.height },
+        ].map(corner => { const p = screen(corner); return `${p.x},${p.y}` }).join(' ')
+        return <polygon key={`band-${dragAxis}-${index}`} data-testid={`smart-gap-band-${dragAxis}`} points={points} fill="#f24eaa" fillOpacity={0.28} pointerEvents="none" />
+      })}
+      {label&&<g pointerEvents="none" transform={`translate(${screen(label.point).x+15} ${screen(label.point).y-20})`}><rect width={labelWidth} height={24} rx={12} fill="#f24eaa"/><text x={labelWidth/2} y={16} fill="white" fontSize={12} textAnchor="middle">{label.text}</text></g>}
     </svg>
   </div>
 }
