@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { electronAppDirectory } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { acceptanceChord, commandModifier } from './lib/acceptance-host.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -14,6 +15,7 @@ const executablePath = createRequire(path.join(desktop, 'package.json'))('electr
 const scratch = await createTestScratch('sketch-layout-selection-')
 const profile = path.join(scratch.root, 'profile')
 let app
+let failure
 try {
   await mkdir(profile, { mode: 0o700 })
   app = await _electron.launch({
@@ -102,7 +104,7 @@ try {
   await page.mouse.click(...point(270, 202))
   await page.keyboard.up('Shift')
   await expectSelection(back, middle)
-  await page.keyboard.press('Meta+g')
+  await page.keyboard.press(acceptanceChord('g'))
   await expect(selected).toHaveCount(1)
   const group = await selected.getAttribute('data-layer-id')
   assert.ok(group && !ids.includes(group))
@@ -115,7 +117,7 @@ try {
   await page.keyboard.press('Enter')
   await page.keyboard.press('Shift+Tab')
   await expectSelection(back)
-  await page.keyboard.press('Meta+Alt+f')
+  await page.keyboard.press(acceptanceChord('Alt+f'))
   await expect(search).toBeFocused()
   const name = await tree.locator('[data-layer-id="' + group + '"]').getAttribute('aria-label')
   await search.fill(name)
@@ -169,7 +171,10 @@ try {
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ status: 'passed', electron: await app.evaluate(() => process.versions.electron),
     backend: await canvas.locator('.kernel-presentation').getAttribute('data-presentation-backend'),
-    viewport: [1280, 660], narrowViewport: [1040, 660], locales: ['zh-CN', 'en'] }))
+    viewport: [1280, 660], narrowViewport: [1040, 660], locales: ['zh-CN', 'en'],
+    shortcutModifier: commandModifier() }))
+} catch (error) {
+  failure = error
 } finally {
-  await closeTestElectron(scratch, app)
+  await closeTestElectron(scratch, app, undefined, { priorError: failure })
 }
