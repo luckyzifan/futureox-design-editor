@@ -49,6 +49,17 @@ import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } from './rotation-field'
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { SketchPinControls } from './SketchPinControls'
+import {
+  applyImageFillMode,
+  closeImageCrop,
+  IMAGE_ADJUST_FIELDS,
+  IMAGE_FILL_MODES,
+  imageCropSnapshot,
+  imageFillMode,
+  requestImageCrop,
+  subscribeImageCrop,
+  updateImageAdjustField,
+} from './image-editing'
 import { ComponentPanel } from './ComponentPanel'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
@@ -351,6 +362,7 @@ function PaintEditor({
           </>}
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
           onVideo={chooseVideo} isVideo={!!p.video}
+          imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
       {isEditableGradient(p.kind) && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
@@ -516,6 +528,7 @@ function PaintEditor({
           />
           <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{tr("选择图片")}</button>
+          <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
             aria-label={tr("图片适应方式")}
             value={p.fit}
@@ -529,7 +542,7 @@ function PaintEditor({
             <option value="contain">{tr("适应")}</option>
             <option value="stretch">{tr("拉伸")}</option>
           </select>
-          <details className="pattern-tile">
+          <details className="pattern-tile" open={!!p.tile && p.tile.mode !== 'none'}>
             <summary>{tr("图案平铺")}</summary>
             <div className="field-grid">
               <label aria-label={tr("平铺模式")}>
@@ -587,51 +600,58 @@ function PaintEditor({
               })}
             </div>
           </details>
-          <details className="image-adjust">
+          <details className="image-adjust" open={!!p.image}>
             <summary>{tr("图片调整")}</summary>
-            <div className="field-grid">
-              {(
-                [
-                  ['exposure', '曝光'],
-                  ['contrast', '对比度'],
-                  ['temperature', '色温'],
-                  ['tint', '色调'],
-                  ['highlights', '高光'],
-                  ['shadows', '阴影'],
-                  ['color', '颜色强度'],
-                ] as [keyof ImageAdjust, string][]
-              ).map(([key, label]) => {
-                const adjust = { ...defaultImageAdjust(), ...p.adjust }
-                return (
-                  <label key={key} className="adjust-row" aria-label={tr(label)}>
-                    <span>{tr(label)}</span>
-                    <input
-                      type="range"
-                      min={-100}
-                      max={100}
-                      step={1}
-                      value={Math.round((adjust[key] as number) * 100)}
-                      onChange={(e) => {
-                        const next: ImageAdjust = { ...adjust, [key]: Number(e.target.value) / 100 }
-                        // All-zero removes the field entirely: documents stay
-                        // on the identity path (and pre-13 schemas valid).
-                        onChange({
-                          ...p,
-                          adjust: isIdentityImageAdjust(next) ? undefined : next,
-                        })
-                      }}
-                    />
-                    <span className="adjust-value">
-                      {Math.round((adjust[key] as number) * 100)}
-                    </span>
-                  </label>
-                )
-              })}
-              <button onClick={() => onChange({ ...p, adjust: undefined })}>{tr("重置调整")}</button>
-            </div>
+            <ImageAdjustControls paint={p} onChange={onChange} />
           </details>
         </>
       )}
+    </div>
+  )
+}
+function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (next: Paint) => void }) {
+  const { tr } = usePropertyText()
+  const adjust = { ...defaultImageAdjust(), ...paint.adjust }
+  return <div className="field-grid" data-testid="image-adjust-controls">
+    {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
+      const value = Math.round((adjust[key] ?? 0) * 100)
+      const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
+      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => set(0)}>
+        <span>{tr(zh)}</span>
+        <input type="range" min={-100} max={100} step={1} value={value} onChange={event => set(Number(event.target.value))} />
+        <span className="adjust-value">{value}</span>
+      </label>
+    })}
+    <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>
+  </div>
+}
+function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
+  const { tr } = usePropertyText()
+  const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
+  const selectedId = editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined
+  const cropping = !!selectedId && cropTarget?.nodeId === selectedId && cropTarget.paintId === p.id
+  const mode = imageFillMode(p, cropping)
+  return (
+    <div className="image-fill-mode-bar" role="group" aria-label={tr('图片填充模式')} data-testid="image-fill-mode">
+      {IMAGE_FILL_MODES.map(({ id, zh }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={mode === id}
+          onClick={() => {
+            if (id === 'crop') {
+              if (editor && selectedId && p.image) {
+                if (!requestImageCrop(editor, selectedId, p.id)) editor.notify('请选中可裁剪的图片图层')
+              }
+            } else {
+              if (cropping) closeImageCrop()
+              onChange(applyImageFillMode(p, id))
+            }
+          }}
+        >
+          {tr(zh)}
+        </button>
+      ))}
     </div>
   )
 }

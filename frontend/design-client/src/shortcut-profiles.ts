@@ -29,6 +29,7 @@ const common: ShortcutBinding[] = [
   { command: 'copy-properties', combo: 'Mod+Alt+C' }, { command: 'paste-properties', combo: 'Mod+Alt+V' },
   { command: 'frame-selection', combo: 'Mod+Alt+G' },
   { command: 'create-component', combo: 'Mod+Alt+K' },
+  { command: 'place-image', combo: 'Mod+Shift+K', physicalCode: 'KeyK' },
   { command: 'select-inverse', combo: 'Mod+Shift+A' }, { command: 'select-matching', combo: 'Mod+Alt+A' },
   { command: 'toggle-lock', combo: 'Mod+Shift+L' }, { command: 'toggle-visibility', combo: 'Mod+Shift+H' },
   { command: 'flip-horizontal', combo: 'Shift+H' }, { command: 'flip-vertical', combo: 'Shift+V' },

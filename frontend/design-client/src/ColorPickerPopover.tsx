@@ -97,11 +97,12 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
 }
 
 /** Stroke and other paints have no preview lease. The same popover commits once. */
-export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, onKind, onVideo, isVideo, channel = 'stroke' }: {
+export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, onKind, onVideo, isVideo, imageControls, channel = 'stroke' }: {
   label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']
   onChange: (patch: { color: string; opacity: number }) => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   onVideo?: () => void; isVideo?: boolean
+  imageControls?: ReactNode
 }) {
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
@@ -126,7 +127,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
       onClick={() => show(true)}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
-      color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo}
+      color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo} imageControls={imageControls}
       onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
       onComposition={() => {}}
       onCommit={() => {
@@ -264,7 +265,7 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, onBindVariable, onCreateStyle, leading, hideActions = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, hideActions = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
@@ -277,6 +278,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   onKind?: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
   isVideo?: boolean
+  imageControls?: ReactNode
   onBindVariable?: (variableId: string) => void
   onCreateStyle?: (name: string) => void
   leading?: ReactNode
@@ -458,6 +460,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
       </div>
       {leading}
+      {kind === 'image' && imageControls}
       {canBindVariable && variablesOpen && (colorVariables.length ?
         <VariablePicker variables={colorVariables.map(([id, variable]) => ({
           id, name: variable.name, keywords: uiMode === 'sketch' ? variable.description : undefined, collectionId: variable.collection,
