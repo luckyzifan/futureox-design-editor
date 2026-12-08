@@ -2383,7 +2383,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
 const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionLocalIdleCapture, interactionColdBootstrap, interactionFirstMovedCapture, interactionBoundedLeaf, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport, canonicalRepairTiles,
 tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles, synchronizeCanvasOnly, wholeViewportCommit, wholeViewportOrigin,
-        progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, ...renderOptions } = request.options
+        progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, sdrTilePresentation, ...renderOptions } = request.options
       if (synchronizeCanvasOnly !== undefined &&
           (synchronizeCanvasOnly !== true || channel !== 'canvas' || renderIntent !== 'canvas' ||
             !Array.isArray(tileViewport) || tileViewport.length || livePreview || sequentialViewport ||
@@ -3930,11 +3930,18 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // evicted on damage would hang its plan on skipped keys).
               // Worker-side decode keeps the main thread to a drawImage; the
               // byte fallback only fires when ImageBitmap decoding is absent.
-              const linearBuffer = result.linearBuffer?.slice(0)
+              // Display transport only. The managed graph above still
+              // computes the original float result and its exact SDR encoding.
+              const sendSdr = sdrTilePresentation === true && !!color && executionPolicy.hdrCompositing &&
+                renderIntent === 'canvas' && !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion
+              if (sendSdr && result.buffer.byteLength !== tile.width * tile.height * 4)
+                throw Error('SDR_TILE_BYTES_UNAVAILABLE')
+              const linearBuffer = sendSdr ? undefined : result.linearBuffer?.slice(0)
               const transfer: Transferable[] = []
               // GPU-present tiles arrive as a transferred bitmap with no CPU
               // payload: nothing to decode and nothing to copy.
-              let bitmap: ImageBitmap | undefined = result.bitmap,
+              if (sendSdr) result.bitmap?.close()
+              let bitmap: ImageBitmap | undefined = sendSdr ? undefined : result.bitmap,
                 buffer: ArrayBuffer | undefined
               if (linearBuffer) transfer.push(linearBuffer)
               else if (!bitmap && typeof createImageBitmap === 'function' && result.buffer.byteLength) {
@@ -3954,7 +3961,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   throw new Error('PREVIEW_CANCELLED')
                 }
               }
-              if (bitmap && displayCanvas && gpu?.driver.importPresented && !linearBuffer) {
+              if (bitmap && displayCanvas && gpu?.driver.importPresented && !linearBuffer && !sendSdr) {
                 prepareDisplay()
                 result.gpuTile = gpu.driver.importPresented(bitmap)
                 bitmap = undefined

@@ -2148,6 +2148,7 @@ export function ProgressiveSurfaceImpl(
               pixelPreview: props.pixelPreview || undefined,
               rasterProfile,
               tileViewport: ordered,
+              sdrTilePresentation: doc.colorManagement && displayFallback ? true : undefined,
               ...(clippedCommit && !prefetchOnly ? { clippedCommitTiles: true } : {}),
               ...(prefetchOnly ? {} : { tileFillPriorities: ordered.map(tile => priorities.get(tile)!) }),
               tilePrepareViewport: import.meta.env.VITE_DESIGN_PREPARE_CACHE === '0' ? undefined :

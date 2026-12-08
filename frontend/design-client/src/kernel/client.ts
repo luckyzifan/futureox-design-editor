@@ -336,6 +336,8 @@ export type KernelOptions = {
   tilePrepareViewport?: import('./gpu/types').Rect
   /** Page coverage survives camera-plan cancellation; content cancellation still fences it. */
   coverageTiles?: boolean
+  /** Transfer encoded SDR tile bytes after a float display surface rejects presentation. */
+  sdrTilePresentation?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
   exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed }
