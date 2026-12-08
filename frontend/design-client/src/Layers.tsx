@@ -584,6 +584,21 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     for (const id of s.selection) for (let parent = parents.get(id); parent && s.doc.nodes[parent]; parent = parents.get(parent)) next.set(parent, true)
     setDisclosure(old => ({ ...old, [uiMode]: next }))
   }
+  const collapseLayers = useRef(collapseAllLayers)
+  collapseLayers.current = collapseAllLayers
+  useEffect(() => {
+    if (uiMode !== 'figma') return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (event.code !== 'KeyL' || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (shortcutTargetOwnsKeyboard(event.target) || editor.state.busy || editor.interactionActive) return
+      event.preventDefault()
+      event.stopPropagation()
+      collapseLayers.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [uiMode, editor])
   const relatedLabel = locale === 'en' ? 'Show only selected and related layers' : '仅显示所选内容及相关图层'
   const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
@@ -941,7 +956,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
           onClick={() => setRelatedOnly(value => !value)}><SketchIcon name="focus" size={16}/></button>
       </div>}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
-        origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
+        origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)}
+        onCollapseLayers={uiMode === 'figma' ? collapseAllLayers : undefined} />}
     </aside>
   )
 }
