@@ -2,14 +2,13 @@
 // Sketch edge handles, and live captions. Official Figma/Sketch apps are not launched.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { writeFileSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect: assertions } = client('@playwright/test')
@@ -19,6 +18,7 @@ const scratch = await createTestScratch('shape-controls-')
 const shots = path.join(scratch.root, 'shots')
 await mkdir(shots)
 let app
+let failure
 try {
   const profile = path.join(scratch.root, 'profile')
   await mkdir(profile)
@@ -207,16 +207,16 @@ try {
   await page.screenshot({ path: path.join(shots, 'sketch-eight-handles.png') })
 
   assert.deepEqual(errors, [])
-  const artifacts = '/opt/cursor/artifacts'
-  await mkdir(artifacts, { recursive: true })
-  await copyFile(path.join(shots, 'figma-four-corners.png'), path.join(artifacts, 'shape-controls-figma-corners.png'))
-  await copyFile(path.join(shots, 'figma-open-arc.png'), path.join(artifacts, 'shape-controls-figma-arc.png'))
-  await copyFile(path.join(shots, 'sketch-eight-handles.png'), path.join(artifacts, 'shape-controls-sketch-handles.png'))
+  const artifacts = process.env.FUTUREOX_SHAPE_CONTROLS_ARTIFACTS
+  if (artifacts) {
+    await mkdir(artifacts, { recursive: true })
+    await copyFile(path.join(shots, 'figma-four-corners.png'), path.join(artifacts, 'shape-controls-figma-corners.png'))
+    await copyFile(path.join(shots, 'figma-open-arc.png'), path.join(artifacts, 'shape-controls-figma-arc.png'))
+    await copyFile(path.join(shots, 'sketch-eight-handles.png'), path.join(artifacts, 'shape-controls-sketch-handles.png'))
+  }
   console.log('PASS CPU Electron shape control points')
 } catch (error) {
-  writeFileSync('/tmp/shape-failure.txt', error instanceof Error ? error.stack || error.message : String(error))
-  throw error
+  failure = error
 } finally {
-  await closeTestElectron(scratch, app)
-  if (process.env.KEEP_SHAPE_CONTROLS_SCRATCH !== '1') await scratch.remove()
+  await closeTestElectron(scratch, app, undefined, { priorError: failure })
 }

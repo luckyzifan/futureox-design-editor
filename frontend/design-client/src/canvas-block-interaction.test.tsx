@@ -493,5 +493,5 @@ test('layout containers stay transparent until their selection feedback is reque
   })
   expect(childTitle()?.textContent).toBe('Inner')
   await act(async () => editor.select([section.id]))
-  expect(mount.querySelector(`[data-frame-title="${section.id}"]`)?.getAttribute('fill')).toBe('#4597f7')
+  expect(mount.querySelector(`[data-frame-title="${section.id}"]`)?.getAttribute('fill')).toBe('#595bff')
 })
