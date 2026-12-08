@@ -1,5 +1,5 @@
 import { usePropertyText } from './property-interface-messages'
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
@@ -339,9 +339,12 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' ? notation : null
   const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth) : null
   const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
-  const backgroundRgb = uiMode === 'figma' ? pageBackgroundRgb(pageBackground, documentSpace) : null
+  const backgroundRgb = useMemo(() => uiMode === 'figma' ? pageBackgroundRgb(pageBackground, documentSpace) : null,
+    [uiMode, pageBackground, documentSpace])
   const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
-  const boundary = editable && parsed && backgroundRgb ? aaBoundary(hue, parsed.space, backgroundRgb) : ''
+  const colorSpace = editable ? parsed?.space : undefined
+  const boundary = useMemo(() => colorSpace && backgroundRgb ? aaBoundary(hue, colorSpace, backgroundRgb) : '',
+    [hue, colorSpace, backgroundRgb])
   const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && parsed.alpha === undefined
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setNotation(next); setMenu(false) }

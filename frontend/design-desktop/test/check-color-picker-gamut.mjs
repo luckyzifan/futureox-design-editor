@@ -149,9 +149,9 @@ try {
   await expect(sketchPicker.locator('.property-color-actions')).toHaveCount(0)
   await expect(sketchPicker.getByRole('combobox', { name: '色域' })).toHaveValue('srgb')
   await sketchPicker.getByRole('combobox', { name: '色域' }).selectOption('display-p3')
+  await page.screenshot({ path: path.join(shots, 'sketch-picker.png') })
   await sketchPicker.getByRole('button', { name: '关闭颜色编辑' }).click()
   await expect.poll(async () => (await editorSpace(page)).color).toMatch(/^color\(display-p3 /)
-  await page.screenshot({ path: path.join(shots, 'sketch-picker.png') })
   const presentation = await page.locator('.kernel-presentation').getAttribute('data-presentation-backend')
   const renderer = hardware
     ? (await exactFrame(page)).current.tiles.find(tile => tile.renderer === 'webgpu')?.renderer

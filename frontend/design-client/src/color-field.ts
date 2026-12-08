@@ -5,6 +5,7 @@ import { validColor } from './color'
  * the Mac-style Hex / RGB / HSL / HSB fields. */
 export type ColorNotation = 'HEX' | 'RGB' | 'CSS' | 'HSB' | 'HSL'
 type ChannelNotation = Exclude<ColorNotation, 'HEX' | 'CSS'>
+const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
 export function normalizePaintHex(input: string) {
   const value = input.trim()
@@ -12,7 +13,7 @@ export function normalizePaintHex(input: string) {
 }
 
 export function parseHex(color: string): [number, number, number] | null {
-  if (!/^#[0-9a-f]{6}$/i.test(color)) return null
+  if (!HEX_COLOR.test(color)) return null
   return [1, 3, 5].map(at => Number.parseInt(color.slice(at, at + 2), 16)) as [number, number, number]
 }
 
@@ -183,16 +184,17 @@ function finite(value: number) {
 export function documentPickerColor(color: string, documentSpace: string | undefined): PickerColor | null {
   const parsed = parsePickerColor(color)
   if (!parsed) return null
-  if (/^#[0-9a-f]{6}$/i.test(color.trim()) && (documentSpace === 'srgb' || documentSpace === 'display-p3')) {
+  if (documentSpace === 'display-p3' && HEX_COLOR.test(color.trim())) {
     return { ...parsed, space: documentSpace }
   }
   return parsed
 }
 
 export function parsePickerColor(value: string): PickerColor | null {
-  const hex = parseHex(value.trim())
+  const text = value.trim()
+  const hex = parseHex(text)
   if (hex) return { space: 'srgb', rgb: [hex[0] / 255, hex[1] / 255, hex[2] / 255], editable: true }
-  const match = PICKER_COLOR.exec(value.trim())
+  const match = PICKER_COLOR.exec(text)
   if (!match) return null
   const rgb = [Number(match[2]), Number(match[3]), Number(match[4])] as [number, number, number]
   if (rgb.some(channel => !finite(channel) || Math.abs(channel) > 65504)) return null
@@ -233,6 +235,7 @@ export function pickerCss(parsed: PickerColor) {
 }
 
 export function swatchPaint(value: string, documentSpace?: string) {
+  if (documentSpace !== 'display-p3' && HEX_COLOR.test(value)) return value
   const parsed = documentPickerColor(value, documentSpace)
   if (parsed) return pickerCss(parsed)
   return /^color\(/i.test(value.trim()) ? value.trim() : null
@@ -240,6 +243,7 @@ export function swatchPaint(value: string, documentSpace?: string) {
 
 export type GamutMark = { space: PickerSpace | 'hdr'; label: 'P3' | 'sRGB' | 'HDR'; out: boolean }
 export function gamutMark(color: string, documentSpace?: string): GamutMark | null {
+  if (documentSpace !== 'display-p3' && HEX_COLOR.test(color)) return null
   const parsed = documentPickerColor(color, documentSpace)
   if (!parsed) return /^color\(/i.test(color.trim()) ? { space: 'hdr', label: 'HDR', out: false } : null
   const hexLike = parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8
@@ -252,6 +256,8 @@ export function gamutMark(color: string, documentSpace?: string): GamutMark | nu
 }
 
 export function paintReadout(color: string) {
+  const text = color.trim()
+  if (HEX_COLOR.test(text)) return text.slice(1).toUpperCase()
   const parsed = parsePickerColor(color)
   if (!parsed) return color.startsWith('#') ? color.slice(1).toUpperCase() : color
   if (parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8) {
@@ -435,7 +441,6 @@ export function aaBoundary(hue: number, space: PickerSpace, background: readonly
   return points.join(' ')
 }
 
-const HEX_COLOR = /^#[0-9a-f]{6}$/i
 function rewrittenHex(hex: string, from: PickerSpace, to: PickerSpace) {
   const bytes = parseHex(hex)
   if (!bytes || from === to) return hex

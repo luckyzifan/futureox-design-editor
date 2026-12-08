@@ -102,7 +102,7 @@ function LegacyColorInput({
   }
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
-  const previewPaint = swatchPaint(value, documentSpace)
+  const previewPaint = shown ? null : swatchPaint(value, documentSpace)
   return (
     <span
       className="color-input"
