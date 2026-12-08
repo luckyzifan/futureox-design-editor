@@ -2939,7 +2939,7 @@ html[data-reduced-motion=true] .animation-modal * {
 .component-asset { min-width: 0; box-sizing: border-box; }
 .component-asset strong, .component-asset small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .color-readout { font-size: 12px; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; white-space: nowrap; }
-.empty-inspector { padding: 8px 0 0 !important; text-align: left !important; }
+.empty-inspector { padding-block: 8px 0 !important; text-align: left !important; }
 .empty-inspector p { max-width: none; margin: 0; }
 .editor-shell .canvas-workspace .kernel-status { top: auto !important; bottom: 78px; max-width: min(240px, 36%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 8px; border-radius: 8px; background: color-mix(in srgb, var(--workspace-panel) 94%, transparent); border: 1px solid var(--workspace-border); z-index: 6; }
 .editor-shell .header-right .ui-mode-switch { flex: none; display: inline-flex; border: 1px solid var(--workspace-border); border-radius: 8px; overflow: hidden; }
