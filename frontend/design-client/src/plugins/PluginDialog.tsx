@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Editor } from '../engine'
 import { createEditorDesignAutomation } from '../automation'
 import { modalKeyDown } from '../modal-keyboard'
+import { useProfessionalDialogText } from '../professional-dialog-messages'
 import { loadPluginFromFileList, loadPluginFromAddress } from './loader'
 import { PluginHost, type PluginBundle } from './host'
 
@@ -14,6 +15,7 @@ const MAX_LOGS = 300
  * main 代码与 UI 分别运行在两个 sandbox iframe 中，与编辑器源隔离。
  */
 export function PluginDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
+  const { locale, tr } = useProfessionalDialogText()
   const [bundle, setBundle] = useState<PluginBundle | null>(null)
   const [originInput, setOriginInput] = useState('')
   const [loading, setLoading] = useState(false)
@@ -46,11 +48,13 @@ export function PluginDialog({ editor, onClose }: { editor: Editor; onClose: () 
         const bytes = new Uint8Array(await files[0].arrayBuffer())
         next = await import('./loader').then(module => module.loadPluginFromZipBytes(bytes, files[0].name))
       } else if (files) next = await loadPluginFromFileList(files, 'local-folder')
-      else throw new Error('未选择文件')
+      else throw new Error(tr('未选择文件'))
       stop()
       setBundle(next)
       setLogs([])
-      appendLog('info', `已载入插件「${next.manifest.name}」（manifest v${next.manifest.manifestVersion}${next.manifest.version ? ` · ${next.manifest.version}` : ''}）来源：${next.origin}`)
+      appendLog('info', locale === 'en'
+        ? `Loaded plugin “${next.manifest.name}” (manifest v${next.manifest.manifestVersion}${next.manifest.version ? ` · ${next.manifest.version}` : ''}) from ${next.origin}`
+        : `已载入插件「${next.manifest.name}」（manifest v${next.manifest.manifestVersion}${next.manifest.version ? ` · ${next.manifest.version}` : ''}）来源：${next.origin}`)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
@@ -89,7 +93,9 @@ export function PluginDialog({ editor, onClose }: { editor: Editor; onClose: () 
       })
       hostRef.current = host
       setRunning(true)
-      appendLog('info', `插件「${bundle.manifest.name}」已启动；操作通过共享编辑 API 提交。`)
+      appendLog('info', locale === 'en'
+        ? `Plugin “${bundle.manifest.name}” is running. Actions are committed through the shared editing API.`
+        : `插件「${bundle.manifest.name}」已启动；操作通过共享编辑 API 提交。`)
     } catch (failure) {
       api.dispose()
       setError(failure instanceof Error ? failure.message : String(failure))
@@ -97,28 +103,28 @@ export function PluginDialog({ editor, onClose }: { editor: Editor; onClose: () 
   }
 
   return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) { stop(); onClose() } }}>
-    <section className="remote-modal dialog-structured" role="dialog" aria-modal="true" aria-label="插件容器"
+    <section className="remote-modal dialog-structured" role="dialog" aria-modal="true" aria-label={tr('插件容器')}
       style={{ width: 'min(580px, 95vw)', maxHeight: 'min(680px, 90vh)' }}
       onKeyDown={event => modalKeyDown(event, () => { stop(); onClose() })}>
       <header className="dialog-header">
         <div className="dialog-header-title">
-          <h2>插件容器</h2>
-          {running && <span className="dialog-badge is-active" role="status">运行中</span>}
+          <h2>{tr('插件容器')}</h2>
+          {running && <span className="dialog-badge is-active" role="status">{tr('运行中')}</span>}
         </div>
-        <button autoFocus type="button" className="dialog-close-btn" aria-label="关闭插件面板" onClick={() => { stop(); onClose() }}>×</button>
+        <button autoFocus type="button" className="dialog-close-btn" aria-label={tr('关闭插件面板')} onClick={() => { stop(); onClose() }}>×</button>
       </header>
       <div className="dialog-body">
         {error && <p role="alert">{error}</p>}
         <fieldset className="dialog-card" disabled={loading}>
-          <legend>加载插件</legend>
+          <legend>{tr('加载插件')}</legend>
           <div className="dialog-row">
             <input style={{ flex: 1, minWidth: 0 }} value={originInput} onChange={event => setOriginInput(event.target.value)}
-              placeholder="GitHub 仓库地址或 .zip 直链" aria-label="插件仓库地址" />
-            <button type="button" className="dialog-btn" onClick={() => void loadFromInput('github')}>从 GitHub 载入</button>
+              placeholder={tr('GitHub 仓库地址或 .zip 直链')} aria-label={tr('插件仓库地址')} />
+            <button type="button" className="dialog-btn" onClick={() => void loadFromInput('github')}>{tr('从 GitHub 载入')}</button>
           </div>
           <div className="dialog-grid-2">
-            <label className="dialog-field"><span>插件压缩包 (.zip)</span><input type="file" accept=".zip" disabled={loading} onChange={event => { void loadFromInput('zip', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
-            <label className="dialog-field"><span>插件目录</span><input type="file" disabled={loading}
+            <label className="dialog-field"><span>{tr('插件压缩包 (.zip)')}</span><input type="file" accept=".zip" disabled={loading} onChange={event => { void loadFromInput('zip', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
+            <label className="dialog-field"><span>{tr('插件目录')}</span><input type="file" disabled={loading}
               {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
               multiple onChange={event => { void loadFromInput('folder', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
           </div>
@@ -126,15 +132,15 @@ export function PluginDialog({ editor, onClose }: { editor: Editor; onClose: () 
         {bundle && <fieldset className="dialog-card">
           <legend>{bundle.manifest.name}{bundle.manifest.version ? ` · ${bundle.manifest.version}` : ''}</legend>
           <div className="dialog-row">
-            <span className="dialog-status-note">manifest v{bundle.manifest.manifestVersion} · {bundle.manifest.ui ? '带界面' : '无界面'}</span>
-            {!running ? <button type="button" className="dialog-btn primary" onClick={run}>运行插件</button> : <button type="button" className="dialog-btn" onClick={stop}>停止插件</button>}
+            <span className="dialog-status-note">manifest v{bundle.manifest.manifestVersion} · {bundle.manifest.ui ? tr('带界面') : tr('无界面')}</span>
+            {!running ? <button type="button" className="dialog-btn primary" onClick={run}>{tr('运行插件')}</button> : <button type="button" className="dialog-btn" onClick={stop}>{tr('停止插件')}</button>}
           </div>
-          <div ref={uiAreaRef} style={{ marginTop: 6, display: running && uiSpec ? 'block' : 'none' }} aria-label="插件界面区域" />
+          <div ref={uiAreaRef} style={{ marginTop: 6, display: running && uiSpec ? 'block' : 'none' }} aria-label={tr('插件界面区域')} />
         </fieldset>}
         <details className="dialog-details" open={logs.length > 0}>
-          <summary>插件日志 ({logs.length})</summary>
+          <summary>{tr(`插件日志 (${logs.length})`)}</summary>
           <div className="dialog-details-body">
-            {logs.length === 0 ? <p role="status">暂无日志</p> : <div style={{ maxHeight: 160, overflow: 'auto', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>
+            {logs.length === 0 ? <p role="status">{tr('暂无日志')}</p> : <div style={{ maxHeight: 160, overflow: 'auto', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>
               {logs.map((entry, index) => <p key={index} style={{
                 margin: 0, whiteSpace: 'pre-wrap',
                 color: entry.level === 'error' ? '#b91c1c' : entry.level === 'warn' ? '#92400e' : 'inherit',

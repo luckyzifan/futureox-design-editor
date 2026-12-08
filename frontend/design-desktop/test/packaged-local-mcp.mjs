@@ -31,7 +31,7 @@ try {
   const profile = await app.evaluate(({ app }) => app.getPath('userData'))
   assert.ok((await realpath(profile)).startsWith(temp + path.sep))
   await app.evaluate(({ dialog, clipboard }) => {
-    dialog.showMessageBox = async (...args) => ({ response: args.at(-1).title === 'Local design automation' ? 1 : 0 })
+    dialog.showMessageBox = async (...args) => ({ response: ['Local design automation', '本机设计自动化'].includes(args.at(-1).title) ? 1 : 0 })
     clipboard.writeText = s => { globalThis.mcpTestCopy = s }
   })
   if (await page.locator('.local-home').isVisible()) await page.getByRole('button', { name: /继续编辑|Continue editing/i }).click()

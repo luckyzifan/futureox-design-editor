@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Brain, Check, ChevronDown, Eye, Search, Settings2 } from 'lucide-react'
 import { findModelMeta, findProviderPreset, formatTokenCount } from './provider-presets'
+import { useAgentText } from './agent-english'
 
 export interface PickerProvider {
   id: string
@@ -33,6 +34,7 @@ export function ModelPickerPopover({
   onSelect: (providerId: string, model: string) => void
   onOpenSettings: () => void
 }) {
+  const { tr } = useAgentText()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const rootRef = useRef<HTMLDivElement>(null)
@@ -72,7 +74,7 @@ export function ModelPickerPopover({
           return (
             m.toLowerCase().includes(q) ||
             p.name.toLowerCase().includes(q) ||
-            (p.coding_plan && ('coding plan'.includes(q) || '套餐'.includes(q)))
+            (p.coding_plan && ('coding plan'.includes(q) || tr('套餐').includes(q)))
           )
         })
         return {
@@ -85,33 +87,33 @@ export function ModelPickerPopover({
 
   const label = activeProvider
     ? (selectedModel || activeProvider.model || activeProvider.name)
-    : '本机模式'
+    : tr('本机模式')
 
   return (
     <div className="nomi-model-picker" ref={rootRef}>
       <button
         type="button"
         className={`nomi-pill-btn nomi-model-trigger${open ? ' is-active' : ''}`}
-        aria-label="切换模型与套餐"
+        aria-label={tr("切换模型与套餐")}
         aria-expanded={open}
         disabled={disabled}
         title={activeProvider ? `${activeProvider.name} · ${label}` : label}
         onClick={() => setOpen(v => !v)}
       >
         <span className="nomi-model-trigger-text">{label}</span>
-        {activeProvider?.coding_plan && <span className="nomi-mini-tag">套餐</span>}
+        {activeProvider?.coding_plan && <span className="nomi-mini-tag">{tr("套餐")}</span>}
         <ChevronDown size={11} />
       </button>
 
       {open && (
-        <div className="nomi-model-popover" role="dialog" aria-label="选择模型与供应商">
+        <div className="nomi-model-popover" role="dialog" aria-label={tr("选择模型与供应商")}>
           <div className="nomi-model-popover-search">
             <Search size={12} />
             <input
               ref={searchRef}
               type="search"
-              placeholder="搜索模型 / 供应商 / 套餐…"
-              aria-label="搜索可用模型"
+              placeholder={tr("搜索模型 / 供应商 / 套餐…")}
+              aria-label={tr("搜索可用模型")}
               value={query}
               onChange={e => setQuery(e.target.value)}
             />
@@ -126,7 +128,7 @@ export function ModelPickerPopover({
                   <div className="nomi-model-group-head">
                     <span>{provider.name}</span>
                     {provider.coding_plan && <span className="nomi-preset-badge">Coding Plan</span>}
-                    {provider.kind === 'local' && <span className="nomi-preset-badge">本地</span>}
+                    {provider.kind === 'local' && <span className="nomi-preset-badge">{tr("本地")}</span>}
                   </div>
                   {models.slice(0, 12).map(m => {
                     const isCurrent = provider.id === activeProvider?.id && (m === selectedModel || (!selectedModel && m === provider.model))
@@ -146,12 +148,12 @@ export function ModelPickerPopover({
                         <span className="nomi-model-option-tags">
                           {meta?.ctx && <span className="nomi-cap-tag">{formatTokenCount(meta.ctx)}</span>}
                           {meta?.vision && (
-                            <span className="nomi-cap-tag is-vision" title="支持图像与画布截图视觉理解">
+                            <span className="nomi-cap-tag is-vision" title={tr("支持图像与画布截图视觉理解")}>
                               <Eye size={10} /> 视觉
                             </span>
                           )}
                           {meta?.reasoning && (
-                            <span className="nomi-cap-tag is-reason" title="支持深度思考推理链">
+                            <span className="nomi-cap-tag is-reason" title={tr("支持深度思考推理链")}>
                               <Brain size={10} /> 推理
                             </span>
                           )}

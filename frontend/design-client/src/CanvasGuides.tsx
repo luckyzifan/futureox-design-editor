@@ -30,7 +30,7 @@ function guideMeasureHit(guide: WorldGuide, at: Point): GuideMeasureHit {
     from: guide.from, to: guide.to }
 }
 function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false,onGuideMeasure}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];intercept:(e:React.PointerEvent)=>boolean;guidesHidden?:boolean;onGuideMeasure?:(state:GuideMeasureState)=>void}){
-  const {tr}=useProfessionalDialogText()
+  const {locale,tr}=useProfessionalDialogText()
   const {uiMode}=useInterfacePreferences()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
@@ -155,7 +155,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       const axis=rulerMenu.axis,count=guides.filter(g=>g.editable&&g.guide.axis===axis).length
       return <ActionContextMenu className="guide-ruler-menu" label={tr(axis==='x'?'纵向标尺操作':'横向标尺操作')}
         point={rulerMenu} returnFocus={host.current} onClose={()=>setRulerMenu(null)}>
-        <button type="button" role="menuitem" disabled={!count} onClick={removeAxisGuides}>{tr(axis==='x'?'移除全部纵向参考线':'移除全部横向参考线')}{count?`（${count}）`:''}</button>
+        <button type="button" role="menuitem" disabled={!count} onClick={removeAxisGuides}>{tr(axis==='x'?'移除全部纵向参考线':'移除全部横向参考线')}{count?(locale==='en'?` (${count})`:`（${count}）`):''}</button>
       </ActionContextMenu>
     })()}
     {!guidesHidden&&selected&&selectedGuide&&<div className="guide-properties" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>

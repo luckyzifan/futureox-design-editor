@@ -68,7 +68,7 @@ export function StrokeProfilePanel({
   update: (fn: (n: DesignNode) => void, label?: string) => void
 }) {
   const { tr } = useProfessionalDialogText()
-  const { tr: trProp } = usePropertyText()
+  const { locale, tr: trProp } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const [customExpandedId, setCustomExpandedId] = useState<string | null>(null)
   const s = n.strokes[index],
@@ -193,9 +193,9 @@ export function StrokeProfilePanel({
                     path={`strokeWeights.${sideIdx}`}
                     kinds={['number']}
                     preserveField
-                    applyLabel={`应用${labelKey}变量`}
+                    applyLabel={locale === 'en' ? `Apply ${trProp(labelKey)} variable` : `应用${labelKey}变量`}
                     boundPrefix={{ zh: `${labelKey}变量`, en: `${trProp(labelKey)} variable` }}
-                    unbindLabel={`解除${labelKey}变量`}
+                    unbindLabel={locale === 'en' ? `Detach ${trProp(labelKey)} variable` : `解除${labelKey}变量`}
                     searchLabel="搜索描边变量"
                     filterLabel="描边变量集合"
                     listLabel="描边变量"
@@ -268,7 +268,7 @@ export function StrokeProfilePanel({
                   onChange={(v) => change(i, { right: v })}
                 />
                 <button
-                  aria-label={`删除宽度点 ${i + 1}`}
+                  aria-label={tr(`删除宽度点 ${i + 1}`)}
                   onClick={() => replace(ps.filter((_, at) => at !== i))}
                 >
                   {tr('删除点')}

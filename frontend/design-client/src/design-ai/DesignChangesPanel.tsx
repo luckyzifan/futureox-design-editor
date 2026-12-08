@@ -23,6 +23,7 @@ import type { DesignChangeItem } from './design-changes'
 import type { TaskPlanState } from './mcp-tool-bridge'
 import type { ContextCompactionInfo } from './agent-loop'
 import { formatTokenCount } from './provider-presets'
+import { useAgentText } from './agent-english'
 
 export function DesignChangesPanel({
   changes,
@@ -39,6 +40,7 @@ export function DesignChangesPanel({
   onClear: () => void
   onClose: () => void
 }) {
+  const { tr } = useAgentText()
   const [filter, setFilter] = useState<'all' | 'added' | 'modified' | 'deleted'>('all')
   const added = changes.filter(c => c.changeType === 'added').length
   const modified = changes.filter(c => c.changeType === 'modified').length
@@ -46,11 +48,11 @@ export function DesignChangesPanel({
   const visible = filter === 'all' ? changes : changes.filter(c => c.changeType === filter)
 
   return (
-    <section className="nomi-changes-drawer" aria-label="AI 画布变更对比">
+    <section className="nomi-changes-drawer" aria-label={tr("AI 画布变更对比")}>
       <div className="nomi-changes-head">
         <div className="nomi-changes-title">
           <GitCompare size={13} />
-          <span>画布图层变更 ({changes.length})</span>
+          <span>{tr("画布图层变更")} ({changes.length})</span>
           <span className="nomi-changes-counts">
             {added > 0 && <span className="is-add">+{added}</span>}
             {modified > 0 && <span className="is-mod">~{modified}</span>}
@@ -58,36 +60,36 @@ export function DesignChangesPanel({
           </span>
         </div>
         <div className="nomi-changes-actions">
-          <button type="button" className="nomi-mini-btn" onClick={onUndo} title="撤销上一步画布修改">
-            <RotateCcw size={11} /> 撤销上步
+          <button type="button" className="nomi-mini-btn" onClick={onUndo} title={tr("撤销上一步画布修改")}>
+            <RotateCcw size={11} /> {tr("撤销上步")}
           </button>
           {changes.length > 0 && (
-            <button type="button" className="nomi-mini-btn" onClick={onClear} title="清空变更列表">
+            <button type="button" className="nomi-mini-btn" onClick={onClear} title={tr("清空变更列表")}>
               <Trash2 size={11} />
             </button>
           )}
-          <button type="button" className="nomi-mini-btn" onClick={onClose}>收起</button>
+          <button type="button" className="nomi-mini-btn" onClick={onClose}>{tr("收起")}</button>
         </div>
       </div>
 
       {changes.length > 0 && (
-        <div className="nomi-changes-filters" role="tablist" aria-label="按变更类型筛选">
-          <button type="button" className={`nomi-mini-btn${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFilter('all')}>全部 ({changes.length})</button>
-          {added > 0 && <button type="button" className={`nomi-mini-btn${filter === 'added' ? ' is-active' : ''}`} onClick={() => setFilter('added')}>新增 ({added})</button>}
-          {modified > 0 && <button type="button" className={`nomi-mini-btn${filter === 'modified' ? ' is-active' : ''}`} onClick={() => setFilter('modified')}>修改 ({modified})</button>}
-          {deleted > 0 && <button type="button" className={`nomi-mini-btn${filter === 'deleted' ? ' is-active' : ''}`} onClick={() => setFilter('deleted')}>删除 ({deleted})</button>}
+        <div className="nomi-changes-filters" role="tablist" aria-label={tr("按变更类型筛选")}>
+          <button type="button" className={`nomi-mini-btn${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFilter('all')}>{tr("全部")} ({changes.length})</button>
+          {added > 0 && <button type="button" className={`nomi-mini-btn${filter === 'added' ? ' is-active' : ''}`} onClick={() => setFilter('added')}>{tr("新增")} ({added})</button>}
+          {modified > 0 && <button type="button" className={`nomi-mini-btn${filter === 'modified' ? ' is-active' : ''}`} onClick={() => setFilter('modified')}>{tr("修改")} ({modified})</button>}
+          {deleted > 0 && <button type="button" className={`nomi-mini-btn${filter === 'deleted' ? ' is-active' : ''}`} onClick={() => setFilter('deleted')}>{tr("删除")} ({deleted})</button>}
         </div>
       )}
 
       {visible.length === 0 ? (
-        <div className="nomi-changes-empty">本会话暂无匹配的 AI 画布图层变更。当助手创建或修改图层时，将在此实时记录属性差异。</div>
+        <div className="nomi-changes-empty">{tr("本会话暂无匹配的 AI 画布图层变更。当助手创建或修改图层时，将在此实时记录属性差异。")}</div>
       ) : (
         <ul className="nomi-changes-list">
           {visible.map(item => (
             <li key={item.id} className={`nomi-change-row is-${item.changeType}${item.reverted ? ' is-reverted' : ''}`}>
               <div className="nomi-change-row-head">
                 <span className={`nomi-change-tag is-${item.changeType}`}>
-                  {item.changeType === 'added' ? '新增' : item.changeType === 'deleted' ? '删除' : '修改'}
+                  {item.changeType === 'added' ? tr('新增') : item.changeType === 'deleted' ? tr('删除') : tr('修改')}
                 </span>
                 {item.changeType !== 'deleted' || item.reverted ? (
                   <button
@@ -107,16 +109,16 @@ export function DesignChangesPanel({
                 )}
                 <span className="nomi-change-row-tail">
                   {item.reverted ? (
-                    <span className="nomi-badge-ok">已撤销</span>
+                    <span className="nomi-badge-ok">{tr("已撤销")}</span>
                   ) : onRevertItem ? (
                     <button
                       type="button"
                       className="nomi-mini-btn"
                       aria-label={`撤销图层 ${item.name}`}
-                      title="仅还原这一个图层的改动，不影响其他图层"
+                      title={tr("仅还原这一个图层的改动，不影响其他图层")}
                       onClick={() => onRevertItem(item)}
                     >
-                      <RotateCcw size={10} /> 撤销此图层
+                      <RotateCcw size={10} /> {tr("撤销此图层")}
                     </button>
                   ) : null}
                 </span>
@@ -162,6 +164,7 @@ export function TaskPlanCard({
   plan: TaskPlanState
   onDismiss: () => void
 }) {
+  const { tr } = useAgentText()
   const [open, setOpen] = useState(true)
   const done = plan.steps.filter(s => s.status === 'completed').length
 
@@ -174,7 +177,7 @@ export function TaskPlanCard({
           <strong>{plan.title}</strong>
           <span className="nomi-task-plan-count">{done}/{plan.steps.length}</span>
         </button>
-        <button type="button" className="nomi-mini-btn" onClick={onDismiss} aria-label="隐藏任务清单">×</button>
+        <button type="button" className="nomi-mini-btn" onClick={onDismiss} aria-label={tr("隐藏任务清单")}>×</button>
       </div>
       {open && (
         <ul className="nomi-task-plan-list">
@@ -204,6 +207,7 @@ export function TaskPlanCard({
 }
 
 export function ContextCompactionBar({ info }: { info: ContextCompactionInfo }) {
+  const { tr } = useAgentText()
   const [open, setOpen] = useState(false)
   return (
     <div className="nomi-compact-bar" data-open={open}>

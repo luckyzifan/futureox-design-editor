@@ -13,6 +13,7 @@ import { useMemo, useState } from 'react'
 import { Minimize2 } from 'lucide-react'
 import type { LlmMessage, StreamUsage } from './agent-loop'
 import { findModelMeta, formatTokenCount } from './provider-presets'
+import { useAgentText } from './agent-english'
 
 const R = 9
 const C = 2 * Math.PI * R
@@ -38,6 +39,7 @@ export function ContextUsageRing({
   canCompact: boolean
   onCompact: () => void
 }) {
+  const { tr } = useAgentText()
   const [open, setOpen] = useState(false)
 
   const breakdown = useMemo(() => {
@@ -114,7 +116,7 @@ export function ContextUsageRing({
       </button>
 
       {open && (
-        <div className="nomi-ctx-ring-tip" role="dialog" aria-label="上下文 Token 占用明细">
+        <div className="nomi-ctx-ring-tip" role="dialog" aria-label={tr("上下文 Token 占用明细")}>
           <div className="nomi-ctx-ring-tip-main">
             当前上下文 {formatTokenCount(breakdown.used)} / {formatTokenCount(windowSize)}（{pct}%）
           </div>
@@ -137,7 +139,7 @@ export function ContextUsageRing({
             </div>
             {breakdown.thinking > 0 && (
               <div className="nomi-ctx-ring-tip-row">
-                <span>思考过程</span>
+                <span>{tr("思考过程")}</span>
                 <span>{formatTokenCount(breakdown.thinking)}</span>
               </div>
             )}
@@ -165,7 +167,7 @@ export function ContextUsageRing({
               }}
             >
               <Minimize2 size={11} />
-              <span>立即压缩上下文</span>
+              <span>{tr("立即压缩上下文")}</span>
             </button>
           )}
         </div>

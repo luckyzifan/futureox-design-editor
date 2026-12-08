@@ -1460,7 +1460,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
         </section>}
         <section data-property-section="stroke">
-          <h3>{tr("描边")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
+          <h3>{uiMode === 'sketch' && locale === 'en' ? 'Borders' : tr("描边")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < 16) node.strokes.push(stroke())
           }, '添加描边'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
@@ -1522,7 +1522,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     })
                   }
                 >
-                  <option value="round">{tr("圆角")}</option>
+                  <option value="round">{tr("圆角连接")}</option>
                   <option value="miter">{tr("尖角")}</option>
                   <option value="bevel">{tr("斜角")}</option>
                 </select>

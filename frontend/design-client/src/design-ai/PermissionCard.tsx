@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import type { PermissionPrompt } from './agent-loop'
+import { useAgentText } from './agent-english'
 
 export function PermissionCard({
   prompt,
@@ -14,6 +15,7 @@ export function PermissionCard({
   prompt: PermissionPrompt
   onDecide: (decision: 'allow' | 'allow-session' | 'deny') => void
 }) {
+  const { tr } = useAgentText()
   const [leftSec, setLeftSec] = useState(() => Math.max(0, Math.ceil((prompt.expiresAt - Date.now()) / 1000)))
 
   useEffect(() => {
@@ -31,7 +33,7 @@ export function PermissionCard({
   const summary = JSON.stringify(prompt.arguments || {}, null, 2).slice(0, 600)
 
   return (
-    <div className="nomi-perm" role="region" aria-label="确认设计操作权限">
+    <div className="nomi-perm" role="region" aria-label={tr("确认设计操作权限")}>
       <div className="nomi-perm-head">
         <ShieldAlert size={16} />
         <span className="nomi-perm-title">{prompt.reason}</span>
@@ -44,13 +46,13 @@ export function PermissionCard({
       </code>
       <div className="nomi-perm-actions">
         <button type="button" className="nomi-perm-allow" onClick={() => onDecide('allow')}>
-          允许此次
+          {tr("允许此次")}
         </button>
         <button type="button" className="nomi-perm-deny" onClick={() => onDecide('allow-session')}>
-          本会话自动允许
+          {tr("本会话自动允许")}
         </button>
         <button type="button" className="nomi-perm-deny" onClick={() => onDecide('deny')}>
-          拒绝
+          {tr("拒绝")}
         </button>
       </div>
     </div>
