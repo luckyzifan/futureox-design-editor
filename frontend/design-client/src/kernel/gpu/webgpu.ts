@@ -3868,7 +3868,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const rgbaBlur=canvasBlur&&!target.scalarCoverage&&channels===15&&!!this.canvasBlurRgbaPipeline
     const uniformBox = rgbaBlur && this.canvasUniformBoxPipeline && this.canvasUniformBoxEligible(target, u, inputs)
     const rgbaPipeline = uniformBox ? this.canvasUniformBoxPipeline : this.canvasBlurRgbaPipeline
-    const exactSmallBox = this.smallExactBoxRequested && this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
+    const exactSmallBox = !canvasBlur && !displayFilter && this.smallExactBoxRequested && this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
       channels===15 && !sourceWindow && !target.scalarCoverage && !target.binaryCoverage &&
       this.canvasUniformBoxEligible(target,u,inputs,true)
     const pipelines = exactSmallBox ? [this.smallExactBoxPipeline!] : canvasSpatial ? [this.canvasSpatialPipelines.get(u[16])!] : canvasBlur ? (target.scalarCoverage ? [this.canvasBlurScalarPipeline!] : rgbaBlur ? [rgbaPipeline!] : channels===8 ? [this.canvasBlurAlphaPipeline!] : this.canvasBlurPipelines) : target.scalarCoverage ? [u[16]===49?this.alphaResolvePipeline!:u[16]===22?this.scalarFilterPipeline!:u[16]===31?(sampleOnly?this.sampleOnlyScalarPipeline!:this.scalarAreaPipeline!):this.scalarPipelines.get(u[16])!] : displayFilter ? [this.displayFilterPipeline!] : target.binaryCoverage
@@ -4158,9 +4158,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. Read statistics only at an existing
-    // completion boundary; never map the same staging buffer while in flight.
-    const readPrefixCounters = !!this.prefix?.scratchBytes && !!waitReason
+    // certified result or exact fallback. Map statistics only for enabled
+    // diagnostics at an existing completion boundary.
+    const readPrefixCounters = !!this.prefix?.scratchBytes && !!waitReason && gpuDiagnosticsEnabled()
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()
@@ -4174,7 +4174,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // Let the compositor enqueue its read while the periodically fenced work
     // drains. The next raster still waits, and no scratch is retired early.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
-      !readPrefixCounters && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !this.prefix?.scratchBytes && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
       const completion = this.waitForQueue('periodic', undefined, true)
@@ -4185,9 +4185,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     } else if (waitReason) {
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
-      if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
+      const overlapValidation = waitReason === 'interaction' || waitReason === 'periodic' || waitReason === 'prefix-scratch'
+      if (overlapValidation && !byteTentSnapshot.length && !retiredTables.length) {
         // All commands in this scope have been submitted. Observe validation
-        // while the existing pose fence is in flight, and require both.
+        // while the existing completion fence is in flight, and require both.
         pendingValidation = this.popFrameScope().then(
           value => ({status: 'fulfilled', value}),
           reason => ({status: 'rejected', reason}),
@@ -4216,11 +4217,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const counters=await this.prefix!.readCounters()
       this.prefixCounterSamples++
       recordGpuDiagnostic('prefix',counters)
-      if (!retainFilterScratch) this.prefix!.releaseScratch()
-    } else if (this.prefix?.scratchBytes) {
+    } else if (this.prefix?.scratchBytes && !waitReason) {
       this.prefixCounterDeferredFrames++
     }
-    if(waitReason&&!retainFilterScratch&&!deferRelease)this.boxPrefix?.release()
+    if (waitReason && !retainFilterScratch && !deferRelease) {
+      this.prefix?.releaseScratch()
+      this.boxPrefix?.release()
+    }
     if (timingRead) {
       await timingRead.mapAsync(GPUMapMode.READ)
       const values = new BigUint64Array(timingRead.getMappedRange())

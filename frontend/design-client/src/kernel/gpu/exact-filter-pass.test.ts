@@ -156,3 +156,80 @@ test('scalar alpha uses its original single pipeline, never the RGBA batch', asy
   expect(f.passes).toHaveLength(1)
   expect(f.passes[0].channels).toEqual([3])
 })
+
+test('smallExactBox keeps exact export and HDR defaults and yields to the canvas blur pipeline', async () => {
+  const f = await fixture()
+  f.driver.pipelines = { prepare: async () => undefined, register() {} }
+  f.driver.modePipelines = new Map([[12, {}]])
+  const rect = { x: 0, y: 0, w: 16, h: 12 }
+  const gaussianScene = {
+    nodes: {
+      g: {
+        id: 'g', fill: { count: 0 }, fills: [], strokes: [], children: [],
+        effects: [{ kind: 'gaussian-blur', visible: true, radius: 4 }],
+      },
+    },
+    integratedBlur: true,
+  } as any
+  const shadowOnlyScene = {
+    nodes: {
+      s: {
+        id: 's', fill: { count: 0 }, fills: [], strokes: [], children: [],
+        effects: [{ kind: 'shadow', visible: true, radius: 4 }],
+      },
+    },
+    integratedBlur: false,
+  } as any
+  // Shadow-only scenes (e.g. Figma documents with 0 gaussian-blur) never request
+  // 4-channel uniform box or smallExactBox shaders.
+  await f.driver.prepareScene(shadowOnlyScene, true)
+  expect(f.driver.requiresExactBoxFilters).toBe(false)
+  expect(f.driver.smallExactBoxRequested).toBe(false)
+  // Ordinary canvasBlur display scenes do not block cold startup compiling smallExactBox.
+  await f.driver.prepareScene({ ...gaussianScene, canvasBlurApproximation: true }, true)
+  expect(f.driver.canvasBlurRequested).toBe(true)
+  expect(f.driver.requiresExactBoxFilters).toBe(true)
+  expect(f.driver.smallExactBoxRequested).toBe(false)
+  for (const hdr of [false, true]) {
+    f.driver.hdr = hdr
+    await f.driver.prepareScene(gaussianScene, false)
+    expect(f.driver.smallExactBoxRequested).toBe(false)
+  }
+  f.driver.hdr = false
+  f.driver.canvasBlurRequested = false
+  f.driver.smallExactBoxRequested = true
+  await f.driver.prepareFilters()
+  const smallBoxDesc = f.descriptors.find(d => d.fragment?.entryPoint === 'fragmentSmallBox')
+  expect(smallBoxDesc).toBeDefined()
+  const wgsl: string = smallBoxDesc.fragment.module.code
+  expect(wgsl).not.toMatch(/for\s*\(\s*var\s+channel\s*=/)
+  expect(wgsl).toContain('smallBoxChannel(point,axis,0u,valid.r')
+  expect(wgsl).toContain('smallBoxChannel(point,axis,3u,valid.a')
+
+  const kernel = { ...f.source, resource: { createView: () => ({}) } }
+  for (const value of [f.source, f.target]) Object.assign(value.resource as object, { format: 'rgba32float' })
+  for (const value of [f.source, f.target, kernel]) f.driver.textures.add(value)
+  f.driver.boxKernels.set(kernel, { radius: 8, resource: kernel.resource, width: kernel.width, height: kernel.height })
+  // Preserve the small-box admission for policies 1 and 2 and the four-channel path for policy 3.
+  for (const policy of [1, 2, 3]) {
+    const before = f.passes.length
+    const u = parameters(rect, rect)
+    u[16] = 22
+    u.set([8, 0, 0, policy], 36)
+    f.driver.pass(f.target, u, [f.source, kernel])
+    expect(f.passes.length).toBe(before + 1)
+    expect(f.passes[before].channels).toEqual(policy === 3 ? [0, 1, 2, 3] : [undefined])
+    expect(f.pixels).toEqual(f.reducerBits)
+  }
+  // When canvasBlur IS active (display canvas), policy 2 (r<=8) MUST keep canvasBlur
+  // (canvasUniformBox / canvasBlurRgba) and never be stolen by smallExactBox!
+  f.driver.canvasBlurRequested = true
+  await f.driver.prepareFilters()
+  f.driver.smallExactBoxRequested = true
+  const beforeCanvas = f.driver.canvasBlurPasses
+  const uCanvas = parameters(rect, rect)
+  uCanvas[16] = 22
+  uCanvas.set([8, 0, 0, 2], 36)
+  f.driver.pass(f.target, uCanvas, [f.source, kernel])
+  expect(f.driver.canvasBlurPasses).toBe(beforeCanvas + 1)
+})

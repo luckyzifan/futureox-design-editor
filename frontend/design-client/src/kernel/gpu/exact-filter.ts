@@ -54,6 +54,13 @@ fn smallBoxMean(low:u32, high:u32, taps:u32, minimum:u32)->vec2<u32> {
  if(exponent>=255){return vec2<u32>(0u);}
  return vec2<u32>((u32(exponent)<<23u)|(mantissa&0x007fffffu),1u);
 }
+fn smallBoxChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32,ok:bool,low:u32,high:u32,taps:u32,minimum:u32)->f32 {
+ if(ok){
+  let mean=smallBoxMean(low,high,taps,minimum);
+  if(mean.y!=0u){return bitcast<f32>(mean.x);}
+ }
+ return exactFilterChannel(point,axis,channel);
+}
 @fragment fn fragmentSmallBox(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
  let point=position.xy+u(0).xy;
  let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),u(9).y<0.5);
@@ -86,15 +93,13 @@ fn smallBoxMean(low:u32, high:u32, taps:u32, minimum:u32)->vec2<u32> {
   low=next;
   valid=valid&(shift<=vec4<u32>(31));
  }
- var result=vec4<f32>(0);
- for(var channel=0u;channel<4u;channel=channel+1u){
-  if(valid[channel]){
-   let mean=smallBoxMean(low[channel],high[channel],u32(reach*2+1),minimum[channel]);
-   if(mean.y!=0u){result[channel]=bitcast<f32>(mean.x);continue;}
-  }
-  result[channel]=exactFilterChannel(point,axis,channel);
- }
- return result;
+ let taps=u32(reach*2+1);
+ return vec4<f32>(
+  smallBoxChannel(point,axis,0u,valid.r,low.r,high.r,taps,minimum.r),
+  smallBoxChannel(point,axis,1u,valid.g,low.g,high.g,taps,minimum.g),
+  smallBoxChannel(point,axis,2u,valid.b,low.b,high.b,taps,minimum.b),
+  smallBoxChannel(point,axis,3u,valid.a,low.a,high.a,taps,minimum.a),
+ );
 }
 `
 

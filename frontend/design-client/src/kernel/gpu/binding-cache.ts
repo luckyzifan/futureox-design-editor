@@ -6,12 +6,21 @@ export class GpuBindingCache {
   private next = 0
   private views = new WeakMap<GPUTexture, GPUTextureView>()
   private groups = new Map<string, GPUBindGroup>()
+  private recentKey?: string
+  private recentGroup?: GPUBindGroup
   viewCreates = 0
   groupCreates = 0
   groupHits = 0
   constructor(readonly limit = 2048) {}
   begin() { this.viewCreates = this.groupCreates = this.groupHits = 0 }
-  clear() { this.groups.clear(); this.views = new WeakMap(); this.ids = new WeakMap(); this.next = 0 }
+  clear() {
+    this.groups.clear()
+    this.views = new WeakMap()
+    this.ids = new WeakMap()
+    this.next = 0
+    this.recentKey = undefined
+    this.recentGroup = undefined
+  }
   get size() { return this.groups.size }
   view(texture: GPUTexture) {
     let view = this.views.get(texture)
@@ -42,13 +51,22 @@ export class GpuBindingCache {
       }
       key += ':' + offset
     }
-    const hit = this.groups.get(key)
-    if (hit) {
-      this.groups.delete(key); this.groups.set(key, hit); this.groupHits++; return hit
+    if (this.recentKey === key && this.recentGroup) {
+      this.groupHits++
+      return this.recentGroup
     }
-    const group = create(); this.groupCreates++
-    if (this.groups.size >= this.limit) this.groups.delete(this.groups.keys().next().value!)
+    const hit = this.groups.get(key)
+    const group = hit ?? create()
+    if (hit) {
+      this.groupHits++
+      this.groups.delete(key)
+    } else {
+      this.groupCreates++
+      if (this.groups.size >= this.limit) this.groups.delete(this.groups.keys().next().value!)
+    }
     this.groups.set(key, group)
+    this.recentKey = key
+    this.recentGroup = group
     return group
   }
 }
