@@ -22,6 +22,19 @@ export function gpuPreferenceSwitches(preference) {
   return [SWITCHES[preference]]
 }
 
+const WINDOWS_SHADER_CACHE_FEATURE = 'AggressiveShaderCacheLimits'
+
+/** Apply the opt-in Chromium program cache setting only to a Windows GPU launch. */
+export function applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly }) {
+  if (platform !== 'win32' || cpuOnly || value === undefined || value === 'auto' || value === 'off') return
+  if (value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
+  const features = name => commandLine.getSwitchValue(name).split(',').map(entry => entry.trim()).filter(Boolean)
+  const includesCacheFeature = entries => entries.some(entry => entry.split(/[<:]/, 1)[0] === WINDOWS_SHADER_CACHE_FEATURE)
+  const enabled = features('enable-features')
+  if (includesCacheFeature(enabled) || includesCacheFeature(features('disable-features'))) return
+  commandLine.appendSwitch('enable-features', [...enabled, WINDOWS_SHADER_CACHE_FEATURE].join(','))
+}
+
 export const MAX_GPU_COLD_START_FALLBACK_MS = 29000
 // Windows compiles the first canvas programs for a minute or more on a cold
 // cache. Waiting for the ordinary 30-second silence bound before the exact CPU

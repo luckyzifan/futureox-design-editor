@@ -158,6 +158,11 @@ does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
 disk cache for later launches. On such a machine raise the budget or set `off`.
 A machine that needs minutes gets the CPU frame either way, only sooner.
 
+For a Windows GPU launch, set `CORE_GPU_SHADER_CACHE_LIMITS=on` to opt into
+Chromium's larger shader cache for compiled programs. `auto`, `off`, and an
+unset value keep Chromium's normal cache policy. The setting applies before
+the first window and respects an explicit Chromium feature disable.
+
 ## Native render loop (design-render serve mode)
 
 `bun run build` also compiles `futureox-design-gpu`'s `design-render` binary, stages it
