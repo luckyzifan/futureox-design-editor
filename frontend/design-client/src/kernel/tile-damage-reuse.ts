@@ -233,7 +233,10 @@ function scanPageGraph(
       if (node.connector.from.nodeId) connectorTargets.add(node.connector.from.nodeId)
       if (node.connector.to.nodeId) connectorTargets.add(node.connector.to.nodeId)
     }
-    if (hasMaskSemantic(node) || hasVisibleBackdropEffect(node)) {
+    // Unchanged stationary masks outside changedIds/ancestors/descendants only
+    // multiply pixels pointwise (`out(x,y) = child(x,y) * mask(x,y)`) and never
+    // read neighboring pixels spatially, unlike `background-blur` and `glass`.
+    if (hasVisibleBackdropEffect(node)) {
       backdropReaderIds.add(id)
     }
 
@@ -342,7 +345,7 @@ function scanPageGraph(
       if (!n) return null
       if (
         hasMaskSemantic(n) ||
-        n.booleanOperation != null ||
+        (id === rootId && n.booleanOperation != null) ||
         n.component != null ||
         n.componentSet != null ||
         n.connector != null ||

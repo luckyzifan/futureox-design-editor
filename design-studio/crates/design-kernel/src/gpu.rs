@@ -3745,7 +3745,7 @@ impl Engine {
             };
         }
         let unmanaged_foreground = analytic_regions && !compatible && doc.color_management.is_none()
-            && (2. ..32.).contains(&options.view.zoom)
+            && (0.25..32.).contains(&options.view.zoom)
             && options.pixel_preview.is_none() && options.animation.is_none() && !properties.has_zoom;
         if has_region && !regional_foreground && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()

@@ -136,3 +136,39 @@ fn dragged_sibling_stays_between_overlapping_layers_and_inside_the_frame() {
     rotated_engine.install_document(rotated).unwrap();
     assert!(rotated_engine.snapshot_sibling_interval("p", "frame", 1, 2, false, false).is_err());
 }
+
+#[test]
+fn full_frame_opaque_rect_shape_mask_matches_parent_clip_across_sibling_intervals() {
+    let mut doc = document(40.);
+    doc.schema_version = 9;
+    let mask: Node = serde_json::from_value(json!({
+        "id": "mask", "kind": "rectangle", "width": 180, "height": 120,
+        "mask": true, "maskType": "shape",
+        "transform": [1, 0, 0, 1, 0, 0],
+        "fills": [{"kind": "solid", "color": "#091423"}]
+    })).unwrap();
+    doc.nodes.insert("mask".into(), mask);
+    doc.nodes.get_mut("frame").unwrap().children = vec!["mask".into(), "back".into(), "mid".into(), "front".into()];
+
+    let mut engine = Engine::new();
+    engine.install_document(doc.clone()).unwrap();
+    let reference = engine.render(&options()).unwrap();
+    let below = slice(&engine, 0, 2, true, true);
+    let moving = slice(&engine, 2, 3, false, false);
+    let above = slice(&engine, 3, 4, false, true);
+    let other = engine.snapshot_render_roots("p", &["other".into()], false).unwrap().render(&options()).unwrap();
+    let mut stacked = vec![0; below.len()];
+    over(&mut stacked, &below, None);
+    over(&mut stacked, &moving, Some((10, 10, 190, 130)));
+    over(&mut stacked, &above, None);
+    over(&mut stacked, &other, None);
+    assert_eq!(stacked, reference, "redundant full-frame shape mask sibling intervals must match exact full render");
+
+    // Isolating the mask itself or shrinking the mask below parent bounds must still fail closed.
+    assert!(engine.snapshot_sibling_interval("p", "frame", 0, 1, false, false).is_err());
+    let mut partial_mask = doc.clone();
+    partial_mask.nodes.get_mut("mask").unwrap().width = 90.;
+    let mut partial_engine = Engine::new();
+    partial_engine.install_document(partial_mask).unwrap();
+    assert!(partial_engine.snapshot_sibling_interval("p", "frame", 2, 3, false, false).is_err());
+}

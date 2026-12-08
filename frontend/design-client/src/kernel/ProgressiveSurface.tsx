@@ -9,7 +9,7 @@ import { shouldUseExactCpuFallback } from './cpu-fallback'
 import { renderFailureFields } from './render-failure-telemetry'
 import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmFigCanvas } from './fig-canvas-warmup'
@@ -426,9 +426,9 @@ export function ProgressiveSurfaceImpl(
     props.interaction.document===doc&&!!props.interaction.control.current?.blocksCanvasRefinement?.(doc,props.interaction.selection,view)
   const capability = useDisplayCapability()
   const [rejectedDisplay, setRejectedDisplay] = useState<{ capability: string; reason: string }>()
-  const displayFallback = rejectedDisplay?.capability === capability ? rejectedDisplay.reason : undefined
-  const rejectDisplay = useCallback((error: FloatDisplayError) => {
-    setRejectedDisplay(previous => previous?.capability === capability ? previous
+  const displayFallback = rejectedDisplay && rejectedDisplay.capability === capability ? rejectedDisplay.reason : undefined
+  const rejectDisplay = useMemo(() => (error: FloatDisplayError) => {
+    setRejectedDisplay(previous => previous && previous.capability === capability ? previous
       : { capability, reason: floatDisplayFailureReason(error) })
   }, [capability])
   // HDR presentation follows the pinned host policy (default off). Managed
@@ -1345,6 +1345,7 @@ export function ProgressiveSurfaceImpl(
             equalValue(retained?.witness, nextDoc)) {
           c.cancelTileFill()
           c.cancelPreview()
+          if (!latestContext.current.interaction?.active) c.cancelPreview('interaction')
           const historyToken = { client: c, silentEvicted: false }
           const entry: PreflightSync = {
             kind: 'history', client: c, doc: nextDoc, pageId: ctx.pageId, pageScope: ctx.pageScope,
@@ -3538,7 +3539,9 @@ export function ProgressiveSurfaceImpl(
               bytes: result.bytes, bitmap: result.bitmap, gpuTile: result.gpuTile, backend: result.backend,
               description: result.description || '', milliseconds: result.milliseconds, cached: false })
           } catch (error) {
-            if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
+            if (String(error).includes('PREVIEW_CANCELLED')) {
+              if (!current()) return
+            } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
               !/PREVIEW_BUDGET|GPU.*(?:budget|预算)|Invalid GPU viewport|GPU 区域超过安全限制/i.test(String(error))) throw error
             // The worker preserves existing residents on this optional failure.
             // Keep the UI placeholder until the atomic exact frame is ready.
@@ -3599,8 +3602,9 @@ export function ProgressiveSurfaceImpl(
             runningCoverage?.finish()
           } catch (error) {
             runningCoverage?.finish()
-            if (String(error).includes('PREVIEW_CANCELLED')) return
-            if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
+            if (String(error).includes('PREVIEW_CANCELLED')) {
+              if (!current()) return
+            } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
                 !isRecoverablePreviewBudget(error) && !isDisplayBudgetError(error) &&
                 !/PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error))) throw error
           }
