@@ -14,6 +14,20 @@ const COLOR_TAG_ERROR: &str =
     "JPEG/WebP/PDF/TIFF/HEIC can tag sRGB or Display P3. Export PNG for other color spaces.";
 
 pub fn transcode(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, String> {
+    transcode_with_quality(png, format, scale, None)
+}
+
+pub fn transcode_with_quality(
+    png: &[u8],
+    format: &str,
+    scale: f64,
+    jpeg_quality: Option<u8>,
+) -> Result<Vec<u8>, String> {
+    if let Some(q) = jpeg_quality
+        && !(1..=100).contains(&q)
+    {
+        return Err("JPEG quality must be between 1 and 100".into());
+    }
     if png.len() > 64 * 1024 * 1024 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("Expected bounded PNG input".into());
     }
@@ -76,7 +90,8 @@ pub fn transcode(png: &[u8], format: &str, scale: f64) -> Result<Vec<u8>, String
                         .map(|c| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
                 })
                 .collect();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 100)
+            let quality = jpeg_quality.unwrap_or(100);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
                 .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
                 .map_err(|e| e.to_string())?;
             bytes = tag_jpeg_srgb(&bytes, &profile)?;

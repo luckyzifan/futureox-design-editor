@@ -1,6 +1,6 @@
 /** Presentation only. Never translate authored names, paths, command IDs or diagnostic codes. */
 const menuLabels = {
-  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档',
+  'Edits are saved automatically': '编辑会自动保存', 'Export design copy (.fd)…': '导出设计副本 (.fd)…', 'Export…': '导出图像 / 资产…', 'Export PNG @2x': '导出 PNG @2x', 'Save': '保存', 'Duplicate document': '复制文档', 'Place Image…': '置入图片…', 'Export Figma (.fig)': '导出 Figma（原生 .fig）', 'Export Sketch (.sketch)': '导出 Sketch（兼容格式）', 'Image…': '图片…',
   'File': '文件', 'New': '新建', 'New Page': '新建页面', 'Open…': '打开…', 'Open Pending Finder File': '打开等待中的 Finder 文件',
   'Select All Including Locked and Hidden': '选择包括锁定和隐藏的全部项目',
   'Select All Frames and Graphics': '选择所有画框和图形', 'Select Next': '选择下一项', 'Select Previous': '选择上一项',
@@ -138,6 +138,7 @@ const en = {
   exportInterrupted: 'The export was interrupted and was not completed. Please export again.',
   exportTooLarge: 'The export exceeds the 64 MiB desktop limit.',
   tooManyPendingFiles: 'At most 16 design files can wait to open. Process the current files before opening more.',
+  chooseExportFolder: 'Choose a folder to export assets',
   openPlugin: 'Open a Figma plugin folder',
 }
 const zhCN = {
@@ -179,6 +180,7 @@ const zhCN = {
   exportInterrupted: '导出中断，尚未完成。请重新导出。',
   exportTooLarge: '导出超过桌面端 64 MiB 的限制。',
   tooManyPendingFiles: '最多同时等待打开 16 个设计文件，请先处理当前文件后再打开。',
+  chooseExportFolder: '选择导出资产的目标文件夹',
   openPlugin: '打开 Figma 插件文件夹',
 }
 export const desktopText = Object.freeze({ en: Object.freeze(en), 'zh-CN': Object.freeze(zhCN) })

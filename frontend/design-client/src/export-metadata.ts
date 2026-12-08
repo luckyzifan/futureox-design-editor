@@ -34,11 +34,11 @@ export const SKETCH_EXPORT_PRESETS: Record<
     { scale: 3, format: 'png', suffix: '@3x', mode: 'suffix' },
   ],
   android: [
-    { scale: 1, format: 'png', suffix: 'mdpi_', mode: 'prefix' },
-    { scale: 1.5, format: 'png', suffix: 'hdpi_', mode: 'prefix' },
-    { scale: 2, format: 'png', suffix: 'xhdpi_', mode: 'prefix' },
-    { scale: 3, format: 'png', suffix: 'xxhdpi_', mode: 'prefix' },
-    { scale: 4, format: 'png', suffix: 'xxxhdpi_', mode: 'prefix' },
+    { scale: 1, format: 'png', suffix: 'mdpi/', mode: 'prefix' },
+    { scale: 1.5, format: 'png', suffix: 'hdpi/', mode: 'prefix' },
+    { scale: 2, format: 'png', suffix: 'xhdpi/', mode: 'prefix' },
+    { scale: 3, format: 'png', suffix: 'xxhdpi/', mode: 'prefix' },
+    { scale: 4, format: 'png', suffix: 'xxxhdpi/', mode: 'prefix' },
   ],
   web: [
     { scale: 1, format: 'png', suffix: '', mode: 'suffix' },
@@ -153,6 +153,80 @@ export function setSketchExportAffixMode(doc: DesignDocument, node: DesignNode, 
     else entries.push({ index, fields: { namingScheme: 1 } })
   } else if (existing) {
     delete existing.fields.namingScheme
+  }
+  commitSketchExportFormatEntries(doc, node, entries)
+}
+
+export type LayerExportColorProfile = 'DOCUMENT' | 'SRGB' | 'DISPLAY_P3'
+export type LayerExportFormatOptions = {
+  contentsOnly: boolean
+  useAbsoluteBounds: boolean
+  colorProfile: LayerExportColorProfile
+  svgIncludeId: boolean
+  svgOutlineText: boolean
+  svgSimplifyStroke: boolean
+  jpegQuality: number
+}
+
+export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, index: number): LayerExportFormatOptions {
+  const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
+  const profile = fields?.colorProfile === 'SRGB' || fields?.colorProfile === 'DISPLAY_P3' ? fields.colorProfile : 'DOCUMENT'
+  const rawCompression = typeof fields?.compression === 'number' && Number.isFinite(fields.compression)
+    ? fields.compression : undefined
+  const jpegQuality = rawCompression !== undefined
+    ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
+    : 100
+  return {
+    contentsOnly: fields?.contentsOnly !== false,
+    useAbsoluteBounds: fields?.useAbsoluteBounds === true,
+    colorProfile: profile,
+    svgIncludeId: fields?.svgIncludeId === true,
+    svgOutlineText: fields?.svgOutlineText !== false,
+    svgSimplifyStroke: fields?.svgSimplifyStroke !== false,
+    jpegQuality,
+  }
+}
+
+export function setLayerExportOptions(
+  doc: DesignDocument,
+  node: DesignNode,
+  index: number,
+  patch: Partial<LayerExportFormatOptions>,
+) {
+  const entries = parseSketchExportFormatEntries(doc, node)
+  let entry = entries.find(item => item.index === index)
+  if (!entry) {
+    entry = { index, fields: {} }
+    entries.push(entry)
+  }
+  if (patch.contentsOnly !== undefined) {
+    if (patch.contentsOnly) delete entry.fields.contentsOnly
+    else entry.fields.contentsOnly = false
+  }
+  if (patch.useAbsoluteBounds !== undefined) {
+    if (patch.useAbsoluteBounds) entry.fields.useAbsoluteBounds = true
+    else delete entry.fields.useAbsoluteBounds
+  }
+  if (patch.colorProfile !== undefined) {
+    if (patch.colorProfile === 'DOCUMENT') delete entry.fields.colorProfile
+    else entry.fields.colorProfile = patch.colorProfile
+  }
+  if (patch.svgIncludeId !== undefined) {
+    if (patch.svgIncludeId) entry.fields.svgIncludeId = true
+    else delete entry.fields.svgIncludeId
+  }
+  if (patch.svgOutlineText !== undefined) {
+    if (patch.svgOutlineText) delete entry.fields.svgOutlineText
+    else entry.fields.svgOutlineText = false
+  }
+  if (patch.svgSimplifyStroke !== undefined) {
+    if (patch.svgSimplifyStroke) delete entry.fields.svgSimplifyStroke
+    else entry.fields.svgSimplifyStroke = false
+  }
+  if (patch.jpegQuality !== undefined && Number.isFinite(patch.jpegQuality)) {
+    const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))
+    if (clamped >= 100) delete entry.fields.compression
+    else entry.fields.compression = clamped / 100
   }
   commitSketchExportFormatEntries(doc, node, entries)
 }

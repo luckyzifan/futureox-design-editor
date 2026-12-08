@@ -646,6 +646,11 @@ export type ExportImageAsset = {
 }
 
 export type FigmaPngTarget = 'browser' | 'mcp'
+export type LayerExportRunOptions = {
+  jpegQuality?: number
+  svgIncludeId?: boolean
+  svgOutlineText?: boolean
+}
 
 export type ExportSession = {
   exportImage: (
@@ -654,6 +659,7 @@ export type ExportSession = {
     scale?: number,
     colorOutput?: import('./color').ColorOutput,
     target?: ExportTarget,
+    runOptions?: LayerExportRunOptions,
   ) => Promise<ExportImageAsset>
   exportPdfVector: (
     pageId: string,
@@ -667,6 +673,7 @@ export type ExportSession = {
     format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic',
     pageRegion?: Bounds,
     figmaTarget?: FigmaPngTarget,
+    jpegQuality?: number,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
 }
@@ -761,6 +768,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     format = 'png',
     pageRegion,
     figmaTarget,
+    jpegQuality,
   ) => {
     if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
@@ -837,6 +845,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           rasterProfile: targetProfile ?? spatialProfile,
           colorOutput,
           ...(isPng ? {} : { exportFormat: format }),
+          ...(format === 'jpeg' && jpegQuality !== undefined ? { exportQuality: jpegQuality } : {}),
         },
         true,
         'cpu',
@@ -928,6 +937,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     scale = format === 'png' ? 2 : 1,
     colorOutput,
     target = { kind: 'page' },
+    runOptions,
   ) => {
     if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
@@ -937,17 +947,17 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       return runPdfVector(pageId, target)
     }
     if (format !== 'svg')
-      return (await runRasterBatch(pageId, [scale], target, colorOutput, format))[0]
+      return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, runOptions?.jpegQuality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
     const { authored } = await ensurePrepared()
-    const { source, issues } = svgSourceFromAuthored(
+    const { source: rawSource, issues } = svgSourceFromAuthored(
       authored,
       pageId,
       target,
       scale,
       undefined,
-      'outlines',
+      runOptions?.svgOutlineText === false ? 'editable' : 'outlines',
       'references',
       false,
       4 * 1024 * 1024,
@@ -956,6 +966,14 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
+    let source = rawSource
+    if (runOptions?.svgIncludeId && target.kind === 'selection' && target.nodeIds.length === 1) {
+      const layer = authored.nodes[target.nodeIds[0]]
+      if (layer?.name) {
+        const safeId = layer.name.replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[^A-Za-z_]/, '_$&')
+        source = source.replace(/<svg\b/, `<svg id="${safeId}"`)
+      }
+    }
     return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
   }
 
@@ -993,10 +1011,11 @@ export async function exportImage(
   colorOutput?: import('./color').ColorOutput,
   signal?: AbortSignal,
   target: ExportTarget = { kind: 'page' },
+  runOptions?: LayerExportRunOptions,
 ): Promise<ExportImageAsset> {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportImage(pageId, format, scale, colorOutput, target)
+    return await session.exportImage(pageId, format, scale, colorOutput, target, runOptions)
   } finally {
     session.dispose()
   }
