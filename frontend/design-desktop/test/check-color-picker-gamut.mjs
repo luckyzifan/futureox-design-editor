@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
-import { reviewEnvironment } from './desktop-review/window.mjs'
+import { exactFrame, reviewEnvironment } from './desktop-review/window.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 await assertCurrentDesktopBuild(desktop)
@@ -147,7 +147,9 @@ try {
   await expect.poll(async () => (await editorSpace(page)).color).toMatch(/^color\(display-p3 /)
   await page.screenshot({ path: path.join(shots, 'sketch-picker.png') })
   const presentation = await page.locator('.kernel-presentation').getAttribute('data-presentation-backend')
-  const renderer = await page.locator('canvas.kernel-surface').first().getAttribute('data-renderer')
+  const renderer = hardware
+    ? (await exactFrame(page)).current.tiles.find(tile => tile.renderer === 'webgpu')?.renderer
+    : await page.locator('canvas.kernel-surface').first().getAttribute('data-renderer')
   assert.equal(presentation, expectedBackend)
   assert.equal(renderer, hardware ? 'webgpu' : 'cpu')
   const adapter = hardware ? await page.evaluate(async () => {
