@@ -769,11 +769,33 @@ fn variable_fidelity_report() -> Value {
     report
 }
 
+/// Per-process, per-run report location. /tmp does not exist on Windows, where
+/// a bare absolute path resolves against the current drive.
+fn fidelity_report_path() -> std::path::PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "futureox-fig-variable-fidelity-{}-{stamp}.json",
+        std::process::id()
+    ))
+}
+
 #[test]
 fn variable_modes_bindings_and_edits_match_the_fig_source() {
     let report = variable_fidelity_report();
     let encoded = serde_json::to_string_pretty(&report).unwrap();
-    std::fs::write("/tmp/fig-variable-fidelity.json", &encoded).unwrap();
+    // The dump is a debugging artifact; a temp dir that refuses the write must
+    // not panic ahead of the assertions that decide the result.
+    let report_path = fidelity_report_path();
+    match std::fs::write(&report_path, &encoded) {
+        Ok(()) => eprintln!("fidelity report: {}", report_path.display()),
+        Err(error) => eprintln!(
+            "warning: could not write the fidelity report to {}: {error}",
+            report_path.display()
+        ),
+    }
     eprintln!("{encoded}");
     assert_eq!(
         report["node_mode_document_imports"],
