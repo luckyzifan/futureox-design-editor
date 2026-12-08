@@ -1,6 +1,6 @@
 import { cloneValue } from '../draft'
 import { node, type DesignDocument, type DesignNode } from '../model'
-import { indexSelection, assertUnlocked, assertStructuralParent, prepareSelectionWrap, configureSelectionWrapper,
+import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
 
 export type LiveBooleanOperation = 'union' | 'subtract' | 'intersect' | 'exclude'
@@ -43,16 +43,20 @@ function commonAdmission(doc: DesignDocument, ids: readonly string[]) {
     for (const child of n.children) visit(child)
   }
   for (const id of index.ids) visit(id)
-  for (let at = index.parents.get(index.ids[0]); at && doc.nodes[at]; at = index.parents.get(at)) {
-    const n = doc.nodes[at]
-    // An auto-layout ancestor is a normal Figma parent: the boolean becomes
-    // one fixed flow item and the layout pass reflows. Masks, components and
-    // nested booleans still need their own command.
-    if (n.mask || n.booleanOperation || n.repeat || n.bindings || n.styleRefs || n.variableModes || n.component || n.componentSet)
-      reject('unsupported_boolean_context', 'Derived or masked ancestors require a dedicated boolean command')
+  const targetParent = lowestCommonParent(doc, index.ids, index.parents, index.pageId)
+  const affectedParents = new Set<string>([targetParent, ...index.ids.map(id => index.parents.get(id)!)])
+  for (const sourceParent of affectedParents) {
+    for (let at: string | undefined = sourceParent; at && doc.nodes[at]; at = index.parents.get(at)) {
+      const n = doc.nodes[at]
+      // An auto-layout ancestor is a normal Figma parent: the boolean becomes
+      // one fixed flow item and the layout pass reflows. Masks, components and
+      // nested booleans still need their own command.
+      if (n.mask || n.booleanOperation || n.repeat || n.bindings || n.styleRefs || n.variableModes || n.component || n.componentSet)
+        reject('unsupported_boolean_context', 'Derived or masked ancestors require a dedicated boolean command')
+    }
+    const siblings = doc.nodes[sourceParent]?.children ?? doc.pages.find(p => p.id === sourceParent)!.children
+    if (siblings.some(id => doc.nodes[id].mask)) reject('unsupported_boolean_context', 'Mask sibling scopes must be resolved before boolean grouping')
   }
-  const parent = index.parents.get(index.ids[0])!, siblings = doc.nodes[parent]?.children ?? doc.pages.find(p => p.id === parent)!.children
-  if (siblings.some(id => doc.nodes[id].mask)) reject('unsupported_boolean_context', 'Mask sibling scopes must be resolved before boolean grouping')
   return index
 }
 /** Plan only: native normalization remains the sole owner of result geometry. */
