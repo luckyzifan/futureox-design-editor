@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { PassThrough } from 'node:stream'
@@ -241,7 +242,7 @@ describe('versioned offline app compiler and actual emitted DOM runtime', () => 
 
   it('keeps the serialized interpreter self-contained after production-style minification', async () => {
     const { rolldown } = await import('rolldown')
-    const build = await rolldown({ input: new URL('./app-export-runtime.ts', import.meta.url).pathname })
+    const build = await rolldown({ input: fileURLToPath(new URL('./app-export-runtime.ts', import.meta.url)) })
     try {
       const generated = await build.generate({ format: 'esm', minify: true })
       const code = generated.output.find(item => item.type === 'chunk')!.code
