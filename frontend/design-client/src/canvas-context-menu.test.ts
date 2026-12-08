@@ -472,6 +472,7 @@ test('context origin and layout choose the menu while the shortcut preference su
   const keys = { profile: 'figma-like', platform: 'mac', desktop: true } as const
   editor.select([parent.id])
   const layers = canvasContextItems(editor, keys, 'figma', 'layers').map(item => item.command)
+  expect(layers.slice(0, 5)).toEqual(['copy', 'cut', 'paste-to-replace', 'duplicate', 'delete'])
   expect(layers).not.toContain('paste-here')
   expect(layers).toContain('convert-section')
   expect(layers.indexOf('rename')).toBeGreaterThan(layers.indexOf('ungroup'))
