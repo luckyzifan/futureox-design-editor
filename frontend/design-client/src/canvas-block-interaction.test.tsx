@@ -448,8 +448,13 @@ test('a rectangle corner drag sets every radius, and alt keeps the other corners
   const rect = node('rectangle', 100, 100, 80, 60)
   await render([rect])
   await act(async () => editor.select([rect.id]))
+  expect(mount.querySelector('[data-testid^="corner-radius-"]')).toBeNull()
+  await act(async () => pointer('pointermove', 140, 130))
+  await flushFrames()
   const handle = () => mount.querySelector<SVGCircleElement>('[data-testid="corner-radius-0"]')!
-  expect(mount.querySelector('[data-testid="corner-radius-1"]')).toBeNull()
+  expect([...mount.querySelectorAll('[data-testid^="corner-radius-"]')].map(item => item.getAttribute('data-testid'))).toEqual([
+    'corner-radius-0', 'corner-radius-1', 'corner-radius-2', 'corner-radius-3',
+  ])
   const first = handle()
   const x = Number(first.getAttribute('cx')), y = Number(first.getAttribute('cy'))
   await act(async () => pointer('pointerdown', x, y, {}, first))

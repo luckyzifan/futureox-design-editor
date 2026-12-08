@@ -35,6 +35,7 @@
   .canvas-workspace:has(.source-document-status) { grid-row: 3; }
   .canvas-workspace:not(:has(.source-document-status)) .import-notice { top: 64px; }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
+  .selection-size-pill { fill: #595bff; }
   .editor-header .sketch-workspace-switch, .editor-header .header-right {
     display: flex;
     gap: 2px;

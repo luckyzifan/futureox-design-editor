@@ -114,6 +114,16 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
     const points = crispStrokeQuad(a, b, stroke)
     if (points) quad(points, color)
   }
+  const disc = (center: Point, radius: number, color: number[]) => {
+    if (!(radius > 0)) return
+    const steps = 16
+    for (let i = 0; i < steps; i++) {
+      const a0 = (i / steps) * Math.PI * 2, a1 = ((i + 1) / steps) * Math.PI * 2
+      const p0 = { x: center.x + Math.cos(a0) * radius, y: center.y + Math.sin(a0) * radius }
+      const p1 = { x: center.x + Math.cos(a1) * radius, y: center.y + Math.sin(a1) * radius }
+      for (const point of [center, p0, p1]) values.push(point.x, point.y, color[0], color[1], color[2], color[3], 0, -1)
+    }
+  }
   if (overlay.pixelGrid && view.zoom >= 4) {
     const color = [91 / 255 * .16, 88 / 255 * .16, 114 / 255 * .16, .16]
     for (let x = view.x - Math.floor(view.x / view.zoom) * view.zoom; x <= width; x += view.zoom)
@@ -127,7 +137,15 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
     const stroke = sketch ? sketchAccent : blue
     const handleStroke = sketch ? handleBorder : blue
     for (let i = 0; i < points.length; i++) solidLine(points[i], points[(i + 1) % points.length], SELECTION_UNION_STROKE_PX, stroke)
-    if (overlay.selection.handles) for (let i = 0; i < points.length; i++) {
+    if (overlay.selection.handles && sketch) {
+      const half = SELECTION_HANDLE_PX / 2
+      const paint = (point: Point) => { disc(point, half, white); disc(point, half - 1, sketchAccent) }
+      for (let i = 0; i < points.length; i++) paint(points[i])
+      if (points.length === 4) for (let i = 0; i < points.length; i++) {
+        const next = points[(i + 1) % points.length]
+        paint({ x: (points[i].x + next.x) / 2, y: (points[i].y + next.y) / 2 })
+      }
+    } else if (overlay.selection.handles) for (let i = 0; i < points.length; i++) {
       const point = points[i], next = points[(i + 1) % points.length], previous = points[(i + points.length - 1) % points.length]
       const unit = (p: Point) => { const length = Math.hypot(p.x-point.x,p.y-point.y); return length > 1e-10 ? {x:(p.x-point.x)/length,y:(p.y-point.y)/length} : undefined }
       const u = unit(next) || {x:1,y:0}, v = unit(previous) || {x:-u.y,y:u.x}
@@ -135,7 +153,7 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
         x: point.x + u.x * x + v.x * y,
         y: point.y + u.y * x + v.y * y }))
       const half = SELECTION_HANDLE_PX / 2
-      quad(square(half), handleStroke); quad(square(half - 1), sketch ? sketchAccent : white)
+      quad(square(half), handleStroke); quad(square(half - 1), white)
     }
   }
   const project = (point: Point) => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y })
