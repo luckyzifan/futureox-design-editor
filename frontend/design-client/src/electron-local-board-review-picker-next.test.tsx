@@ -151,6 +151,8 @@ for (const tool of ['comments', 'annotate'] as const) test(`set-tool-${tool}: ac
   await act(async () => { await dispatchEditorCommand(editor, `set-tool-${tool}`) })
   await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
   expect(editor.state.commentDraft?.nodeId).toBe(n.id)
+  expect(mount.querySelector('[data-testid="comment-draft-pin"]')).not.toBeNull()
+  expect(mount.querySelector('[data-testid="comment-draft-popover"] textarea')).not.toBeNull()
   await act(async () => { (Array.from(mount.querySelectorAll('button')).find(b => b.textContent === '取消') as HTMLButtonElement).click() })
   unchanged(before); expect(editor.state.commentDraft).toBeUndefined()
   host().focus()
