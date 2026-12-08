@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { blank, node } from '../model'
+import { blank, node, paint } from '../model'
 import type { PreparationStateReceiptV1 } from './preparation-state'
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 const receipt = (nonce = '1'): PreparationStateReceiptV1 => ({ protocol: 1, sessionGeneration: 'session', canvasOwner: 'owner', documentIncarnation: 'incarnation', lane: 'canvas', synchronizedRevision: nonce, resourceEpoch: nonce, nonce })
@@ -269,5 +269,39 @@ test('optional sequential display rejection keeps an acknowledged canvas but not
     const recovery = f.render(changed), five = await f.next(5)
     expect(five.document).toBe(JSON.stringify(changed)); expect(five.documentPatch).toBeUndefined()
     f.ack(five, receipt('recovered')); f.finish(five); await recovery
+  } finally { f.client.dispose() }
+})
+
+test('translating a large inline-image background layer sends compact transformOnly wire and renews deriveFrom receipt', async () => {
+  const f = await fixture()
+  const bg = node('rectangle', 0, 0, 1920, 1080)
+  bg.fills = [{ ...paint('#ffffff', 'image'), image: 'data:image/png;base64,' + 'A'.repeat(200_000) }]
+  f.document.nodes[bg.id] = bg
+  f.document.pages[0].children = [bg.id]
+  try {
+    const first = f.render(), one = await f.next(1); f.ack(one, receipt('base-1')); f.finish(one); await first
+    const nativeCallsBefore = f.native.request.mock.calls.length
+
+    // Commit a pure translation of the large background image
+    const translated = { ...f.document, nodes: { ...f.document.nodes, [bg.id]: { ...bg, transform: [1, 0, 0, 1, 48, -16] as [number, number, number, number, number, number] } } }
+    const commit = f.render(translated, { renderIntent: 'canvas' }), two = await f.next(2)
+    expect(two.transformOnly).toBe(true)
+    expect(two.bitmapRotation).toBeUndefined()
+    expect(two.patchBaseReceipt).toEqual(receipt('base-1'))
+    expect(two.document).toBeUndefined()
+    expect(two.documentPatch.length).toBeLessThan(256)
+    expect(JSON.parse(two.documentPatch)).toEqual({ [bg.id]: [1, 0, 0, 1, 48, -16] })
+    // Must not bounce a 200 KiB patch through native serializer
+    expect(f.native.request).toHaveBeenCalledTimes(nativeCallsBefore)
+
+    f.ack(two, receipt('base-2')); f.finish(two); await commit
+
+    // Subsequent drag must still derive from the renewed receipt without full serialization
+    const drag = f.render(translated, { interactionChannel: true }), three = await f.next(3)
+    expect(three.deriveFrom).toEqual(receipt('base-2'))
+    expect(three.document).toBeUndefined()
+    expect(three.documentPatch).toBeUndefined()
+    expect(f.native.request).toHaveBeenCalledTimes(nativeCallsBefore)
+    f.ack(three, null); f.finish(three); await drag
   } finally { f.client.dispose() }
 })

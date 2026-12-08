@@ -73,7 +73,7 @@ import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
-import { expandBitmapRotationPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
+import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
 import { capturePoseOrigins, captureTranslationBasis, residentPoseShift } from './gpu/resident-pose-origin'
 import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
@@ -2160,7 +2160,10 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
           request.options.rasterProfile === 'analytic' && typeof zoom === 'number' && zoom >= .5 && zoom <= 2 &&
           policy?.desktopFullMath === true && reqBackend === 'webgpu' && !policy.hdrCompositing && !request.referenceGpu
         pendingCanvasCommit = {
-          id: request.id, source: proof, wire: request.documentPatch,
+          id: request.id, source: proof,
+          wire: request.transformOnly === true
+            ? JSON.stringify(expandTransformOnlyPatch(proof.document, JSON.parse(request.documentPatch)))
+            : request.documentPatch,
           baseRevision: request.baseDocumentRevision,
           analyticZoom: analytic ? zoom : undefined,
         }
@@ -2601,13 +2604,16 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         if (request.baseDocumentRevision !== laneState.loadedRevision)
           throw new Error('文档补丁版本未同步，请重试当前画布')
         const bitmapRotation = channel==='canvas' && request.bitmapRotation === true
+        const transformOnly = channel==='canvas' && !bitmapRotation && request.transformOnly === true
         const prepared = bitmapRotation ? await bitmapCommit?.prepared : await canvasCommit?.prepared
         const preparedSource = bitmapRotation ? bitmapCommit?.source : canvasCommit?.source
         if (prepared && (prepared.kernel !== kernel || predecessor !== preparedSource ||
             actualBefore !== preparedSource?.document)) throw Error('STALE_AUTHORED_PATCH_BASE')
         const patch = (bitmapRotation ? bitmapCommit?.patch : undefined) ?? failureAttempt(4, () => {
           const value = JSON.parse(request.documentPatch)
-          return bitmapRotation ? expandBitmapRotationPatch(laneState.interactionDocument, value) : value as DocumentPatch
+          if (bitmapRotation) return expandBitmapRotationPatch(laneState.interactionDocument, value)
+          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, value)
+          return value as DocumentPatch
         })
         if (laneState.interactionDocument) {
           const next = failureAttempt(4, () => applyDocumentPatch(laneState.interactionDocument!, patch))
@@ -2637,7 +2643,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const canGuard = guardCandidate &&
           samePreparationReceipt(request.patchBaseReceipt, predecessor.receipt) &&
           (!!prepared || samePreparationReceipt(request.patchBaseReceipt, kernel.preparationStateReceipt))
-        if (guardCandidate && !canGuard) { laneState.interactionDocument = priorAuthoredDocument; throw Error('STALE_AUTHORED_PATCH_BASE') }
+        if ((guardCandidate || transformOnly) && !canGuard) { laneState.interactionDocument = priorAuthoredDocument; throw Error('STALE_AUTHORED_PATCH_BASE') }
         // The worker's rendering projection can omit authored optional nulls.
         // A conservative subset mismatch must not reject an otherwise valid
         // edit: keep backend CAS but withhold renewal of authored authority.
@@ -2669,7 +2675,8 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           !renderOptions.exportRegion && !renderOptions.animation
         const applyPatch = async () => {
           if (prepared?.damage.status === 'rejected') throw prepared.damage.reason
-          return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(request.documentPatch,
+          return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(
+            transformOnly ? JSON.stringify(patch) : request.documentPatch,
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }
