@@ -100,7 +100,9 @@ function LegacyColorInput({
       if (controller.current === owner) controller.current = null
     }
   }
-  const shown = displayColorHex(value)
+  const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
+  const previewPaint = swatchPaint(value, documentSpace)
   return (
     <span
       className="color-input"
@@ -136,14 +138,14 @@ function LegacyColorInput({
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
               value={shown} diagnosticFamily={InputFamily.color} normalize={normalizeHexEntry}
-              validate={next => hexColor.test(next)} onCommit={next => onChange(next.toLowerCase())} />
+              validate={next => hexColor.test(next)} onCommit={next => onChange(commitPaintReadout(next, value, documentSpace))} />
           ) : <span className="color-readout">{shown}</span>}
         </>
-      ) : swatchPaint(value) ? (
+      ) : previewPaint ? (
         <>
           <button ref={wideSwatch} type="button" className="color-swatch-trigger" aria-haspopup="dialog" aria-expanded={pickerOpen}
             aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}
-            style={{ background: swatchPaint(value) ?? undefined }}
+            style={{ background: previewPaint }}
             onClick={(e) => {
               e.preventDefault()
               if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
@@ -158,7 +160,7 @@ function LegacyColorInput({
           {editableHex ? (
             <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
               value={paintReadout(value)} diagnosticFamily={InputFamily.color}
-              normalize={text => commitPaintReadout(text, value)}
+              normalize={text => commitPaintReadout(text, value, documentSpace)}
               validate={next => validColor(next, true)} onCommit={next => onChange(next)} />
           ) : <span className="color-readout" title={value}>{paintReadout(value)}</span>}
         </>

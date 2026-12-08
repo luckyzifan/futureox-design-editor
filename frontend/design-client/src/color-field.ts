@@ -216,9 +216,11 @@ export function formatUnit(value: number) {
   return text === '-0' ? '0' : text
 }
 
-export function formatPickerColor(space: PickerSpace, rgb: readonly [number, number, number], depth: ChannelDepth | 'full', alpha?: number, explicit = false) {
+export function formatPickerColor(space: PickerSpace, rgb: readonly [number, number, number], depth: ChannelDepth | 'full', alpha?: number, documentSpace = 'srgb') {
   const channels = (depth === 'full' ? rgb.map(channel => Math.min(1, Math.max(0, channel))) : rgb.map(channel => quantizeUnit(channel, depth))) as [number, number, number]
-  if (!explicit && space === 'srgb' && depth === 8 && alpha === undefined) return formatHex([channels[0] * 255, channels[1] * 255, channels[2] * 255])
+  if (space === 'srgb' && documentSpace === 'srgb' && depth === 8 && alpha === undefined) {
+    return formatHex([channels[0] * 255, channels[1] * 255, channels[2] * 255])
+  }
   const text = channels.map(formatUnit).join(' ')
   return alpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(alpha)})`
 }
@@ -230,15 +232,15 @@ export function pickerCss(parsed: PickerColor) {
   return formatHex([parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255])
 }
 
-export function swatchPaint(value: string) {
-  const parsed = parsePickerColor(value)
+export function swatchPaint(value: string, documentSpace?: string) {
+  const parsed = documentPickerColor(value, documentSpace)
   if (parsed) return pickerCss(parsed)
   return /^color\(/i.test(value.trim()) ? value.trim() : null
 }
 
 export type GamutMark = { space: PickerSpace | 'hdr'; label: 'P3' | 'sRGB' | 'HDR'; out: boolean }
-export function gamutMark(color: string): GamutMark | null {
-  const parsed = parsePickerColor(color)
+export function gamutMark(color: string, documentSpace?: string): GamutMark | null {
+  const parsed = documentPickerColor(color, documentSpace)
   if (!parsed) return /^color\(/i.test(color.trim()) ? { space: 'hdr', label: 'HDR', out: false } : null
   const hexLike = parsed.space === 'srgb' && parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8
   if (hexLike) return null
@@ -258,27 +260,33 @@ export function paintReadout(color: string) {
   return parsed.rgb.map(formatUnit).join(' ')
 }
 
-export function commitPaintReadout(text: string, previous: string) {
+export function commitPaintReadout(text: string, previous: string, documentSpace?: string) {
   const trimmed = text.trim()
   const hex = normalizePaintHex(trimmed)
-  if (/^#[0-9a-f]{6}$/i.test(hex)) return hex.toLowerCase()
+  const hexRgb = parseHex(hex)
+  const prior = documentPickerColor(previous, documentSpace)
+  if (hexRgb) {
+    if (prior?.space === 'srgb' && /^color\(/i.test(previous.trim())) {
+      return formatPickerColor('srgb', [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255], 8, prior.alpha, documentSpace)
+    }
+    return hex.toLowerCase()
+  }
   if (/^color\(/i.test(trimmed)) return trimmed
   const parts = trimmed.split(/[\s,]+/)
   if (parts.length === 3 && parts.every(part => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(part))) {
     const rgb = parts.map(Number) as [number, number, number]
     if (rgb.some(channel => !finite(channel) || channel < 0 || channel > 1)) return trimmed
-    const prior = parsePickerColor(previous)
-    return formatPickerColor(prior?.space ?? 'srgb', rgb, inferChannelDepth(rgb), prior?.alpha)
+    return formatPickerColor(prior?.space ?? 'srgb', rgb, inferChannelDepth(rgb), prior?.alpha, documentSpace)
   }
   return trimmed
 }
 
-export function reencodeParsed(parsed: PickerColor, space: PickerSpace, depth: ChannelDepth) {
+export function reencodeParsed(parsed: PickerColor, space: PickerSpace, depth: ChannelDepth, documentSpace?: string) {
   if (!parsed.editable) return null
   const converted = convertEncoded(parsed.rgb, parsed.space, space)
   const clipped = converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4)
   const rgb = converted.map(channel => Math.min(1, Math.max(0, channel))) as [number, number, number]
-  return { color: formatPickerColor(space, rgb, depth, parsed.alpha), clipped }
+  return { color: formatPickerColor(space, rgb, depth, parsed.alpha, documentSpace), clipped }
 }
 
 export function reencodePickerColor(color: string, space: PickerSpace, depth: ChannelDepth) {
@@ -301,16 +309,16 @@ export function notationReadout(color: string, notation: ChannelNotation, depth:
   return [String(Math.round(hsl.h)), String(Math.round(hsl.s * 100)), String(Math.round(hsl.l * 100))]
 }
 
-export function colorWithRgbChannel(color: string, index: number, raw: number, depth: ChannelDepth) {
-  const parsed = parsePickerColor(color)
+export function colorWithRgbChannel(color: string, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
   if (!parsed?.editable || index < 0 || index > 2) return color
   const rgb = [...parsed.rgb] as [number, number, number]
   rgb[index] = depth === 8 ? Math.min(255, Math.max(0, Math.round(raw))) / 255 : Math.min(1, Math.max(0, raw))
-  return formatPickerColor(parsed.space, rgb, depth, parsed.alpha)
+  return formatPickerColor(parsed.space, rgb, depth, parsed.alpha, documentSpace)
 }
 
-export function colorWithNotation(color: string, notation: Exclude<ChannelNotation, 'RGB'>, index: number, raw: number, depth: ChannelDepth) {
-  const parsed = parsePickerColor(color)
+export function colorWithNotation(color: string, notation: Exclude<ChannelNotation, 'RGB'>, index: number, raw: number, depth: ChannelDepth, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
   if (!parsed?.editable || index < 0 || index > 2) return color
   const limit = index === 0 ? 360 : 100
   const next = Math.max(0, Math.min(limit, raw))
@@ -319,13 +327,13 @@ export function colorWithNotation(color: string, notation: Exclude<ChannelNotati
     const channels = [hsb.h, hsb.s * 100, hsb.b * 100]
     channels[index] = next
     const encoded = hsbToRgb(channels[0], channels[1] / 100, channels[2] / 100)
-    return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha)
+    return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace)
   }
   const hsl = rgbToHsl(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255)
   const channels = [hsl.h, hsl.s * 100, hsl.l * 100]
   channels[index] = next
   const encoded = hslToRgb(channels[0], channels[1] / 100, channels[2] / 100)
-  return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha)
+  return formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace)
 }
 
 export function hueCss(space: PickerSpace, hue: number) {
@@ -334,8 +342,8 @@ export function hueCss(space: PickerSpace, hue: number) {
   return `hsl(${hue} 100% 50%)`
 }
 
-export function formatCssColor(color: string, opacityPercent: string) {
-  const parsed = parsePickerColor(color)
+export function formatCssColor(color: string, opacityPercent: string, documentSpace?: string) {
+  const parsed = documentPickerColor(color, documentSpace)
   if (!parsed?.editable) return color
   if (parsed.alpha !== undefined) return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(parsed.alpha)})`
   const opacity = Number(opacityPercent)
@@ -347,7 +355,7 @@ export function formatCssColor(color: string, opacityPercent: string) {
   return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(alpha)})`
 }
 
-export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth) {
+export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
   const rgba = RGBA_COLOR.exec(text.trim())
   if (rgba) {
     const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
@@ -355,7 +363,7 @@ export function parseCssColorEntry(text: string, previous: string, depth: Channe
     const alpha = rgba[4] === undefined ? undefined : Number(rgba[4])
     if (alpha !== undefined && (!finite(alpha) || alpha < 0 || alpha > 1)) return null
     return {
-      color: formatPickerColor('srgb', channels.map(channel => channel / 255) as [number, number, number], 8),
+      color: formatPickerColor('srgb', channels.map(channel => channel / 255) as [number, number, number], depth, undefined, documentSpace),
       opacity: alpha === undefined ? undefined : String(alpha * 100),
     }
   }
@@ -363,9 +371,9 @@ export function parseCssColorEntry(text: string, previous: string, depth: Channe
   if (!parsed?.editable) return null
   const prior = parsePickerColor(previous)
   if (parsed.alpha !== undefined && prior?.alpha === undefined) {
-    return { color: formatPickerColor(parsed.space, parsed.rgb, depth), opacity: String(parsed.alpha * 100) }
+    return { color: formatPickerColor(parsed.space, parsed.rgb, depth, undefined, documentSpace), opacity: String(parsed.alpha * 100) }
   }
-  return { color: formatPickerColor(parsed.space, parsed.rgb, depth, parsed.alpha) }
+  return { color: formatPickerColor(parsed.space, parsed.rgb, depth, parsed.alpha, documentSpace) }
 }
 
 function srgbLuminance(rgb: readonly [number, number, number]) {
@@ -394,8 +402,8 @@ function srgbOf(parsed: PickerColor): [number, number, number] {
   return encoded.map(channel => Math.min(1, Math.max(0, channel))) as [number, number, number]
 }
 
-export function pageBackgroundRgb(background: string) {
-  const parsed = parsePickerColor(background)
+export function pageBackgroundRgb(background: string, documentSpace?: string) {
+  const parsed = documentPickerColor(background, documentSpace)
   return parsed?.editable ? srgbOf(parsed) : null
 }
 
@@ -433,7 +441,7 @@ function rewrittenHex(hex: string, from: PickerSpace, to: PickerSpace) {
   if (!bytes || from === to) return hex
   const unit = [bytes[0] / 255, bytes[1] / 255, bytes[2] / 255] as [number, number, number]
   const converted = convertEncoded(unit, from, to)
-  if (converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4)) return formatPickerColor(from, unit, 'full', undefined, true)
+  if (converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4)) return formatPickerColor(from, unit, 'full')
   if (to === 'srgb' && inferChannelDepth(converted) === 8) return formatPickerColor('srgb', converted, 8)
   return formatPickerColor(to, converted, 'full')
 }

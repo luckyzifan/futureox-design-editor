@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { applyNotationChannel, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, notationChannels, parseCssColorEntry, parsePickerColor, rewriteUntaggedHex } from './color-field'
+import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, notationChannels, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
 
 test('Mac picker fields for #D9D9D9 are Hex D9D9D9, RGB 217 217 217 and HSB 0 0 85', () => {
   expect(eyedropperReadout('#d9d9d9', 'HEX')).toBe('D9D9D9')
@@ -47,6 +47,23 @@ test('untagged hex follows the document profile and explicit color() does not', 
   expect(documentPickerColor('#ff0000', 'srgb')?.space).toBe('srgb')
   expect(documentPickerColor('#ff0000', undefined)?.space).toBe('srgb')
   expect(documentPickerColor('color(srgb 1 0 0)', 'display-p3')?.space).toBe('srgb')
+})
+
+test('Display P3 documents keep the profile through swatches, edits, and sRGB conversion', () => {
+  const space = 'display-p3'
+  expect(swatchPaint('#ff0000', space)).toBe('color(display-p3 1 0 0)')
+  expect(formatCssColor('#ff0000', '75', space)).toBe('color(display-p3 1 0 0 / 0.75)')
+  expect(colorWithRgbChannel('#ff0000', 1, 51, 8, space)).toBe('color(display-p3 1 0.2 0)')
+  expect(colorWithNotation('#ff0000', 'HSB', 0, 120, 8, space)).toBe('color(display-p3 0 1 0)')
+  expect(reencodeParsed(documentPickerColor('#ff0000', space)!, 'srgb', 8, space)).toEqual({
+    color: 'color(srgb 1 0 0)', clipped: true,
+  })
+  expect(parseCssColorEntry('rgba(255, 0, 0, 0.5)', '#000000', 8, space)).toEqual({
+    color: 'color(srgb 1 0 0)', opacity: '50',
+  })
+  expect(parseCssColorEntry('color(srgb 0 1 0)', '#000000', 8, space)).toEqual({
+    color: 'color(srgb 0 1 0)',
+  })
 })
 
 test('convert rewrites untagged hex and leaves explicit color() unchanged', () => {

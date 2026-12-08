@@ -10,7 +10,7 @@ import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
-  reencodeParsed, rgbToHsb, type ChannelDepth, type ColorNotation,
+  reencodeParsed, rgbToHsb, swatchPaint, type ChannelDepth, type ColorNotation,
 } from './color-field'
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
@@ -44,7 +44,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   return <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active}
-      style={opacity ? undefined : { background: swatchBackground(value) }} onClick={open}>
+      style={opacity ? undefined : { background: swatchPaint(value, editor?.state.doc.colorManagement?.documentSpace) ?? value }} onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
     {!opacity && <GamutBadge color={value} />}
@@ -80,7 +80,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
-      style={{ background: swatchBackground(color) }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
+      style={{ background: swatchPaint(color, editor?.state.doc.colorManagement?.documentSpace) ?? color }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
     <GamutBadge color={color} />
     <span className="paint-hex">{hex}</span>
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
@@ -325,7 +325,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
     const brightness = Math.max(0, Math.min(1, 1 - (event.clientY - rect.top) / rect.height))
     const next = hsbToRgb(hue, saturation, brightness)
-    update({ color: formatPickerColor(parsed.space, [next[0] / 255, next[1] / 255, next[2] / 255], depth, parsed.alpha) })
+    update({ color: formatPickerColor(parsed.space, [next[0] / 255, next[1] / 255, next[2] / 255], depth, parsed.alpha, documentSpace) })
   }
   const fileColors = tab === 'libraries' && editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] }
   const system = editor?.state.doc.designSystem
@@ -339,7 +339,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' ? notation : null
   const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth) : null
   const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
-  const backgroundRgb = uiMode === 'figma' ? pageBackgroundRgb(pageBackground) : null
+  const backgroundRgb = uiMode === 'figma' ? pageBackgroundRgb(pageBackground, documentSpace) : null
   const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
   const boundary = editable && parsed && backgroundRgb ? aaBoundary(hue, parsed.space, backgroundRgb) : ''
   const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && parsed.alpha === undefined
@@ -429,7 +429,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
               const nextHue = Number(event.target.value); setHeldHue(nextHue)
               if (!hsb || hsb.s <= 0.001) return
               const encoded = hsbToRgb(nextHue, hsb.s, hsb.b)
-              update({ color: formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha) })
+              update({ color: formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha, documentSpace) })
             }} />}
           <input type="range" className="property-color-opacity" aria-label={tr('填充不透明度滑块')} min={0} max={100} step={0.1}
             style={{ ['--picker-swatch' as string]: editable && parsed ? pickerCss(parsed) : '#000000' }}
@@ -442,7 +442,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         {clipped && parsed.space === 'srgb' && <span className="color-gamut-badge" data-out-of-srgb="">{tr('超 sRGB')}</span>}
         <label>{tr('色域')}<select aria-label={tr('色域')} value={parsed.space} onChange={event => {
           const next = event.target.value === 'display-p3' ? 'display-p3' : 'srgb'
-          const encoded = reencodeParsed(parsed, next, depth)
+          const encoded = reencodeParsed(parsed, next, depth, documentSpace)
           if (!encoded) return
           setClipped(encoded.clipped)
           update({ color: encoded.color })
@@ -453,7 +453,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         <label>{tr('色深')}<select aria-label={tr('色深')} value={String(depth)} onChange={event => {
           const next = event.target.value === '16' ? 16 : 8
           setDepth(next)
-          update({ color: formatPickerColor(parsed.space, parsed.rgb, next, parsed.alpha) })
+          update({ color: formatPickerColor(parsed.space, parsed.rgb, next, parsed.alpha, documentSpace) })
         }}>
           <option value="8">8-bit</option>
           <option value="16">16-bit</option>
@@ -475,11 +475,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         }}>
           {(['HEX', 'RGB', 'CSS', 'HSL', 'HSB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => chooseNotation(id)}>{notationLabel[id]}</button>)}
         </div>}
-        {notation === 'CSS' && editable ? <label className="property-color-hex">{tr('CSS 颜色')}<input ref={color} aria-label={tr('CSS 颜色')} value={cssDraft ?? formatCssColor(draft.color, draft.opacity)} spellCheck={false}
+        {notation === 'CSS' && editable ? <label className="property-color-hex">{tr('CSS 颜色')}<input ref={color} aria-label={tr('CSS 颜色')} value={cssDraft ?? formatCssColor(draft.color, draft.opacity, documentSpace)} spellCheck={false}
           aria-invalid={!valid} onChange={event => {
             const text = event.target.value
             setCssDraft(text)
-            const next = parseCssColorEntry(text, draft.color, depth)
+            const next = parseCssColorEntry(text, draft.color, depth, documentSpace)
             if (next) { setCssDraft(null); update(next) }
           }}
           onBlur={() => setCssDraft(null)}
@@ -496,7 +496,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
                 if (event.target.value.trim() === '' || !channelNotation) return
                 const next = Number(event.target.value)
                 if (!Number.isFinite(next)) return
-                update({ color: channelNotation === 'RGB' ? colorWithRgbChannel(draft.color, index, next, depth) : colorWithNotation(draft.color, channelNotation, index, next, depth) })
+                update({ color: channelNotation === 'RGB'
+                  ? colorWithRgbChannel(draft.color, index, next, depth, documentSpace)
+                  : colorWithNotation(draft.color, channelNotation, index, next, depth, documentSpace) })
               }} />
             </label>
           })}</div>}
@@ -528,7 +530,8 @@ const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', C
 
 export function GamutBadge({ color }: { color: string }) {
   const { tr } = usePropertyText()
-  const mark = gamutMark(color)
+  const editor = useContext(PendingEditContext)
+  const mark = gamutMark(color, editor?.state.doc.colorManagement?.documentSpace)
   if (!mark) return null
   return <>
     <span className="color-gamut-badge" data-gamut={mark.space}>{mark.label}</span>
@@ -536,10 +539,6 @@ export function GamutBadge({ color }: { color: string }) {
   </>
 }
 
-function swatchBackground(value: string) {
-  const parsed = parsePickerColor(value)
-  return parsed ? pickerCss(parsed) : value
-}
 const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片' } as const
 
 function typeIcon(id: string) {
