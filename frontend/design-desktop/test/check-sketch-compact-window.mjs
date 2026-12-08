@@ -47,7 +47,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await mode('figma')
   await expect.poll(async () => (await placement()).min).toBe(figmaMinimum)
   const floating = shell.locator('.figma-workspace-tools.floating-toolbar')
-  for (const width of [1000, figmaMinimum]) {
+  for (const width of [1000, 901, figmaMinimum]) {
     await resize(width, figmaMinimum, 640)
     await expect(floating).toBeVisible()
     const toolbar = await floating.evaluate(root => {
@@ -63,7 +63,8 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
       return { height: box.height, bottomInset: canvasBottom - box.bottom, count: buttons.length, hit }
     })
     compactFigma.push({ width, ...toolbar })
-    assert.ok(toolbar.count >= 4 && toolbar.hit && toolbar.height <= 44 && toolbar.bottomInset >= 16, JSON.stringify(toolbar))
+    const maxHeight = width === 901 ? 96 : 44
+    assert.ok(toolbar.count >= 4 && toolbar.hit && toolbar.height <= maxHeight && toolbar.bottomInset >= 16, JSON.stringify({ width, ...toolbar }))
     await selected()
   }
   await resize(1120, figmaMinimum)
