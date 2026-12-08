@@ -292,3 +292,20 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
   expect(opened.at(-1)).toEqual({ grant })
   window.removeEventListener(OPEN_PLUGINS_EVENT, hear)
 })
+
+test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () => {
+  const commands = () => [...document.querySelectorAll<HTMLButtonElement>('[data-menu-command]')].map(button => button.getAttribute('data-menu-command'))
+  await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 10, y: 10 }} origin="empty-canvas" onToggleUi={() => {}} onClose={() => {}} />))
+  expect(document.querySelector('.canvas-context-menu')?.getAttribute('data-menu-origin')).toBe('empty-canvas')
+  expect(commands()).toEqual([
+    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'zoom-fit', 'zoom-100',
+  ])
+  expect(labels()).toContain('快速操作')
+  expect(labels()).toContain('插件')
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  expect(commands()).toEqual([
+    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
+  ])
+  expect(labels()).toContain('插入画板')
+  interfacePreference.set({ uiMode: 'figma' })
+})

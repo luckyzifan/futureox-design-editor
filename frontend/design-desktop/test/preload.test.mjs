@@ -350,6 +350,8 @@ test('workspace, font and clipboard APIs are frozen fixed-method bridges', async
   await api.clipboard.write({ text: 'hello' }); assert.deepEqual(calls.at(-1), ['design-desktop:clipboard-write', {text:'hello'}])
   await api.fonts.list(); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-list', undefined])
   await api.fonts.read({id:'font'}); assert.deepEqual(calls.at(-1), ['design-desktop:fonts-read', {id:'font'}])
+  await api.workspace.reveal('/tmp/secret')
+  assert.deepEqual(calls.at(-1), ['design-desktop:workspace-reveal', undefined])
   await api.performTextCommand('copy'); assert.deepEqual(calls.at(-1), ['design-desktop:text-command', 'copy'])
 })
 
