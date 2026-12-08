@@ -8,6 +8,11 @@ import { createExternalMcpHost, resolveSpawnSpec } from '../src/external-mcp-hos
 const COMSPEC = 'C:\\Windows\\system32\\cmd.exe'
 const PATHEXT = '.COM;.EXE;.BAT;.CMD'
 
+function windowsFiles(dir, ...names) {
+  const files = new Set(names.map(name => path.win32.join(dir, name)))
+  return candidate => files.has(candidate)
+}
+
 async function binDir(files) {
   const dir = await mkdtemp(path.join(tmpdir(), 'mcp-shim-'))
   for (const [name, body] of Object.entries(files)) await writeFile(path.join(dir, name), body)
@@ -20,6 +25,7 @@ test('win32 resolves a bare npx name to its .cmd shim and launches it through Co
     const spec = resolveSpawnSpec('npx', ['-y', '@scope/server@1.0.0'], {
       platform: 'win32',
       env: { PATH: dir, PATHEXT, ComSpec: COMSPEC },
+      isFile: windowsFiles(dir, 'npx.cmd'),
     })
     assert.equal(spec.command, COMSPEC)
     assert.equal(spec.viaComSpec, true)
@@ -49,6 +55,7 @@ test('win32 prefers an .exe over a shim and spawns it directly', async () => {
     const spec = resolveSpawnSpec('mcp', ['--stdio'], {
       platform: 'win32',
       env: { PATH: dir, PATHEXT, ComSpec: COMSPEC },
+      isFile: windowsFiles(dir, 'mcp.exe', 'mcp.cmd'),
     })
     assert.equal(spec.command, path.win32.join(dir, 'mcp.exe'))
     assert.deepEqual(spec.args, ['--stdio'])

@@ -3,7 +3,7 @@
 // ExtensionsService & AiSdkMcpPlugin (MIT License, Copyright (c) 2026 Cookieboty
 // and contributors).
 import { spawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { killProcessTree } from './process-tree.mjs'
@@ -162,7 +162,7 @@ function windowsSuffixes(env) {
   return [...new Set(['.exe', '.com', ...extensions, ''])]
 }
 
-function findWindowsCommand(command, env) {
+function findWindowsCommand(command, env, isFile) {
   const directories = envValue(env, 'PATH')
     .split(';')
     .map(value => value.replace(/^"|"$/g, '').trim())
@@ -171,7 +171,7 @@ function findWindowsCommand(command, env) {
     for (const directory of directories) {
       const candidate = path.win32.join(directory, command + suffix)
       try {
-        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+        if (isFile(candidate)) return candidate
       } catch {
         /* an unreadable PATH entry cannot satisfy the lookup */
       }
@@ -197,6 +197,7 @@ export function resolveSpawnSpec(command, args = [], {
   platform = process.platform,
   env = process.env,
   comspec = envValue(env, 'ComSpec') || 'cmd.exe',
+  isFile = file => statSync(file, { throwIfNoEntry: false })?.isFile() === true,
 } = {}) {
   const tokens = [String(command ?? ''), ...(Array.isArray(args) ? args : []).map(value => String(value))]
   if (platform !== 'win32') {
@@ -204,7 +205,7 @@ export function resolveSpawnSpec(command, args = [], {
   }
   let resolved = tokens[0]
   if (!/[\\/]/.test(resolved) && !path.win32.extname(resolved)) {
-    resolved = findWindowsCommand(resolved, env) || resolved
+    resolved = findWindowsCommand(resolved, env, isFile) || resolved
   }
   if (!BATCH_SCRIPT_RE.test(resolved)) {
     return { command: resolved, args: tokens.slice(1), windowsHide: true, windowsVerbatimArguments: false, viaComSpec: false }
