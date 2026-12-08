@@ -1,4 +1,6 @@
-#![forbid(unsafe_code)]
+// Reject unsafe code crate-wide; only the Windows MoveFileExW syscall in
+// storage::move_new_windows carries a narrowly scoped allow.
+#![deny(unsafe_code)]
 
 //! Offline file/recovery sidecar. Only the trusted Electron main process may own
 //! this process's stdin. It must authorize paths through native file dialogs and

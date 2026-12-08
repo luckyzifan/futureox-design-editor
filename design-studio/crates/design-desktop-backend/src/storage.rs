@@ -429,6 +429,7 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
