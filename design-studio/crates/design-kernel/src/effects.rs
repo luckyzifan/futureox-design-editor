@@ -151,30 +151,31 @@ pub fn variable_endpoint_tent(
     // pixels share this pass's radius only when the first pass ran along the
     // segment. `|b| > |a|` is a vertical segment.
     let passes = if field.b.abs() > field.a.abs() { [false, true] } else { [true, false] };
+    let max_scan = current.rect.w.max(current.rect.h).max(0) as usize;
+    let _scanline = current.reserve_scratch::<Pixel>(max_scan)?;
+    let _prefix = current.reserve_scratch::<[f64; 4]>((max_scan + 1) * 2)?;
+    let mut line_pixels = vec![Pixel::default(); max_scan];
+    let mut sums = vec![[0_f64; 4]; max_scan + 1];
+    let mut moments = vec![[0_f64; 4]; max_scan + 1];
     for horizontal in passes {
         let rect = current.rect;
         let (lines, len) = if horizontal { (rect.h as i32, rect.w as i32) } else { (rect.w as i32, rect.h as i32) };
-        let _scanline = current.reserve_scratch::<Pixel>(len.max(0) as usize)?;
-        let _scratch = current.reserve_scratch::<[f64; 4]>((len.max(0) as usize + 1) * 2)?;
-        let mut line_pixels = vec![Pixel::default(); len.max(0) as usize];
-        let mut sums = vec![[0_f64; 4]; len.max(0) as usize + 1];
-        let mut moments = sums.clone();
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
-                line_pixels[at as usize] = if horizontal {
+                let pixel = if horizontal {
                     current.at(rect.x + at, rect.y + line)
                 } else {
                     current.at(rect.x + line, rect.y + at)
                 };
+                line_pixels[at as usize] = Pixel(pixel.0.map(|v| (v * 255.).round_ties_even()));
             }
             let sample = |at: i32| {
                 let at = if clamp_edges { at.clamp(0, len - 1) } else { at };
                 if at < 0 || at >= len {
                     Pixel::default()
                 } else {
-                    let p = line_pixels[at as usize];
-                    Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
+                    line_pixels[at as usize]
                 }
             };
             for at in 0..len {
@@ -531,6 +532,21 @@ fn tent_blur_impl_core(
     if !linear {
         current.quantize_rgba8();
     }
+    // Both passes share one scanline snapshot and write back in place.
+    // Prefix index 0 stays zero; the fill loop rewrites 1..=len each pass.
+    let max_scan = current.rect.w.max(current.rect.h).max(0) as usize;
+    let _scanline = current.reserve_scratch::<Pixel>(max_scan)?;
+    let _prefix = current.reserve_scratch::<[f64; 4]>((max_scan + 1) * 2)?;
+    let mut line_pixels = vec![Pixel::default(); max_scan];
+    let mut sums = vec![[0_f64; 4]; max_scan + 1];
+    let mut moments = vec![[0_f64; 4]; max_scan + 1];
+    let sample_value = |p: Pixel| {
+        if integer || portable {
+            Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
+        } else {
+            p
+        }
+    };
     for horizontal in [true, false] {
         let output_profile = if horizontal { None } else { dither_pass2 };
         let rect = current.rect;
@@ -539,11 +555,6 @@ fn tent_blur_impl_core(
         } else {
             (rect.w as i32, rect.h as i32)
         };
-        // Snapshot one scanline and write the pass back in place. The
-        // previous full-frame destination was the 32 MiB allocation that
-        // a radius-64 export could not admit.
-        let _scanline = current.reserve_scratch::<Pixel>(len.max(0) as usize)?;
-        let mut line_pixels = vec![Pixel::default(); len.max(0) as usize];
         // Conservative rounding guard: only pixels whose nearest half-byte lies
         // inside this conservative error interval need the exact integer dot
         // product. The common path retains O(1) prefix moments per pixel.
@@ -555,38 +566,30 @@ fn tent_blur_impl_core(
         // of color and its first moment integrate that entire interval in O(1).
         // f64 prevents cancellation from the first moments on long scanlines.
         // Scratch is O(scanline length); work no longer grows with blur radius.
-        let _scratch = current.reserve_scratch::<[f64; 4]>((len as usize + 1) * 2)?;
-        let mut sums = vec![[0_f64; 4]; len as usize + 1];
-        let mut moments = sums.clone();
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
-                line_pixels[at as usize] = if horizontal {
+                let pixel = if horizontal {
                     current.at(rect.x + at, rect.y + line)
                 } else {
                     current.at(rect.x + line, rect.y + at)
                 };
+                line_pixels[at as usize] = sample_value(pixel);
             }
-            let byte = |p: Pixel| {
-                if integer || portable {
-                    Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
-                } else { p }
-            };
             let sample = |at: i32| {
                 let at = if clamp_edges {
                     at.clamp(0, len - 1)
                 } else {
                     at
                 };
-                let p = if at < 0 || at >= len {
+                if at < 0 || at >= len {
                     Pixel::default()
                 } else {
                     line_pixels[at as usize]
-                };
-                byte(p)
+                }
             };
             let guard = trailing_samples[usize::from(!horizontal)]
-                .and_then(|edge| edge.get(line as usize)).copied().map(byte);
+                .and_then(|edge| edge.get(line as usize)).copied().map(sample_value);
             for at in 0..len {
                 let value = sample(at);
                 let i = at as usize;
@@ -2053,10 +2056,13 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
     // Authored sigma 2 scales by 2/sqrt(π); ceil(6.770…) is 7, so 15 taps.
     let mut taps = [0_f32; 15];
     assert!(2 * reach + 1 <= taps.len(), "small Gaussian support exceeds its tap buffer");
+    let max_scan = width.max(height) + 2 * reach;
+    let _scratch = out.reserve_scratch::<Pixel>(max_scan)?;
+    let mut line = vec![Pixel::default(); max_scan];
     for horizontal in [true, false] {
         let (lines, len) = if horizontal { (height, width) } else { (width, height) };
-        let _scratch = out.reserve_scratch::<Pixel>(len + 2 * reach)?;
-        let mut line = vec![Pixel::default(); len + 2 * reach];
+        // The shorter pass can inherit samples in its transparent tail.
+        line[len + reach..len + 2 * reach].fill(Pixel::default());
         for scan in 0..lines {
             crate::render_cancellation::checkpoint()?;
             let index = |i| if horizontal { scan * width + i } else { i * width + scan };
@@ -2113,6 +2119,38 @@ fn small_gaussian_spreads_an_impulse_without_losing_extended_values() {
     assert_eq!(reverse.at(0, 0).0[1], 0.);
     assert!(small_gaussian_reach(2.0000000000000004).is_none());
 }
+
+#[test]
+fn small_gaussian_reused_scanline_preserves_transparent_rectangular_edges() {
+    let weights = small_gaussian_weights(1.).unwrap();
+    for (width, height) in [(13, 3), (3, 13)] {
+        for byte in [false, true] {
+            let mut rect = Surface::new(Rect::new(0, 0, width, height)).unwrap();
+            let mut square = Surface::new(Rect::new(0, 0, 13, 13)).unwrap();
+            let sample = if byte {
+                Pixel([0.25, 0.5, 0., 1.])
+            } else {
+                Pixel([2., 0.5, 0., 1.])
+            };
+            for y in 0..height as i32 {
+                for x in 0..width as i32 {
+                    let rectangular_index = rect.rect.index(x, y).unwrap();
+                    let square_index = square.rect.index(x, y).unwrap();
+                    rect.pixels[rectangular_index] = sample;
+                    square.pixels[square_index] = sample;
+                }
+            }
+            let rect = small_gaussian_owned(rect, &weights, byte).unwrap();
+            let square = small_gaussian_owned(square, &weights, byte).unwrap();
+            for y in 0..height as i32 {
+                for x in 0..width as i32 {
+                    assert_eq!(rect.at(x, y), square.at(x, y), "({x}, {y}) in {width}×{height}");
+                }
+            }
+        }
+    }
+}
+
 fn blur_owned<const CHANNELS: usize>(mut out: Surface, sigma: f64) -> Result<Surface, String> {
     for radius in gaussian_box_radii(sigma)? {
         if radius == 0 {
