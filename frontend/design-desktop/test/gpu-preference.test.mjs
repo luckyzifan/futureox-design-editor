@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   DEFAULT_NATIVE_RENDER_TIMEOUT_MS, GPU_PREFERENCES, MAX_GPU_COLD_START_FALLBACK_MS, MAX_NATIVE_RENDER_TIMEOUT_MS,
-  MIN_NATIVE_RENDER_TIMEOUT_MS, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference,
+  MIN_NATIVE_RENDER_TIMEOUT_MS, applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, parseGpuColdStartFallbackMs, parseGpuPreference,
   parseNativeRenderTimeoutMs, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs,
 } from '../src/gpu-preference.mjs'
 
@@ -35,6 +35,40 @@ test('only the named preference reaches the Chromium command line', () => {
   assert.deepEqual(gpuPreferenceSwitches(undefined), [])
 })
 
+test('the larger program cache is opt-in for Windows GPU launches', () => {
+  const commandLine = {
+    getSwitchValue() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
+    appendSwitch() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
+  }
+  for (const platform of ['darwin', 'linux']) {
+    applyWindowsShaderCacheFeatures(commandLine, 'on', { platform, cpuOnly: false })
+  }
+  applyWindowsShaderCacheFeatures(commandLine, 'on', { platform: 'win32', cpuOnly: true })
+  for (const value of [undefined, 'auto', 'off']) {
+    applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: false })
+  }
+  assert.throws(
+    () => applyWindowsShaderCacheFeatures(commandLine, 'true', { platform: 'win32', cpuOnly: false }),
+    /CORE_GPU_SHADER_CACHE_LIMITS/,
+  )
+})
+
+test('an opted-in Windows launch retains existing features and respects explicit disabling', () => {
+  const options = { platform: 'win32', cpuOnly: false }
+  const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) ?? '',
+    appendSwitch: (name, value) => switches.set(name, value),
+  }
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
+  switches.set('enable-features', 'First<Trial')
+  switches.set('disable-features', 'Other,AggressiveShaderCacheLimits')
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  assert.equal(switches.get('enable-features'), 'First<Trial')
+})
+
 test('the cold-start budget applies to Windows and stays an integer below the silence bound', () => {
   assert.equal(selectGpuColdStartFallbackMs(undefined, { platform: 'win32' }), 8000)
   for (const platform of ['darwin', 'linux']) assert.equal(selectGpuColdStartFallbackMs(undefined, { platform }), undefined)
@@ -59,6 +93,8 @@ test('GPU policy is selected before readiness and GPU steering stays out of the 
   assert.ok(main.indexOf('const gpuColdStartFallbackMs = ') < main.indexOf('.whenReady()'), 'The launch budget must be known before the first window')
   assert.match(main, /if \(cpuOnly\) \{\s*app\.disableHardwareAcceleration\(\)\s*app\.commandLine\.appendSwitch\('disable-gpu'\)\s*app\.commandLine\.appendSwitch\('disable-software-rasterizer'\)\s*\} else \{\s*for \(const name of gpuPreferenceSwitches\(gpuPreference\)\) app\.commandLine\.appendSwitch\(name\)\s*\}/)
   assert.ok(main.indexOf('gpuPreferenceSwitches(gpuPreference)') < main.indexOf('.whenReady()'), 'GPU steering must precede the first window')
+  assert.match(main, /applyWindowsShaderCacheFeatures\(app\.commandLine, process\.env\.CORE_GPU_SHADER_CACHE_LIMITS, \{ platform: process\.platform, cpuOnly \}\)/)
+  assert.ok(main.indexOf('applyWindowsShaderCacheFeatures(app.commandLine') < main.indexOf('.whenReady()'), 'The shader cache setting must precede the first window')
   // A strict CPU launch has no GPU programs to compile and forwards no budget.
   assert.match(main, /\.\.\.\(gpuColdStartFallbackMs === undefined \|\| cpuOnly \? \[\] : \[`--core-gpu-cold-start-fallback-ms=\$\{gpuColdStartFallbackMs\}`\]\)/)
 })
