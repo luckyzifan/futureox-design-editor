@@ -12,6 +12,8 @@ import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { TextPathHandlesSvg } from './TextPathOverlay'
+import { RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
+import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
@@ -3052,29 +3054,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       setPanning(true); editor.hoverLayer(null, 'canvas')
       return
     }
-    if (!kind && s.tool === 'vector' && e.altKey && e.button === 0 && !space.current && !e.metaKey && !e.ctrlKey) {
+    if (!kind && s.tool === 'vector' && e.button === 0 && !space.current && !e.metaKey && !e.ctrlKey &&
+        (e.altKey || isVectorBranchArmed(editor))) {
       const nodeId = s.selection.length === 1 ? s.selection[0] : null
       const vertexId = s.editingVertex
-      const from = nodeId && vertexId ? s.doc.nodes[nodeId]?.network?.vertices.find(vertex => vertex.id === vertexId) : undefined
-      if (nodeId && vertexId && from) {
-        const local = apply(inverse(worldMatrix(s.doc, nodeId)), vectorPlacementPoint(p))
-        if (Math.hypot(local.x - from.x, local.y - from.y) > 1e-4) {
-          const id = uid()
-          editor.update([nodeId], draft => {
-            if (!draft.network) {
-              draft.network = editableNetwork(draft)
-              delete draft.vectorGeometry
-              draft.kind = 'vector'
-              delete draft.arc
-              delete draft.cornerRadius
-            }
-            draft.network.vertices.push({ id, x: local.x, y: local.y })
-            draft.network.edges.push({ id: uid(), from: vertexId, to: id })
-          }, '添加矢量锚点')
-          editor.set({ editingVertex: id, editingVertices: [id] })
-          if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
-          return
-        }
+      if (nodeId && vertexId && commitVectorBranch(editor, nodeId, vertexId, vectorPlacementPoint(p), uiMode === 'sketch')) {
+        if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
+        return
       }
     }
     // Deliberately no camera pull-back: when the displayed camera lags the
@@ -4705,6 +4691,19 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editableNetwork(n,uiMode === 'sketch') } : null}catch{return null}
   }, [state.tool, state.selection, state.doc, uiMode])
   const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
+  const vectorDegrees = useMemo(() => vectorNode?.network ? vectorVertexDegrees(vectorNode.network) : undefined, [vectorNode?.network])
+  const vectorBarNode = useMemo(() => {
+    if (!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || state.selection.length !== 1) return null
+    const candidate = state.doc.nodes[state.selection[0]]
+    return isVectorEditableNode(candidate) ? candidate : null
+  }, [state.tool, state.selection, state.doc])
+  const hoverProbe = useRef<VectorHoverProbe>({
+    zoom: 1,
+    worldFromClient: () => null,
+    hit: () => null,
+    node: () => undefined,
+    matrix: () => null,
+  })
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
     const n=state.doc.nodes[state.selection[0]]
@@ -4838,6 +4837,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     !activeObjectDragging && wasObjectDragging.current && !editor.interactionActive &&
     presentationScopeMatches && !!presented && !presented.preview && presented.document !== renderedDocument
   wasObjectDragging.current = activeObjectDragging || holdObjectDragging
+  hoverProbe.current = {
+    zoom,
+    worldFromClient: (x, y) => {
+      const bounds = host.current?.getBoundingClientRect()
+      if (!bounds) return null
+      return screenToWorld(displayViewRef.current, { x: x - bounds.left, y: y - bounds.top })
+    },
+    hit: point => displayedHit(point, true),
+    node: id => editor.state.doc.nodes[id],
+    matrix: id => currentScene.entry(id)?.matrix ?? null,
+  }
   return (
     <div
       ref={host}
@@ -6137,13 +6147,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               ))}
               {vectorNode.network.vertices.map((v) => {
                 const mode = explicitCurveMode(vectorNode.network!, v.id)
+                const degree = vectorDegrees?.get(v.id) ?? 0
                 const accent = selectionColor
                 return (
+                <React.Fragment key={v.id}>
+                {degree >= 3 && (
+                  <circle
+                    data-testid="vector-hub-ring"
+                    data-vertex-id={v.id}
+                    cx={v.x}
+                    cy={v.y}
+                    r={6.5 / zoom}
+                    fill="none"
+                    stroke={accent}
+                    strokeWidth={1 / zoom}
+                    strokeDasharray={`${2 / zoom} ${1.5 / zoom}`}
+                    pointerEvents="none"
+                  />
+                )}
                 <rect
-                  key={v.id}
                   data-testid="vector-anchor"
                   data-node-id={vectorNode.id}
                   data-vertex-id={v.id}
+                  data-vertex-degree={degree}
                   data-curve-mode={mode}
                   x={v.x - 4 / zoom}
                   y={v.y - 4 / zoom}
@@ -6186,6 +6212,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     )
                   }}
                 >{mode && <title>{anchorModeLabels[mode][locale === 'en' ? 1 : 0]}</title>}</rect>
+                </React.Fragment>
                 )
               })}
             </g>
@@ -6348,6 +6375,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             </g>
           ))}
         </g>
+        <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
+          <VectorPathHover editor={editor} hostRef={host} probeRef={hoverProbe} zoom={zoom} />
+          <RotateCopiesCanvasPreview editor={editor} zoom={zoom} locale={locale}
+            worldFromEvent={event => screenToWorld(displayViewRef.current, screenPoint(event))} />
+        </g>
         {creationGhost && <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
           <g data-testid="creation-fill" data-fill={creationVisiblePaint(creationGhost)} transform={matrixString(creationGhostTransform!)}>
             {creationGhost.kind === 'ellipse' ? <ellipse cx={creationGhost.width / 2} cy={creationGhost.height / 2} rx={Math.max(creationGhost.width, 0.01) / 2} ry={Math.max(creationGhost.height, 0.01) / 2} fill={creationVisiblePaint(creationGhost)} stroke="#0d99ff" strokeWidth={1 / zoom} />
@@ -6372,6 +6404,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <span className="status-dot" />
         {chromeCopy.freeCanvas}<span>{chromeCopy.freeCanvasHint}</span>
       </div>
+      {vectorBarNode && !pen && (
+        <VectorEditBar editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
+      )}
       {pen && (
         <div className="pen-hint">
           {chromeCopy.penHint}
