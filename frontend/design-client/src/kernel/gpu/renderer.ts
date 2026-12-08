@@ -7104,8 +7104,9 @@ export class GpuRenderer {
           if (present && !readback) {
             const source = sourceBitmap(paint.image)
             const limit = this.driver.sourceImageLimit || 16384
-            if (source?.samples && !this.images.has(this.imageKey(paint.image, 0, false, paint.adjust)) &&
-                (source.width > limit || source.height > limit || source.width * source.height * 16 > this.frameBudget))
+            if (source?.samples &&
+                (source.width > limit || source.height > limit || source.width * source.height * 16 > this.frameBudget) &&
+                !this.images.has(this.imageKey(paint.image, 0, false, paint.adjust)))
               return false
           }
           const image = this.imageFor(paint.image, 0, false, paint.adjust)
