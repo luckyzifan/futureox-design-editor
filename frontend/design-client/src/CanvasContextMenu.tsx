@@ -211,7 +211,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       return
     }
     if (key === 'Escape' || key === 'Tab') {
-      event.preventDefault(); restoreFocus.current = true; close.current()
+      event.preventDefault()
+      if (key === 'Escape' && !child) {
+        const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+        if (canvas?.isConnected) previousFocus.current = canvas
+      }
+      restoreFocus.current = true
+      close.current()
       return
     }
     const active = document.activeElement as HTMLButtonElement | null

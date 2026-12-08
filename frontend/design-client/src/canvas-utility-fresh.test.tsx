@@ -135,6 +135,7 @@ test('ruler context menu removes the editable guides of one axis in one undo',as
  await act(async()=>host.querySelector('[data-testid=horizontal-ruler]')!.dispatchEvent(new dom.window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:10,button:2})))
  const menu=document.querySelector('.guide-ruler-menu')!
  expect(menu.getAttribute('role')).toBe('menu')
+ expect([...menu.querySelectorAll('button')].some(button=>button.textContent?.includes('重置标尺原点'))).toBe(true)
  const item=menu.querySelector('button')!
  expect(item.textContent).toContain('移除全部横向参考线（3）')
  await act(async()=>item.click())
@@ -214,4 +215,28 @@ test('layout padding hover draws the padding band and a value capsule', async ()
   await act(async () => root.render(<CanvasLayoutHandles editor={editor} view={view} size={size} visible uiMode="sketch" />))
   await act(async () => fire(host.querySelector('[data-testid="layout-handle-top"]')!, 'pointerover', 150, 16))
   expect(host.querySelector('[data-testid="layout-highlight-top"]')?.getAttribute('fill')).toBe('url(#layout-band-hatch)')
+})
+
+test('figma ruler right-click opens the ruler menu and does not bubble to the canvas',async()=>{
+ interfacePreference.set({uiMode:'figma'})
+ editor.set({rulers:true})
+ editor.change('fixture',d=>{d.pages[0].guides=[{id:uid(),axis:'y',position:140},{id:uid(),axis:'x',position:40}]})
+ await act(async()=>root.render(<CanvasGuides editor={editor} view={view} size={size} intercept={()=>false}/>))
+ const layer=host.querySelector('.canvas-guide-layer')!
+ vi.spyOn(layer,'getBoundingClientRect').mockReturnValue({left:0,top:0,right:800,bottom:600,width:800,height:600,x:0,y:0,toJSON(){}})
+ let bubbled=0
+ const hear=()=>{bubbled++}
+ document.addEventListener('contextmenu',hear)
+ const event=new dom.window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:10,button:2})
+ await act(async()=>host.querySelector('[data-testid=horizontal-ruler]')!.dispatchEvent(event))
+ document.removeEventListener('contextmenu',hear)
+ expect(bubbled).toBe(0)
+ expect(event.defaultPrevented).toBe(true)
+ const menu=document.querySelector('.guide-ruler-menu')!
+ const labels=[...menu.querySelectorAll('button')].map(button=>button.textContent??'')
+ expect(labels[0]).toContain('移除全部横向参考线')
+ expect(labels.some(label=>label.includes('移除全部纵向参考线'))).toBe(true)
+ expect(labels.some(label=>label.includes('移除全部参考线'))).toBe(true)
+ expect(labels.some(label=>label.includes('锁定参考线'))).toBe(true)
+ expect(labels.some(label=>label.includes('重置标尺原点'))).toBe(false)
 })

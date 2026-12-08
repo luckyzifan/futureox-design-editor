@@ -119,8 +119,16 @@ test('selection color labels change without rewriting authored color', async () 
 })
 
 test('scale ratio draft and anchor identity survive locale, then scale once and undo', async () => {
-  fixture(); editor.set({ tool: 'scale' }); await act(async () => root.render(<Panel kind="scale" />))
+  fixture()
+  const canvas = document.createElement('div')
+  canvas.tabIndex = -1
+  canvas.dataset.testid = 'canvas'
+  document.body.append(canvas)
+  canvas.focus()
+  editor.set({ tool: 'scale' }); await act(async () => root.render(<Panel kind="scale" />))
+  expect(document.activeElement).toBe(canvas)
   const field = input('缩放倍率'), anchor = mount.querySelector('button[aria-label="中心"]'), before = editor.state.doc
+  expect(field).not.toBe(document.activeElement)
   await type(field, '1.5x'); await locale('en')
   expect(input('Scale factor')).toBe(field); expect(document.activeElement).toBe(field); expect(field.value).toBe('1.5x')
   expect(mount.querySelector('button[aria-label="Center"]')).toBe(anchor); expect(editor.state.doc).toBe(before)

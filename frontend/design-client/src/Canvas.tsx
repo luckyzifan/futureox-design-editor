@@ -4790,7 +4790,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (document.activeElement instanceof HTMLElement && document.activeElement !== host.current) {
           document.activeElement.blur()
         }
-        host.current?.focus({ preventScroll: true })
         const point = world(e)
         const shown = displayedSnapshot.document, parents = editor.parentMap(), shownParents = editor.parentMap(shown)
         const outlinesAtPoint = outlineScene ? outlineHits(outlineScene, point, zoom) : []
@@ -4807,6 +4806,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           locked: entry.locked || !interactivePath(editor.state.doc, editor.state.page, entry.id, false, parents).length }))
         if (uiMode === 'sketch' && e.shiftKey) {
           setLayerMenuPreview(null)
+          host.current?.focus({ preventScroll: true })
           setContextMenu(candidates.length ? {
             x: e.clientX, y: e.clientY, worldPoint: point, candidates, origin: 'canvas', layerPickerOnly: true,
           } : null)
@@ -4815,6 +4815,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const hit = (candidates[0]?.locked ? candidates[0].id : displayedHit(point)) || candidates[0]?.id
         if (hit && !editor.state.selection.includes(hit)) editor.select([hit])
         else if (!hit && uiMode === 'sketch') editor.select([])
+        host.current?.focus({ preventScroll: true })
         setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates, origin: hit ? 'canvas' : 'empty-canvas' })
       }}
       onDoubleClick={(e) => {
@@ -4990,16 +4991,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           />
         )
       })()}
-      {state.tool==='eyedropper' && colorPick && <div className="canvas-color-tooltip" role="status" data-testid="color-sample-loupe"
-        style={{ left: Math.max(8, Math.min(size.width - 240, colorPick.x + 16)), top: Math.max(8, Math.min(size.height - 78, colorPick.y + 18)) }}>
+      {state.tool==='eyedropper' && colorPick && <div className="canvas-color-loupe" role="status" data-testid="color-sample-loupe"
+        style={{ left: colorPick.x, top: colorPick.y }}>
         <div className="canvas-color-grid" style={{ gridTemplateColumns: `repeat(${colorPick.span}, 1fr)`, gridTemplateRows: `repeat(${colorPick.span}, 1fr)` }}>
           {colorPick.cells.map((cell, index) => <i key={index} style={{ background: cell }} data-center={index === colorPick.center ? '' : undefined}
             data-testid={index === colorPick.center ? 'color-sample-point' : undefined} />)}
         </div>
-        <div className="canvas-color-tooltip-copy">
-          <p><span style={{ background: colorPick.color }} />{colorPick.label}</p>
-          <p>{chromeCopy.eyedropperSample}</p>
-        </div>
+        <p data-testid="color-sample-label">{colorPick.label}</p>
       </div>}
       {drag.current?.kind==='rotate' && drag.current.rotationDegrees!==undefined && cursor && <div
         className="canvas-rotation-hint" role="status" data-testid="rotation-feedback"

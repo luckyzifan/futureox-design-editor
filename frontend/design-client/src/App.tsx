@@ -31,7 +31,8 @@ import { localHomeSource, admitHomeDocumentCommand } from './local-home-source'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
-import { appendImageFiles, captureImageImportAnchor, StaleImageImport } from './append-image-files'
+import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImageImport } from './append-image-files'
+import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
@@ -683,6 +684,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
     } finally { setImporting(false); trace.finish() }
   }
+  async function placeMediaFiles(list: File[]) {
+    const images = list.filter(file => RASTER_IMPORT_EXTENSION.test(file.name))
+    const videos = list.filter(file => /\.(webm|mp4)$/i.test(file.name))
+    if (images.length) await importImageFiles(images)
+    for (const file of videos) {
+      try { await appendVideoFile(editor, file) }
+      catch (error) {
+        if (error instanceof StaleImageImport) editor.notify('图片导入期间画布已变化，请重新导入')
+        else {
+          const detail = error instanceof Error ? error.message : '视频导入失败'
+          editor.notify(detail, { key: 'imageImportFailed', error: detail })
+        }
+      }
+    }
+  }
+  const placeMediaInput = useRef<HTMLInputElement>(null)
   const switchLifetime = useRef(0)
   useEffect(() => {
     switchLifetime.current++
@@ -752,7 +769,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
   const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
-    (s.tool === 'select' || s.tool === 'hand')
+    (s.tool === 'select' || s.tool === 'hand' || s.tool === 'eyedropper')
   useEffect(() => {
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
@@ -1699,6 +1716,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); command('new')
       } else if (uiMode === 'figma' && desktopSession?.supportsWorkspace && key === 't' && !e.shiftKey) {
         e.preventDefault(); openFigmaNewTab()
+      } else if (!showHome && uiMode === 'figma' && key === 'k' && e.shiftKey && !e.altKey) {
+        e.preventDefault()
+        placeMediaInput.current?.click()
       }
     }
     const allAssetsShortcut = (event: KeyboardEvent) => {
@@ -2010,6 +2030,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {shapeTools.map(({ id, label, key, icon: Icon }) => (
                   <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
                 ))}
+                <button type="button" role="menuitem" tabIndex={-1} aria-label={english ? 'Place image/video' : '置入图片/视频'} onClick={() => {
+                  if (!commitPendingEdits(editor)) return
+                  setShowShapes(false)
+                  placeMediaInput.current?.click()
+                }}><span>{english ? 'Place image/video' : '置入图片/视频'}</span><kbd>{formatShortcutCombo('Shift+Mod+K', shortcutContext.platform)}</kbd></button>
               </ToolPopover>
               {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
                 <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
@@ -2143,6 +2168,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     </button>}
   </>
   return (<>
+    <input ref={placeMediaInput} type="file" hidden multiple data-testid="place-image-video"
+      accept={`${RASTER_FILE_ACCEPT},${LOCAL_VIDEO_ACCEPT}`}
+      aria-label={english ? 'Place image or video' : '置入图片或视频'}
+      onChange={event => {
+        const chosen = [...(event.currentTarget.files ?? [])]
+        event.currentTarget.value = ''
+        if (chosen.length) void placeMediaFiles(chosen)
+      }} />
     <div
       ref={panelHost}
       onFocusCapture={event => {

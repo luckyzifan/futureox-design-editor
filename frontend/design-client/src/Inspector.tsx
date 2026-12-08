@@ -219,7 +219,7 @@ function PaintEditor({
     const stop = editor?.subscribe(() => { if (!current()) request.abort() })
     try {
       const media = await readLocalVideoFill(file, maxImagePixels, request.signal)
-      if (current()) onChange({ ...original, ...media, kind: 'image', visible: true })
+      if (current()) onChange({ ...original, video: media.video, image: media.image, kind: 'image', visible: true })
     } catch (error) {
       if (current()) setVideoError(error instanceof Error ? error.message : String(error))
     } finally {
