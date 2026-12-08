@@ -3,17 +3,17 @@ import type { Point, Matrix } from '../../model'
 import type { UiMode } from '../../interface-preference'
 import { apply, multiply } from '../../geometry'
 import { measurementTicks, SPACING_RED, type MeasurementAxis } from '../../canvas-measurements'
-import { SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
+import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
 import { CanvasLabels, type CanvasLabel } from './canvas-labels'
 
 /** Move alignment guide. The DOM path and the GPU overlay both use this hex. */
 export const ALIGNMENT_GUIDE = '#ed6996'
 
 export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:number }
-export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode }; pixelGrid: boolean
+export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; accent?: 'component' }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
-const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
+const blue = srgbUnit(SELECTION_BLUE), componentPurple = srgbUnit(COMPONENT_PURPLE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
   alignmentGuide = srgbUnit(ALIGNMENT_GUIDE)
 
 export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Point>): CanvasOverlay {
@@ -134,8 +134,8 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
   if (overlay.selection) {
     const points = overlay.selection.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
     const sketch = overlay.selection.uiMode === 'sketch'
-    const stroke = sketch ? sketchAccent : blue
-    const handleStroke = sketch ? handleBorder : blue
+    const stroke = sketch ? sketchAccent : overlay.selection.accent === 'component' ? componentPurple : blue
+    const handleStroke = sketch ? handleBorder : stroke
     for (let i = 0; i < points.length; i++) solidLine(points[i], points[(i + 1) % points.length], SELECTION_UNION_STROKE_PX, stroke)
     if (overlay.selection.handles && sketch) {
       const half = SELECTION_HANDLE_PX / 2

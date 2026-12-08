@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, LibraryBig, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
@@ -7,8 +7,11 @@ import { dispatchEditorCommand } from './editor-commands'
 import { usePropertyText } from './property-interface-messages'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { armComponentPlacement, cancelComponentPlacement } from './component-placement'
+import { beginComponentDrag, endComponentDrag } from './component-drag'
+import { componentPreviewShapes } from './component-chrome'
 import { activateTool } from './tool-activation'
 import { hasPendingEdits } from './pending-edits'
+import type { ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
 type AssetGroup = {
@@ -17,50 +20,23 @@ type AssetGroup = {
   items: DesignNode[]
 }
 
-function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: DesignNode }) {
-  const w = Math.max(1, item.width)
-  const h = Math.max(1, item.height)
-  const scale = Math.min(30 / w, 22 / h)
-  const rw = Math.max(8, Math.round(w * scale))
-  const rh = Math.max(6, Math.round(h * scale))
-  const x = Math.round((36 - rw) / 2)
-  const y = Math.round((28 - rh) / 2)
-  const fill = item.fills.find(p => p.visible && p.opacity > 0)
-  const stroke = item.strokes.find(s => s.visible && s.width > 0 && s.paint.visible)
-  const fillColor = fill?.kind === 'solid' ? fill.color : fill ? '#d8e6ff' : '#ffffff'
-  const strokeColor = stroke?.paint.kind === 'solid' ? stroke.paint.color : '#9747ff'
-  const radius = Math.min(rw / 2, rh / 2, Math.round((item.radii?.[0] ?? 0) * scale))
-  const children = item.children.slice(0, 4).map(id => doc.nodes[id]).filter((child): child is DesignNode => !!child && child.visible)
+const ComponentMiniPreview = memo(function ComponentMiniPreview({ doc, item, parents }: { doc: DesignDocument; item: DesignNode; parents: ParentMap }) {
+  const shapes = componentPreviewShapes(doc, item.id, parents)
+  const fills = shapes.map(shape => shape.fill).filter(color => color !== 'none').join(' ')
   return (
-    <span className="component-asset-preview" data-testid="component-asset-preview" aria-hidden="true">
-      <svg viewBox="0 0 36 28" focusable="false">
-        <rect
-          x={x}
-          y={y}
-          width={rw}
-          height={rh}
-          rx={item.kind === 'ellipse' ? rw / 2 : radius}
-          ry={item.kind === 'ellipse' ? rh / 2 : radius}
-          fill={fillColor}
-          fillOpacity={fill?.opacity ?? 0.9}
-          stroke={strokeColor}
-          strokeWidth="1.2"
-        />
-        {children.map(child => {
-          const cw = Math.max(2, Math.min(rw - 2, child.width * scale))
-          const ch = Math.max(2, Math.min(rh - 2, child.height * scale))
-          const cx = x + Math.max(1, Math.min(rw - cw - 1, child.transform[4] * scale))
-          const cy = y + Math.max(1, Math.min(rh - ch - 1, child.transform[5] * scale))
-          const cf = child.fills.find(p => p.visible && p.opacity > 0)
-          const color = child.kind === 'text' ? (cf?.color || '#333333') : (cf?.kind === 'solid' ? cf.color : '#9747ff88')
-          return child.kind === 'ellipse'
-            ? <ellipse key={child.id} cx={cx + cw / 2} cy={cy + ch / 2} rx={cw / 2} ry={ch / 2} fill={color} />
-            : <rect key={child.id} x={cx} y={cy} width={cw} height={child.kind === 'text' ? Math.min(3, ch) : ch} rx="1" fill={color} />
-        })}
+    <span className="component-asset-preview" data-testid="component-asset-preview" data-preview-fills={fills} aria-hidden="true">
+      <svg viewBox={`0 0 ${Math.max(item.width, 1)} ${Math.max(item.height, 1)}`} preserveAspectRatio="xMidYMid meet" focusable="false">
+        {shapes.map((shape, index) => <g key={index} transform={`matrix(${shape.matrix.join(' ')})`}>
+          {shape.kind === 'ellipse'
+            ? <ellipse cx={shape.width / 2} cy={shape.height / 2} rx={Math.max(shape.width, 0.01) / 2} ry={Math.max(shape.height, 0.01) / 2}
+              fill={shape.fill} fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth} />
+            : <rect width={shape.width} height={shape.height} rx={shape.radius}
+              fill={shape.fill} fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth} />}
+        </g>)}
       </svg>
     </span>
   )
-}
+})
 
 export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpenLibraries?: () => void }) {
   const { tr } = usePropertyText()
@@ -71,11 +47,12 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     id: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
   } | null>(null)
-  const doc = editor.state.doc
-  const items = componentSources(doc).filter(
-    (n) =>
-      `${n.name} ${family(doc, n.id)?.name || ''}`.toLowerCase().includes(search.toLowerCase()),
-  )
+  const doc = editor.authoredDocument
+  const parents = useMemo(() => editor.parentMap(doc), [doc, editor])
+  const items = useMemo(() => {
+    const query = search.toLowerCase()
+    return componentSources(doc).filter(n => `${n.name} ${family(doc, n.id)?.name || ''}`.toLowerCase().includes(query))
+  }, [doc, search])
   const { groups, singles } = useMemo(() => {
     const bySet = new Map<string, AssetGroup>()
     const prefixBuckets = new Map<string, DesignNode[]>()
@@ -155,14 +132,16 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         openMenu(n.id, event.currentTarget, box.left, box.bottom)
       }}
       onDragStart={(e) => {
+        beginComponentDrag(editor, n.id)
         e.dataTransfer.setData('application/x-forma-component', n.id)
         e.dataTransfer.effectAllowed = 'copy'
       }}
+      onDragEnd={() => endComponentDrag()}
       onClick={() => editor.insertComponent(n.id)}
     >
-      <ComponentMiniPreview doc={doc} item={n} />
+      <ComponentMiniPreview doc={doc} item={n} parents={parents} />
       <span className="component-asset-meta">
-        <strong title={n.name}>◇ {shortName}</strong>
+        <strong title={n.name} data-component-icon="main">❖ {shortName}</strong>
         <small title={family(doc, n.id)?.name || tr('本地组件')}>
           {family(doc, n.id)?.name || tr('本地组件')}
           {Object.keys(n.component!.variants).length

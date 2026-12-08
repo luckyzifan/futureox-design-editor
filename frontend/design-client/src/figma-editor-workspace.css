@@ -551,6 +551,15 @@
   color: var(--workspace-selected-ink);
   box-shadow: inset 0 0 0 1px rgba(13, 153, 255, 0.35);
 }
+.editor-shell[data-ui-mode="figma"][data-dev-mode="on"] .canvas-workspace > .figma-workspace-tools .dev-mode-tools {
+  box-shadow: inset 0 0 0 1px #14ae5c;
+  border-radius: 8px;
+}
+.editor-shell[data-ui-mode="figma"][data-dev-mode="on"] .canvas-workspace > .figma-workspace-tools .dev-mode-tools > button[aria-pressed="true"] {
+  background: #e7f6ee;
+  color: #0c8f4d;
+  box-shadow: inset 0 0 0 1px #14ae5c;
+}
 
 .property-color-popover[data-ui-mode="figma"] {
   color: var(--workspace-text);

@@ -422,7 +422,7 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     }
     expect(document.body.textContent).toContain('◇ Create component from selection')
     expect(document.body.textContent).toContain('Click to insert, or drag onto the canvas')
-    expect(document.body.textContent).toContain('◇ Frame A')
+    expect(document.body.textContent).toContain('❖ Frame A')
     expect(document.body.textContent).toContain('Large')
     expect(document.body.textContent).not.toContain('搜索组件')
     expect(document.body.textContent).not.toContain('噪声图片预设')
@@ -450,7 +450,7 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     }
     expect(document.querySelector('input[aria-label="搜索组件"]')).toBe(search)
     expect(document.body.textContent).toContain('◇ 从选择创建组件')
-    expect(document.body.textContent).toContain('◇ Frame A')
+    expect(document.body.textContent).toContain('❖ Frame A')
     expect(document.body.textContent).toContain('Large')
     expect(editor.state.doc.nodes[shape.id].name).toBe('Frame A')
     expect(editor.state.doc.name).toBe('未命名设计')
