@@ -22,6 +22,8 @@ import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
+import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
+import { vectorEditChrome } from './figma-vector-edit'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 import { DevInspector } from './DevInspector'
@@ -1844,6 +1846,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
+  const vectorLatch = useRef(false)
   if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
@@ -1979,7 +1982,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
               onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
       </PendingEditContext.Provider>
-  const designToolbar = (
+  const vectorChrome = vectorEditChrome(s.tool, vectorLatch.current)
+  vectorLatch.current = vectorChrome.latched
+  const figmaVectorEdit = uiMode === 'figma' && !figmaDev && vectorChrome.active
+  const exitVectorEdit = () => {
+    void activateTool(editor, 'select').then(() => {
+      if (editor.state.tool === 'select') editor.set({ editingVertex: null, editingVertices: [] })
+      document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+    })
+  }
+  const designToolbar = figmaVectorEdit ? (
+    <DesignToolbar disabled={toolbarDisabled} className="figma-workspace-tools figma-vector-edit-toolbar">
+      <FigmaVectorEditToolbar tool={s.tool} locale={locale} disabled={toolbarDisabled} onTool={chooseTool} onDone={exitVectorEdit} />
+    </DesignToolbar>
+  ) : (
           <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
             {figmaDev ? <>
               <div className="tool-group"><FigmaDevModeToggle editor={editor} disabled={toolbarDisabled} /></div>

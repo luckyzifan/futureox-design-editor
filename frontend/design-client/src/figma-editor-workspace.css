@@ -522,6 +522,27 @@
   padding: 0;
   border-radius: 7px;
 }
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar {
+  flex-wrap: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar > .tool-group {
+  flex: none;
+  flex-wrap: nowrap;
+  min-width: max-content;
+  max-width: none;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar
+  :is(.tool-group > button) {
+  flex: none;
+  width: auto;
+  height: 32px;
+  min-width: max-content;
+  min-height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > .tool-picker-arrow {
   width: 16px;
   min-width: 16px;

@@ -2930,6 +2930,51 @@ html[data-reduced-motion=true] .animation-modal * {
 .editor-shell[data-ui-mode="figma"] .floating-toolbar .creation-tool-hint {
   bottom: calc(100% + 56px);
 }
+/* The pen action bar owns Done. The centered creation capsule repeats that
+   sentence and paints over the button, so it stays hidden while the bar is up.
+   The bar itself sits above the toolbelt and the right-hand view cluster. */
+.editor-shell[data-ui-mode="figma"] .canvas-workspace:has(.pen-hint) .creation-tool-hint { display: none; }
+.editor-shell[data-ui-mode="figma"] .canvas-workspace .pen-hint {
+  z-index: 4;
+  bottom: 118px;
+  max-width: min(640px, calc(100% - 24px));
+  pointer-events: auto;
+}
+.editor-shell[data-ui-mode="figma"] .floating-toolbar.figma-vector-edit-toolbar .tool-group {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .floating-toolbar.figma-vector-edit-toolbar .tool-group > button {
+  flex: none;
+  width: auto;
+  height: 36px;
+  min-width: max-content;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .floating-toolbar.figma-vector-edit-toolbar .vector-edit-done,
+.editor-shell[data-ui-mode="figma"] .floating-toolbar.figma-vector-edit-toolbar .vector-edit-done:hover:not(:disabled) {
+  background: #0768cf;
+  color: #fff;
+  font-weight: 600;
+}
+.vector-point-controls h3 { margin: 0 0 8px; }
+.vector-point-empty { margin: 0 0 8px; color: var(--workspace-muted); font-size: 11px; }
+.vector-point-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 8px; }
+.vector-point-modes button {
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 11px;
+  text-align: start;
+  border-radius: 6px;
+  background: var(--workspace-hover);
+}
+.vector-point-modes button[aria-pressed="true"] {
+  background: var(--workspace-selected);
+  color: var(--workspace-accent);
+}
 /* 11px tool name. #0d99ff is 2.99:1 and icon-selected #007be5 is 4.23:1 on
    the white hint. #0768cf clears 4.5:1. The instruction stays muted. */
 .editor-shell[data-ui-mode="figma"] .creation-tool-hint b { color: #0768cf; }
