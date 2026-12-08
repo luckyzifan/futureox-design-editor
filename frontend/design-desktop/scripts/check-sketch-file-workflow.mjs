@@ -55,7 +55,7 @@ try {
   const profile = path.join(scratch.root, 'profile'), output = path.join(scratch.root, 'edited.sketch')
   await mkdir(profile, { mode: 0o700 })
   app = await _electron.launch({ executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
-    args: [desktop, '--desktop-acceptance-profile=' + profile], cwd: desktop, env: scratch.environment(), timeout: 60000 })
+    args: ['--force-device-scale-factor=1', desktop, '--desktop-acceptance-profile=' + profile, '--core-cpu-only'], cwd: desktop, env: scratch.environment(), timeout: 60000 })
   const page = await app.firstWindow()
   page.setDefaultTimeout(30000)
   await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 90000 })

@@ -19,7 +19,7 @@ let failure
 try {
   await mkdir(profile, { mode: 0o700 })
   app = await _electron.launch({
-    executablePath, args: [desktop, '--desktop-acceptance-profile=' + profile],
+    executablePath, args: ['--force-device-scale-factor=1', desktop, '--desktop-acceptance-profile=' + profile, '--core-cpu-only'],
     cwd: desktop, env: scratch.environment(), timeout: 60000,
   })
   const page = await app.firstWindow()
