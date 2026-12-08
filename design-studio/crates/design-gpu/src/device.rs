@@ -114,6 +114,9 @@ pub struct NativeGpu {
     curve_upload_bytes: std::cell::Cell<usize>,
     uniform_upload_bytes: std::cell::Cell<usize>,
     instance_upload_bytes: std::cell::Cell<usize>,
+    /// Present only when `FUTUREOX_GPU_TIMESTAMPS` opted in and the adapter
+    /// exposes timestamp queries.
+    timings: Option<GpuTimings>,
 }
 
 struct ResidentWords {
@@ -180,6 +183,42 @@ fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
         _ => (wgpu::Dx12Compiler::Fxc, "fxc"),
     }
 }
+
+/// Opt-in switches follow the DX12 compiler convention: anything that is not
+/// an explicit true token keeps the documented default (off), and the host
+/// alone decides through its environment.
+fn switch_from_str(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+fn env_switch(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|raw| switch_from_str(&raw))
+}
+
+fn gpu_timestamps_from_env() -> bool {
+    env_switch("FUTUREOX_GPU_TIMESTAMPS")
+}
+
+/// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
+/// recorded outside render passes, so the device needs the extended query
+/// feature as well; absent by default, which means no feature request, no
+/// query set and no extra submission. The resolve/readback pair is three
+/// fixed 8-byte query slots, so the diagnostics are memory-bounded.
+struct GpuTimings {
+    query_set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    period_ns: f32,
+}
+
+/// Frame encode start, band-copy start and band-copy end.
+const TIMESTAMP_ENCODE_START: u32 = 0;
+const TIMESTAMP_COPY_START: u32 = 1;
+const TIMESTAMP_COPY_END: u32 = 2;
+const TIMESTAMP_MARKS: u32 = 3;
 
 fn float_paint_mode(raw: f32) -> Result<usize, String> {
     let mode = raw as usize;
@@ -425,13 +464,55 @@ impl NativeGpu {
             }
         };
         let info = adapter.get_info();
+        // Timestamp diagnostics are opt-in twice over: the host must ask, and
+        // the adapter must expose both the query feature and the encoder-level
+        // writes this path uses. Otherwise nothing is requested and the
+        // default device is described exactly as before.
+        let adapter_features = adapter.features();
+        let timings_requested = gpu_timestamps_from_env();
+        let timestamps = timings_requested
+            && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY)
+            && adapter_features
+                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        if timings_requested && !timestamps {
+            eprintln!("gpu_timings unavailable=adapter");
+        }
+        let required_features = if timestamps {
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        } else {
+            wgpu::Features::empty()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Core self-developed vector engine"),
+                required_features,
                 ..Default::default()
             })
             .await
             .map_err(|e| format!("Native GPU device: {e}"))?;
+        let timings = timestamps.then(|| {
+            let size = u64::from(TIMESTAMP_MARKS) * u64::from(wgpu::QUERY_SIZE);
+            GpuTimings {
+                query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("GPU timing marks"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: TIMESTAMP_MARKS,
+                }),
+                resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("GPU timing resolve"),
+                    size,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("GPU timing readback"),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+                period_ns: queue.get_timestamp_period(),
+            }
+        });
         let errors = Arc::new(Mutex::new(Vec::new()));
         let sink = errors.clone();
         device.on_uncaptured_error(Arc::new(move |e| {
@@ -774,6 +855,7 @@ impl NativeGpu {
             curve_upload_bytes: std::cell::Cell::new(0),
             uniform_upload_bytes: std::cell::Cell::new(0),
             instance_upload_bytes: std::cell::Cell::new(0),
+            timings,
         })
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
@@ -1436,12 +1518,18 @@ impl<'a> Frame<'a> {
         ledger.alloc(GpuMemoryCategory::FixedArray, (MAX_INSTANCES * 4) as u64);
         ledger.alloc(GpuMemoryCategory::FixedArray, curve_capacity as u64);
         let ledger_curves_bytes = curve_capacity as u64;
+        // The first encoder is the one every later `submit` drains first, so
+        // this mark brackets the frame's whole encode on the GPU timeline.
+        let mut first_encoder = gpu.device.create_command_encoder(&Default::default());
+        if let Some(timings) = gpu.timings.as_ref() {
+            first_encoder.write_timestamp(&timings.query_set, TIMESTAMP_ENCODE_START);
+        }
         let mut frame = Self {
             gpu,
             color,
             floating,
             software_raster: software_raster && !floating,
-            encoder: Some(gpu.device.create_command_encoder(&Default::default())),
+            encoder: Some(first_encoder),
             textures: Vec::new(),
             uniform: Some(uniform),
             uniforms,
@@ -2410,6 +2498,13 @@ impl<'a> Frame<'a> {
             mapped_at_creation: false,
         });
         let deadline = Instant::now() + Duration::from_secs(10);
+        let readback_started = Instant::now();
+        if let Some(timings) = self.gpu.timings.as_ref() {
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+        }
         for row_offset in (0..height).step_by(band_rows as usize) {
             let rows = band_rows.min(height - row_offset);
             let band_bytes = u64::from(stride) * u64::from(rows);
@@ -2438,6 +2533,14 @@ impl<'a> Frame<'a> {
                     depth_or_array_layers: 1,
                 },
             );
+            if row_offset + rows == height
+                && let Some(timings) = self.gpu.timings.as_ref()
+            {
+                self.encoder
+                    .as_mut()
+                    .unwrap()
+                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+            }
             self.submit();
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             buffer.slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
@@ -2466,7 +2569,57 @@ impl<'a> Frame<'a> {
             drop(mapped);
             buffer.unmap();
         }
+        self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
         Ok(rgba)
+    }
+    /// Resolve the opt-in timestamp marks and print one content-free line.
+    /// Nothing here runs unless `FUTUREOX_GPU_TIMESTAMPS` created the marks,
+    /// and a failure to read them never fails the readback.
+    fn report_timings(&self, readback_ms: f64) {
+        let Some(timings) = self.gpu.timings.as_ref() else {
+            return;
+        };
+        let size = u64::from(TIMESTAMP_MARKS) * u64::from(wgpu::QUERY_SIZE);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(&timings.query_set, 0..TIMESTAMP_MARKS, &timings.resolve, 0);
+        encoder.copy_buffer_to_buffer(&timings.resolve, 0, &timings.readback, 0, size);
+        self.gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        timings
+            .readback
+            .slice(0..size)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        let wait = Duration::from_secs(1);
+        let read = self
+            .gpu
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(wait),
+            })
+            .is_ok()
+            && matches!(rx.recv_timeout(wait), Ok(Ok(())));
+        let mut ticks = [0u64; TIMESTAMP_MARKS as usize];
+        if read {
+            if let Ok(mapped) = timings.readback.get_mapped_range(0..size) {
+                for (slot, chunk) in ticks.iter_mut().zip(mapped.chunks_exact(8)) {
+                    *slot = u64::from_le_bytes(chunk.try_into().expect("eight-byte query"));
+                }
+            }
+            timings.readback.unmap();
+        }
+        let micros = |ticks: u64| ticks as f64 * f64::from(timings.period_ns) / 1000.;
+        let start = ticks[TIMESTAMP_ENCODE_START as usize];
+        let copy = ticks[TIMESTAMP_COPY_START as usize].max(start);
+        let end = ticks[TIMESTAMP_COPY_END as usize].max(copy);
+        eprintln!(
+            "gpu_timings encode_us={:.1} copy_us={:.1} readback_us={:.1}",
+            micros(copy - start),
+            micros(end - copy),
+            readback_ms * 1000.
+        );
     }
     /// Counters for callers composing sub-frames (the tile cache).
     pub(crate) fn stats(&self) -> FrameStats {
@@ -2656,6 +2809,18 @@ mod tests {
         for raw in [-1., 2.5, 99., f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
             assert!(float_paint_mode(raw).is_err());
         }
+    }
+
+    #[test]
+    fn diagnostic_switches_default_off_and_accept_explicit_true_tokens() {
+        for raw in ["1", "true", "TRUE", " on ", "Yes", "On"] {
+            assert!(switch_from_str(raw), "{raw:?} must opt in");
+        }
+        for raw in ["", " ", "0", "false", "off", "no", "2", "enable", "pipeline"] {
+            assert!(!switch_from_str(raw), "{raw:?} must keep the default");
+        }
+        // Unset names are the normal case: the switches are off.
+        assert!(!env_switch("FUTUREOX_NO_SUCH_DIAGNOSTIC_SWITCH"));
     }
 
     #[test]
