@@ -13,6 +13,7 @@ use std::{
 };
 
 const UNIFORM_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_READBACK_STAGING_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_COMMANDS: usize = 262_144;
 pub(crate) const MAX_SCENE_NODES: usize = 20_000;
 pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
@@ -2389,67 +2390,78 @@ impl<'a> Frame<'a> {
         };
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback_bytes = stride as u64 * height as u64;
-        // Constructor-side ledger hook: padded readback buffer — a GPU buffer
-        // whose mapped range becomes a CPU copy (Figma category 4, data blob
-        // with explicit CPU side). The guard frees on every exit path.
-        self.ledger.alloc(GpuMemoryCategory::Blob, readback_bytes);
-        let _blob = LedgerBlob(self.ledger.clone(), readback_bytes);
+        let band_rows = (MAX_READBACK_STAGING_BYTES / u64::from(stride)).min(u64::from(height)) as u32;
+        if band_rows == 0 {
+            return Err("GPU readback row exceeds the staging budget".into());
+        }
+        let staging_bytes = u64::from(stride) * u64::from(band_rows);
+        let row_bytes = width as usize * bpp as usize;
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(row_bytes * height as usize)
+            .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
+        // Reuse one staging buffer after each completed map. Its ledger
+        // charge covers the actual allocation, even for a final partial band.
+        self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes);
+        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes);
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Padded RGBA readback"),
-            size: readback_bytes,
+            size: staging_bytes,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        self.encoder.as_mut().unwrap().copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.textures[output.id].texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: origin_x,
-                    y: origin_y,
-                    z: 0,
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for row_offset in (0..height).step_by(band_rows as usize) {
+            let rows = band_rows.min(height - row_offset);
+            let band_bytes = u64::from(stride) * u64::from(rows);
+            self.encoder.as_mut().unwrap().copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[output.id].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: origin_x,
+                        y: origin_y + row_offset,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(height),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(rows),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.submit();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
-        self.gpu
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(Duration::from_secs(10)),
-            })
-            .map_err(|e| format!("GPU completion: {e}"))?;
-        rx.recv_timeout(Duration::from_secs(1))
-            .map_err(|e| format!("GPU mapping callback: {e}"))?
-            .map_err(|e| format!("GPU readback: {e}"))?;
-        let mapped = buffer
-            .get_mapped_range(..)
-            .map_err(|e| format!("GPU mapped range: {e}"))?;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * bpp as usize);
-        for row in mapped.chunks_exact(stride as usize) {
-            rgba.extend_from_slice(&row[..width as usize * bpp as usize]);
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.submit();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            buffer.slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+            self.gpu
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(deadline.saturating_duration_since(Instant::now())),
+                })
+                .map_err(|e| format!("GPU completion: {e}"))?;
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)))
+                .map_err(|e| format!("GPU mapping callback: {e}"))?
+                .map_err(|e| format!("GPU readback: {e}"))?;
+            let mapped = buffer
+                .get_mapped_range(0..band_bytes)
+                .map_err(|e| format!("GPU mapped range: {e}"))?;
+            for row in mapped.chunks_exact(stride as usize) {
+                rgba.extend_from_slice(&row[..row_bytes]);
+            }
+            drop(mapped);
+            buffer.unmap();
         }
-        drop(mapped);
-        buffer.unmap();
         Ok(rgba)
     }
     /// Counters for callers composing sub-frames (the tile cache).
