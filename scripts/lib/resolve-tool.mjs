@@ -20,7 +20,8 @@ export function executableSuffixes(env = process.env) {
 
 export function resolveCommand(command, { env = process.env, platform = process.platform } = {}) {
   if (platform !== 'win32' || path.extname(command) || command.includes('/') || command.includes('\\')) return command
-  const directories = (env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  const searchPath = env.PATH ?? Object.entries(env).find(([name]) => name.toLowerCase() === 'path')?.[1] ?? ''
+  const directories = searchPath.split(path.delimiter).filter(Boolean)
   const candidates = executableSuffixes(env).map(suffix => command + suffix)
   for (const directory of directories) {
     for (const candidate of candidates) {

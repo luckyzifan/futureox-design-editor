@@ -1,4 +1,9 @@
 #![forbid(unsafe_code)]
+// The kernel ships for 64-bit Windows only (x86_64 and aarch64). A 32-bit
+// Windows target has never been built or measured, so it fails at compile time
+// instead of producing a binary this project cannot support.
+#[cfg(all(windows, target_pointer_width = "32"))]
+compile_error!("Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc");
 pub mod repeat;
 pub mod individual_stroke;
 pub mod analytic;
