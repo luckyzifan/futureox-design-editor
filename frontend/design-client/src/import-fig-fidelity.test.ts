@@ -1159,3 +1159,69 @@ test('FIG thumbnail uses only the exported page and is optional for authoring da
   expect(failed).toMatchObject({kind: 'application-icon', width: 32})
   expect(preview.canvas).toEqual(failed.canvas)
 })
+
+test('FIG client importer round-trips progressive background blur, dynamic stroke, variable width profile, and component slots', () => {
+  const doc = {
+    schemaVersion: 38,
+    rasterProfile: 'analytic',
+    id: 'fig-2026-roundtrip',
+    name: 'Figma 2026 Roundtrip',
+    pages: [{ id: 'p1', name: 'Page 1', background: '#f5f5f7', children: ['comp1', 'card1'] }],
+    nodes: {
+      comp1: {
+        id: 'comp1', name: 'SlotCard', kind: 'frame', transform: [1, 0, 0, 1, 40, 40], width: 240, height: 160,
+        children: ['slot1'], visible: true, locked: false, opacity: 1, blend: 'normal',
+        fills: [{ id: 'f1', kind: 'solid', color: '#f2f5fa', opacity: 1, visible: true, angle: 90, stops: [{ offset: 0, color: '#f2f5fa' }, { offset: 1, color: '#ffffff' }], fit: 'cover', blend: 'normal' }],
+        strokes: [], effects: [], radii: [0, 0, 0, 0], smoothing: 0, clip: true, mask: false, points: 3, innerRadius: 0.45, text: '', fontSize: 16,
+        component: { variants: {}, properties: {}, slots: { body: { name: 'Body', targetKey: 'slot1' } } },
+      },
+      slot1: {
+        id: 'slot1', name: 'BodySlot', kind: 'frame', transform: [1, 0, 0, 1, 16, 16], width: 208, height: 128,
+        children: [], visible: true, locked: false, opacity: 1, blend: 'normal',
+        fills: [{ id: 'f2', kind: 'solid', color: '#ffffff', opacity: 1, visible: true, angle: 90, stops: [{ offset: 0, color: '#ffffff' }, { offset: 1, color: '#ffffff' }], fit: 'cover', blend: 'normal' }],
+        strokes: [], effects: [], radii: [0, 0, 0, 0], smoothing: 0, clip: true, mask: false, points: 3, innerRadius: 0.45, text: '', fontSize: 16,
+      },
+      card1: {
+        id: 'card1', name: 'GlassAndDraw', kind: 'frame', transform: [1, 0, 0, 1, 320, 40], width: 260, height: 180,
+        children: [], visible: true, locked: false, opacity: 1, blend: 'normal',
+        fills: [{ id: 'f3', kind: 'solid', color: '#ffffff', opacity: 0.35, visible: true, angle: 90, stops: [{ offset: 0, color: '#ffffff' }, { offset: 1, color: '#ffffff' }], fit: 'cover', blend: 'normal' }],
+        strokes: [{
+          id: 's1',
+          paint: { id: 'sp1', kind: 'solid', color: '#1a40e6', opacity: 1, visible: true, angle: 90, stops: [{ offset: 0, color: '#1a40e6' }, { offset: 1, color: '#1a40e6' }], fit: 'cover', blend: 'normal' },
+          width: 8, align: 'center', cap: 'round', join: 'round', dash: '', visible: true,
+          widthProfile: [
+            { position: 0, left: 0.4, right: 0.4 },
+            { position: 0.5, left: 1.8, right: 1.8 },
+            { position: 1, left: 0.4, right: 0.4 },
+          ],
+        }],
+        dynamicStroke: { frequency: 0.42, wiggle: 0.31, smoothen: 0.65, seed: 4242 },
+        effects: [{
+          id: 'e1', kind: 'background-blur', visible: true, radius: 24, x: 0, y: 0, spread: 0, color: '#172033', opacity: 1, amount: 0,
+          gradientBlur: { start: [0.5, 0.1], end: [0.5, 0.9], startCount: 4 / 24, endCount: 1, smooth: false },
+        }],
+        radii: [0, 0, 0, 0], smoothing: 0, clip: true, mask: false, points: 3, innerRadius: 0.45, text: '', fontSize: 16,
+      },
+    },
+  }
+  const [exported, omitted] = geometryKernel.export_fig_report_json(JSON.stringify(doc), undefined, undefined)
+  expect(omitted).toEqual([])
+  const reopened = importFig(new Uint8Array(exported), 'fig-2026-roundtrip.fig')
+  expect(reopened.document.schemaVersion).toBeGreaterThanOrEqual(15)
+  expect(() => validateDocument(reopened.document)).not.toThrow()
+  const nodes = Object.values(reopened.document.nodes)
+  const card = nodes.find(n => n.name === 'GlassAndDraw')!
+  const comp = nodes.find(n => n.name === 'SlotCard')!
+  expect(card.dynamicStroke).toBeDefined()
+  expect(card.dynamicStroke!.frequency).toBeCloseTo(0.42, 4)
+  expect(card.dynamicStroke!.wiggle).toBeCloseTo(0.31, 4)
+  expect(card.dynamicStroke!.smoothen).toBeCloseTo(0.65, 4)
+  expect(card.dynamicStroke!.seed).toBe(4242)
+  expect(card.strokes[0].widthProfile).toHaveLength(3)
+  expect(card.strokes[0].widthProfile![1].left).toBeCloseTo(1.8, 4)
+  expect(card.effects[0].gradientBlur).toBeDefined()
+  expect(card.effects[0].gradientBlur!.startCount).toBeCloseTo(4, 3)
+  expect(card.effects[0].gradientBlur!.endCount).toBeCloseTo(24, 3)
+  expect(Object.values(comp.component?.slots ?? {})).toHaveLength(1)
+  expect(Object.values(comp.component?.slots ?? {})[0].name).toBe('Body')
+})

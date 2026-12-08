@@ -158,7 +158,14 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'edit-selection', combo: 'Mod+Enter' },
       { command: 'outline-stroke', combo: 'Mod+Alt+O' },
     )
-    if (platform === 'mac') bindings.push({ command: 'toggle-pixel-grid', combo: 'Ctrl+X' }, { command: 'toggle-grid', combo: 'Ctrl+G' })
+    if (platform === 'mac') bindings.push(
+      { command: 'toggle-pixel-grid', combo: 'Ctrl+X' },
+      { command: 'toggle-grid', combo: 'Ctrl+G' },
+      { command: 'toggle-rulers', combo: 'Ctrl+R', physicalCode: 'KeyR' },
+      { command: 'text-align-left', combo: 'Mod+Shift+{', physicalCode: 'BracketLeft' },
+      { command: 'text-align-center', combo: 'Mod+Shift+|', physicalCode: 'Backslash' },
+      { command: 'text-align-right', combo: 'Mod+Shift+}', physicalCode: 'BracketRight' },
+    )
     if (sketchMacSelection) bindings.push(
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
       { command: 'select-all-top-level', combo: 'Mod+Shift+A' },
@@ -196,6 +203,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // documented layout, including US/Generic. The zoom-page Control+G
       // chord is not this binding. Sketch keeps its own Ctrl+L handler.
       { command: 'toggle-layout-guides', combo: 'Shift+G' },
+      { command: 'toggle-rulers', combo: 'Shift+R', physicalCode: 'KeyR' },
+      { command: 'text-align-left', combo: 'Mod+Alt+L', physicalCode: 'KeyL' },
+      { command: 'text-align-center', combo: 'Mod+Alt+T', physicalCode: 'KeyT' },
+      { command: 'text-align-right', combo: 'Mod+Alt+R', physicalCode: 'KeyR' },
+      { command: 'text-align-justify', combo: 'Mod+Alt+J', physicalCode: 'KeyJ' },
     )
     // Official US QWERTY table: Mac Remove fill is Option+/. Windows is
     // Alt+,. Linux uses the Windows chord. US Option+/ reports "÷".
@@ -330,11 +342,11 @@ function matches(event: ShortcutKey, { combo, physicalCode, command }: ShortcutB
       '∂': ['D', 'KeyD', false], 'Î': ['D', 'KeyD', true],
       '´': ['E', 'KeyE', true], 'ƒ': ['F', 'KeyF', false], 'Ï': ['F', 'KeyF', true],
       '˙': ['H', 'KeyH', false], 'Ó': ['H', 'KeyH', true],
-      'ˆ': ['I', 'KeyI', true], '˚': ['K', 'KeyK', false],
+      'ˆ': ['I', 'KeyI', true], '∆': ['J', 'KeyJ', false], '˚': ['K', 'KeyK', false],
       '¬': ['L', 'KeyL', false], 'Ò': ['L', 'KeyL', true],
       'µ': ['M', 'KeyM', false],
       'ø': ['O', 'KeyO', false], 'Ø': ['O', 'KeyO', true],
-      'π': ['P', 'KeyP', false],
+      'π': ['P', 'KeyP', false], '®': ['R', 'KeyR', false],
       'ß': ['S', 'KeyS', false], 'Í': ['S', 'KeyS', true],
       '†': ['T', 'KeyT', false], 'ˇ': ['T', 'KeyT', true],
       '¨': ['U', 'KeyU', true],
