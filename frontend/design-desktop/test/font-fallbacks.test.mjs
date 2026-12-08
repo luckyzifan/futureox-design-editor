@@ -16,7 +16,11 @@ test('windows declares trusted font directories and family order', () => {
   ])
   assert.deepEqual(spec.families, [
     'Microsoft YaHei UI',
+    'Microsoft JhengHei UI',
+    'Yu Gothic UI',
+    'Malgun Gothic',
     'Segoe UI Symbol',
+    'Segoe UI Emoji',
     'Segoe UI',
   ])
 })
