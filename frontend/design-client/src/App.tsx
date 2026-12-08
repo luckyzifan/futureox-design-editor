@@ -104,7 +104,7 @@ import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
-import { PrototypePlayer } from './PrototypePlayer'
+import { LazyPrototypePlayer } from './LazyPrototypePlayer'
 import { WorkspaceLibrary } from './WorkspaceLibrary'
 import { CloudWorkspacePanel } from './CloudWorkspacePanel'
 import { CloudWorkspace, type CloudWorkspaceStatus } from './cloud-workspace'
@@ -2626,7 +2626,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}
-      {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
+      {uiMode === 'figma' && showPrototype && <LazyPrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
         startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
         onTogglePresent={() => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false)}
         onClose={() => setShowPrototype(false)} />}
@@ -2634,7 +2634,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         (desktop?.prototypePreview
           ? <SketchDesktopPreview key={editor.sessionGeneration} editor={editor} host={desktop.prototypePreview}
               locale={locale} start={sketchStart} restart={!!sketchPreview.from} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
-          : <PrototypePlayer sketch key={sketchPreview.request} document={s.doc} pageId={s.page} startNode={sketchStart}
+          : <LazyPrototypePlayer sketch key={sketchPreview.request} document={s.doc} pageId={s.page} startNode={sketchStart}
               onClose={() => setSketchPreview(undefined)} />)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}

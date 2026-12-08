@@ -21,7 +21,7 @@ import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeOverflow } from './prototype'
 import { hasSchemaExtras } from './prototype'
-import { PrototypePlayer } from './PrototypePlayer'
+import { LazyPrototypePlayer } from './LazyPrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import {
@@ -1123,7 +1123,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           )}
         </div>
       </div>
-      {allowPrototype && preview && <PrototypePlayer document={doc} inline={embedded} startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
+      {allowPrototype && preview && <LazyPrototypePlayer document={doc} inline={embedded} startNode={preview.startNode} pageId={page} onClose={() => setPreview(null)} />}
     </>
   )
 }
