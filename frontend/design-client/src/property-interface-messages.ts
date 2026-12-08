@@ -776,7 +776,16 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "导入字体文件 (.ttf / .otf / .ttc，可多选)": "Import font files (.ttf / .otf / .ttc, multi-select)",
   "导入 TTF / OTF / TTC 字体（可多选）": "Import TTF / OTF / TTC fonts (multi-select)",
   "字体资源超过 32 项": "A document supports at most 32 font resources",
-  "跟随文本样式": "Inherit layer style"
+  "跟随文本样式": "Inherit layer style",
+  "色域": "Gamut",
+  "色深": "Bit depth",
+  "超 sRGB": "Outside sRGB",
+  "CSS 颜色": "CSS color",
+  "相对页面背景": "Against the page background",
+  "AA 大字": "AA large text",
+  "不足": "Below AA",
+  "AA": "AA",
+  "AAA": "AAA"
 })
 export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN'): string {
   if (locale === 'en' && Object.prototype.hasOwnProperty.call(propertyEnglish, source)) return propertyEnglish[source]
