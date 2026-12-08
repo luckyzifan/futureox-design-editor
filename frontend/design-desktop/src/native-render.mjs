@@ -12,6 +12,7 @@ import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
 import { documentChildEnvironment } from './document-capacity.mjs'
 import { killProcessTree } from './process-tree.mjs'
+import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 
 export const NATIVE_RENDER_MAX_PENDING = 8
@@ -57,6 +58,7 @@ export class NativeRenderProcess {
     const args = ['--serve', '--backend', this.backend]
     if (this.protocol === 'frb1') args.push('--serve-protocol', 'frb1')
     if (this.fontPath) args.push('--font', this.fontPath)
+    const fontFallbacks = platformFontFallbackSpec({ platform: this.platform })
     // The renderer expands component documents under the same trusted startup
     // budget as the backend/preparation children. Without this, a Windows host
     // has no runtime reading and the kernel falls back to 512 MiB.
@@ -64,7 +66,10 @@ export class NativeRenderProcess {
       stdio: ['pipe', 'pipe', 'pipe'],
       ...(this.platform === 'win32' ? {
         windowsHide: true,
-        env: documentChildEnvironment(process.env),
+        env: {
+          ...documentChildEnvironment(process.env),
+          ...(fontFallbacks ? { FUTUREOX_FONT_FALLBACKS: fontFallbacks } : {}),
+        },
       } : {}),
     })
     const fail = error => { void this.stop(error) }
