@@ -153,6 +153,8 @@ test('Figma Libraries creates and persists a named local color style from the cu
 const fixtureVideo = {
   video: 'data:video/webm;base64,GkXfowAAAAAA',
   image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  width: 1,
+  height: 1,
 }
 
 async function chooseVideoFile() {
@@ -175,7 +177,7 @@ test('Video action writes the decoded poster and original media into one undoabl
   expect(decode).toHaveBeenCalledOnce()
   const after = editor.authoredDocument
   expect(after.schemaVersion).toBe(34)
-  expect(after.nodes[id].fills[0]).toMatchObject({ id: paintId, kind: 'image', opacity: .6, ...fixtureVideo })
+  expect(after.nodes[id].fills[0]).toMatchObject({ id: paintId, kind: 'image', opacity: .6, video: fixtureVideo.video, image: fixtureVideo.image })
   const fd = validateDocument(decodeDocumentBinary(encodeDocumentBinary(after)))
   expect(fd.nodes[id].fills[0]).toEqual(after.nodes[id].fills[0])
   expect(editor.state.version).toBe(1)
