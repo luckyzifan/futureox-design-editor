@@ -1585,7 +1585,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const initialView = editor.state.view
   const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
   const lastOpenedSession = useRef(
-    editor.sessionGeneration > 0 && editor.preservedViewSession !== editor.sessionGeneration && isFreshDefaultCamera
+    (openingSource || nativeSource) && editor.sessionGeneration > 0 &&
+      editor.preservedViewSession !== editor.sessionGeneration && isFreshDefaultCamera
       ? -1
       : editor.sessionGeneration,
   )
