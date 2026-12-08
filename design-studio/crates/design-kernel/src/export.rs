@@ -1261,14 +1261,20 @@ pub fn encode_tagged_rgba(
     if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         return Err("PNG RGBA buffer length differs from dimensions".into());
     }
-    let mut samples = rgba.to_vec();
-    if space == ColorSpace::DisplayP3 {
-        convert_srgb_straight_to_display_p3(&mut samples);
-    }
+    // sRGB output encodes the caller's bytes as they are; only Display P3
+    // needs the converted copy.
+    let mut converted = Vec::new();
+    let samples: &[u8] = if space == ColorSpace::DisplayP3 {
+        converted.extend_from_slice(rgba);
+        convert_srgb_straight_to_display_p3(&mut converted);
+        &converted
+    } else {
+        rgba
+    };
     let mut output = Vec::new();
     let mut writer = begin_tagged_png(&mut output, width, height, space, false)?;
     writer
-        .write_image_data(&samples)
+        .write_image_data(samples)
         .map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
     Ok(output)
@@ -1401,14 +1407,17 @@ pub fn encode_color_png(
         ColorSpace::A98 | ColorSpace::ProPhoto => None,
         _ => return Err("PNG output requires an RGB color space".into()),
     };
+    // One 8-byte pixel code is assembled on the stack and stored at once;
+    // the buffer is reserved up front so no pass reallocates or zero-fills.
     let mut bytes = Vec::with_capacity(pixels.len() * 8);
     let transform = settings.prepare_output(output);
     for pixel in pixels {
-        for c in transform.apply(*pixel) {
-            bytes.extend_from_slice(
-                &((c.clamp(0., 1.) * 65535.).round_ties_even() as u16).to_be_bytes(),
-            );
+        let mut code = [0_u8; 8];
+        for (channel, c) in transform.apply(*pixel).into_iter().enumerate() {
+            let sample = (c.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+            code[channel * 2..channel * 2 + 2].copy_from_slice(&sample.to_be_bytes());
         }
+        bytes.extend_from_slice(&code);
     }
     let mut png = Vec::new();
     let mut info = png::Info::with_size(width, height);
@@ -2166,6 +2175,28 @@ mod tests {
             .any(|s| s == [0, 0, 0, 1, b's', b'R', b'G', b'B']));
         assert!(validate_size(16385, 1).is_err());
         assert!(validate_size(8192, 8192).is_err());
+    }
+    #[test]
+    fn sixteen_bit_samples_land_at_their_channel_offsets() {
+        let pixels: Vec<crate::blend::Pixel> = [
+            [0., 0., 0., 1.],
+            [1., 0.5, 0.25, 1.],
+            [0.1234, 0.8765, 0.5, 0.],
+        ]
+        .into_iter()
+        .map(|p| crate::blend::Pixel::rgba(p[0], p[1], p[2], p[3]))
+        .collect();
+        let settings = crate::color::ColorSettings::default();
+        let output = crate::color::ColorOutput::default();
+        let bytes = encode_color_png(3, 1, &pixels, settings, output).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().into_rgba16();
+        let transform = settings.prepare_output(output);
+        for (x, pixel) in pixels.iter().enumerate() {
+            let expected = transform
+                .apply(*pixel)
+                .map(|c| (c.clamp(0., 1.) * 65535.).round_ties_even() as u16);
+            assert_eq!(decoded.get_pixel(x as u32, 0).0, expected, "x={x}");
+        }
     }
     fn rgba_at(bytes: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
         let i = (y * width + x) * 4;

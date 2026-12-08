@@ -853,7 +853,7 @@ struct DegradeFrame {
 struct DegradePrepared {
     epoch: u64,
     guard: Rect,
-    map: HashMap<String, Prepared>,
+    map: Arc<HashMap<String, Prepared>>,
 }
 
 /// Shared byte budget for the recent exact display viewports. The draft kept
@@ -4213,7 +4213,7 @@ impl Engine {
                 if self.degrade_frame.as_ref().is_some_and(|frame| frame.epoch == cache.epoch)
                     && cache.guard == prepare_guard
                 {
-                    prepared = cache.map;
+                    prepared = Arc::try_unwrap(cache.map).unwrap_or_else(|shared| (*shared).clone());
                 }
             }
         } else if pose_reuse {
@@ -4250,8 +4250,11 @@ impl Engine {
                     &mut prepared, &mut self.stats.path_segments, Some(&mut self.line_basis))?;
             }
         }
+        // Both retained caches keep the prepared table by reference rather
+        // than copying every entry once per frame.
+        let prepared = Arc::new(prepared);
         if pose_reuse {
-            self.cpu_geometry.store(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible, prepared.clone());
+            self.cpu_geometry.store(self.geo_revision, &options.page_id, pose_view, pose_guard, coverage_compatible, Arc::clone(&prepared));
         }
         if let Some(cache) = geometry.as_deref_mut() { cache.retire_if_finished(); }
         if self.display_degrade {
@@ -4259,7 +4262,7 @@ impl Engine {
                 self.degrade_prepared = Some(DegradePrepared {
                     epoch,
                     guard: prepare_guard,
-                    map: prepared.clone(),
+                    map: Arc::clone(&prepared),
                 });
             }
         }
@@ -4429,7 +4432,7 @@ impl Engine {
             concealed_glass: &halo.concealed,
             doc,
             parents: self.render_index.as_ref().map(|index| &index.parents),
-            prepared: &prepared,
+            prepared: prepared.as_ref(),
             images: &mut self.images,
             image_planes: &mut self.image_planes,
             stats: &mut self.stats,

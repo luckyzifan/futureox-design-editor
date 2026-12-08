@@ -248,12 +248,16 @@ pub(crate) fn contours_bits_eq(left: &[Contour], right: &[Contour]) -> bool {
         })
 }
 
+/// Prepared geometry is shared with the frame that just rendered it, so the
+/// retained map is refcounted instead of copied per frame.
+pub(crate) type PreparedMap = HashMap<String, crate::geometry_snapshot::Prepared>;
+
 struct Slot {
     page: String,
     view: (u64, u64, u64),
     guard: (i32, i32, u32, u32),
     compatible: bool,
-    prepared: HashMap<String, crate::geometry_snapshot::Prepared>,
+    prepared: Arc<PreparedMap>,
 }
 
 impl Slot {
@@ -293,7 +297,7 @@ impl PoseGeometryCache {
         }
         for slot in &mut self.slots {
             for id in &dirty {
-                slot.prepared.remove(id);
+                Arc::make_mut(&mut slot.prepared).remove(id);
             }
         }
         self.revision = next;
@@ -306,15 +310,22 @@ impl PoseGeometryCache {
         view: (u64, u64, u64),
         guard: (i32, i32, u32, u32),
         compatible: bool,
-    ) -> HashMap<String, crate::geometry_snapshot::Prepared> {
+    ) -> PreparedMap {
         if !reuse_enabled() || self.revision != revision {
             if self.revision != revision {
                 self.clear();
             }
             return HashMap::new();
         }
-        self.slots.iter().position(|slot| slot.matches(page, view, guard, compatible))
-            .map(|index| self.slots.remove(index).prepared)
+        self.slots
+            .iter()
+            .position(|slot| slot.matches(page, view, guard, compatible))
+            // The slot owns the only handle between frames; keep the shared
+            // fallback so a live frame can never observe a missing entry.
+            .map(|index| {
+                let prepared = self.slots.remove(index).prepared;
+                Arc::try_unwrap(prepared).unwrap_or_else(|shared| (*shared).clone())
+            })
             .unwrap_or_default()
     }
 
@@ -325,7 +336,7 @@ impl PoseGeometryCache {
         view: (u64, u64, u64),
         guard: (i32, i32, u32, u32),
         compatible: bool,
-        prepared: HashMap<String, crate::geometry_snapshot::Prepared>,
+        prepared: Arc<PreparedMap>,
     ) {
         if !reuse_enabled() || revision == 0 {
             return;
@@ -374,6 +385,31 @@ mod tests {
     use super::*;
     use crate::math::Rect;
     use crate::path::Path;
+
+    #[test]
+    fn retained_prepare_map_is_shared_not_copied() {
+        set_reuse_enabled(Some(true));
+        let mut cache = PoseGeometryCache::default();
+        let prepared = Arc::new(PreparedMap::from([("a".to_string(),
+            crate::geometry_snapshot::Prepared::culled(Transform::default(), Arc::new(Vec::new())))]));
+        cache.store(2, "p", (0, 0, 1), (0, 0, 4, 4), true, Arc::clone(&prepared));
+        assert_eq!(Arc::strong_count(&prepared), 2, "the frame and the slot share one table");
+        drop(prepared);
+        // The last handle is moved out, not cloned: the slot keeps no entry.
+        let taken = cache.take_prepared(2, "p", (0, 0, 1), (0, 0, 4, 4), true);
+        assert_eq!(taken.len(), 1);
+        assert!(cache.take_prepared(2, "p", (0, 0, 1), (0, 0, 4, 4), true).is_empty());
+        // A removal in place reaches the retained table without a full copy.
+        let mut cache = PoseGeometryCache::default();
+        let prepared = Arc::new(PreparedMap::from([("a".to_string(),
+            crate::geometry_snapshot::Prepared::culled(Transform::default(), Arc::new(Vec::new())))]));
+        cache.store(3, "p", (0, 0, 1), (0, 0, 4, 4), true, Arc::clone(&prepared));
+        assert_eq!(Arc::strong_count(&prepared), 2);
+        cache.apply_removal(HashSet::from(["a".to_string()]), 4);
+        assert_eq!(Arc::strong_count(&prepared), 1, "unique slot edits mutate in place");
+        assert!(cache.take_prepared(4, "p", (0, 0, 1), (0, 0, 4, 4), true).is_empty());
+        set_reuse_enabled(None);
+    }
 
     fn polygon(points: &[[f64; 2]], closed: bool) -> Path {
         let mut path = Path::default();
