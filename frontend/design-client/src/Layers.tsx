@@ -382,6 +382,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   useEffect(() => {
     if (uiMode !== 'sketch') return
     const shortcut = (event: KeyboardEvent) => {
+      if (document.querySelector('.editor-shell[data-sketch-assets]')) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           event.getModifierState('AltGraph') || editor.state.busy || editor.interactionActive) return
       const focusList = event.code === 'KeyF' && event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey

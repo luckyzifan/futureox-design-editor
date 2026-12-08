@@ -174,7 +174,8 @@ import {
   type LocalRecord,
   type LocalEntry,
 } from './local-store'
-import { initializePicking } from './kernel/picking'
+import { RETAINED_DOCUMENT_RELEASE_MS } from './kernel/client'
+import { initializePicking, releaseResidentComponentBase } from './kernel/picking'
 import { warmFigCanvas } from './kernel/fig-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
@@ -908,6 +909,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     closeCommandSearch()
     closeShortcutReference(false)
   }, [uiMode])
+  useLayoutEffect(() => { setSketchComponents(false) }, [uiMode, s.doc.id])
+  useEffect(() => {
+    if (!showHome) return
+    const timer = window.setTimeout(() => {
+      desktopSession?.releaseRetainedDocumentMemory()
+      releaseResidentComponentBase()
+    }, RETAINED_DOCUMENT_RELEASE_MS)
+    return () => window.clearTimeout(timer)
+  }, [showHome, desktopSession, s.doc.id])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
   const [showCloudWorkspace, setShowCloudWorkspace] = useState(false)
@@ -1498,11 +1508,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         event.stopPropagation()
         return
       }
-      if ((!editable || componentSearchFocused) && onMac && event.ctrlKey && !event.metaKey && !event.altKey &&
+      // Sketch ⌃1/⌃2 is the Control key on every platform. Linux has no Command key,
+      // so the same Control chord opens the canvas and the components view there.
+      if ((!editable || componentSearchFocused) && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {
           event.preventDefault()
-          event.stopPropagation()
+          event.stopImmediatePropagation()
         }
         return
       }
@@ -1513,7 +1525,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         else if (event.altKey && event.code === 'KeyF') sketchComponentSearch.current?.focus({ preventScroll: true })
         else return
         event.preventDefault()
-        event.stopPropagation()
+        event.stopImmediatePropagation()
         return
       }
       if (editable) return
@@ -1677,7 +1689,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (!ready || !desktopSession) return
       if (uiMode === 'sketch' && assetCommand.current && !shortcutTargetOwnsKeyboard(document.activeElement)) {
         if (assetCommand.current(name)) return
-        // The canvas is unmounted. Never edit its retained selection from the asset browser.
+        // The canvas stays mounted and hidden. Never edit its retained selection from the asset browser.
         if (resolveDesktopEditorCommand(name) || name === 'sketch-select-next' || name === 'sketch-select-previous') return
       }
       // Native editor/text commands retain the dispatcher's focused-input routing.
@@ -2293,6 +2305,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-ui-mode={uiMode}
       data-cpu-only={desktop?.renderPolicy?.cpuOnly || renderExecutionPolicy.cpuOnly ? 'true' : undefined}
+      data-sketch-assets={sketchComponentsVisible ? '' : undefined}
       data-document-chooser={documentChooserActive || undefined}
       className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockOpen ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
       data-history-backend={editor.historyBackend} data-history-operation={editor.historyOperationMode} data-history-frame-bytes={editor.historyFrameBytes}
@@ -2776,13 +2789,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         />
       )}
       {!showHome && libraryWorkspace.bar}
-      {sketchComponentsVisible ? <main className="editor-workspace">
-        <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+      <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${figmaChromeHidden || !selectionShowsInspector ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
+        data-variables-active={variablesExpanded ? '' : undefined}>
+        {sketchComponentsVisible && <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
-          }} />
-      </main> : <main className={`editor-workspace ${hideLeftChrome ? 'hide-layers' : ''} ${figmaChromeHidden || !selectionShowsInspector ? 'hide-inspector' : ''} ${uiMinimized ? 'ui-minimized' : ''}`}
-        data-variables-active={variablesExpanded ? '' : undefined}>
+          }} />}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
           rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection}
             onFiles={libraryRailVisible(uiMode, libraryHostKind(desktopSession)) ? openPersistentLibrary : undefined}
@@ -2834,7 +2846,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized &&
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
-          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} renderPaused={showHome || sketchComponentsVisible} releaseRetainedSource={showHome} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
@@ -2875,7 +2887,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         {variablesVisible && <VariablesWorkspace editor={editor} floating={!variablesExpanded}
           onToggleFloating={() => setVariableWorkspace(state => state === 'expanded' ? 'floating' : 'expanded')}
           onClose={returnFromVariables} />}
-      </main>}
+      </main>
       <input ref={placeImageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
         onChange={e => {
           const files = [...(e.currentTarget.files || [])]

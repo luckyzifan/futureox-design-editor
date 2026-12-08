@@ -39,3 +39,15 @@ test('prepared bytes plus first delta preserve order, deletes and atomic failure
  assert.throws(()=>codec.encode({...delta,installJson:'{"nodes":[]}'}),/prepared document/)
  assert.equal(codec.encode(request(changed,4,3,changed)).json,JSON.stringify(changed))
 })
+test('reset drops the retained node mirror and the next install is small',()=>{
+ const codec=new ResidentDocumentCodec(2**20)
+ const large={name:'large',nodes:{n:{id:'n',text:'x'.repeat(50000)}}}
+ codec.encode(request(large))
+ assert.ok(codec.retainedBytes()>50000)
+ codec.reset()
+ assert.equal(codec.retainedBytes(),0)
+ assert.throws(()=>codec.encode(request({...large,name:'later'},2,1,large)),/CODEC_BASE_MISSING/)
+ const small={name:'small',nodes:{n:{id:'n'}}}
+ assert.equal(codec.encode(request(small)).json,JSON.stringify(small))
+ assert.ok(codec.retainedBytes()<1000)
+})

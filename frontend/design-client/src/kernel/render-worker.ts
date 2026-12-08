@@ -2102,6 +2102,19 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     } catch { /* malformed control envelope has no effect */ }
     return
   }
+  if (request.command === 'release-retained-document') {
+    const stub = '{"schemaVersion":2,"rasterProfile":"analytic","id":"released-layout","name":"released","pages":[{"id":"released-page","name":"page","children":[],"background":"#ffffff"}],"nodes":{}}'
+    void queue.run(async () => {
+      const kernels = lanes.releaseRetainedSources()
+      synchronizedAuthored.clear()
+      for (const pending of kernels) {
+        const kernel = await pending
+        if (!kernel) continue
+        try { await kernel.load_document(stub) } catch { /* The next admitted document replaces this lane. */ }
+      }
+    }, 0)
+    return
+  }
   if (request.command === 'cancel-preview') {
     terminalDiagnostics.record('cancel',{channel:channel==='interaction'?1:0,reasonCode:1,generation:previewGenerations[channel],fillGeneration:tileFillGeneration,activeRequestId:diagnosticRequestId,queueDepth:diagnosticQueueDepth})
     if (navigationJournal.recording) navigationJournal.record(10, { channel: channel === 'interaction' ? 1 : 0 })

@@ -496,6 +496,9 @@ async function serializePatchForWorker(
   return JSON.stringify(patch)
 }
 
+/** Home may keep the canvas mounted. After this idle, drop retained source copies. */
+export const RETAINED_DOCUMENT_RELEASE_MS = 1500
+
 export class KernelClient {
   private sourceCanvas = false
   private sourceSnapshotToken?: string
@@ -1357,6 +1360,18 @@ export class KernelClient {
       }
     })
     return result.finally(() => cleanup?.())
+  }
+  /** Drop retained document strings and the native source mirror. The worker and
+   * its display stay mounted so the next frame can reload the open document. */
+  releaseRetainedDocument() {
+    if (this.disposed) return
+    this.cancelPreview('canvas')
+    this.cancelPreview('interaction')
+    this.cancelTileFill()
+    this.documentSnapshot = undefined
+    this.interactionSnapshot = undefined
+    this.authoredPreparation.invalidate()
+    this.worker?.postMessage({ command: 'release-retained-document' })
   }
   dispose() {
     if (this.disposed) return
