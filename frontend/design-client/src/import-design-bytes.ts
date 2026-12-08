@@ -32,5 +32,10 @@ export async function importDesignBytes(bytes: Uint8Array, format: StructuredImp
     const { forma_decode_json } = await import('./generated/design-kernel/design_kernel')
     json = forma_decode_json(bytes)
   } else json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  return { document: validateDocument(JSON.parse(json)), warnings: [] }
+  const parsed = JSON.parse(json)
+  if (!binary && format === 'json') {
+    const { isWebClipperIr, importWebClipperIr } = await import('./import-web-ir')
+    if (isWebClipperIr(parsed)) return importWebClipperIr(parsed, name)
+  }
+  return { document: validateDocument(parsed), warnings: [] }
 }
