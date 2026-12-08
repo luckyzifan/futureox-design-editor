@@ -790,6 +790,10 @@ main {
   font-weight: 600;
   padding: 0 0 14px;
 }
+.field-grid > .labeled-select {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
 .labeled-select {
   display: flex;
   align-items: center;
@@ -798,10 +802,14 @@ main {
   color: #9598a5;
   justify-content: space-between;
   margin-top: 9px;
+  white-space: nowrap;
 }
 .labeled-select select {
   font-size: 10px;
-  width: 125px;
+  flex: 1 1 auto;
+  min-width: 96px;
+  max-width: 156px;
+  width: auto;
 }
 .check-row {
   display: flex;
@@ -1201,8 +1209,11 @@ footer button {
 }
 .file-menu kbd {
   margin-left: auto;
-  color: #b1acbc;
-  font-size: 10px;
+  color: #8f899c;
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: slashed-zero;
+  letter-spacing: 0.02em;
 }
 .menu-scrim {
   position: fixed;

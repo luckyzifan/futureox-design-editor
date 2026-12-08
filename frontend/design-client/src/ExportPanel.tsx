@@ -603,7 +603,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <figcaption>
                   {asset.width} × {asset.height} {asset.pdfVector ? 'pt' : 'px'}
                 </figcaption>
-                <a href={asset.url} download={asset.name}>
+                <a href={asset.url} download={asset.name} title={`${tx('下载', 'Download')} ${asset.name}`}>
                   {tx('下载', 'Download')} {asset.name}
                 </a>
               </figure>

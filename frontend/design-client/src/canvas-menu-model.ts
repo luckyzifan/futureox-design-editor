@@ -311,7 +311,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('toggle-rulers', '标尺', 'Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
     row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
-    row('set-tool-frame', '插入画板', 'Insert Artboard', 'insert'),
+    row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),
     row('set-tool-rectangle', '矩形', 'Rectangle', 'insert'),
     row('set-tool-ellipse', '椭圆', 'Oval', 'insert'),
     row('set-tool-text', '文本', 'Text', 'insert'),
