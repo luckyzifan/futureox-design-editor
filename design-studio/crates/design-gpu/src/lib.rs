@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 mod compositor;
 mod device;
+#[doc(hidden)]
+pub mod dx12_shader;
 mod exact_node_witness;
 pub mod tile_cache;
 pub mod tiled_host;
