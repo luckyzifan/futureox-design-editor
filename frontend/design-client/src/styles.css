@@ -2209,7 +2209,9 @@ footer button {
   background: var(--workspace-panel); color: var(--workspace-text); box-shadow: 0 6px 24px #18233026; }
 .layout-guide-popover-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
 .layout-guide-popover .layout-grid-editor { padding: 0; border: 0; }
+.properties-content .layout-guide-popover .field-grid,
 .layout-guide-popover .field-grid { grid-template-columns: minmax(0, 1fr); }
+.layout-guide-popover { overflow-x: hidden; }
 .layout-guide-popover .number-field { justify-content: space-between; }
 .layout-guide-popover .number-field > span { max-width: none; }
 .align-pad { display: grid; grid-template-columns: repeat(3, 16px); gap: 7px; width: fit-content; margin: 8px 0; padding: 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); }
