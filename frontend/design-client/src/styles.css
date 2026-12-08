@@ -578,7 +578,8 @@ main {
   pointer-events: auto;
   padding: 0;
 }
-.hidden-layer .layer-name {
+.hidden-layer .layer-name,
+.layer-row.inherited-lock .layer-name {
   opacity: 0.45;
 }
 .layer-footer {
@@ -720,6 +721,17 @@ main {
   overflow: auto;
   min-height: 0;
   flex: 1;
+}
+.inspector-edit-scope {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: transparent;
 }
 .inspector .frame-size-preset {
   display: block;

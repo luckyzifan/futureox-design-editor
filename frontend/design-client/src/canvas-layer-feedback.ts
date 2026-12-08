@@ -27,5 +27,5 @@ export function canvasLayerFeedback(document: DesignDocument, page: string, sele
     ? visible.size ? '部分所选图层已隐藏，仅显示可见图层' : '所选图层已隐藏，画布不显示'
     : unavailable ? '所选图层不在当前页面或已不存在'
       : locked.size ? '图层已锁定，仅显示选框' : null
-  return { ids, readOnly: locked.size > 0 || hidden > 0 || unavailable > 0, message }
+  return { ids, readOnly: locked.size > 0 || hidden > 0 || unavailable > 0, locked: locked.size > 0, message }
 }
