@@ -1,4 +1,5 @@
 import { dispatchEditorCommand } from './editor-commands'
+import { hasHiddenAncestor, hasLockedAncestor, isEffectivelyLocked } from './layer-lock'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { allowSketchLayerRename, dormantVariantSet } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
@@ -251,6 +252,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const [context, setContext] = useState<{ x: number; y: number; id: string } | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string | null; position: LayerDropPosition } | null>(null)
+  const sweep = useRef<{ pointer: number; kind: 'locked' | 'visible'; value: boolean; ids: string[]; session: number; page: string; document: string; revision: number } | null>(null)
+  const [sweepView, setSweepView] = useState<typeof sweep.current>(null)
   const [layerDropPage, setLayerDropPage] = useState<string>()
   const reveal = useRef<string | null>(null)
   const selectionAnchor = useRef<string | null>(null)
@@ -339,6 +342,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
       else if (plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
         editor.reparentMany(payload.ids, plan.parent, plan.before)
+      else if (!active.range) notifyLockedDrag(payload.ids)
     }
     cancelPointerDrag(true)
   }
@@ -578,6 +582,68 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
     return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), visualFlow)
   }
+  function notifyLockedDrag(ids: readonly string[]) {
+    const doc = editor.state.doc, map = editor.parentMap()
+    if (ids.some(id => isEffectivelyLocked(doc, id, map))) editor.notify(locale === 'en' ? 'Locked layers cannot be reordered' : '图层已锁定，无法调整层级')
+  }
+  function sweepAccepts(id: string, kind: 'locked' | 'visible', value: boolean) {
+    const node = editor.state.doc.nodes[id]
+    if (!node) return false
+    return node[kind] !== value
+  }
+  function activateLayerToggle(event: React.MouseEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
+    event.stopPropagation()
+    if (event.detail !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    const doc = editor.state.doc
+    const node = doc.nodes[id]
+    if (!node || (kind === 'locked' && !node.locked && hasLockedAncestor(doc, id, editor.parentMap()))) return
+    if (kind === 'locked') editor.update([id], { locked: !node.locked }, '切换锁定')
+    else editor.update([id], { visible: !node.visible }, '切换可见性')
+  }
+  function keepToggleActivationOnButton(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === ' ' || event.key === 'Enter') event.stopPropagation()
+  }
+  function beginSweep(event: React.PointerEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
+    event.stopPropagation()
+    event.preventDefault()
+    if (event.button !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    const node = editor.state.doc.nodes[id]
+    if (!node) return
+    if (kind === 'locked' && !node.locked && hasLockedAncestor(editor.state.doc, id, editor.parentMap())) return
+    const value = kind === 'locked' ? !node.locked : !node.visible
+    const next = { pointer: event.pointerId, kind, value, ids: [id], session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, revision: editor.state.version }
+    sweep.current = next
+    setSweepView(next)
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+  function moveSweep(event: React.PointerEvent<HTMLButtonElement>) {
+    const active = sweep.current
+    if (!active || event.pointerId !== active.pointer) return
+    const row = document.elementFromPoint?.(event.clientX, event.clientY)?.closest<HTMLElement>('[data-layer-id]')
+    const id = row?.dataset.layerId
+    if (!id || active.ids.includes(id) || !sweepAccepts(id, active.kind, active.value)) return
+    const next = { ...active, ids: [...active.ids, id] }
+    sweep.current = next
+    setSweepView(next)
+  }
+  function endSweep(event: React.PointerEvent<HTMLButtonElement>) {
+    const active = sweep.current
+    if (!active || event.pointerId !== active.pointer) return
+    sweep.current = null
+    setSweepView(null)
+    if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.document !== editor.state.doc.id || active.revision !== editor.state.version || !commitPendingEdits(editor)) return
+    const label = active.ids.length > 1
+      ? (active.kind === 'locked' ? '批量切换锁定' : '批量切换可见性')
+      : (active.kind === 'locked' ? '切换锁定' : '切换可见性')
+    editor.change(label, doc => {
+      for (const id of active.ids) {
+        const node = doc.nodes[id]
+        if (!node) continue
+        if (active.kind === 'locked') node.locked = active.value
+        else node.visible = active.value
+      }
+    })
+  }
   function collapseAllLayers() {
     const parents = editor.parentMap(s.doc), next = new Map<string, boolean>()
     for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
@@ -663,6 +729,13 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
           {rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
+              layerParents = editor.parentMap(s.doc),
+              ownLocked = sweepView?.kind === 'locked' && sweepView.ids.includes(id) ? sweepView.value : n.locked,
+              inheritedLocked = !ownLocked && hasLockedAncestor(s.doc, id, layerParents),
+              shownLocked = ownLocked || inheritedLocked,
+              ownVisible = sweepView?.kind === 'visible' && sweepView.ids.includes(id) ? sweepView.value : n.visible,
+              inheritedHidden = ownVisible && hasHiddenAncestor(s.doc, id, layerParents),
+              shownHidden = !ownVisible || inheritedHidden,
               selected = s.selection.includes(id),
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
@@ -728,7 +801,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 data-drop-position={drop?.id === id ? drop.position : undefined}
                 onPointerEnter={() => editor.hoverLayer(id, 'layers')}
                 onPointerLeave={() => editor.hoverLayer(null, 'layers')}
-                className={`layer-row ${selected ? 'selected' : ''} ${!n.visible ? 'hidden-layer' : ''}`}
+                className={`layer-row ${selected ? 'selected' : ''} ${shownHidden ? 'hidden-layer' : ''} ${inheritedLocked ? 'inherited-lock' : ''}`}
+                data-inherited-lock={inheritedLocked || undefined}
+                data-inherited-hidden={inheritedHidden || undefined}
                 style={{
                   position: 'absolute',
                   top: (start + offset) * rowHeight,
@@ -749,7 +824,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onPointerDown={event => {
                   if (event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
                   const selected = editor.state.selection.includes(id)
-                  const ids = selected ? editor.topSelection() : [id]
+                  const pressedLocked = isEffectivelyLocked(editor.state.doc, id, editor.parentMap())
+                  const ids = !pressedLocked && selected ? editor.topSelection() : [id]
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, ids), revision: editor.state.version,
                     pageSelection: uiMode === 'sketch' ? selected ? [...editor.state.selection] : [id] : undefined }
@@ -785,6 +861,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
                   const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (e.clientY - bounds.top) / bounds.height), plan = dropPlan(id, position)
                   if (source && payload && plan) editor.reparentMany(payload.ids, plan.parent, plan.before)
+                  else if (payload && !plan) notifyLockedDrag(payload.ids)
                   dragged.current = null; setDrop(null)
                 }}
                 onClick={(e) => { if (suppressClick.current) { e.preventDefault(); e.stopPropagation(); return }; choose(id, e.shiftKey, e.metaKey || e.ctrlKey) }}
@@ -854,31 +931,37 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 </span>}
                 <button
                   type="button"
-                  title={n.locked ? text.unlockLayer : text.lockLayer}
-                  aria-label={n.locked ? text.unlockLayer : text.lockLayer}
-                  aria-pressed={n.locked}
+                  data-layer-toggle="lock"
+                  title={inheritedLocked ? (locale === 'en' ? 'Locked by a parent' : '父级已锁定') : ownLocked ? text.unlockLayer : text.lockLayer}
+                  aria-label={inheritedLocked ? (locale === 'en' ? 'Locked by a parent' : '父级已锁定') : ownLocked ? text.unlockLayer : text.lockLayer}
+                  aria-pressed={shownLocked}
                   onDoubleClick={(event) => event.stopPropagation()}
-                  className={n.locked ? 'always' : ''}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    editor.update([id], { locked: !n.locked }, '切换锁定')
-                  }}
+                  className={shownLocked ? 'always' : ''}
+                  onClick={(event) => activateLayerToggle(event, id, 'locked')}
+                  onKeyDown={keepToggleActivationOnButton}
+                  onPointerDown={(event) => beginSweep(event, id, 'locked')}
+                  onPointerMove={moveSweep}
+                  onPointerUp={endSweep}
+                  onPointerCancel={() => { sweep.current = null; setSweepView(null) }}
                 >
-                  {n.locked ? <Lock size={11} /> : <Unlock size={11} />}
+                  {shownLocked ? <Lock size={11} /> : <Unlock size={11} />}
                 </button>
                 <button
                   type="button"
-                  title={n.visible ? text.hideLayer : text.showLayer}
-                  aria-label={n.visible ? text.hideLayer : text.showLayer}
-                  aria-pressed={!n.visible}
+                  data-layer-toggle="visible"
+                  title={ownVisible ? text.hideLayer : text.showLayer}
+                  aria-label={ownVisible ? text.hideLayer : text.showLayer}
+                  aria-pressed={!ownVisible}
                   onDoubleClick={(event) => event.stopPropagation()}
-                  className={!n.visible ? 'always' : ''}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    editor.update([id], { visible: !n.visible }, '切换可见性')
-                  }}
+                  className={!ownVisible ? 'always' : ''}
+                  onClick={(event) => activateLayerToggle(event, id, 'visible')}
+                  onKeyDown={keepToggleActivationOnButton}
+                  onPointerDown={(event) => beginSweep(event, id, 'visible')}
+                  onPointerMove={moveSweep}
+                  onPointerUp={endSweep}
+                  onPointerCancel={() => { sweep.current = null; setSweepView(null) }}
                 >
-                  {n.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                  {ownVisible ? <Eye size={12} /> : <EyeOff size={12} />}
                 </button>
               </div>
             )
