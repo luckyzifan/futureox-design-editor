@@ -11,6 +11,8 @@ import { selectionSizeLabel } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
+import { TextPathHandlesSvg } from './TextPathOverlay'
+import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance, type TextPathPolyline } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -299,6 +301,7 @@ type Drag = {
   hotspotBounds?: Bounds
   parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter'
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
+  textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }
   materialFill?: number
   materialStop?: number
   blurEndpoint?: 'start' | 'end'
@@ -3824,6 +3827,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if(d.kind==='pivot'){setOrigin(originFromWorld(p),true);return}
     if (d.kind === 'parameter' && d.node) {
       if (!d.sampledMovement) return
+      if (d.textPath && d.node.textPath) {
+        if (p.x === d.start.x && p.y === d.start.y) { editor.preview({}); return }
+        const gesture = d.textPath, binding = d.node.textPath
+        const at = apply(gesture.inverse, p), from = apply(gesture.inverse, d.start)
+        const dx = at.x - from.x, dy = at.y - from.y
+        const projected = gesture.mode === 'offset' ? projectPointOntoTextPathPolyline(gesture.polyline, at) : null
+        const next = gesture.mode === 'offset'
+          ? projected && { ...binding, offset: Math.min(1e7, projected.offset) }
+          : { ...binding, normal: Math.max(-1e7, Math.min(1e7, binding.normal + dx * gesture.normal.x + dy * gesture.normal.y)) }
+        if (next) editor.preview({ [d.node.id]: { textPath: next } })
+        return
+      }
       if (d.spatial && d.node.spatial?.pose) {
         if (p.x === d.start.x && p.y === d.start.y) { editor.preview({}); return }
         const { handle, plane, pivot } = d.spatial
@@ -4734,6 +4749,28 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
   }
   const penMatrix = pen?.id ? worldMatrix(state.doc, pen.id) : identity()
+  const textPathNode = useMemo(() => {
+    if (state.tool !== 'select' || state.selection.length !== 1 || textEdit || hidePanChrome || ownedDrag) return null
+    const candidate = state.doc.nodes[state.selection[0]]
+    return candidate && !candidate.locked && candidate.kind === 'text' && candidate.textPath ? candidate : null
+  }, [state.tool, state.selection, state.doc, textEdit, hidePanChrome, ownedDrag])
+  const startTextPathHandleDrag = (nodeId: string, mode: 'offset' | 'normal', event: React.PointerEvent<SVGElement>) => {
+    if (event.button !== 0 || editor.interactionActive || !commitPendingEdits(editor)) return
+    const initial = editor.state.doc.nodes[nodeId], binding = initial?.textPath
+    if (!binding || initial.locked) return
+    const matrix = worldMatrix(editor.state.doc, nodeId)
+    if (Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]) < 1e-12) return
+    const nodeInv = inverse(matrix)
+    if (!nodeInv.every(Number.isFinite)) return
+    const polyline = buildTextPathPolyline(binding.network, binding.reverse)
+    const sample = sampleTextPathAtDistance(binding.network, binding.offset, binding.normal, binding.reverse, polyline)
+    if (!sample) return
+    start(event, 'parameter', undefined, nodeId)
+    const gesture = drag.current
+    if (gesture?.kind !== 'parameter' || gesture.node?.id !== nodeId) return
+    gesture.textPath = { mode, polyline, inverse: nodeInv, normal: sample.normalVec }
+    editor.begin(mode === 'offset' ? '沿路径偏移' : '路径基线偏移')
+  }
   const penLocalCursor = pen && cursor ? (pen.id ? apply(inverse(penMatrix), cursor) : cursor) : null
   const affordance = pen && penLocalCursor ? penAffordance(pen, penKeys.shift && pen.last ? (() => {
     const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
@@ -6221,6 +6258,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 return <path d={penCurvePath(from, pen.outgoing, aim)} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
               })()}
             </g>
+          )}
+          {textPathNode && (
+            <TextPathHandlesSvg
+              node={textPathNode}
+              matrix={worldMatrix(state.doc, textPathNode.id)}
+              zoom={zoom}
+              locale={locale}
+              onDragStartOffset={e => startTextPathHandleDrag(textPathNode.id, 'offset', e)}
+              onDragNormalOffset={e => startTextPathHandleDrag(textPathNode.id, 'normal', e)}
+              onFlipDirection={() => {
+                if (editor.interactionActive || !commitPendingEdits(editor)) return
+                editor.update([textPathNode.id], target => {
+                  if (target.textPath) target.textPath.reverse = !target.textPath.reverse
+                }, '翻转路径文字方向')
+              }}
+            />
           )}
           {hotspots.map(entry => <rect key={entry.id} data-testid="prototype-hotspot" transform={matrixString(entry.matrix)}
               width={state.doc.nodes[entry.id].width} height={state.doc.nodes[entry.id].height} fill="none"
