@@ -1,7 +1,7 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import type { Editor, Tool } from './engine'
 import { editableNetwork } from './editable-network'
-import { matrixString } from './geometry'
+import { add, matrixString, sub } from './geometry'
 import type { DesignNode, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { rotateCopiesTargetIsCurrent } from './sketch-rotate-copies'
@@ -136,13 +136,15 @@ export function RotateCopiesPreviewOverlay({
   editor,
   preview,
   zoom,
-  onStartDragPivot,
+  pivotPoint,
+  onMovePivot,
   locale,
 }: {
   editor: Editor
   preview: RotateCopiesPreviewState
   zoom: number
-  onStartDragPivot: (e: React.PointerEvent<SVGGElement>, center: Point) => void
+  pivotPoint: (event: React.PointerEvent<SVGGElement>) => Point
+  onMovePivot: (center: Point) => void
   locale: 'zh-CN' | 'en'
 }) {
   const current = rotateCopiesTargetIsCurrent(editor, preview.target)
@@ -150,8 +152,22 @@ export function RotateCopiesPreviewOverlay({
     () => (current ? computeRotateCopyPreviewOutlines(preview.target, preview.copies, preview.center) : []),
     [current, preview.target, preview.copies, preview.center],
   )
+  const pivotDrag = useRef<{ pointer: number; center: Point; grab: Point } | null>(null)
   if (!current || !items.length) return null
   const c = preview.center
+  const move = (event: React.PointerEvent<SVGGElement>) => {
+    const active = pivotDrag.current
+    if (active?.pointer !== event.pointerId) return
+    event.stopPropagation()
+    onMovePivot(add(active.center, sub(pivotPoint(event), active.grab)))
+  }
+  const cancel = (event: React.PointerEvent<SVGGElement>) => {
+    const active = pivotDrag.current
+    if (active?.pointer !== event.pointerId) return
+    event.stopPropagation()
+    pivotDrag.current = null
+    onMovePivot(active.center)
+  }
   return (
     <g data-testid="rotate-copies-preview-overlay">
       {items.map(item => (
@@ -184,8 +200,19 @@ export function RotateCopiesPreviewOverlay({
         style={{ cursor: 'move' }}
         onPointerDown={e => {
           e.stopPropagation()
-          onStartDragPivot(e, c)
+          if (e.button !== 0 || !e.isPrimary || pivotDrag.current) return
+          e.preventDefault()
+          e.currentTarget.setPointerCapture(e.pointerId)
+          pivotDrag.current = { pointer: e.pointerId, center: c, grab: pivotPoint(e) }
         }}
+        onPointerMove={move}
+        onPointerUp={e => {
+          if (pivotDrag.current?.pointer !== e.pointerId) return
+          move(e)
+          pivotDrag.current = null
+        }}
+        onPointerCancel={cancel}
+        onLostPointerCapture={cancel}
       >
         <circle r={12 / zoom} fill="transparent" pointerEvents="all" />
         <circle r={6 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5 / zoom} />

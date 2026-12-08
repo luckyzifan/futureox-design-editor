@@ -94,25 +94,25 @@ describe('vector network multi-edge branching and statistics', () => {
 describe('scissors hover segment hit detection', () => {
   test('detects hovered edge segment within 8 screen pixels and ignores distant points', () => {
     const { doc, shape } = makeNetworkDoc()
-    const entries = [{ id: shape.id, matrix: worldMatrix(doc, shape.id) }]
+    const matrix = worldMatrix(doc, shape.id)
 
     // Top edge e0 runs in world space from (40, 60) to (140, 60)
-    const hit = findScissorsHoverSegment(doc, entries, { x: 90, y: 63 }, 1, shape.id)
+    const hit = findScissorsHoverSegment(shape, matrix, { x: 65, y: 63 }, 1)
     expect(hit).not.toBeNull()
     expect(hit!.nodeId).toBe(shape.id)
     expect(hit!.edgeId).toBe('e0')
-    expect(hit!.cutPointWorld.x).toBeCloseTo(90, 2)
+    expect(hit!.cutPointWorld.x).toBeCloseTo(65, 2)
     expect(hit!.cutPointWorld.y).toBeCloseTo(60, 2)
-    expect(hit!.parameter).toBeCloseTo(0.5, 2)
+    expect(hit!.parameter).toBeCloseTo(0.25, 2)
     expect(hit!.d).toContain('M0,0')
 
     // Too far away (> 8px at zoom=1) returns null
-    const miss = findScissorsHoverSegment(doc, entries, { x: 90, y: 80 }, 1, shape.id)
+    const miss = findScissorsHoverSegment(shape, matrix, { x: 90, y: 80 }, 1)
     expect(miss).toBeNull()
 
     // Locked or invisible layers are ignored
     shape.locked = true
-    expect(findScissorsHoverSegment(doc, entries, { x: 90, y: 60 }, 1, shape.id)).toBeNull()
+    expect(findScissorsHoverSegment(shape, matrix, { x: 90, y: 60 }, 1)).toBeNull()
   })
 })
 

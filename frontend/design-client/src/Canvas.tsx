@@ -12,7 +12,7 @@ import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
 import { RotateCopiesPreviewOverlay, ScissorsHoverOverlay, VectorEditBar } from './VectorEditOverlay'
-import { findScissorsHoverSegment, isVectorEditableNode, updateRotateCopiesCenter, useRotateCopiesPreview, vertexDegree } from './vector-editing-depth'
+import { findScissorsHoverSegment, isVectorEditableNode, updateRotateCopiesCenter, useRotateCopiesPreview, vectorVertexDegrees } from './vector-editing-depth'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -1361,26 +1361,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
   const rotateCopiesPreview = useRotateCopiesPreview(editor)
-  const startRotateCopiesPivotDrag = (event: React.PointerEvent<SVGGElement>) => {
-    event.preventDefault()
-    const movePivot = (moveEvent: PointerEvent) => {
-      if (!host.current) return
-      const rect = host.current.getBoundingClientRect()
-      const next = screenToWorld(displayViewRef.current, {
-        x: moveEvent.clientX - rect.left,
-        y: moveEvent.clientY - rect.top,
-      })
-      updateRotateCopiesCenter(editor, next)
-    }
-    const stopPivot = () => {
-      window.removeEventListener('pointermove', movePivot)
-      window.removeEventListener('pointerup', stopPivot)
-      window.removeEventListener('pointercancel', stopPivot)
-    }
-    window.addEventListener('pointermove', movePivot)
-    window.addEventListener('pointerup', stopPivot)
-    window.addEventListener('pointercancel', stopPivot)
-  }
   const [penShift, setPenShift] = useState(false)
   const prototypeTab = usePrototypeTab()
   const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype'
@@ -4608,6 +4588,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
     try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editableNetwork(n,uiMode === 'sketch') } : null}catch{return null}
   }, [state.tool, state.selection, state.doc, uiMode])
+  const vectorDegrees = useMemo(() => vectorNode && vectorVertexDegrees(vectorNode.network), [vectorNode])
   const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
@@ -4703,15 +4684,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const penMatrix = pen?.id ? worldMatrix(state.doc, pen.id) : identity()
   const scissorsHover = useMemo(() => {
-    if (state.tool !== 'cut' || !cursor || hidePanChrome || ownedDrag) return null
-    return findScissorsHoverSegment(
-      state.doc,
-      entries,
-      cursor,
-      zoom,
-      state.selection.length === 1 ? state.selection[0] : null,
-    )
-  }, [state.tool, state.doc, state.selection, entries, cursor, zoom, hidePanChrome, ownedDrag])
+    if (state.tool !== 'cut' || !cursor || hidePanChrome || ownedDrag || !displayedSnapshot) return null
+    const id = displayedHit(cursor, true)
+    const node = id ? state.doc.nodes[id] : undefined
+    const entry = id ? currentScene.entry(id) : undefined
+    return node && entry ? findScissorsHoverSegment(node, entry.matrix, cursor, zoom) : null
+  }, [state.tool, state.doc, currentScene, displayedSnapshot, cursor, zoom, hidePanChrome, ownedDrag])
   const vectorBarNode = useMemo(() => {
     if (!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || state.selection.length !== 1) return null
     const candidate = state.doc.nodes[state.selection[0]]
@@ -5994,7 +5972,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               ))}
               {vectorNode.network.vertices.map((v) => {
                 const mode = explicitCurveMode(vectorNode.network!, v.id)
-                const degree = vertexDegree(vectorNode.network!, v.id)
+                const degree = vectorDegrees?.get(v.id) ?? 0
                 const accent = selectionColor
                 return (
                 <React.Fragment key={v.id}>
@@ -6178,7 +6156,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               editor={editor}
               preview={rotateCopiesPreview}
               zoom={zoom}
-              onStartDragPivot={startRotateCopiesPivotDrag}
+              pivotPoint={event => screenToWorld(displayViewRef.current, screenPoint(event))}
+              onMovePivot={center => updateRotateCopiesCenter(editor, center)}
               locale={locale}
             />
           )}

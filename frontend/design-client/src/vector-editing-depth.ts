@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { Editor } from './engine'
-import { editableNetwork } from './editable-network'
-import { apply, around, boxPoints, edgeD, inverse, multiply, rotate, worldMatrix } from './geometry'
-import { uid, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
-import { penSegmentHit } from './pen-geometry'
+import { apply, around, boxPoints, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
+import { uid, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { validRotateCopies, type SketchRotateCopiesTarget } from './sketch-rotate-copies'
+import { vectorTool } from './utility-tools'
 
 export const VECTOR_EDITABLE_KINDS = new Set<DesignNode['kind']>([
   'vector',
@@ -35,12 +34,17 @@ export type VectorNetworkStats = {
   filledFaceCount: number
 }
 
-export function vectorNetworkStats(network: Network): VectorNetworkStats {
+export function vectorVertexDegrees(network: Network): ReadonlyMap<string, number> {
   const degrees = new Map<string, number>()
   for (const edge of network.edges) {
     degrees.set(edge.from, (degrees.get(edge.from) ?? 0) + 1)
     degrees.set(edge.to, (degrees.get(edge.to) ?? 0) + 1)
   }
+  return degrees
+}
+
+export function vectorNetworkStats(network: Network): VectorNetworkStats {
+  const degrees = vectorVertexDegrees(network)
   const hubVertexIds: string[] = []
   for (const vertex of network.vertices) {
     if ((degrees.get(vertex.id) ?? 0) >= 3) hubVertexIds.push(vertex.id)
@@ -91,78 +95,37 @@ export type ScissorsHoverHit = {
   parameter: number
 }
 
-export type ScissorsSceneEntry = {
-  id: string
-  matrix: Matrix
-}
-
-/** Pure JS hover segment resolver for the Scissors (`cut`) tool. Uses top-down
- * visual order (checking the preferred selected node first) and stays within
- * the exact same 8 screen-pixel tolerance as Rust `vectorTool(..., 'cut')`. */
+/** Uses the same picked node, local coordinates and kernel query as cut. */
 export function findScissorsHoverSegment(
-  doc: DesignDocument,
-  entries: readonly ScissorsSceneEntry[],
+  node: DesignNode,
+  matrix: Matrix,
   worldPoint: Point,
   zoom: number,
-  preferredId?: string | null,
 ): ScissorsHoverHit | null {
-  if (!Number.isFinite(worldPoint.x) || !Number.isFinite(worldPoint.y) || !Number.isFinite(zoom) || zoom <= 0) {
-    return null
-  }
-  const threshold = 8 / zoom
-  const ordered: ScissorsSceneEntry[] = []
-  const seen = new Set<string>()
-  if (preferredId) {
-    const preferred = entries.find(e => e.id === preferredId)
-    if (preferred) {
-      ordered.push(preferred)
-      seen.add(preferred.id)
-    }
-  }
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]
-    if (!seen.has(entry.id)) {
-      ordered.push(entry)
-      seen.add(entry.id)
-    }
-  }
-  for (const entry of ordered) {
-    const node = doc.nodes[entry.id]
-    if (!isVectorEditableNode(node) || !node.visible) continue
-    if (!entry.matrix.every(Number.isFinite)) continue
-    let network: Network
-    try {
-      network = editableNetwork(node)
-    } catch {
-      continue
-    }
-    const inv = inverse(entry.matrix)
-    if (!inv.every(Number.isFinite)) continue
-    const local = apply(inv, worldPoint)
-    const scaleX = Math.hypot(entry.matrix[0], entry.matrix[1])
-    const scaleY = Math.hypot(entry.matrix[2], entry.matrix[3])
-    const scale = Math.max(Math.min(scaleX, scaleY), 1e-4)
-    const hit = penSegmentHit(network, local, threshold / scale)
-    if (!hit) continue
-    const edge = network.edges.find(e => e.id === hit.edgeId)
-    if (!edge) continue
+  if (!isVectorEditableNode(node) || !node.visible || !matrix.every(Number.isFinite) ||
+      !Number.isFinite(zoom) || zoom <= 0) return null
+  try {
+    const local = apply(inverse(matrix), worldPoint)
+    const { network, edge: edgeId, distance, parameter } = vectorTool(node, 'nearest', local)
+    if (distance > 8 / zoom) return null
+    const edge = network.edges.find(e => e.id === edgeId)
+    if (!edge) return null
     const a = network.vertices.find(v => v.id === edge.from)
     const d = network.vertices.find(v => v.id === edge.to)
-    if (!a || !d) continue
-    const cutPointLocal = cubicAt(a, edge.c1 || a, edge.c2 || d, d, hit.t)
-    const cutPointWorld = apply(entry.matrix, cutPointLocal)
-    if (Math.hypot(cutPointWorld.x - worldPoint.x, cutPointWorld.y - worldPoint.y) > threshold * 1.15) continue
+    if (!a || !d) return null
+    const cutPointLocal = edge.c1 || edge.c2 ? cubicAt(a, edge.c1 || a, edge.c2 || d, d, parameter) : lerp(a, d, parameter)
     return {
       nodeId: node.id,
-      edgeId: edge.id,
-      matrix: entry.matrix,
+      edgeId,
+      matrix,
       d: edgeD(network, edge, false, true),
       cutPointLocal,
-      cutPointWorld,
-      parameter: hit.t,
+      cutPointWorld: apply(matrix, cutPointLocal),
+      parameter,
     }
+  } catch {
+    return null
   }
-  return null
 }
 
 export type RotateCopyPreviewItem = {
