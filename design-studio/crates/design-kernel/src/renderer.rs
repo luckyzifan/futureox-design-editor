@@ -1923,6 +1923,9 @@ impl Engine {
             let changes_linear_transform = old.transform.0[..4] != next.transform.0[..4];
             if index.in_sketch_mask_chain(id) &&
                 !crate::sketch_masks::stable_consumer_translation(source, parents, patch) &&
+                !crate::sketch_masks::stable_mask_owner_pose(
+                    source, resolved, parents, &index.sketch_mask_owners, id,
+                ) &&
                 (patch.nodes.len() != 1 || !crate::sketch_masks::stable_bitmap_pose(
                     source, resolved, parents, id, affine && changes_linear_transform,
                 )) {
