@@ -64,8 +64,10 @@ function assertFixed(data) {
     assert.match(shot.gridColumn, /1 \/ -1/)
     const enabled = shot.buttons.filter(button => !button.disabled)
     assert.equal(enabled.length, 5, JSON.stringify(enabled.map(button => button.label)))
+    // The shell strip serves Figma. Sketch uses its sidebar document list.
+    const shellTabsInteractive = shot.mode === 'figma'
     for (const button of enabled) {
-      assert.equal(button.centerHit, true, `${shot.mode} ${shot.locale} ${shot.requestedWidth} ${button.label} -> ${button.hit}`)
+      assert.equal(button.centerHit, shellTabsInteractive, `${shot.mode} ${shot.locale} ${shot.requestedWidth} ${button.label} -> ${button.hit}`)
       assert.equal(button.centerInsideNav, true, button.label)
     }
   }
@@ -103,7 +105,8 @@ function assertFixed(data) {
       same(shot.resumed.navWidth, shot.resumed.innerWidth, `resumed ${shot.mode} ${shot.locale}`)
       const enabled = shot.resumed.buttons.filter(button => !button.disabled)
       assert.equal(enabled.length, 5)
-      for (const button of enabled) assert.equal(button.centerHit, true, `${shot.locale} ${button.label} -> ${button.hit}`)
+      const shellTabsInteractive = shot.mode === 'figma'
+      for (const button of enabled) assert.equal(button.centerHit, shellTabsInteractive, `${shot.mode} ${shot.locale} ${button.label} -> ${button.hit}`)
     }
   }
   for (const shot of data.saved) {
