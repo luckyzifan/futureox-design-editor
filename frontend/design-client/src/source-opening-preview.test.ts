@@ -55,6 +55,15 @@ test('a fit overview refines visible boards by default and scopes to the active 
   expect(selected).toContain(0);expect(selected.length).toBeLessThan(18)
   expect(visibleMaterialDetail(source,{x:0,y:0,zoom:4},800,600,2,'B')).toEqual([])
 })
+test('large artboards fitting the viewport refine automatically instead of staying on catalogue thumbnails',()=>{
+  const boards=[
+    {key:'preview-0',id:'a1',name:'111-1',kind:'artboard',pageId:'p1',pageName:'111',source:{x:0,y:0,width:1920,height:1080},placed:{x:0,y:0,width:1920,height:1080},bytes:200_000},
+    {key:'preview-1',id:'a2',name:'111-2',kind:'artboard',pageId:'p1',pageName:'111',source:{x:2020,y:0,width:1920,height:1080},placed:{x:2020,y:0,width:1920,height:1080},bytes:200_000},
+  ]
+  const largeFit:OpeningView={owner:source.owner,bounds:{x:0,y:0,width:3940,height:1080},pages:[['p1','111',2]],items:boards,
+    images:new Map([[0,'thumb-0'],[1,'thumb-1']]),finished:true,cacheHit:false,rendered:2}
+  expect(visibleMaterialDetail(largeFit,{x:40,y:308,zoom:0.218},940,852,2)).toEqual([0,1])
+})
 test('a tall artboard that fits on screen still refines when its base thumbnail is blurry',()=>{
   const tall={key:'preview-0',id:'tall',name:'S7 Dual Plus',kind:'artboard',pageId:'S7',pageName:'S7',
     source:{x:0,y:0,width:1920,height:12084},placed:{x:0,y:0,width:1920,height:12084},bytes:1_000_000}

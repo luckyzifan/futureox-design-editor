@@ -28,6 +28,7 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
       onWindowLimitRef.current?.(message)
     }
     let owner:LargeDocumentOwner|undefined, pages:OpeningPage[]=[], cursor=0, detailCursor=0, finished=false, lastDisplay:SourceCanvasSnapshot|undefined
+    let catalogueItems:SourceCanvasItem[]=[]
     const items:SourceCanvasItem[]=[], images=new Map<number,string>(),baseImages=new Map<number,string>(),refined=new Map<number,number>()
     const poll=async()=>{
       if(!live||inFlight)return
@@ -46,6 +47,7 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
           owner=reply.owner; if(reply.pages)pages=reply.pages
           if(reply.offset!==items.length || reply.cursor!==cursor+reply.images.length)throw Error('Invalid material preview batch')
           items.push(...reply.items);cursor=reply.cursor
+          if(reply.items.length)catalogueItems=items.slice()
           for(const {index,png} of reply.images){
             const src='data:image/png;base64,'+png
             baseImages.set(index,src)
@@ -78,7 +80,7 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
           // an image only appears once its placement row has arrived.
           const prefixReady=items.length>0&&[...images.keys()].some(index=>index<items.length)
           if((items.length===reply.total||prefixReady) && (displayChanged || reply.items.length || reply.images.length || reply.detail || evicted || reply.finished!==finished || !reply.total))
-            setValue({generation,view:{owner,bounds:reply.bounds,items:[...items],pages,materialDisplay:display,images:new Map(images),finished:reply.finished&&items.length===reply.total,cacheHit:reply.cacheHit,rendered:reply.rendered}})
+            setValue({generation,view:{owner,bounds:reply.bounds,items:catalogueItems,pages,materialDisplay:display,images:new Map(images),finished:reply.finished&&items.length===reply.total,cacheHit:reply.cacheHit,rendered:reply.rendered}})
           finished=reply.finished
           if(reply.finished&&!reply.indexing&&!reply.moreDetails&&!reply.detailPending&&!reply.detail&&items.length===reply.total){
             delay=undefined
@@ -118,7 +120,7 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
     focus:(pageId?:string,material?:number,opening=false)=>{if(priority.current.material!==material)focusedAt.current=opening?performance.now():-Infinity;priority.current={pageId,material};wake.current()}}
 }
 
-const MAX_BASE_THUMB_SIDE = 176
+const MAX_BASE_THUMB_SIDE = 384
 const MAX_MATERIAL_DETAIL_ROOTS = 32
 const MIN_DETAIL_DEVICE_SIDE = 24
 const FALLBACK_OVERSIZED_PAGE_ROOTS = 16
@@ -147,16 +149,23 @@ export function catalogueBaseSide(items: readonly SourceCanvasItem[]) {
  * precise native surface use the same packed world bounds and editor camera. */
 export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, width:number, height:number, dpr:number,
   pageId?:string, focused?:number) {
-  const visible:{index:number;area:number;missing:boolean;undersampled:boolean;priority:number}[]=[]
-  const baseSide = catalogueBaseSide(source.items)
-  const screenScale = view.zoom * dpr
+  const visible:{index:number;area:number;screenSide:number}[]=[]
   for (let i=0;i<source.items.length;i++){
     const item=source.items[i];if(pageId&&item.pageId!==pageId)continue
     const b=item.placed,x=b.x*view.zoom+view.x,y=b.y*view.zoom+view.y,w=b.width*view.zoom,h=b.height*view.zoom
     const dx=Math.min(width,x+w)-Math.max(0,x),dy=Math.min(height,y+h)-Math.max(0,y)
     if(dx<=0||dy<=0)continue
     if(i===focused) return [i]
-    const src=source.images.get(i)
+    visible.push({index:i,area:dx*dy,screenSide:Math.max(w,h)*dpr})
+  }
+  // Small viewports can refine all visible boards without ranking thumbnails.
+  if(visible.length<=MAX_MATERIAL_DETAIL_ROOTS)return visible.map(v=>v.index)
+
+  const baseSide = catalogueBaseSide(source.items)
+  const screenScale = view.zoom * dpr
+  const ranked=visible.map(({index,area,screenSide})=>{
+    const b=source.items[index].placed
+    const src=source.images.get(index)
     const missing=source.finished&&!src
     const actualThumb=thumbnailScale(src,b)
     const expectedBase=Math.min(1,baseSide/Math.max(1,b.width,b.height))
@@ -165,20 +174,15 @@ export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, w
     // native WebGPU refinement back to a thumbnail.
     const baseScale=actualThumb!==undefined&&actualThumb>0?Math.min(actualThumb,expectedBase):expectedBase
     const blurRatio=screenScale/Math.max(1e-6,baseScale)
-    const undersampled=blurRatio>1.05&&Math.max(w,h)*dpr>=MIN_DETAIL_DEVICE_SIDE
-    const area=dx*dy
+    const undersampled=blurRatio>1.05&&screenSide>=MIN_DETAIL_DEVICE_SIDE
     const priority=(missing?1e12:0)+(undersampled?area*blurRatio:area)
-    visible.push({index:i,area,missing,undersampled,priority})
-  }
-  if(!visible.length)return []
-  // When every visible artboard fits within the bounded 32-material native
-  // scope, refine all of them automatically so default display is exact WebGPU.
-  if(visible.length<=MAX_MATERIAL_DETAIL_ROOTS)return visible.map(v=>v.index).sort((a,b)=>a-b)
+    return {index,missing,undersampled,priority}
+  })
   // On dense pages (>32 visible boards), refine missing and under-sampled
   // boards first (ranked by blur ratio * screen area), capping at 32 so
   // conversion stays bounded and responsive.
-  const needed=visible.filter(v=>v.missing||v.undersampled)
-  const pool=needed.length?needed:visible
+  const needed=ranked.filter(v=>v.missing||v.undersampled)
+  const pool=needed.length?needed:ranked
   const limit=needed.length?MAX_MATERIAL_DETAIL_ROOTS:FALLBACK_OVERSIZED_PAGE_ROOTS
   return pool.sort((a,b)=>b.priority-a.priority||a.index-b.index).slice(0,limit).map(v=>v.index).sort((a,b)=>a-b)
 }

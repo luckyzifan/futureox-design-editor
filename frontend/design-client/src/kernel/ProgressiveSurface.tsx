@@ -1709,13 +1709,19 @@ export function ProgressiveSurfaceImpl(
       return !!repair && repair.contract === contract && sameContent() && latestContext.current.visible !== false &&
         repair.width === latest.width && repair.height === latest.height && repair.dpr === latest.dpr && !latest.suspended
     }
+    const atomicViewportRefine = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
+    // Desktop WebGPU with atomic exact refinement renders all visible exact
+    // native-DPR tiles in one batch and swaps them atomically. Skip a separate
+    // sub-1x startup/cold continuity pass so cold open goes straight to crisp
+    // exact pixels without flashing or paying for a throwaway blurry render.
+    const directDesktopExactStartup = residentDisplay && renderExecutionPolicy.desktopDisplay && backend === 'webgpu' && atomicViewportRefine
     // A new document with no pixels gets one complete viewport preview before
     // progressive detail. Revisited cameras and edits with retained coverage
     // do not pay for a second full-scene render.
     const hasCurrentIntersectingTile = () => [...tileRef.current.values()].some(tile =>
       tile.document === doc && tile.revision === contract.revision &&
       ready.current.has(tile.key) && tileIntersectsView(tile, requestedView, { width, height }))
-    const needsStartupPreview = !sharpNavigation && !nativeVisibleTiles && singleCanvas && !hdrCompositing && !props.grid && !props.checkerboard &&
+    const needsStartupPreview = !directDesktopExactStartup && !sharpNavigation && !nativeVisibleTiles && singleCanvas && !hdrCompositing && !props.grid && !props.checkerboard &&
       !props.pixelPreview && !reusableFrame && !retainedEditViewport && startupPreviewAttempt.current !== contract &&
       !hasCurrentIntersectingTile()
     // After high-zoom input stops, an unfinished optional filtered capture
@@ -1901,7 +1907,6 @@ export function ProgressiveSurfaceImpl(
         requestedDensity: view.zoom * dpr, sampledDensity: Math.min(...reused.map(tile => tile.zoom)),
         cacheHits: reused.length, cacheMisses: 0 })
     }
-    const atomicViewportRefine = import.meta.env.VITE_DESIGN_ATOMIC_VIEWPORT_REFINE !== '0'
     const physW = Math.ceil(width * dpr), physH = Math.ceil(height * dpr)
     const physicalCamera = { x: view.x * dpr, y: view.y * dpr, zoom: view.zoom * dpr }
     // Unmanaged analytic pages with visible filtering effects rely on crop-anchored
@@ -3527,9 +3532,12 @@ export function ProgressiveSurfaceImpl(
         // zoom-out viewport. Admit one bounded continuity capture at any zoom,
         // distinct from low-zoom LOD and final/native sampling policy. No retry
         // ladder progressively degrades it; exact repair follows immediately.
-        const continuityAllowed = !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
+        const coldDesktopExactStartup = directDesktopExactStartup && !reusableFrame && !displayed && !hasCurrentIntersectingTile()
+        const continuityAllowed = !coldDesktopExactStartup && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
           !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.interaction?.active
-        const previewDensity = navigationPreviewDensity(dpr, width, height)
+        const previewDensity = residentDisplay && renderExecutionPolicy.desktopDisplay && backend === 'webgpu'
+          ? navigationPreviewDensity(dpr, width, height, false, requestedView.zoom)
+          : navigationPreviewDensity(dpr, width, height)
         // Revealing a selection at the opening zoom already has a retained
         // frame and the primed page. Fill the exact tiles once when a whole
         // viewport capture would repeat work at the same sampling density.
@@ -3609,7 +3617,7 @@ export function ProgressiveSurfaceImpl(
         // Do not rasterize another coarse frame before starting missing detail.
         const retainedCoverage = reusableFrame && displayed &&
           tilesCoverBounds([...displayed.residents.values()], viewport, displayed.rasterScale)
-        if (displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
+        if (!directDesktopExactStartup && displayed && allowsReducedSampling(view.zoom) && lodActive && !retainedCoverage && !hasCoverage && !currentCoverage()) {
           try {
             // Coarse bucket layer first: a world-aligned grid (phase 0) whose
             // camera view is rescaled into the bucket's pixel space, so the
@@ -4483,7 +4491,7 @@ export function ProgressiveSurfaceImpl(
           )
         })}
       </div>
-      {!props.paused && <div
+      {!props.paused && (!props.suppressLoadingPlaceholder || failure) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
         title={failure ? presentKernelStatus(failure, locale) : english ? 'Canvas detail' : '画布高清显示'}
@@ -4536,6 +4544,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.overlay === next.overlay &&
   prev.presentationEpoch === next.presentationEpoch &&
   prev.paused === next.paused &&
+  prev.suppressLoadingPlaceholder === next.suppressLoadingPlaceholder &&
   prev.visible === next.visible &&
   prev.backend === next.backend &&
   prev.maxPixelRatio === next.maxPixelRatio &&

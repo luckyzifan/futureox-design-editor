@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { AlertCircle, CheckCircle2, LoaderCircle, X } from 'lucide-react'
-import { importWarningText, isStaleOverrideWarning } from './ImportNotice'
+import { actionableImportWarnings, importWarningText, isStaleOverrideWarning } from './ImportNotice'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 import { focusSmallerSourceEntry, sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -24,10 +24,12 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
     const timer=setTimeout(()=>setDismissed(identity),5000)
     return()=>clearTimeout(timer)
   },[identity,source.error,pending,source.notice])
-  // Automatic material refinement reports in the canvas badge. Keep the
-  // file operation card available for initial loading and genuine errors.
-  const showStatus=identity!==dismissed&&(source.error||!source.navigatingMaterials&&(source.notice||pending))
-  if(!showStatus&&!source.warnings.length)return null
+  // Automatic material refinement and active document opening own their own
+  // visual progress; keep the file operation card for explicit operations and
+  // genuine errors so multiple loading indicators never overlap.
+  const warnings=actionableImportWarnings(source.warnings)
+  const showStatus=identity!==dismissed&&(source.error||!source.openingOverlayActive&&!source.navigatingMaterials&&(source.notice||pending))
+  if(!showStatus&&!warnings.length)return null
   const kind=source.error?sourceErrorKind(source.error):undefined
   const title=tr(source.error
     ? source.failureStage==='directory'?'目录未完成'
@@ -46,6 +48,6 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
       {source.error&&<details><summary>{tr('技术详情')}</summary><pre>{source.error}</pre></details>}
       {pending&&<span className="activity-track" aria-hidden="true" data-determinate={ratio!==undefined?'':undefined} style={ratio!==undefined?{ '--activity-progress': `${Math.round(ratio*100)}%` } as CSSProperties:undefined}><i/></span>}
     </section>}
-    {!source.error&&source.warnings.length>0&&<section className="source-compatibility-card" aria-label={tr('导入兼容提示')}><details open={source.warnings.some(isStaleOverrideWarning)||undefined}><summary>{source.warnings.length} {tr('项导入兼容提示')}</summary><ul>{source.warnings.map(warning=><li key={warning}>{isStaleOverrideWarning(warning)?importWarningText(warning,locale):tr(importWarningText(warning,locale))}</li>)}</ul></details><button aria-label={tr('关闭导入提示')} onClick={source.dismissWarnings}><X size={14}/></button></section>}
+    {!source.error&&warnings.length>0&&<section className="source-compatibility-card" aria-label={tr('导入兼容提示')}><details open={warnings.some(isStaleOverrideWarning)||undefined}><summary>{warnings.length} {tr('项导入兼容提示')}</summary><ul>{warnings.map(warning=><li key={warning}>{isStaleOverrideWarning(warning)?importWarningText(warning,locale):tr(importWarningText(warning,locale))}</li>)}</ul></details><button aria-label={tr('关闭导入提示')} onClick={source.dismissWarnings}><X size={14}/></button></section>}
   </aside>
 }
