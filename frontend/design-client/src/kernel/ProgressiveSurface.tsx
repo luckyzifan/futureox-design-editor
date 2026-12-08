@@ -387,7 +387,7 @@ const Tile = memo(function Tile({
   if (
     prev.locale !== next.locale || prev.tile !== next.tile || prev.color !== next.color || prev.owner !== next.owner ||
     prev.onReady !== next.onReady || prev.onGone !== next.onGone ||
-    prev.onError !== next.onError || prev.publishLod !== next.publishLod ||
+    prev.onError !== next.onError || prev.onDisplayFailure !== next.onDisplayFailure || prev.publishLod !== next.publishLod ||
     prev.active !== next.active || prev.layer !== next.layer
   )
     return false
@@ -437,7 +437,10 @@ export function ProgressiveSurfaceImpl(
   const hdrCompositing = renderExecutionPolicy.hdrCompositing && !displayFallback
   const previewPrecision = JSON.stringify([renderExecutionPolicy.desktopFullMath, renderExecutionPolicy.desktopDisplay,
     hdrCompositing, renderExecutionPolicy.imageMips, renderExecutionPolicy.imageAtlas])
-  const singleCanvas = typeof WebGL2RenderingContext !== 'undefined' && !(hdrCompositing && doc.colorManagement)
+  // Keep the mounted presentation surface during the format transition so
+  // the previous complete tile set can cover the new viewport.
+  const singleCanvas = typeof WebGL2RenderingContext !== 'undefined' &&
+    !(renderExecutionPolicy.hdrCompositing && doc.colorManagement)
   const displayCapability = renderExecutionPolicy.hdrCompositing && doc.colorManagement ? capability : undefined
   const latestContext = useRef(props)
   latestContext.current = props
