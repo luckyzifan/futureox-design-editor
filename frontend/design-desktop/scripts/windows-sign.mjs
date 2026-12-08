@@ -84,6 +84,39 @@ function digest(file) {
   })
 }
 
+const defaultRun = (command, args) => spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 600000 })
+
+/**
+ * Sign and verify one list of files with an already validated configuration.
+ * Any non-zero exit is a hard error: a partial signature is a failed release,
+ * not an unsigned one.
+ */
+async function signAndVerify({ files, labels, configuration, env, run, tool }) {
+  const digests = {}
+  if (configuration.status !== 'certificate') return digests
+  const directory = await mkdtemp(path.join(tmpdir(), 'futureox-sign-'))
+  try {
+    const select = configuration.selector.kind === 'pfx'
+      ? ['/f', path.join(directory, 'certificate.pfx'), '/p', env.WINDOWS_CERT_PASSWORD]
+      : ['/sha1', configuration.selector.value]
+    if (configuration.selector.kind === 'pfx') {
+      await writeFile(path.join(directory, 'certificate.pfx'), configuration.selector.pfx, { mode: 0o600 })
+    }
+    for (const [index, file] of files.entries()) {
+      const signed = run(tool, ['sign', '/fd', 'sha256', '/td', 'sha256', '/tr', configuration.timestampUrl, ...select, file])
+      if (signed.error) throw new Error(`Unable to run signtool: ${signed.error.message}`)
+      if (signed.status !== 0) throw new Error(`signtool sign failed for ${labels[index]} (exit ${signed.status ?? signed.signal})`)
+      const verified = run(tool, ['verify', '/pa', '/all', file])
+      if (verified.error) throw new Error('Unable to run signtool verify: ' + verified.error.message)
+      if (verified.status !== 0) throw new Error(`signtool verify rejected ${labels[index]} (exit ${verified.status ?? verified.signal})`)
+    }
+    for (const [index, name] of labels.entries()) digests[name] = await digest(files[index])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+  return digests
+}
+
 /**
  * Sign and verify every executable below `root`.
  * `run` is injectable so tests can drive a mock signtool; the default spawns the
@@ -94,7 +127,7 @@ export async function signWindowsPackage({
   root,
   env = process.env,
   platform = process.platform,
-  run = (command, args) => spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 600000 }),
+  run = defaultRun,
   writeReport = true,
   reportPath,
   requireSigned = false,
@@ -122,34 +155,55 @@ export async function signWindowsPackage({
   }
 
   const tool = findTool({ env, platform })
-  const directory = await mkdtemp(path.join(tmpdir(), 'futureox-sign-'))
-  try {
-    const select = configuration.selector.kind === 'pfx'
-      ? ['/f', path.join(directory, 'certificate.pfx'), '/p', env.WINDOWS_CERT_PASSWORD]
-      : ['/sha1', configuration.selector.value]
-    if (configuration.selector.kind === 'pfx') {
-      await writeFile(path.join(directory, 'certificate.pfx'), configuration.selector.pfx, { mode: 0o600 })
-    }
-    for (const [index, file] of files.entries()) {
-      const signed = run(tool, ['sign', '/fd', 'sha256', '/td', 'sha256', '/tr', configuration.timestampUrl, ...select, file])
-      if (signed.error) throw new Error(`Unable to run signtool: ${signed.error.message}`)
-      if (signed.status !== 0) throw new Error(`signtool sign failed for ${relative[index]} (exit ${signed.status ?? signed.signal})`)
-      const verified = run(tool, ['verify', '/pa', '/all', file])
-      if (verified.error) throw new Error(`Unable to run signtool verify: ${verified.error.message}`)
-      if (verified.status !== 0) throw new Error(`signtool verify rejected ${relative[index]} (exit ${verified.status ?? verified.signal})`)
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-  }
-  const verified = {
-    ...report,
-    tool: 'signtool',
-    verified: files.length,
-    digests: Object.fromEntries(await Promise.all(relative.map(async (name, index) => [name, await digest(files[index])]))),
-  }
+  const digests = await signAndVerify({ files, labels: relative, configuration, env, run, tool })
+  const verified = { ...report, tool: 'signtool', verified: files.length, digests }
   if (writeReport) {
     await writeFile(reportPath ?? path.join(path.dirname(path.resolve(root)), 'sign-report.json'),
       `${JSON.stringify({ ...verified, files: relative }, null, 2)}\n`)
+  }
+  return verified
+}
+
+/**
+ * Sign and verify one file outside a packaged tree — the compiled NSIS
+ * installer, which is produced after the package files were signed. It uses the
+ * same host-only configuration and the same verify-before-report rule.
+ */
+export async function signWindowsFile({
+  file,
+  env = process.env,
+  platform = process.platform,
+  run = defaultRun,
+  writeReport = true,
+  reportPath,
+  requireSigned = false,
+  findTool = findSigntool,
+}) {
+  if (!file || !existsSync(file) || !statSync(file).isFile()) throw new Error('An existing installer file is required')
+  const configuration = signingConfiguration(env)
+  const name = path.basename(file)
+  const report = {
+    schema: 1,
+    kind: 'installer',
+    status: configuration.status === 'certificate' ? 'signed' : 'unsigned',
+    reason: configuration.status === 'certificate' ? undefined : configuration.reason,
+    timestampUrl: configuration.status === 'certificate' ? configuration.timestampUrl : undefined,
+    file: name,
+  }
+  if (configuration.status !== 'certificate') {
+    if (requireSigned) throw new Error('A signature is required but no Authenticode certificate was provided')
+    if (writeReport) {
+      await writeFile(reportPath ?? path.join(path.dirname(path.resolve(file)), `${name}.sign-report.json`),
+        `${JSON.stringify(report, null, 2)}\n`)
+    }
+    return { ...report, sha256: await digest(file) }
+  }
+  const tool = findTool({ env, platform })
+  const digests = await signAndVerify({ files: [file], labels: [name], configuration, env, run, tool })
+  const verified = { ...report, tool: 'signtool', verified: 1, sha256: digests[name] }
+  if (writeReport) {
+    await writeFile(reportPath ?? path.join(path.dirname(path.resolve(file)), `${name}.sign-report.json`),
+      `${JSON.stringify(verified, null, 2)}\n`)
   }
   return verified
 }
@@ -167,12 +221,27 @@ const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPa
 if (invoked) {
   const options = parseArgs(process.argv.slice(2))
   try {
-    const result = await signWindowsPackage({
-      root: options.root,
-      requireSigned: options['require-signed'] === true,
-      ...(options.report ? { reportPath: options.report } : {}),
-    })
-    console.log(JSON.stringify({ status: result.status, reason: result.reason, executables: result.executables, verified: result.verified ?? 0 }, null, 2))
+    // `--file` signs one artifact produced after the package, such as the
+    // compiled installer; `--root` signs the whole packaged tree.
+    const result = options.file
+      ? await signWindowsFile({
+        file: options.file,
+        requireSigned: options['require-signed'] === true,
+        ...(options.report ? { reportPath: options.report } : {}),
+      })
+      : await signWindowsPackage({
+        root: options.root,
+        requireSigned: options['require-signed'] === true,
+        ...(options.report ? { reportPath: options.report } : {}),
+      })
+    console.log(JSON.stringify({
+      status: result.status,
+      reason: result.reason,
+      file: result.file,
+      executables: result.executables,
+      verified: result.verified ?? 0,
+      sha256: result.sha256,
+    }, null, 2))
   } catch (error) {
     console.error(`ERROR: ${error.message}`)
     process.exitCode = 1
