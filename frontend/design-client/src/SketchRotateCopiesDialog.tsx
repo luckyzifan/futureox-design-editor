@@ -12,12 +12,25 @@ import {
   validRotateCopies,
   type SketchRotateCopiesTarget,
 } from './sketch-rotate-copies'
+import {
+  clearRotateCopiesPreview,
+  setRotateCopiesPreview,
+  updateRotateCopiesCenter,
+  useRotateCopiesPreview,
+} from './vector-editing-depth'
 import './frame-presets.css'
 
 export function SketchRotateCopiesDialog({ editor }: { editor: Editor }) {
   const [target, setTarget] = useState<SketchRotateCopiesTarget | null>(null)
   useEffect(() => bindRotateCopiesDialog(editor, setTarget), [editor])
-  return target && <RotateCopies editor={editor} target={target} onClose={() => setTarget(null)} />
+  useEffect(() => {
+    if (!target) clearRotateCopiesPreview(editor)
+    return () => clearRotateCopiesPreview(editor)
+  }, [editor, target])
+  return target && <RotateCopies editor={editor} target={target} onClose={() => {
+    clearRotateCopiesPreview(editor)
+    setTarget(null)
+  }} />
 }
 
 function RotateCopies({ editor, target, onClose }: { editor: Editor; target: SketchRotateCopiesTarget; onClose: () => void }) {
@@ -28,18 +41,31 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   useModalOwnership(dialog, first)
   const [raw, setRaw] = useState(String(DEFAULT_ROTATE_COPIES))
   const [failure, setFailure] = useState('')
+  const preview = useRotateCopiesPreview(editor)
+  const center = preview && preview.target === target ? preview.center : target.center
   const copies = Number(raw)
   const current = rotateCopiesTargetIsCurrent(editor, target)
   const valid = current && validRotateCopies(copies)
+
+  useEffect(() => {
+    if (!current || !validRotateCopies(copies)) {
+      clearRotateCopiesPreview(editor)
+      return
+    }
+    setRotateCopiesPreview(editor, {
+      target,
+      copies,
+      center: preview && preview.target === target ? preview.center : target.center,
+    })
+  }, [editor, target, copies, current])
+
   const validation = !current ? text('选区已变化，请重新打开旋转副本。', 'The selection changed. Reopen Rotate Copies.')
     : !valid ? text(`请输入 1–${MAX_ROTATE_COPIES} 之间的副本数量。`, `Enter a copy count from 1 to ${MAX_ROTATE_COPIES}.`)
       : failure
-  return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
-    event.stopPropagation()
-    if (event.target === event.currentTarget) onClose()
-  }}>
-    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel" role="dialog"
-      aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
+  const centerChanged = Math.hypot(center.x - target.center.x, center.y - target.center.y) > 0.5
+  return createPortal(<div className="rotate-copies-floating-layer">
+    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud" role="dialog"
+      aria-modal="false" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
       <header>
         <strong>{title}</strong>
         <button type="button" className="dialog-close-btn" aria-label={text('关闭', 'Close')} onClick={onClose}>×</button>
@@ -47,17 +73,40 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
       <form noValidate onSubmit={event => {
         event.preventDefault()
         if (!current || !valid) return
-        const result = applySketchRotateCopies(editor, target, copies)
+        const result = applySketchRotateCopies(editor, target, copies, center)
         if (result?.status === 'committed' || result?.status === 'unchanged') onClose()
         else setFailure(result?.status === 'rejected' ? result.message : text('无法旋转副本。', 'Could not rotate copies.'))
       }}>
-        <p className="dialog-status-note">{text('创建要围绕中心点拷贝的图层数量。', 'Create copies of the layer rotated around its center point.')}</p>
+        <p className="dialog-status-note">{text('画布实时预览旋转副本，可直接拖动蓝色十字中心点调整轴心。', 'Live preview on canvas — drag the blue crosshair pivot to shift the rotation center.')}</p>
         <label>{text('副本数量：', 'Copies:')}
           <input ref={first} type="number" min={1} max={MAX_ROTATE_COPIES} step={1} aria-label={text('副本数量', 'Copies')}
             value={raw} disabled={!current} onChange={event => { setRaw(event.target.value); setFailure('') }} />
         </label>
+        <div className="rotate-copies-center-row">
+          <label>{text('中心 X', 'Center X')}
+            <input type="number" step={1} aria-label={text('旋转中心 X', 'Rotation center X')}
+              value={Math.round(center.x * 10) / 10} disabled={!current}
+              onChange={event => {
+                const value = Number(event.target.value)
+                if (Number.isFinite(value)) updateRotateCopiesCenter(editor, { x: value, y: center.y })
+              }} />
+          </label>
+          <label>{text('中心 Y', 'Center Y')}
+            <input type="number" step={1} aria-label={text('旋转中心 Y', 'Rotation center Y')}
+              value={Math.round(center.y * 10) / 10} disabled={!current}
+              onChange={event => {
+                const value = Number(event.target.value)
+                if (Number.isFinite(value)) updateRotateCopiesCenter(editor, { x: center.x, y: value })
+              }} />
+          </label>
+          {centerChanged && (
+            <button type="button" className="dialog-btn" onClick={() => updateRotateCopiesCenter(editor, target.center)}>
+              {text('重置', 'Reset')}
+            </button>
+          )}
+        </div>
         {validation ? <p role="alert">{validation}</p>
-          : <p role="status" className="dialog-status-note">{text(`将生成共 ${copies + 1} 个图层。`, `This creates ${copies + 1} layers in total.`)}</p>}
+          : <p role="status" className="dialog-status-note">{text(`将生成共 ${copies + 1} 个图层（步进 ${(360 / (copies + 1)).toFixed(1)}°）。`, `Creates ${copies + 1} layers in total (${(360 / (copies + 1)).toFixed(1)}° step).`)}</p>}
         <div className="sketch-dialog-actions">
           <button type="button" className="dialog-btn" onClick={onClose}>{text('取消', 'Cancel')}</button>
           <button type="submit" className="dialog-btn primary" disabled={!valid}>{text('旋转', 'Rotate')}</button>

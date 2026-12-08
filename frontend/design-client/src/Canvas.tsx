@@ -11,6 +11,8 @@ import { selectionSizeLabel } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
+import { RotateCopiesPreviewOverlay, ScissorsHoverOverlay, VectorEditBar } from './VectorEditOverlay'
+import { findScissorsHoverSegment, isVectorEditableNode, updateRotateCopiesCenter, useRotateCopiesPreview, vertexDegree } from './vector-editing-depth'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -1358,6 +1360,27 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const hover = uiMode === 'sketch' && !sketchHighlights ? null : contextMenu && uiMode === 'sketch' ? layerMenuPreview : state.hover
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
+  const rotateCopiesPreview = useRotateCopiesPreview(editor)
+  const startRotateCopiesPivotDrag = (event: React.PointerEvent<SVGGElement>) => {
+    event.preventDefault()
+    const movePivot = (moveEvent: PointerEvent) => {
+      if (!host.current) return
+      const rect = host.current.getBoundingClientRect()
+      const next = screenToWorld(displayViewRef.current, {
+        x: moveEvent.clientX - rect.left,
+        y: moveEvent.clientY - rect.top,
+      })
+      updateRotateCopiesCenter(editor, next)
+    }
+    const stopPivot = () => {
+      window.removeEventListener('pointermove', movePivot)
+      window.removeEventListener('pointerup', stopPivot)
+      window.removeEventListener('pointercancel', stopPivot)
+    }
+    window.addEventListener('pointermove', movePivot)
+    window.addEventListener('pointerup', stopPivot)
+    window.addEventListener('pointercancel', stopPivot)
+  }
   const [penShift, setPenShift] = useState(false)
   const prototypeTab = usePrototypeTab()
   const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype'
@@ -3734,7 +3757,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || editor.state.tool === 'cut' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -4679,6 +4702,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
   }
   const penMatrix = pen?.id ? worldMatrix(state.doc, pen.id) : identity()
+  const scissorsHover = useMemo(() => {
+    if (state.tool !== 'cut' || !cursor || hidePanChrome || ownedDrag) return null
+    return findScissorsHoverSegment(
+      state.doc,
+      entries,
+      cursor,
+      zoom,
+      state.selection.length === 1 ? state.selection[0] : null,
+    )
+  }, [state.tool, state.doc, state.selection, entries, cursor, zoom, hidePanChrome, ownedDrag])
+  const vectorBarNode = useMemo(() => {
+    if (!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || state.selection.length !== 1) return null
+    const candidate = state.doc.nodes[state.selection[0]]
+    return isVectorEditableNode(candidate) ? candidate : null
+  }, [state.tool, state.selection, state.doc])
   const penLocalCursor = pen && cursor ? (pen.id ? apply(inverse(penMatrix), cursor) : cursor) : null
   const affordance = pen && penLocalCursor ? penAffordance(pen, penKeys.shift && pen.last ? (() => {
     const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
@@ -5956,13 +5994,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               ))}
               {vectorNode.network.vertices.map((v) => {
                 const mode = explicitCurveMode(vectorNode.network!, v.id)
+                const degree = vertexDegree(vectorNode.network!, v.id)
                 const accent = selectionColor
                 return (
+                <React.Fragment key={v.id}>
+                {degree >= 3 && (
+                  <circle
+                    data-testid="vector-hub-ring"
+                    data-vertex-id={v.id}
+                    cx={v.x}
+                    cy={v.y}
+                    r={6.5 / zoom}
+                    fill="none"
+                    stroke={accent}
+                    strokeWidth={1 / zoom}
+                    strokeDasharray={`${2 / zoom} ${1.5 / zoom}`}
+                    pointerEvents="none"
+                  />
+                )}
                 <rect
-                  key={v.id}
                   data-testid="vector-anchor"
                   data-node-id={vectorNode.id}
                   data-vertex-id={v.id}
+                  data-vertex-degree={degree}
                   data-curve-mode={mode}
                   x={v.x - 4 / zoom}
                   y={v.y - 4 / zoom}
@@ -6005,6 +6059,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     )
                   }}
                 >{mode && <title>{anchorModeLabels[mode][locale === 'en' ? 1 : 0]}</title>}</rect>
+                </React.Fragment>
                 )
               })}
             </g>
@@ -6117,6 +6172,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               })()}
             </g>
           )}
+          {scissorsHover && <ScissorsHoverOverlay hit={scissorsHover} zoom={zoom} />}
+          {rotateCopiesPreview && !hidePanChrome && (
+            <RotateCopiesPreviewOverlay
+              editor={editor}
+              preview={rotateCopiesPreview}
+              zoom={zoom}
+              onStartDragPivot={startRotateCopiesPivotDrag}
+              locale={locale}
+            />
+          )}
           {hotspots.map(entry => <rect key={entry.id} data-testid="prototype-hotspot" transform={matrixString(entry.matrix)}
               width={state.doc.nodes[entry.id].width} height={state.doc.nodes[entry.id].height} fill="none"
               stroke="#0d99ff" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" />)}
@@ -6152,6 +6217,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <span className="status-dot" />
         {chromeCopy.freeCanvas}<span>{chromeCopy.freeCanvasHint}</span>
       </div>
+      {vectorBarNode && !pen && (
+        <VectorEditBar editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
+      )}
       {pen && (
         <div className="pen-hint">
           {chromeCopy.penHint}
