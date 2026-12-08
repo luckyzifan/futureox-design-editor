@@ -2109,7 +2109,7 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     assert.equal(window.getMinimumSize()[0], 800)
     await state.invoke('set-interface-mode', 'figma')
     assert.equal(window.getNormalBounds().width, 1120)
-    assert.equal(window.getMinimumSize()[0], 1000)
+    assert.equal(window.getMinimumSize()[0], 860)
     window.setBounds({ ...window.getNormalBounds(), width: 1200 })
     await state.invoke('set-interface-mode', 'sketch')
     assert.equal(window.getNormalBounds().width, 840)
@@ -2119,7 +2119,7 @@ test('macOS restores each layout width and keeps fullscreen switches deferred', 
     window.fullscreen = false
     window.emit('leave-full-screen')
     assert.equal(window.getNormalBounds().width, 1200)
-    assert.equal(window.getMinimumSize()[0], 1000)
+    assert.equal(window.getMinimumSize()[0], 860)
   } finally { await state.dispose() }
 })
 

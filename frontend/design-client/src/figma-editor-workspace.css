@@ -498,6 +498,8 @@
   max-width: calc(100% - 112px);
   min-height: 40px;
   height: auto;
+  /* The canvas scrollbar occupies bottom 3px + 11px. 20px keeps the pill above it. */
+  bottom: 20px;
   padding: 4px 6px;
   gap: 4px;
   border-radius: 11px;
@@ -529,6 +531,27 @@
   min-height: 30px;
   padding: 0;
   border-radius: 5px;
+}
+@media (max-width: 1180px) {
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
+    max-width: calc(100% - 16px);
+    gap: 2px;
+    padding: 3px 4px;
+  }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group { gap: 1px; }
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > i { display: none; }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
+    :is(.tool-group > button, .tool-popover > button:not(.tool-picker-arrow)) {
+    width: 25px; min-width: 25px; height: 26px; min-height: 26px;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > .tool-picker-arrow {
+    width: 12px; min-width: 12px; height: 26px; min-height: 26px;
+  }
+}
+@media (min-width: 901px) and (max-width: 1180px) {
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-help-trigger {
+    bottom: var(--floating-toolbar-status-clearance, 68px);
+  }
 }
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-toolbelt-mode {
   height: 30px;

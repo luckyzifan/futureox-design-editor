@@ -26,7 +26,7 @@ export function fitWindowState(saved, displays, primary, { layout, preferredWidt
   const wanted = valid ? saved.bounds : { x: fallback.x, y: fallback.y, width: 1440, height: 940 }
   const match = areas.reduce((best, area) => overlap(wanted, area) > overlap(wanted, best) ? area : best, fallback)
   const area = overlap(wanted, match) > 0 ? match : fallback
-  const minWidth = Math.min(layout === 'sketch' ? 800 : 1000, Math.floor(area.width))
+  const minWidth = Math.min(layout === 'sketch' ? 800 : layout === 'figma' ? 860 : 1000, Math.floor(area.width))
   const minHeight = Math.min(640, Math.floor(area.height))
   const wantedWidth = finite(preferredWidth) && preferredWidth > 0 ? preferredWidth : wanted.width
   const width = Math.max(minWidth, Math.min(Math.round(wantedWidth), Math.floor(area.width)))
