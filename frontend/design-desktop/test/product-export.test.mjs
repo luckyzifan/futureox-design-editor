@@ -9,6 +9,7 @@ import {
   exportDialogName,
   normalizeExportChoice,
   publishProductExport,
+  syncExportDirectory,
   validateProductExport,
 } from '../src/product-export.mjs'
 import { PNG, makeFd, makeZip, productEntries, productZip } from './product-export-fixtures.mjs'
@@ -85,6 +86,24 @@ test('dialog names and destinations stay inside the chosen file and extension', 
     assert.equal(desktopText[locale].rejectedDownload('.sh').includes('.fd'), false)
     assert.equal(desktopText[locale].productExportRejected('html-zip').includes('.fd'), false)
     assert.match(desktopText[locale].productExportRejected('fd'), /\.fd/)
+  }
+})
+
+test('directory durability never turns a completed export into a failure', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'product-export-sync-'))
+  const unreachable = (code) => async () => { throw Object.assign(new Error(code), { code }) }
+  try {
+    // Opening the directory is refused (network shares, restricted volumes).
+    await syncExportDirectory(root, unreachable('EACCES'))
+    // The handle opens but cannot be flushed or closed.
+    await syncExportDirectory(root, async () => ({
+      sync: async () => { throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' }) },
+      close: async () => { throw Object.assign(new Error('EBADF'), { code: 'EBADF' }) },
+    }))
+    // A real directory still resolves without a handle leak.
+    await syncExportDirectory(root)
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
 

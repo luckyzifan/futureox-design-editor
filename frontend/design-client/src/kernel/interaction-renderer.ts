@@ -186,8 +186,18 @@ export class InteractionRenderer {
   }
   private layersFit(plan: InteractionPlan, viewZoom: number, dpr: number) {
     if (allowsReducedSampling(viewZoom)) return true
-    const limit = 8_388_608 / Math.max(1, plan.layers.length)
-    return !plan.layers.some(layer => layer.bounds.width * layer.bounds.height * (viewZoom * dpr) ** 2 > limit)
+    const scale = viewZoom * dpr
+    // Track the actual allocation of uneven layers under the original budget.
+    const totalLimit = 8_388_608
+    let total = 0
+    for (const layer of plan.layers) {
+      const w = layer.bounds.width * scale, h = layer.bounds.height * scale
+      const pixels = w * h
+      if (!Number.isFinite(pixels) || w > 8192 || h > 8192) return false
+      total += pixels
+      if (total > totalLimit) return false
+    }
+    return true
   }
   private settledViewport?: { document:DesignDocument; pageId:string; epoch:number;
     view:CanvasCamera; width:number; height:number; dpr:number; profile:KernelOptions['rasterProfile']; backend:BackendPreference }
@@ -1065,8 +1075,7 @@ export class InteractionRenderer {
           width:size.width/view.zoom+2*pad,height:size.height/view.zoom+2*pad}
         let plan=this.layerPlanner.plan(props.document,pageId,props.selection,capture,
           {neutralPageGroup:true,scene:props.scene,epoch:props.epoch})
-        if(plan&&!allowsReducedSampling(view.zoom)&&plan.layers.some(layer=>
-          layer.bounds.width*layer.bounds.height*(view.zoom*dpr)**2>8_388_608/Math.max(1,plan!.layers.length)))plan=null
+        if(plan&&!this.layersFit(plan,view.zoom,dpr))plan=null
         cached={viewportRevision:this.viewportRevision,plan};this.neutralPageCandidates.set(idle,cached)
       }
       if(cached.plan){
@@ -1282,7 +1291,11 @@ export class InteractionRenderer {
       if (!r.live && offsets && !this.retainedOffsetsReusable(r, offsets) && r.tiles.length) {
         this.promoteRetained(candidate || props.document); return
       }
-      if (offsets && r.active && settledDocument !== props.document && !needsDensity && !needsViewport) { r.offsets = offsets; return }
+      if (offsets && (r.active || props.active && this.warming && !r.live) && settledDocument !== props.document && !needsDensity && !needsViewport) {
+        r.offsets = offsets
+        if (props.active) r.active = true
+        return
+      }
       const inlineRetired = r.live && this.inlineDisabled && !props.active && !r.active && settledDocument === props.document
       if (!inlineRetired && r.plan.document === props.document && !needsDensity && !needsViewport) {
         // A boolean/dependency capture may adopt the committed document after
@@ -1334,6 +1347,15 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     const managedBytes = props.document.colorManagement && !this.sharedClient
     let plan = contentGesture || props.clippedBoardHandoff || managedBytes
       ? null : this.layerPlanner.plan(props.document, pageId, props.selection, captureViewport, layerOptions)
+    // Sibling-interval drags keep the camera fixed, so stationary below/above
+    // layers only need a small gutter around the viewport instead of a 128px
+    // pan margin (which otherwise inflates Retina layers past the per-layer cap).
+    if (plan && viewport && plan.layers.some(layer => layer.interval)) {
+      const tightPad = 16 / view.zoom
+      const tightViewport = { x: viewport.x - tightPad, y: viewport.y - tightPad,
+        width: viewport.width + 2 * tightPad, height: viewport.height + 2 * tightPad }
+      plan = this.layerPlanner.plan(props.document, pageId, props.selection, tightViewport, layerOptions)
+    }
     if (plan && !this.layersFit(plan, view.zoom, dpr)) plan = null
     // A zoom-blur center edit is not a transform, so it used to drop the
     // scoped layer plan and compile the whole page. That page preview is the
