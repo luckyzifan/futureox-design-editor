@@ -600,6 +600,9 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (kind === 'locked') editor.update([id], { locked: !node.locked }, '切换锁定')
     else editor.update([id], { visible: !node.visible }, '切换可见性')
   }
+  function keepToggleActivationOnButton(event: React.KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === ' ' || event.key === 'Enter') event.stopPropagation()
+  }
   function beginSweep(event: React.PointerEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
     event.stopPropagation()
     event.preventDefault()
@@ -935,6 +938,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   onDoubleClick={(event) => event.stopPropagation()}
                   className={shownLocked ? 'always' : ''}
                   onClick={(event) => activateLayerToggle(event, id, 'locked')}
+                  onKeyDown={keepToggleActivationOnButton}
                   onPointerDown={(event) => beginSweep(event, id, 'locked')}
                   onPointerMove={moveSweep}
                   onPointerUp={endSweep}
@@ -951,6 +955,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   onDoubleClick={(event) => event.stopPropagation()}
                   className={!ownVisible ? 'always' : ''}
                   onClick={(event) => activateLayerToggle(event, id, 'visible')}
+                  onKeyDown={keepToggleActivationOnButton}
                   onPointerDown={(event) => beginSweep(event, id, 'visible')}
                   onPointerMove={moveSweep}
                   onPointerUp={endSweep}
