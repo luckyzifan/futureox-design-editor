@@ -123,9 +123,38 @@ jobs:
           if ($installer.status -ne 'compiled') { throw "The installer was not compiled: $($installer.status)" }
           @('| Installer | Value |','| --- | --- |',
             "| Installer | ``$($installer.installer)`` |",
+            "| Architecture | ``$($installer.arch)`` |",
             "| Installer SHA256 | ``$($installer.installerSha256)`` |",
             "| AUMID | ``$($installer.aumid)`` |",
-            "| Associations | $($installer.fileAssociations -join ', ') |") | Out-File -Append $env:GITHUB_STEP_SUMMARY
+            "| Associations | $($installer.fileAssociations -join ', ') |",
+            "| Installer signature | unsigned here; only the next step signs it, and only with a certificate |") | Out-File -Append $env:GITHUB_STEP_SUMMARY
+      - name: Sign the compiled installer when this workflow is given a certificate
+        # The package files were signed before packaging; makensis writes the
+        # setup executable afterwards, so it needs its own signature and its own
+        # verify. Without a certificate nothing here runs and the retained report
+        # stays explicitly unsigned.
+        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP futureox-current
+          $installer = Get-Content -Raw (Join-Path $out installer/installer-report.json) | ConvertFrom-Json
+          if ($installer.status -ne 'compiled') { throw 'There is no compiled installer to sign' }
+          $path = Join-Path $out (Join-Path 'installer' $installer.installer)
+          if (!(Test-Path $path)) { throw 'The reported installer is missing' }
+          $report = Join-Path $out installer/installer-sign-report.json
+          node frontend/design-desktop/scripts/windows-sign.mjs --file=$path --report=$report --require-signed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sign = Get-Content -Raw $report | ConvertFrom-Json
+          $hash = (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant()
+          if ($sign.status -ne 'signed' -or $sign.sha256 -ne $hash) { throw 'The installer signature does not match the signed artifact' }
+          @('| Installer signature | Value |','| --- | --- |',
+            "| Status | ``$($sign.status)`` |",
+            "| Verification | signtool verify /pa |",
+            "| Signed installer SHA256 | ``$hash`` |") | Out-File -Append $env:GITHUB_STEP_SUMMARY
       - name: Exercise the sandboxed Electron application built here
         shell: pwsh
         run: |
@@ -196,6 +225,7 @@ jobs:
             ${{ runner.temp }}/futureox-current/update-feed.json
             ${{ runner.temp }}/futureox-current/update-config.json
             ${{ runner.temp }}/futureox-current/installer/installer-report.json
+            ${{ runner.temp }}/futureox-current/installer/installer-sign-report.json
             ${{ runner.temp }}/futureox-current/sign-report.json
           if-no-files-found: ignore
           retention-days: 7
