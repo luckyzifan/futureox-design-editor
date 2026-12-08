@@ -105,8 +105,8 @@ function parseTreeLine(line) {
     spec = spec.slice(0, -' (proc-macro)'.length)
   }
   let manifestDir = null
-  const pathAt = spec.match(/^(\S+ v\S+) \((.+)\)$/)
-  if (pathAt && (path.posix.isAbsolute(pathAt[2]) || path.win32.isAbsolute(pathAt[2]))) {
+  const pathAt = spec.match(/^(.*) \((\/.*)\)$/)
+  if (pathAt) {
     spec = pathAt[1]
     manifestDir = pathAt[2]
   }

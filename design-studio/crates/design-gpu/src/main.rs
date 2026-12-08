@@ -432,13 +432,12 @@ async fn serve(a: Args) -> Result<(), String> {
     } else {
         Some(NativeGpu::new(backends).await?)
     };
-    let allow_cpu_fallback = a.backend == "auto";
     // A CPU backend renders through the Sketch-parity tiled host, keeping the
     // debugging counters the bridge protocol was shaped around.
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
     // A single bounded blocking task owns the engine, the device and the
     // protocol loop, exactly like the batch mode's worker.
-    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, allow_cpu_fallback, a.serve_protocol))
+    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, a.serve_protocol))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -455,12 +454,11 @@ struct NativeServeTiles {
 fn serve_loop(
     mut gpu: Option<NativeGpu>,
     font: Option<Vec<u8>>,
-    mut cpu_tiled: bool,
-    allow_cpu_fallback: bool,
+    cpu_tiled: bool,
     protocol: Protocol,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
-    let mut backend = gpu.as_ref().map(|g| g.description().backend.clone());
+    let backend = gpu.as_ref().map(|g| g.description().backend.clone());
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -520,11 +518,9 @@ fn serve_loop(
             Some("frame") => serve_frame(
                 &message,
                 engine.as_mut(),
-                &mut host,
-                &mut gpu,
-                &mut backend,
-                &mut cpu_tiled,
-                allow_cpu_fallback,
+                host.as_mut(),
+                gpu.as_mut(),
+                backend.as_deref(),
                 &mut native_tiles,
                 &mut frames,
                 &mut total_render_ms,
@@ -605,11 +601,9 @@ fn serve_load(
 fn serve_frame(
     message: &serde_json::Value,
     engine: Option<&mut Engine>,
-    host: &mut Option<TiledFrameHost>,
-    gpu_slot: &mut Option<NativeGpu>,
-    backend_slot: &mut Option<String>,
-    cpu_tiled: &mut bool,
-    allow_cpu_fallback: bool,
+    mut host: Option<&mut TiledFrameHost>,
+    gpu: Option<&mut NativeGpu>,
+    backend: Option<&str>,
     native_tiles: &mut NativeServeTiles,
     frames: &mut usize,
     total_render_ms: &mut f64,
@@ -633,82 +627,56 @@ fn serve_frame(
     };
     let mut desktop_scene_compiles = None;
     let mut desktop_scene_reuses = None;
-    let frame = if let Some(host) = host.as_mut() {
+    let frame = if let Some(host) = host.as_deref_mut() {
         host.render(engine, &options, damage.as_deref())?
-    } else if gpu_slot.is_some() {
-        let gpu_attempt: Result<futureox_design_gpu::RenderedFrame, String> = (|| {
-            let gpu = gpu_slot.as_mut().unwrap();
-            let frame = match native_tiles.cache.prepare_desktop_draw(engine, &options)? {
-                // Identical static direct viewport: the prepared scene from the
-                // previous serve is replayed, so this call does not compile.
-                DesktopPrepare::Replay(frame) => {
+    } else if let Some(gpu) = gpu {
+        let frame = match native_tiles.cache.prepare_desktop_draw(engine, &options)? {
+            // Identical static direct viewport: the prepared scene from the
+            // previous serve is replayed, so this call does not compile.
+            DesktopPrepare::Replay(frame) => {
+                let tiled = &native_tiles.cache.stats;
+                native_tiles.tiles_rasterised += tiled.tiles_rendered;
+                native_tiles.tiles_cached += tiled.tiles_cached;
+                native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
+                frame
+            }
+            DesktopPrepare::Miss { scene, admission } => {
+                let (frame, from_tiles) = if admission == DesktopAdmission::Partition {
+                    // Partitioned composition replaces cached tile bytes.
+                    // Drop the previous identity first so a failed rebuild
+                    // cannot replay another camera.
+                    native_tiles.cache.invalidate_desktop_retention();
+                    if let Ok(Some(frame)) =
+                        native_tiles.cache.render_oversized_scene(gpu, engine, &options, &scene)
+                    {
+                        (frame, true)
+                    } else {
+                        // An unsupported partition still receives the ordinary
+                        // native admission error.
+                        (gpu.render(&scene)?, false)
+                    }
+                } else {
+                    (gpu.render(&scene)?, false)
+                };
+                // The scene above was already compiled. Retain that presented
+                // frame unless admission rejected a resampled crop.
+                native_tiles
+                    .cache
+                    .finish_desktop_draw(engine, &options, admission, &frame);
+                if from_tiles {
                     let tiled = &native_tiles.cache.stats;
                     native_tiles.tiles_rasterised += tiled.tiles_rendered;
                     native_tiles.tiles_cached += tiled.tiles_cached;
                     native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-                    frame
+                } else {
+                    native_tiles.full_frames += 1;
                 }
-                DesktopPrepare::Miss { scene, admission } => {
-                    let (frame, from_tiles) = if admission == DesktopAdmission::Partition {
-                        // Partitioned composition replaces cached tile bytes.
-                        // Drop the previous identity first so a failed rebuild
-                        // cannot replay another camera.
-                        native_tiles.cache.invalidate_desktop_retention();
-                        if let Ok(Some(frame)) =
-                            native_tiles.cache.render_oversized_scene(gpu, engine, &options, &scene)
-                        {
-                            (frame, true)
-                        } else {
-                            // An unsupported partition still receives the ordinary
-                            // native admission error.
-                            (gpu.render(&scene)?, false)
-                        }
-                    } else {
-                        (gpu.render(&scene)?, false)
-                    };
-                    // The scene above was already compiled. Retain that presented
-                    // frame unless admission rejected a resampled crop.
-                    native_tiles
-                        .cache
-                        .finish_desktop_draw(engine, &options, admission, &frame);
-                    if from_tiles {
-                        let tiled = &native_tiles.cache.stats;
-                        native_tiles.tiles_rasterised += tiled.tiles_rendered;
-                        native_tiles.tiles_cached += tiled.tiles_cached;
-                        native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-                    } else {
-                        native_tiles.full_frames += 1;
-                    }
-                    frame
-                }
-            };
-            Ok(frame)
-        })();
-        match gpu_attempt {
-            Ok(frame) => {
-                desktop_scene_compiles = Some(native_tiles.cache.stats.scene_compiles);
-                desktop_scene_reuses = Some(native_tiles.cache.stats.scene_reuses);
                 frame
             }
-            Err(error) if allow_cpu_fallback => {
-                // Under `--backend auto`, a runtime GPU failure (e.g., lost or
-                // unvalidated device) retires the GPU handle and hands this
-                // session to the exact CPU tiled host rather than failing every
-                // subsequent frame forever.
-                eprintln!("Native GPU frame failed ({error}); falling back to CPU tiled renderer");
-                *gpu_slot = None;
-                *backend_slot = None;
-                *cpu_tiled = true;
-                native_tiles.cache.clear();
-                engine.tiled_renderer_mut().set_flags(RenderFeatureFlags {
-                    rasterize_concurrently: true,
-                    ..RenderFeatureFlags::default()
-                });
-                let tiled_host = host.insert(TiledFrameHost::new());
-                tiled_host.render(engine, &options, damage.as_deref())?
-            }
-            Err(error) => return Err(error),
-        }
+        };
+        desktop_scene_compiles = Some(native_tiles.cache.stats.scene_compiles);
+        desktop_scene_reuses = Some(native_tiles.cache.stats.scene_reuses);
+        frame
     } else {
         let started = Instant::now();
         let rgba = engine.render(&options)?;
@@ -729,7 +697,6 @@ fn serve_frame(
     *total_render_ms += frame.render_ms;
     let gpu_memory =
         serde_json::to_value(engine.gpu_memory_breakdown()).map_err(|e| e.to_string())?;
-    let backend = backend_slot.as_deref();
     let mut stats = json!({
         "backend": backend.unwrap_or("cpu"),
         "render_ms": *total_render_ms,
