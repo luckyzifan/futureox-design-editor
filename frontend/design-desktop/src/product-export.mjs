@@ -268,6 +268,17 @@ export function normalizeExportChoice(kind, filePath) {
   return { directory: path.dirname(selected), basename, appended }
 }
 
+// Directory durability is best-effort: some volumes and network shares refuse
+// to open or flush a directory handle, and that must never report a completed
+// export as failed. `openDirectory` exists so tests can force both failures.
+export async function syncExportDirectory(directory, openDirectory = open) {
+  try {
+    const handle = await openDirectory(directory, constants.O_RDONLY | (constants.O_DIRECTORY || 0))
+    try { await handle.sync() } catch { /* Best-effort after the rename. */ }
+    finally { await handle.close().catch(() => {}) }
+  } catch { /* Best-effort after the rename. */ }
+}
+
 async function writeProductExportFile(target, bytes) {
   const payload = Buffer.from(bytes)
   const temporary = path.join(path.dirname(target), `.futureox-export-${randomUUID()}.tmp`)
@@ -287,8 +298,7 @@ async function writeProductExportFile(target, bytes) {
     await rm(temporary, { force: true }).catch(() => {})
     throw error
   }
-  const directory = await open(path.dirname(target), constants.O_RDONLY | (constants.O_DIRECTORY || 0))
-  try { await directory.sync() } catch { /* Directory fsync is best-effort after the rename. */ } finally { await directory.close() }
+  await syncExportDirectory(path.dirname(target))
   const written = await readFile(target)
   if (written.length !== payload.length || !written.equals(payload)) {
     await rm(target, { force: true }).catch(() => {})
