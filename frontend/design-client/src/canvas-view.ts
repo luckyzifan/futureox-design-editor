@@ -65,14 +65,27 @@ export function rotateNode(n: DesignNode, degrees: number, b = localBounds(n)) {
  * and do not use this vector exception. */
 export const vectorPointSnaps = (snapPixels: boolean, ctrlKey: boolean, zoom: number) =>
   snapPixels && !(ctrlKey && pixelGridVisible(zoom))
+/** Use a power-of-two subdivision at high magnification so the grid step is
+ * at most one CSS pixel. At 25600%, integer snapping has a 128px dead zone. */
+const EXTREME_ZOOM_PIXEL_SNAP_THRESHOLD = 16
+export function pixelSnapStep(zoom?: number): number {
+  if (zoom === undefined || !Number.isFinite(zoom) || zoom < EXTREME_ZOOM_PIXEL_SNAP_THRESHOLD) return 1
+  return 1 / 2 ** Math.min(20, Math.ceil(Math.log2(zoom)))
+}
+function snapPointToStep(p: Point, step: number): Point {
+  if (step === 1) return kernelSnapPoint(p)
+  const inv = 1 / step
+  return { x: Math.floor(p.x * inv + 0.5) * step, y: Math.floor(p.y * inv + 0.5) * step }
+}
 export function snapMove(
   box: Bounds,
   delta: Point,
   enabled: boolean,
   axes = { x: true, y: true },
+  zoom?: number,
 ): Point {
   if (!enabled) return delta
-  const p = kernelSnapPoint({ x: box.x + delta.x, y: box.y + delta.y })
+  const p = snapPointToStep({ x: box.x + delta.x, y: box.y + delta.y }, pixelSnapStep(zoom))
   return { x: axes.x ? p.x - box.x : delta.x, y: axes.y ? p.y - box.y : delta.y }
 }
 export function createBox(a: Point, b: Point, snap: boolean): Bounds {
@@ -97,6 +110,7 @@ export function resizeInBasis(
   center: boolean,
   snap: boolean,
   pixelAxes?: { x: boolean; y: boolean },
+  zoom?: number,
 ): Matrix {
   const inv = inverse(basis),
     a = apply(inv, start),
@@ -139,19 +153,20 @@ export function resizeInBasis(
     const allowX = pixelAxes?.x !== false
     const allowY = pixelAxes?.y !== false
     const signOf = (scale: number) => scale < 0 ? -1 : 1
-    const size = kernelSnapPoint({ x: Math.abs(box.width * sx), y: Math.abs(box.height * sy) })
+    const step = pixelSnapStep(zoom)
+    const size = snapPointToStep({ x: Math.abs(box.width * sx), y: Math.abs(box.height * sy) }, step)
     if (aspect) {
       if (allowX && allowY) {
         const factor =
           box.width >= box.height
-            ? Math.max(1, size.x) / Math.max(box.width, 1e-10)
-            : Math.max(1, size.y) / Math.max(box.height, 1e-10)
+            ? Math.max(step, size.x) / Math.max(box.width, 1e-10)
+            : Math.max(step, size.y) / Math.max(box.height, 1e-10)
         sx = signOf(sx) * factor
         sy = signOf(sy) * factor
       }
     } else {
-      if (allowX && horizontal && box.width > 1e-10) sx = signOf(sx) * Math.max(1, size.x) / box.width
-      if (allowY && vertical && box.height > 1e-10) sy = signOf(sy) * Math.max(1, size.y) / box.height
+      if (allowX && horizontal && box.width > 1e-10) sx = signOf(sx) * Math.max(step, size.x) / box.width
+      if (allowY && vertical && box.height > 1e-10) sy = signOf(sy) * Math.max(step, size.y) / box.height
     }
   }
   return multiply(basis, multiply(around(anchor, [sx, 0, 0, sy, 0, 0]), inv))
