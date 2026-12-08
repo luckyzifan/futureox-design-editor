@@ -35,7 +35,7 @@ const server = await createServer({ root: client, configFile: path.join(client, 
   server: { host: '127.0.0.1', port: 0, strictPort: true } })
 await server.listen()
 const base = server.resolvedUrls!.local[0]
-const browser = await chromium.launch({ headless: true, chromiumSandbox: true, args: ['--use-angle=metal'] })
+const browser = await chromium.launch({ headless: true, chromiumSandbox: true, args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] })
 
 const report: Record<string, unknown>[] = []
 try {
