@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { deflateSync, inflateSync } from 'node:zlib'
+import { crc32 as zlibCrc32, deflateSync, inflateSync } from 'node:zlib'
 import { isRecord } from './framing.mjs'
 import { FILE_KEY_PATTERN, fileKeyForDocument } from './figma-ids.mjs'
 
@@ -24,7 +24,10 @@ function pngChunk(type, data) {
   length.writeUInt32BE(data.length, 0)
   const tag = Buffer.from(type, 'ascii')
   const check = Buffer.alloc(4)
-  check.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0)
+  const checksum = typeof zlibCrc32 === 'function'
+    ? zlibCrc32(data, zlibCrc32(tag)) >>> 0
+    : crc32(Buffer.concat([tag, data]))
+  check.writeUInt32BE(checksum, 0)
   return Buffer.concat([length, tag, data, check])
 }
 

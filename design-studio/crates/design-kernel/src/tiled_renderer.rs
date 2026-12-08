@@ -1135,6 +1135,7 @@ impl TiledRenderer {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn accept_parallel_slots(
         &mut self,
         level_index: usize,
@@ -1524,6 +1525,7 @@ impl TiledRenderer {
 
 /// Queue the tile nearest the middle of this batch first. The other tiles
 /// keep their relative order. Pixel results do not depend on this order.
+#[cfg(not(target_arch = "wasm32"))]
 fn bring_center_tile_forward(requests: &mut [TileRequest]) {
     if requests.len() < 2 {
         return;
@@ -1552,6 +1554,7 @@ fn bring_center_tile_forward(requests: &mut [TileRequest]) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn drain_ready_slots(
     slots: &std::sync::Mutex<Vec<Option<Result<Vec<u8>, String>>>>,
     handled: &[bool],

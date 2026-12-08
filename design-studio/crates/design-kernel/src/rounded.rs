@@ -258,10 +258,7 @@ fn quantize_f32(value: f64) -> f64 {
 }
 
 enum Seg {
-    Line {
-        a: Point,
-        b: Point,
-    },
+    Line,
     Cubic {
         a: Point,
         b: Point,
@@ -286,7 +283,7 @@ fn contour_segments(path: &Path) -> Option<Vec<Seg>> {
             }
             Command::Line(p) => {
                 if (p - pen).length() > 1e-8 {
-                    segs.push(Seg::Line { a: pen, b: p });
+                    segs.push(Seg::Line);
                 }
                 pen = p;
             }
@@ -296,7 +293,7 @@ fn contour_segments(path: &Path) -> Option<Vec<Seg>> {
             }
             Command::Close => {
                 if (pen - start).length() > 1e-8 {
-                    segs.push(Seg::Line { a: pen, b: start });
+                    segs.push(Seg::Line);
                 }
                 closed = true;
             }
@@ -315,7 +312,7 @@ fn smooth_rectangle_cubics(path: &Path) -> Option<Vec<Vec<Cubic>>> {
     for seg in segs {
         match seg {
             Seg::Cubic { a, b, c, d } => run.push((a, b, c, d)),
-            Seg::Line { .. } => {
+            Seg::Line => {
                 if !run.is_empty() {
                     runs.push(std::mem::take(&mut run));
                 }

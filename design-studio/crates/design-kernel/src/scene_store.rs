@@ -717,6 +717,7 @@ pub struct ReadStats {
     pub node_cache_hits: u64,
 }
 impl ReadStats {
+    #[cfg(any(test, feature = "mapped-source-snapshot"))]
     pub(crate) fn since(self,before:Self)->Self {Self{metadata_reads:self.metadata_reads.saturating_sub(before.metadata_reads),
         metadata_bytes:self.metadata_bytes.saturating_sub(before.metadata_bytes),index_bytes_verified:self.index_bytes_verified.saturating_sub(before.index_bytes_verified),
         node_reads:self.node_reads.saturating_sub(before.node_reads),node_bytes:self.node_bytes.saturating_sub(before.node_bytes),key_reads:self.key_reads.saturating_sub(before.key_reads),
@@ -746,7 +747,9 @@ pub struct Reader {
     node_cache: HashMap<String, Node>,
     node_cache_bytes: u64,
     node_decoder: Decoder,
+    #[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
     archive_format: bool,
+    #[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
     envelope: Option<archive_envelope::Envelope>,
     #[cfg(feature="mapped-source-snapshot")]
     directory: Option<Arc<archive::Directory>>,

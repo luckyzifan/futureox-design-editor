@@ -862,6 +862,9 @@ pub(crate) fn resolve_node(
     // Overrides may introduce references that were absent during document
     // validation. Check them even when an explicit value masks their result.
     validate_node(s, n)?;
+    if n.bindings.is_empty() && n.style_refs.is_empty() {
+        return Ok(());
+    }
     if !n.sketch_layer_style_overridden
         && !["fills", "radii", "smoothing", "autoCorners", "cornerStyle", "cornerStyles"].iter().any(|field| overridden(field))
         && let Some(corners) = n.style_refs.get("fills")

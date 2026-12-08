@@ -1176,10 +1176,50 @@ pub(super) fn commit_canvas(
             }
         }
     }
-    let mut before = serde_json::to_value(&projection.document).map_err(issue)?;
-    let mut after = serde_json::to_value(&document).map_err(issue)?;
-    before["nodes"] = Value::Null;
-    after["nodes"] = Value::Null;
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DocumentHeader<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fd_compatibility: &'a Option<futureox_design_kernel::fd_extensions::FdCompatibility>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        reviews: &'a Vec<futureox_design_kernel::reviews::Review>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        design_system: &'a Option<futureox_design_kernel::design_system::DesignSystem>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prototype: &'a Option<futureox_design_kernel::prototype::Prototype>,
+        schema_version: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color_management: &'a Option<futureox_design_kernel::color::ColorSettings>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        raster_profile: &'a Option<futureox_design_kernel::fidelity::RasterProfile>,
+        id: &'a str,
+        name: &'a str,
+        pages: &'a [futureox_design_kernel::scene::Page],
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        fonts: &'a std::collections::BTreeMap<String, futureox_design_kernel::font::FontResource>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        animations: &'a Vec<futureox_design_kernel::animation::Clip>,
+    }
+    impl<'a> From<&'a Document> for DocumentHeader<'a> {
+        fn from(d: &'a Document) -> Self {
+            Self {
+                fd_compatibility: &d.fd_compatibility,
+                reviews: &d.reviews,
+                design_system: &d.design_system,
+                prototype: &d.prototype,
+                schema_version: d.schema_version,
+                color_management: &d.color_management,
+                raster_profile: &d.raster_profile,
+                id: &d.id,
+                name: &d.name,
+                pages: &d.pages,
+                fonts: &d.fonts,
+                animations: &d.animations,
+            }
+        }
+    }
+    let before = serde_json::to_value(DocumentHeader::from(&projection.document)).map_err(issue)?;
+    let after = serde_json::to_value(DocumentHeader::from(&document)).map_err(issue)?;
     if !equal(Some(&before), Some(&after)) {
         return Err(issue(
             "Keep document/page settings unchanged in a local working set; edit source properties separately",
@@ -1237,20 +1277,27 @@ pub(super) fn commit_canvas(
             .filter(|e| e.parent == Some(map))
             .map(|e| (e.id.as_str(), e.span, e.member))
             .collect();
+        let field_by_id: HashMap<&str, usize> = fields
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| (f.0, idx))
+            .collect();
         let mut edits = Vec::new();
         let mut removed = Vec::new();
         let mut inserted = Vec::new();
         for (id, node) in &projection.document.nodes {
-            let field = fields
-                .iter()
-                .position(|f| f.0 == id)
+            let field = field_by_id
+                .get(id.as_str())
+                .copied()
                 .ok_or_else(|| issue("Working node left source scope"))?;
             if let Some(after) = document.nodes.get(id) {
-                let before = serde_json::to_value(node).map_err(issue)?;
-                let after = serde_json::to_value(after).map_err(issue)?;
-                if !equal(Some(&before), Some(&after)) {
-                    let original = read_span(s, p, fields[field].1)?;
-                    edits.push((fields[field].1, raw_object(&original, &before, &after)?));
+                if node != after {
+                    let before = serde_json::to_value(node).map_err(issue)?;
+                    let after = serde_json::to_value(after).map_err(issue)?;
+                    if !equal(Some(&before), Some(&after)) {
+                        let original = read_span(s, p, fields[field].1)?;
+                        edits.push((fields[field].1, raw_object(&original, &before, &after)?));
+                    }
                 }
             } else {
                 removed.push(field);
@@ -1258,7 +1305,7 @@ pub(super) fn commit_canvas(
         }
         for (id, node) in &document.nodes {
             if !projection.document.nodes.contains_key(id) {
-                if fields.iter().any(|f| f.0 == id) {
+                if field_by_id.contains_key(id.as_str()) {
                     return Err(issue(
                         "New working node conflicts with an unloaded source node",
                     ));

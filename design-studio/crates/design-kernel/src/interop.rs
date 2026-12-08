@@ -684,6 +684,12 @@ fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<Value> {
     fill.get("color").filter(|color| color.is_object()).cloned()
 }
 
+fn sketch_first_enabled_artboard_background(style: Option<&Value>) -> Option<Value> {
+    let fills = style?.get("fills")?.as_array()?;
+    let first_enabled = fills.iter().find(|fill| bool_at(fill, "isEnabled"))?;
+    sketch_artboard_style_background(Some(first_enabled))
+}
+
 pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
     let pointer = format!("/userInfo/com.futureox.design-kernel/{SKETCH_FRAME_BACKGROUND_MIRROR}");
     if layer.pointer(&pointer).and_then(Value::as_bool) != Some(true) {
@@ -692,13 +698,7 @@ pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {
     let Some(background) = layer.get("backgroundColor").filter(|color| color.is_object()) else {
         return false;
     };
-    let Some(fill) = layer.pointer("/style/fills/0") else {
-        return false;
-    };
-    bool_at(fill, "isEnabled")
-        && fill.get("image").is_none()
-        && fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) == 0
-        && fill.get("color") == Some(background)
+    sketch_first_enabled_artboard_background(layer.get("style")).as_ref() == Some(background)
 }
 pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
 pub(crate) const SKETCH_MASTER_STYLE_FILL: &str = "sketch-master-style-fill";
@@ -3637,11 +3637,13 @@ impl<'a> Importer<'a> {
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")
                 {
-                    // A Futureox export mirrors style.fills[0] into backgroundColor
-                    // for Figma. The style fill is already the editable paint.
-                    let carried = !node.fills.is_empty()
-                        && node.fills[0].visible
-                        && node.fills[0].kind == "solid"
+                    // A Futureox export mirrors the first enabled opaque solid fill
+                    // into backgroundColor for Figma. The style fill is already the editable paint.
+                    let carried = node
+                        .fills
+                        .iter()
+                        .find(|f| f.visible)
+                        .is_some_and(|f| f.kind == "solid")
                         && sketch_frame_background_already_in_style(layer);
                     if !carried {
                         node.fills.insert(0, solid_paint(bg, 1., "normal", self.color_space));
@@ -11271,9 +11273,7 @@ fn export_prepared_layer(
         // After swatches and adaptable colors, style.fills[0] is final.
         // Figma Desktop reads the artboard background fields, not this fill.
         if class == "artboard"
-            && let Some(color) = layer
-                .get("style")
-                .and_then(|style| sketch_artboard_style_background(style.pointer("/fills/0")))
+            && let Some(color) = sketch_first_enabled_artboard_background(layer.get("style"))
         {
             layer.insert("hasBackgroundColor".into(), json!(true));
             layer.insert("backgroundColor".into(), color);

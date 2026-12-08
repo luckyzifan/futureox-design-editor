@@ -84,7 +84,7 @@ export function pageIdMap(pages) {
 /** Id a Figma client should send back. Pages use the `0:n` map; existing Figma guids pass through. */
 export function spokenNodeId(localId, pages) {
   if (typeof localId !== 'string' || !localId) return localId
-  const pagesOnly = pageIdMap(pages)
+  const pagesOnly = pages && pages.localToFigma instanceof Map ? pages : pageIdMap(pages)
   if (pagesOnly.localToFigma.has(localId)) return pagesOnly.localToFigma.get(localId)
   if (isSimpleNodeId(localId)) return normalizeNodeId(localId)
   if (isMetadataNodeId(localId)) return normalizeNodeId(localId)

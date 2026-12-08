@@ -4,6 +4,7 @@ use super::*;
 pub(super) const MAGIC: &[u8; 8] = b"FXMAP001";
 pub(super) const FOOTER: u64 = 176;
 pub(super) const CONTRACT:&[u8]=b"futureox-source-index/1;rkyv=0.8;little-endian;unaligned;relative-pointers=64;policy=2;support=world-support-bits-v1";
+#[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
 #[derive(Clone)]
 pub(super) struct Envelope {
     pub base: Descriptor,

@@ -71,12 +71,13 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     return { roots: [created], ids: new Map([[master.id, created]]), sourceRoots: [master.id], reference: new Map([[created, worldMatrix(source, master.id)]]) }
   }
   const ids = new Map(Object.keys(content.nodes).map(id => [id, uid()]))
+  const rootSet = new Set(content.roots)
   const animated = new Set((source.animations || []).flatMap(clip => clip.tracks.map(track => track.nodeId)))
   for (const [id, value] of Object.entries(content.nodes)) {
     const copy = cloneValue(value)
     remapReferences(copy, ids, source)
     if(copy.connector)for(const endpoint of [copy.connector.from,copy.connector.to])if(endpoint.nodeId){
-      const n=source.nodes[endpoint.nodeId];if(n&&endpoint.anchor)endpoint.point=apply(worldMatrix(source,n.id),{x:n.width*endpoint.anchor.x,y:n.height*endpoint.anchor.y})
+      const n=source.nodes[endpoint.nodeId];if(n&&endpoint.anchor)endpoint.point=apply(worldMatrix(source,n.id,parents),{x:n.width*endpoint.anchor.x,y:n.height*endpoint.anchor.y})
       if(ids.has(endpoint.nodeId))endpoint.nodeId=ids.get(endpoint.nodeId)!
       else if(source.id!==target.id || options.page){delete endpoint.nodeId;delete endpoint.anchor}
     }
@@ -85,32 +86,38 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (copy.instanceOrigin) copy.instanceOrigin.owner = ids.get(copy.instanceOrigin.owner) || copy.instanceOrigin.owner
     // Clipboard roots are in world coordinates; an in-document duplicate keeps
     // the original parent coordinate system, including animated ancestors.
-    if (content.roots.includes(id)) copy.transform = cloneValue(source.nodes[id].transform)
+    if (rootSet.has(id)) copy.transform = cloneValue(source.nodes[id].transform)
     target.nodes[copy.id] = copy
   }
+  const targetParents = allParents(target)
+  const sourcePageIds = new Set(source.pages.map(page => page.id))
+  const targetPagesById = new Map(target.pages.map(page => [page.id, page]))
   const roots: string[] = [], reference = new Map<string, Matrix>()
   for (const id of content.roots) {
     const copied = ids.get(id)!, original = source.nodes[id]
     const parent = options.page || parents.get(id)!
-    const list = target.nodes[parent]?.children || target.pages.find(page => page.id === parent)?.children
+    const list = target.nodes[parent]?.children || targetPagesById.get(parent)?.children
     if (!list) throw new Error('复制目标容器不存在')
     const transform = options.transforms?.get(id) || identity()
     const unchanged = transform.every((value, i) => value === identity()[i])
-    const sameParentSpace = parent === parents.get(id) ||
-      (source.pages.some(page => page.id === parents.get(id)) && target.pages.some(page => page.id === parent))
+    const sourceParent = parents.get(id)!
+    const sameParentSpace = parent === sourceParent ||
+      (sourcePageIds.has(sourceParent) && targetPagesById.has(parent))
     let root: string = copied
     if (animated.has(id) && (options.wrapAnimated || options.transforms?.has(id))) {
       const wrapper = node('group', 0, 0, original.width, original.height)
       wrapper.name = `${original.name} · 运动位置`.slice(0, 200)
       wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
       wrapper.children = [copied]
-      wrapper.transform = unchanged && sameParentSpace ? identity() : multiply(inverse(worldMatrix(target, parent)), multiply(transform, worldMatrix(source, parents.get(id)!)))
+      const sourceParentWorld = worldMatrix(source, sourceParent, parents)
+      wrapper.transform = unchanged && sameParentSpace ? identity() : multiply(inverse(worldMatrix(target, parent, targetParents)), multiply(transform, sourceParentWorld))
       target.nodes[wrapper.id] = wrapper; root = wrapper.id
-      reference.set(root, worldMatrix(source, parents.get(id)!))
+      reference.set(root, sourceParentWorld)
     } else {
+      const sourceWorld = worldMatrix(source, id, parents)
       target.nodes[copied].transform = unchanged && sameParentSpace ? cloneValue(original.transform)
-        : multiply(inverse(worldMatrix(target, parent)), multiply(transform, worldMatrix(source, id)))
-      reference.set(root, worldMatrix(source, id))
+        : multiply(inverse(worldMatrix(target, parent, targetParents)), multiply(transform, sourceWorld))
+      reference.set(root, sourceWorld)
     }
     const at = options.page ? -1 : list.indexOf(id)
     list.splice(at < 0 ? list.length : at + siblingOffset, 0, root)

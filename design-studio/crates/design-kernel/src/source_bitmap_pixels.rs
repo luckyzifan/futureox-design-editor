@@ -32,6 +32,7 @@ struct SampleTotals {
     peak_in_flight: AtomicUsize,
     span_loads: AtomicU64,
 }
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SampleAccounting {
     pub row_reads: u64,
@@ -64,6 +65,7 @@ impl Access {
             }),
         }
     }
+    #[cfg(test)]
     pub(crate) fn sample_accounting(&self) -> SampleAccounting {
         let totals = &self.totals;
         SampleAccounting {

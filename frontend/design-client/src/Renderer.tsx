@@ -368,8 +368,17 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
   }, [parents, retainedNodeId])
   const entries = useMemo(() => scene(doc, pageId), [doc, pageId])
   const backdropBounds = useMemo(() => new Map(entries.map(e => [e.id, e.bounds])), [entries])
-  const effectOutset = useMemo(() => Math.max(0, ...Object.values(doc.nodes).flatMap(n => n.effects.filter(e => e.visible)
-    .map(e => Math.max(0, e.radius) * 3 + Math.abs(e.spread || 0) + Math.abs(e.x || 0) + Math.abs(e.y || 0)))), [doc])
+  const effectOutset = useMemo(() => {
+    let max = 0
+    for (const n of Object.values(doc.nodes)) {
+      for (const e of n.effects) {
+        if (!e.visible) continue
+        const outset = Math.max(0, e.radius) * 3 + Math.abs(e.spread || 0) + Math.abs(e.x || 0) + Math.abs(e.y || 0)
+        if (outset > max) max = outset
+      }
+    }
+    return max
+  }, [doc])
   const visibleRoots = useMemo(
     () =>
       new Set(

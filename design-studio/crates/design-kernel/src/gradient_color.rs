@@ -50,6 +50,13 @@ pub(crate) struct Ramp {
     space: Option<ColorSettings>,
 }
 
+pub(crate) fn sorted_stops(stops: &[crate::scene::Stop]) -> Vec<&crate::scene::Stop> {
+    let mut ordered: Vec<_> = stops.iter().collect();
+    // Canonicalize -0.0 to +0.0 so stable merge-sort preserves authored step-stop order.
+    ordered.sort_by(|l, r| (l.offset + 0.0).total_cmp(&(r.offset + 0.0)));
+    ordered
+}
+
 impl Ramp {
     pub(crate) fn new(
         paint: &Paint,
@@ -65,8 +72,7 @@ impl Ramp {
             return Ok(None);
         }
         let polar = mode == GradientInterpolation::Oklch;
-        let mut stops: Vec<_> = paint.stops.iter().collect();
-        stops.sort_by(|l, r| l.offset.total_cmp(&r.offset));
+        let stops = sorted_stops(&paint.stops);
         let colors = stops
             .iter()
             .map(|stop| {

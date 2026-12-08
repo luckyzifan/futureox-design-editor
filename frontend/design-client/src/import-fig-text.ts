@@ -368,21 +368,32 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
   if (record.fontVariations !== undefined) {
     if (!Array.isArray(record.fontVariations)) throw new Error('FIG 字体变体轴无效；原文件未修改')
     const axes: { tag: string; value: number }[] = []
+    const seenTags = new Set<string>()
+    let wghtCount = 0
+    let validWght: number | undefined
     for (const variation of record.fontVariations) {
+      const strictTag = axisTag(variation, true)
+      if (strictTag === 'wght') {
+        wghtCount++
+        if (finite(variation?.value) && variation.value >= 1 && variation.value <= 1000) {
+          validWght = variation.value
+        }
+        continue
+      }
       const value = variation?.value
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
       const tag = axisTag(variation)
       if (tag === 'wght') continue
-      if (!tag || Math.abs(value) > 10000) {
+      if (!tag || Math.abs(value) > 10000 || seenTags.has(tag)) {
         throw new Error(`FIG 字体变体轴 ${tag || variation?.axisTag || variation?.axisName || ''} 无效；原文件未修改`)
       }
+      seenTags.add(tag)
       axes.push({ tag, value })
     }
     if (axes.length > 16) throw new Error('FIG 字体变体轴超过 16 项；原文件未修改')
     if (axes.length) style.variations = axes
-    const resolved = rangeAxes(record.fontVariations)
-    if (resolved?.weight !== undefined) style.weight = resolved.weight
-    else if (record.fontVariations.some((axis: unknown) => axisTag(axis,true) === 'wght'))
+    if (wghtCount === 1 && validWght !== undefined) style.weight = validWght
+    else if (wghtCount > 0)
       warnings.add('无法应用 FIG 图层的可变字重。请保留原始 .fig 文件。')
   }
   const vertical = record.textAlignVertical

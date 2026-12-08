@@ -185,12 +185,23 @@ function variableModeRenames(before: DesignDocument, after: DesignDocument) {
 }
 export function captureOverrides(before: DesignDocument, d: DesignDocument, scope?: PropertyEditScope) {
   if (scope && scope.before !== before) throw Error('Stale component property scope')
+  let hostByOrigin: Map<string, DesignNode> | undefined
   for (const n of scope ? [] : Object.values(d.nodes)) if (n.instance?.slotContents) {
+    if (!hostByOrigin) {
+      hostByOrigin = new Map()
+      for (const candidate of Object.values(d.nodes)) {
+        if (candidate.instanceOrigin) {
+          const k = `${candidate.instanceOrigin.owner}\0${candidate.instanceOrigin.key}`
+          if (!hostByOrigin.has(k)) hostByOrigin.set(k, candidate)
+        }
+      }
+    }
     for (const [slot, roots] of Object.entries(n.instance.slotContents)) {
       let remaining = roots.filter(id => !!d.nodes[id])
       const targetKey = d.nodes[n.instance.componentId]?.component?.slots?.[slot]?.targetKey
-      const host = Object.values(d.nodes).find(host => host.instanceOrigin?.owner === n.id && host.instanceOrigin.key === targetKey)
-      const ordered = host?.children.filter(id => remaining.includes(id))
+      const host = targetKey === undefined ? undefined : hostByOrigin.get(`${n.id}\0${targetKey}`)
+      const remainingSet = new Set(remaining)
+      const ordered = host?.children.filter(id => remainingSet.has(id))
       if (ordered?.length === remaining.length) remaining = ordered
       if (!same(remaining, roots)) editInstance(d, n.id, i => { i.slotContents![slot] = remaining })
     }
@@ -467,7 +478,7 @@ export function detachMissing(before: DesignDocument, d: DesignDocument) {
       detach(d, n.id, before)
     }
   for (const n of Object.values(d.nodes))
-    if (n.instance && !d.nodes[n.instance.componentId]) {
+    if (n.instance && !d.nodes[n.instance.componentId]?.component) {
       detached = true
       if (n.instanceOrigin) delete n.instance
       else detach(d, n.id, before)
@@ -481,7 +492,7 @@ export function detachMissing(before: DesignDocument, d: DesignDocument) {
         if (
           !target ||
           (p.kind === 'text' && target.kind !== 'text') ||
-          (p.kind === 'instance-swap' && (!target.instance || !d.nodes[String(p.defaultValue)]))
+          (p.kind === 'instance-swap' && (!target.instance || !d.nodes[String(p.defaultValue)]?.component))
         )
           delete (component ??= cloneValue(n.component)).properties[id]
       }

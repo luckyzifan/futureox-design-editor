@@ -70,11 +70,10 @@ pub(super) fn function(
     let ramp = Ramp::new(paint, settings)?.ok_or("Missing Sketch interpolation")?;
     let polar = paint.color_interpolation == Some(GradientInterpolation::Oklch);
     let p3 = settings.is_some_and(|s| s.uses_encoded_p3());
-    let stops = paint
-        .stops
-        .iter()
+    let stops = crate::gradient_color::sorted_stops(&paint.stops)
+        .into_iter()
         .enumerate()
-        .map(|(i, s)| (s.offset, i))
+        .map(|(i, s)| (s.offset + 0.0, i))
         .collect();
     let mut convert = String::new();
     if polar {

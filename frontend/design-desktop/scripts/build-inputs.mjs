@@ -95,7 +95,7 @@ export async function buildOutput(desktop, args) {
 }
 
 export async function buildInputs(core) {
-  const result = {}
+  const orderedNames = []
   async function visit(relative) {
     if (
       relative === 'frontend/design-client/src/generated' ||
@@ -106,17 +106,25 @@ export async function buildInputs(core) {
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = `${relative}/${entry.name}`
       if (entry.isDirectory()) await visit(name)
-      else if (entry.isFile()) await add(name)
+      else if (entry.isFile()) orderedNames.push(name)
       else throw new Error(`Unexpected build input: ${name}`)
     }
   }
-  async function add(name) {
-    result[name] = createHash('sha256')
-      .update(await readFile(path.join(core, name)))
-      .digest('hex')
-  }
   for (const directory of BUILD_DIRECTORIES) await visit(directory)
-  for (const name of BUILD_FILES) await add(name)
+  for (const name of BUILD_FILES) orderedNames.push(name)
+  const uniqueNames = [...new Set(orderedNames)]
+  const hashes = new Map()
+  const concurrency = 32
+  for (let i = 0; i < uniqueNames.length; i += concurrency) {
+    const batch = uniqueNames.slice(i, i + concurrency)
+    const computed = await Promise.all(batch.map(async (name) => [
+      name,
+      createHash('sha256').update(await readFile(path.join(core, name))).digest('hex'),
+    ]))
+    for (const [name, digest] of computed) hashes.set(name, digest)
+  }
+  const result = {}
+  for (const name of orderedNames) result[name] = hashes.get(name)
   return result
 }
 

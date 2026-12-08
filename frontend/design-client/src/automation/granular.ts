@@ -49,8 +49,7 @@ function requiredNode(doc: DesignDocument, id: unknown): DesignNode {
   if (typeof id !== 'string' || !Object.hasOwn(doc.nodes, id)) return err('not_found', `Node ${String(id)} does not exist`)
   return doc.nodes[id]
 }
-function unlocked(doc: DesignDocument, n: DesignNode, ownUnlock = false) {
-  const parents = allParents(doc)
+function unlocked(doc: DesignDocument, n: DesignNode, ownUnlock = false, parents = allParents(doc)) {
   let id: string | undefined = n.id
   while (id && doc.nodes[id]) {
     if (doc.nodes[id].locked && !(id === n.id && ownUnlock)) err('locked_node', `Node ${id} is locked`)
@@ -108,8 +107,8 @@ function unbound(doc: DesignDocument, n: DesignNode, paths: string[]) {
   }
 }
 /** Caller schemas are checked by the shared registry before this trusted helper. */
-function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Obj) {
-  unlocked(doc, n, Object.keys(patch).length === 1 && patch.locked === false)
+function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Obj, parents = allParents(doc)) {
+  unlocked(doc, n, Object.keys(patch).length === 1 && patch.locked === false, parents)
   expectLeaves(n as unknown as Obj, expected)
   unbound(doc, n, leafEntries(patch).map(([path]) => path))
   if ('points' in patch && !['polygon', 'star'].includes(n.kind)) err('invalid_kind', 'points requires a polygon or star')
@@ -117,7 +116,7 @@ function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Ob
   if ('cornerRadius' in patch && (!['polygon', 'star'].includes(n.kind) || n.network)) err('invalid_kind', 'cornerRadius requires a polygon or star without an authored network')
   if (('textStyle' in patch || 'fontSize' in patch) && n.kind !== 'text') err('invalid_kind', 'Typography edits require a text node')
   if ('transform' in patch && Object.keys(patch.transform as Obj).some(key => key === 'x' || key === 'y')) {
-    const parent = doc.nodes[allParents(doc).get(n.id) || '']
+    const parent = doc.nodes[parents.get(n.id) || '']
     if (parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute) err('auto_layout_position', 'Change flow spacing or child sizing instead of a layout-controlled position')
   }
   mergeLeaves(n as unknown as Obj, patch)
@@ -126,7 +125,8 @@ function op(name: string, description: string, properties: Obj, required: string
   return { name, description, inputSchema: object(properties, required), mutates: true, execute }
 }
 const editNodes: AutomationExtension['execute'] = (doc, p) => {
-  for (const id of p.ids as string[]) patchNode(doc, requiredNode(doc, id), p.patch as Obj, p.expected as Obj | undefined)
+  const parents = allParents(doc)
+  for (const id of p.ids as string[]) patchNode(doc, requiredNode(doc, id), p.patch as Obj, p.expected as Obj | undefined, parents)
   return { ids: p.ids }
 }
 export const granularExtensions: AutomationExtension[] = [
@@ -136,8 +136,9 @@ export const granularExtensions: AutomationExtension[] = [
     { ids, patch: layoutPatch, expected: layoutPatch }, ['ids', 'patch'], editNodes),
   op('paint.patch', 'Patch one existing fill or stroke paint by stable paint ID. Leaves every other paint, gradient stop, image byte and stroke setting unchanged. Does not change paint kind or ID. fit requires image; angle requires gradient; transform requires non-solid. Color is authored data and may not affect pixels for every paint kind. An existing transform is required to patch its coordinates.',
     { ids, target: enumeration('fill', 'stroke'), paintId: id, patch: paintPatch, expected: paintPatch }, ['ids', 'target', 'paintId', 'patch'], (doc, p) => {
+      const parents = allParents(doc)
       for (const id of p.ids as string[]) {
-        const n = requiredNode(doc, id); unlocked(doc, n)
+        const n = requiredNode(doc, id); unlocked(doc, n, false, parents)
         const stack = p.target === 'fill' ? n.fills : n.strokes.map(stroke => stroke.paint)
         const matches = stack.filter(paint => paint.id === p.paintId)
         if (matches.length !== 1) err('not_found', 'paintId must identify exactly one paint on each target node')

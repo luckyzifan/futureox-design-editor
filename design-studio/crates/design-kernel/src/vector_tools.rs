@@ -27,16 +27,25 @@ pub struct ResultData {
     pub parameter: f64,
     pub distance: f64,
 }
+#[cfg(test)]
 fn controls(g: &Network, e: &Edge) -> Result<[Point; 4], String> {
-    let v = |id: &str| {
-        g.vertices
-            .iter()
-            .find(|v| v.id == id)
-            .map(|v| Point::new(v.x, v.y))
-            .ok_or("Missing vertex".to_string())
-    };
-    let a = v(&e.from)?;
-    let b = v(&e.to)?;
+    let vertices: std::collections::HashMap<&str, Point> = g
+        .vertices
+        .iter()
+        .map(|v| (v.id.as_str(), Point::new(v.x, v.y)))
+        .collect();
+    controls_map(&vertices, e)
+}
+fn controls_map(
+    vertices: &std::collections::HashMap<&str, Point>,
+    e: &Edge,
+) -> Result<[Point; 4], String> {
+    let a = *vertices
+        .get(e.from.as_str())
+        .ok_or_else(|| "Missing vertex".to_string())?;
+    let b = *vertices
+        .get(e.to.as_str())
+        .ok_or_else(|| "Missing vertex".to_string())?;
     Ok(if e.c1.is_none() && e.c2.is_none() {
         [a, a.lerp(b, 1. / 3.), a.lerp(b, 2. / 3.), b]
     } else {
@@ -83,12 +92,18 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         return Err("Invalid vector tool input".into());
     }
     r.network.paths()?;
+    let vertex_points: std::collections::HashMap<&str, Point> = r
+        .network
+        .vertices
+        .iter()
+        .map(|v| (v.id.as_str(), Point::new(v.x, v.y)))
+        .collect();
     let mut chosen = None;
     for (i, e) in r.network.edges.iter().enumerate() {
         if r.edge.as_ref().is_some_and(|id| id != &e.id) {
             continue;
         }
-        let c = controls(&r.network, e)?;
+        let c = controls_map(&vertex_points, e)?;
         let (t, d) = nearest(c, r.point);
         if chosen.is_none_or(|(_, _, best): (usize, f64, f64)| d < best) {
             chosen = Some((i, t, d))
@@ -100,7 +115,7 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         return Err("Invalid curve parameter".into());
     }
     let e = r.network.edges[i].clone();
-    let c = controls(&r.network, &e)?;
+    let c = controls_map(&vertex_points, &e)?;
     match r.action.as_str() {
         "nearest" => {}
         "bend" => {
@@ -160,7 +175,9 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
         }
         _ => return Err("Unknown vector tool action".into()),
     }
-    r.network.paths()?;
+    if r.action != "nearest" {
+        r.network.paths()?;
+    }
     Ok(ResultData {
         network: r.network,
         edge: e.id,
@@ -231,10 +248,8 @@ pub fn translate_vertices(
         return Err("Invalid vertex translation".into());
     }
     let selected: HashSet<_> = ids.iter().map(String::as_str).collect();
-    if selected
-        .iter()
-        .any(|id| !network.vertices.iter().any(|v| v.id == *id))
-    {
+    let known: HashSet<&str> = network.vertices.iter().map(|v| v.id.as_str()).collect();
+    if selected.iter().any(|id| !known.contains(id)) {
         return Err("Unknown selected vertex".into());
     }
     for v in &mut network.vertices {

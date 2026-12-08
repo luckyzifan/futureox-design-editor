@@ -133,6 +133,8 @@ impl StagedRevision {
         })
     }
     fn from_owned(document: Value, digest: String) -> Result<Self> {
+        #[cfg(test)]
+        lifetime_tests::before_encode(&document);
         let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
         let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
         Ok(Self {
@@ -1479,11 +1481,31 @@ impl WorkspaceStore {
         expected: Option<i64>,
         mutation: &str,
     ) -> Result<Entry> {
+        self.commit_inner(std::borrow::Cow::Borrowed(document), expected, mutation)
+            .await
+    }
+
+    pub async fn commit_owned(
+        &self,
+        document: Value,
+        expected: Option<i64>,
+        mutation: &str,
+    ) -> Result<Entry> {
+        self.commit_inner(std::borrow::Cow::Owned(document), expected, mutation)
+            .await
+    }
+
+    async fn commit_inner(
+        &self,
+        document: std::borrow::Cow<'_, Value>,
+        expected: Option<i64>,
+        mutation: &str,
+    ) -> Result<Entry> {
         validate_mutation(mutation)?;
         if let Some(revision) = expected {
             validate_revision(revision)?;
         }
-        let digest = document_digest(document)?;
+        let digest = document_digest(document.as_ref())?;
         let id = document["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?;
@@ -1513,7 +1535,10 @@ impl WorkspaceStore {
         tx.commit().await.map_err(db)?;
         // Expensive snapshot preparation runs after releasing the read
         // transaction. Publication rechecks the admitted head under the writer.
-        let staged = StagedRevision::new(document, digest)?;
+        let staged = match document {
+            std::borrow::Cow::Borrowed(doc) => StagedRevision::new(doc, digest)?,
+            std::borrow::Cow::Owned(doc) => StagedRevision::from_owned(doc, digest)?,
+        };
         self.publish_staged(staged, head, expected, mutation, &request_hash, &verified_assets).await
     }
 

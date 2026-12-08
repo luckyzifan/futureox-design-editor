@@ -294,10 +294,6 @@ pub fn encode(document: &Value) -> Result<Encoded> {
     let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
     Ok(Encoded { bytes, assets })
 }
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn encode_owned(document: Value) -> Result<Encoded> {
-    encode_owned_with_known(document, &BTreeMap::new(), |_| false)
-}
 pub fn encode_owned_with_known(
     document: Value,
     known_pointers: &BTreeMap<String, (String, Kind)>,
@@ -501,18 +497,6 @@ pub async fn checked_asset(
         return Err(corrupt("Workspace resource encoding is invalid"));
     }
     Ok(value)
-}
-#[cfg_attr(not(test), allow(dead_code))]
-pub async fn decode(
-    connection: &mut SqliteConnection,
-    bytes: &[u8],
-    encoding: i64,
-    id: &str,
-    revision: i64,
-) -> Result<Value> {
-    decode_with_verified_assets(connection, bytes, encoding, id, revision)
-        .await
-        .map(|(doc, _)| doc)
 }
 
 pub async fn decode_with_verified_assets(

@@ -1112,6 +1112,7 @@ fn affine_image_coordinate_grid(
 /// Device pixel centers mapped to a (possibly reflected) affine texel axis.
 /// The wide image filter integrates the bilinear sampling function over
 /// the integer box weights, including clamping at each end of the image.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 pub(crate) fn image_gaussian_lattice(
     rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2], paint: &Paint,
 ) -> Result<[[f64; 2]; 2], String> {
@@ -2566,6 +2567,7 @@ impl PlainLinearImage {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn color(&self, x: f64, y: f64) -> Pixel {
         self.pixel(&self.x_sample(x), &self.y_sample(y))
     }
