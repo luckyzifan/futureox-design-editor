@@ -163,7 +163,10 @@ function displayOwner(): DisplayOwner {
     async acquire(canvas) {
       if (disposed) throw new Error('Display closed')
       root ??= import('./color-presenter').then(async ({ ColorPresenter }) => {
-        const presenter = await ColorPresenter.create(document.createElement('canvas'))
+        const presenter = await ColorPresenter.create(
+          document.createElement('canvas'),
+          renderExecutionPolicy.hdrCompositing,
+        )
         if (disposed) {
           presenter.dispose()
           throw new Error('Display closed')

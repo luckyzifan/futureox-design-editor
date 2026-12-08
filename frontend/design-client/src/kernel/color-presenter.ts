@@ -5,6 +5,12 @@ import {
   float16_encode,
 } from '../generated/design-kernel/design_kernel'
 import { defaultColorSettings, type ColorSettings } from '../color'
+import { currentDisplayPresentation } from './host-display-policy'
+import {
+  FloatDisplayError,
+  floatCanvasConfigurationMismatch,
+  floatCanvasExpectation,
+} from './float-canvas-configuration'
 
 /** Display encoding is separate from composition. A tiny transport probe guards
  * the fast ImageBitmap route; browsers that clamp it retain float readback. */
@@ -18,6 +24,9 @@ export class ColorPresenter {
     private context: GPUCanvasContext,
     public space: 'srgb' | 'display-p3',
     public hdr: boolean,
+    /** Host launch policy bit. It only permits float/HDR display payloads; the
+     * presenter still narrows the actual tone mapping to the display. */
+    private hdrCompositing: boolean,
     private shared = { references: 1 },
   ) {
     device.lost.then(() => {
@@ -25,6 +34,7 @@ export class ColorPresenter {
     })
   }
   private configure() {
+    const toneMapping = this.hdr ? 'extended' : 'standard'
     this.context.configure({
       device: this.device,
       format: 'rgba16float',
@@ -32,26 +42,32 @@ export class ColorPresenter {
         GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
       alphaMode: 'premultiplied',
       colorSpace: this.space,
-      toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
+      toneMapping: { mode: toneMapping },
     })
-    const actual = this.context.getConfiguration()
-    if (actual?.format !== 'rgba16float' || (this.hdr && actual.toneMapping?.mode !== 'extended'))
-      throw new Error('浏览器未接受 HDR 浮点显示配置')
+    const mismatch = floatCanvasConfigurationMismatch(
+      this.context.getConfiguration(),
+      floatCanvasExpectation(this.space, toneMapping),
+    )
+    if (mismatch) throw new FloatDisplayError(`浏览器未接受浮点显示配置（${mismatch}）`, mismatch)
   }
-  static async create(canvas: HTMLCanvasElement) {
-    if (!navigator.gpu) throw new Error('显示端无 WebGPU，使用 sRGB SDR 预览')
+  static async create(canvas: HTMLCanvasElement, hdrCompositing = false) {
+    if (!navigator.gpu)
+      throw new FloatDisplayError('显示端无 WebGPU，使用 sRGB SDR 预览', 'webgpu-unavailable')
     const adapter = await navigator.gpu.requestAdapter()
-    if (!adapter) throw new Error('显示端无 GPU 适配器，使用 sRGB SDR 预览')
+    if (!adapter)
+      throw new FloatDisplayError('显示端无 GPU 适配器，使用 sRGB SDR 预览', 'adapter-unavailable')
     const device = await adapter.requestDevice()
     try {
       const context = canvas.getContext('webgpu')
-      if (!context) throw new Error('无法创建浮点显示表面')
+      if (!context) throw new FloatDisplayError('无法创建浮点显示表面', 'surface-unavailable')
+      const display = currentDisplayPresentation()
       const presenter = new ColorPresenter(
         canvas,
         device,
         context,
-        matchMedia('(color-gamut: p3)').matches ? 'display-p3' : 'srgb',
-        matchMedia('(dynamic-range: high)').matches,
+        display.space,
+        hdrCompositing && display.extendedRange,
+        hdrCompositing,
       )
       presenter.configure()
       try {
@@ -82,16 +98,16 @@ export class ColorPresenter {
     }
   }
   private prepare(width: number, height: number) {
-    if (this.lost) throw new Error('浮点显示设备已丢失')
+    if (this.lost) throw new FloatDisplayError('浮点显示设备已丢失', 'device-lost')
     if (
       width > this.device.limits.maxTextureDimension2D ||
       height > this.device.limits.maxTextureDimension2D
     )
       throw new Error('浮点显示尺寸超限')
-    const space = matchMedia('(color-gamut: p3)').matches ? 'display-p3' : 'srgb',
-      hdr = matchMedia('(dynamic-range: high)').matches
-    if (space !== this.space || hdr !== this.hdr) {
-      this.space = space
+    const display = currentDisplayPresentation(),
+      hdr = this.hdrCompositing && display.extendedRange
+    if (display.space !== this.space || hdr !== this.hdr) {
+      this.space = display.space
       this.hdr = hdr
       this.configure()
     }
@@ -204,9 +220,9 @@ export class ColorPresenter {
     this.canvas.dataset.transport = 'linear-float-buffer'
   }
   fork(canvas: HTMLCanvasElement) {
-    if (this.lost || this.disposed) throw new Error('浮点显示设备已关闭')
+    if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')
     const context = canvas.getContext('webgpu')
-    if (!context) throw new Error('无法创建浮点显示表面')
+    if (!context) throw new FloatDisplayError('无法创建浮点显示表面', 'surface-unavailable')
     this.shared.references++
     const presenter = new ColorPresenter(
       canvas,
@@ -214,6 +230,7 @@ export class ColorPresenter {
       context,
       this.space,
       this.hdr,
+      this.hdrCompositing,
       this.shared,
     )
     try {
