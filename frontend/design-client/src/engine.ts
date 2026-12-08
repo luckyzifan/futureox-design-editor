@@ -11,7 +11,7 @@ import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from '.
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
-import { SelectionCommandError, containerContentBounds, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
+import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
 import type { SketchDistributionRequest } from './sketch-distribution'
@@ -2282,27 +2282,41 @@ export class Editor {
         if (result.status === 'rejected') throw new Error(result.message)
         return result
       }
-      const parent = admitted.parents.get(roots[0])!
-      if (roots.some(id => admitted.parents.get(id) !== parent)) throw new Error('请先选中同一容器中的图层')
+      const parent = lowestCommonParent(this.state.doc, roots, admitted.parents, admitted.pageId)
       const outset = interfacePreference.getSnapshot().uiMode === 'figma' ? 0 : 16
-      const chosen = new Set(roots), box = unionBounds(this.entries().filter(entry => chosen.has(entry.id)).map(entry => entry.bounds)),
-        pm = worldMatrix(this.state.doc, parent), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
+      const chosen = new Set(roots)
+      const entryBoxes = this.entries().filter(entry => chosen.has(entry.id)).map(entry => entry.bounds)
+      const box = entryBoxes.length === roots.length
+        ? unionBounds(entryBoxes)
+        : unionBounds(roots.map(id => {
+            const n = this.state.doc.nodes[id]
+            const wm = worldMatrix(this.state.doc, id, admitted.parents)
+            return bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(wm, point)))
+          }))
+      const pm = worldMatrix(this.state.doc, parent, admitted.parents), frame = node('frame', 0, 0, Math.max(1, box.width + 2 * outset), Math.max(1, box.height + 2 * outset))
       frame.name = createdName; frame.fills = []; frame.clip = false
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
         assertOwner(doc); layoutCommandAdmission(doc, ids)
+        const docParents = allParents(doc)
+        const worldById = new Map(roots.map(id => [id, worldMatrix(doc, id, docParents)]))
         const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)!.children
-        const at = Math.min(...roots.map(id => siblings.indexOf(id))), world = multiply(pm, frame.transform)
+        const at = Math.min(...roots.map(id => siblings.indexOf(directChildInParent(id, parent, docParents)))), world = multiply(pm, frame.transform)
         frame.children = [...roots].sort((a, b) => {
-          const x = apply(inverse(world), apply(worldMatrix(doc, a), { x: 0, y: 0 })), y = apply(inverse(world), apply(worldMatrix(doc, b), { x: 0, y: 0 }))
+          const x = apply(inverse(world), apply(worldById.get(a)!, { x: 0, y: 0 })), y = apply(inverse(world), apply(worldById.get(b)!, { x: 0, y: 0 }))
           return x.x - y.x
         })
-        for (const id of roots) {
-          doc.nodes[id].transform = multiply(inverse(world), worldMatrix(doc, id))
-          const index = siblings.indexOf(id); if (index >= 0) siblings.splice(index, 1)
-        }
         doc.nodes[frame.id] = frame
+        siblings.splice(at, 0, frame.id)
+        for (const id of roots) {
+          doc.nodes[id].transform = multiply(inverse(world), worldById.get(id)!)
+          if (doc.nodes[id].constraints)
+            doc.nodes[id].constraints = { ...doc.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
+          const srcParent = docParents.get(id)!
+          const srcList = doc.nodes[srcParent]?.children || doc.pages.find(page => page.id === srcParent)!.children
+          const index = srcList.indexOf(id); if (index >= 0) srcList.splice(index, 1)
+        }
         const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), frame.id))
         if (!applyInferredFrame(doc, frame.id, inferred) && roots.length >= 2) {
           const tree = JSON.parse(
@@ -2314,7 +2328,6 @@ export class Editor {
           ) as InferredHierarchyNode | null
           applyInferredHierarchyToFrame(doc, frame.id, tree)
         }
-        siblings.splice(at, 0, frame.id)
       }, [frame.id])
       if (result.status === 'rejected') throw new Error(result.message)
       return result
@@ -2703,6 +2716,9 @@ export class Editor {
           draft.nodes[plan.ids[0]].mask = true
           if (interfacePreference.getSnapshot().uiMode === 'sketch') {
             draft.nodes[plan.ids[0]].maskType ??= 'shape'
+            if (draft.schemaVersion < 4) draft.schemaVersion = 4
+          } else {
+            draft.nodes[plan.ids[0]].maskType ??= 'alpha'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
         }
@@ -3898,13 +3914,28 @@ export class Editor {
     if (this.state.busy) return
     const parents = allParents(d),
       parent = parents.get(ids[0])!
-    if (ids.some((id) => parents.get(id) !== parent)) {
+    if (ids.some((id) => !parents.get(id))) return
+    if (operation !== 'outline' && ids.some((id) => parents.get(id) !== parent)) {
       this.notify('几何运算需要选择同一容器内的图层')
       return
     }
-    const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-    ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-    const position = Math.min(...ids.map((id) => siblings.indexOf(id)))
+    let position = 0
+    if (operation === 'outline') {
+      const order = new Map<string, number>()
+      const page = d.pages.find((p) => p.id === this.state.page)
+      const stack = [...(page?.children ?? [])].reverse()
+      while (stack.length) {
+        const currentId = stack.pop()!
+        order.set(currentId, order.size)
+        const children = d.nodes[currentId]?.children ?? []
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+      }
+      ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+    } else {
+      const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
+      ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+      position = Math.min(...ids.map((id) => siblings.indexOf(id)))
+    }
     const parentMatrix = worldMatrix(d, parent, parents)
     const outlineStyles = ids.flatMap((id) =>
       d.nodes[id].strokes
@@ -4016,10 +4047,11 @@ export class Editor {
             for (const child of next.nodes[id]?.children || []) remove(child)
             delete next.nodes[id]
           }
-          const list = next.nodes[parent]?.children || next.pages.find((p) => p.id === parent)!.children
           for (const id of ids) {
+            const nodeParent = parents.get(id)!
+            const list = next.nodes[nodeParent]?.children || next.pages.find((p) => p.id === nodeParent)!.children
             const at = list.indexOf(id)
-            list.splice(at, 1, ...roots.get(id)!.map((n) => n.id))
+            if (at >= 0) list.splice(at, 1, ...roots.get(id)!.map((n) => n.id))
             remove(id)
           }
           for (const n of additions) next.nodes[n.id] = n
