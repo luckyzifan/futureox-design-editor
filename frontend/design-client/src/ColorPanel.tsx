@@ -5,12 +5,14 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { commitExportEdits, type ExportOwner, type ExportRequest } from './export-ownership'
 import {
+  colorSpaceName,
   colorSpaces,
   defaultColorSettings,
   validColor,
   type ColorOutput,
   type ColorSpace,
 } from './color'
+import { rewriteUntaggedHex, type PickerSpace } from './color-field'
 export function ColorPanel({
   editor,
   onClose,
@@ -28,6 +30,8 @@ export function ColorPanel({
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
   const [sdrToneMap, setSdrToneMap] = useState<'clip' | 'reinhard'>('clip')
+  const [exportDepth, setExportDepth] = useState<'8' | '16'>('16')
+  const [pendingSpace, setPendingSpace] = useState<ColorSpace | null>(null)
   const dialog = useRef<HTMLElement>(null)
   const exportRequest = useRef<ExportRequest | null>(null)
   useLayoutEffect(() => {
@@ -45,15 +49,37 @@ export function ColorPanel({
     }
   }, [Boolean(settings), busy])
   const change = (
-    key: 'documentSpace' | 'referenceWhiteNits' | 'peakLuminanceNits',
-    value: string | number,
+    key: 'referenceWhiteNits' | 'peakLuminanceNits',
+    value: number,
   ) => {
     try {
-      editor.change('修改色彩管理', (d) => {
+      const result = editor.change('修改色彩管理', (d) => {
         d.colorManagement = { ...(d.colorManagement || defaultColorSettings()), [key]: value }
-        if (key === 'documentSpace' && value !== 'display-p3') delete d.colorManagement.compositingSpace
         d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
       })
+      if (result.status === 'rejected') { setError(result.message); return }
+      setError('')
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+  const canConvert = (next: ColorSpace) => {
+    const current = settings?.documentSpace
+    return !!current && current !== next && (current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')
+  }
+  const applySpace = (next: ColorSpace, mode: 'assign' | 'convert') => {
+    try {
+      const result = editor.change(mode === 'convert' ? '转换文档色彩空间' : '指定文档色彩空间', (d) => {
+        const current = (d.colorManagement || defaultColorSettings()).documentSpace
+        if (mode === 'convert' && (current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')) {
+          rewriteUntaggedHex(d, current as PickerSpace, next)
+        }
+        d.colorManagement = { ...(d.colorManagement || defaultColorSettings()), documentSpace: next }
+        if (next !== 'display-p3') delete d.colorManagement.compositingSpace
+        d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+      })
+      if (result.status === 'rejected') { setError(result.message); return }
+      setPendingSpace(null)
       setError('')
     } catch (e) {
       setError(String(e))
@@ -63,6 +89,29 @@ export function ColorPanel({
     if (exportRequest.current) exports.cancel(exportRequest.current)
     exportRequest.current = null
     onClose()
+  }
+  async function outputEight() {
+    let request: ExportRequest | null = null
+    try {
+      if (!commitExportEdits(editor)) return
+      request = exports.begin(editor, 'color:8-bit')
+      if (!request) return
+      exportRequest.current = request
+      setBusy(true)
+      const { exportImage } = await import('./export')
+      if (!request.isCurrent()) return
+      const asset = await exportImage(request.document, request.page, 'png', 1, undefined, request.signal)
+      if (!exports.publish(request, asset)) return
+      onClose()
+    } catch (error) {
+      if (!request || request.isCurrent()) setError(String(error))
+    } finally {
+      if (request) exports.finish(request)
+      if (request && exportRequest.current === request) {
+        exportRequest.current = null
+        setBusy(false)
+      }
+    }
   }
   async function output(space: ColorSpace) {
     let request: ExportRequest | null = null
@@ -164,14 +213,27 @@ export function ColorPanel({
                     <select
                       aria-label={tr('默认颜色空间')}
                       value={settings.documentSpace}
-                      onChange={(e) => change('documentSpace', e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value as ColorSpace
+                        if (colorSpaces.includes(next) && next !== settings.documentSpace) setPendingSpace(next)
+                      }}
                     >
                       {colorSpaces.map((space) => (
-                        <option key={space}>{space}</option>
+                        <option key={space} value={space}>{colorSpaceName(space)}</option>
                       ))}
                     </select>
                   </label>
                 </div>
+                {pendingSpace && <div className="color-space-choice" role="group" aria-label={tr('更改文档色彩空间')}>
+                  <p>{tr('指定保留颜色数值，外观可能改变。转换会把未标记的 Hex 换算到新的色彩空间，以尽量保持外观。')}</p>
+                  <p>{colorSpaceName(settings.documentSpace)} → {colorSpaceName(pendingSpace)}</p>
+                  {!canConvert(pendingSpace) && <p>{tr('转换仅支持 sRGB 与 Display P3。')}</p>}
+                  <div className="dialog-footer-end">
+                    <button type="button" className="dialog-btn" onClick={() => setPendingSpace(null)}>{tr('取消')}</button>
+                    <button type="button" className="dialog-btn" disabled={!canConvert(pendingSpace)} onClick={() => applySpace(pendingSpace, 'convert')}>{tr('转换')}</button>
+                    <button type="button" className="dialog-btn primary" onClick={() => applySpace(pendingSpace, 'assign')}>{tr('指定')}</button>
+                  </div>
+                </div>}
                 <div className="dialog-grid-2">
                   <NumberField
                     label={tr('参考白 nits')}
@@ -204,8 +266,15 @@ export function ColorPanel({
                 )}
               </div>
               <div className="dialog-card">
-                <strong className="dialog-card-title">{tr('导出 16 位 PNG')}</strong>
+                <strong className="dialog-card-title">{tr(exportDepth === '8' ? '导出 8 位 PNG' : '导出 16 位 PNG')}</strong>
                 <div className="dialog-row">
+                  <label>
+                    {tr('导出色深')}{' '}
+                    <select aria-label={tr('导出色深')} value={exportDepth} onChange={event => setExportDepth(event.target.value === '8' ? '8' : '16')}>
+                      <option value="8">8-bit</option>
+                      <option value="16">16-bit</option>
+                    </select>
+                  </label>
                   <label>
                     {tr('SDR 高光映射')}{' '}
                     <select
@@ -219,26 +288,30 @@ export function ColorPanel({
                   </label>
                 </div>
                 <div className="dialog-pill-group">
-                  {(
-                    [
-                      'srgb',
-                      'display-p3',
-                      'a98-rgb',
-                      'prophoto-rgb',
-                      'rec2100-pq',
-                      'rec2100-hlg',
-                    ] as ColorSpace[]
-                  ).map((space) => (
-                    <button
-                      type="button"
-                      className="dialog-btn"
-                      key={space}
-                      disabled={busy}
-                      onClick={() => void output(space)}
-                    >
-                      {space}
-                    </button>
-                  ))}
+                  {exportDepth === '8' ? (
+                    <button type="button" className="dialog-btn" disabled={busy} onClick={() => void outputEight()}>{tr('导出 8 位 PNG')}</button>
+                  ) : (
+                    (
+                      [
+                        'srgb',
+                        'display-p3',
+                        'a98-rgb',
+                        'prophoto-rgb',
+                        'rec2100-pq',
+                        'rec2100-hlg',
+                      ] as ColorSpace[]
+                    ).map((space) => (
+                      <button
+                        type="button"
+                        className="dialog-btn"
+                        key={space}
+                        disabled={busy}
+                        onClick={() => void output(space)}
+                      >
+                        {colorSpaceName(space)}
+                      </button>
+                    ))
+                  )}
                 </div>
               </div>
               <details className="dialog-details">

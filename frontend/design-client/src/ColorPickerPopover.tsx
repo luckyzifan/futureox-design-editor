@@ -7,7 +7,11 @@ import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
 import { paint, type Paint } from './model'
 import { validColor } from './color'
-import { applyNotationChannel, collectFileColors, formatHex, hsbToRgb, normalizePaintHex, notationChannels, parseHex, rgbToHsb, type ColorNotation } from './color-field'
+import {
+  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
+  gamutMark, hsbToRgb, hueCss, inferChannelDepth, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
+  reencodeParsed, rgbToHsb, type ChannelDepth, type ColorNotation,
+} from './color-field'
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
@@ -40,9 +44,10 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   return <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={!!session?.active}
-      style={opacity ? undefined : { background: value }} onClick={open}>
+      style={opacity ? undefined : { background: swatchBackground(value) }} onClick={open}>
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
+    {!opacity && <GamutBadge color={value} />}
     {error && <span role="alert">{tr(error)}</span>}
     {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
       onVideo={onVideo} fillTarget={target} onClose={() => setSession(null)} />}
@@ -75,7 +80,8 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
-      style={{ background: color }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
+      style={{ background: swatchBackground(color) }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
+    <GamutBadge color={color} />
     <span className="paint-hex">{hex}</span>
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
       onClick={() => show(true)}>{Math.round(opacity * 100)}%</button>
@@ -228,7 +234,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
 }) {
   const { tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
-  const liveSolidFill = uiMode === 'figma' && preview && kind === 'solid'
+  const liveSolidFill = preview && kind === 'solid'
   const editor = useContext(PendingEditContext)
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
   const variableTrigger = useRef<HTMLButtonElement>(null)
@@ -238,15 +244,19 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom')
   const [variablesOpen, setVariablesOpen] = useState(false)
   const [styleName, setStyleName] = useState<string | null>(null)
-  const [menu, setMenu] = useState(false), [cssMenu, setCssMenu] = useState(false)
+  const [menu, setMenu] = useState(false)
   const [displayMode, setDisplayMode] = useState<'native' | 'hex'>('native')
-  const [heldHue, setHeldHue] = useState(() => { const rgb = parseHex(colorValue); return rgb ? rgbToHsb(rgb[0], rgb[1], rgb[2]).h : 0 })
+  const [cssDraft, setCssDraft] = useState<string | null>(null)
+  const [depth, setDepth] = useState<ChannelDepth>(() => { const parsed = parsePickerColor(colorValue); return parsed?.editable ? inferChannelDepth(parsed.rgb) : 8 })
+  const [clipped, setClipped] = useState(false)
+  const [heldHue, setHeldHue] = useState(() => { const parsed = parsePickerColor(colorValue); return parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255).h : 0 })
   const [position, setPosition] = useState({ left: 8, top: 8 })
   const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null)
   const draft = { color: colorValue, opacity: opacityValue }
-  const simple = /^#[\da-f]{6}$/i.test(draft.color)
-  const rgb = simple ? parseHex(draft.color) : null
-  const hsb = rgb ? rgbToHsb(rgb[0], rgb[1], rgb[2]) : null
+  const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const parsed = documentPickerColor(draft.color, documentSpace)
+  const editable = !!parsed?.editable
+  const hsb = parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255) : null
   const hue = hsb && hsb.s > 0.001 ? hsb.h : heldHue
   useEffect(() => { if (hsb && hsb.s > 0.001) setHeldHue(hsb.h) }, [draft.color])
   const namingStyle = styleName !== null
@@ -271,7 +281,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     const dismiss = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (notationMenu.current?.contains(target) || notationTrigger.current?.contains(target)) return
-      setMenu(false); setCssMenu(false)
+      setMenu(false)
     }
     document.addEventListener('pointerdown', dismiss, true)
     return () => document.removeEventListener('pointerdown', dismiss, true)
@@ -311,9 +321,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const pickArea = (event: React.PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     if (!rect.width || !rect.height || !hsb) return
+    if (!parsed?.editable) return
     const saturation = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
     const brightness = Math.max(0, Math.min(1, 1 - (event.clientY - rect.top) / rect.height))
-    update({ color: formatHex(hsbToRgb(hue, saturation, brightness)) })
+    const next = hsbToRgb(hue, saturation, brightness)
+    update({ color: formatPickerColor(parsed.space, [next[0] / 255, next[1] / 255, next[2] / 255], depth, parsed.alpha) })
   }
   const fileColors = tab === 'libraries' && editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] }
   const system = editor?.state.doc.designSystem
@@ -324,17 +336,25 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const savedName = styleName?.trim() ?? ''
   const validStyleName = !!savedName && savedName.length <= 512 && !/[\u0000-\u001f\u007f]/.test(savedName) &&
     !['__proto__', 'constructor', 'prototype'].includes(savedName)
-  const channels = simple && notation !== 'HEX' ? notationChannels(draft.color, notation) : null
+  const channelNotation = notation === 'RGB' || notation === 'HSL' || notation === 'HSB' ? notation : null
+  const channels = editable && channelNotation ? notationReadout(draft.color, channelNotation, depth) : null
+  const pageBackground = editor?.state.doc.pages.find(page => page.id === editor.state.page)?.background ?? ''
+  const backgroundRgb = uiMode === 'figma' ? pageBackgroundRgb(pageBackground) : null
+  const contrast = editable && parsed && backgroundRgb ? contrastAgainst(parsed, backgroundRgb) : null
+  const boundary = editable && parsed && backgroundRgb ? aaBoundary(hue, parsed.space, backgroundRgb) : ''
+  const eightBitSrgb = !!parsed && parsed.space === 'srgb' && depth === 8 && parsed.alpha === undefined
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
+  const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setNotation(next); setMenu(false) }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false"
-    className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined} style={position}
+    className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
+    data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={position}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
       if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
       if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z' && !event.shiftKey)) {
-        if (event.key === 'Escape' && (menu || cssMenu || variablesOpen || namingStyle)) {
-          const restoreNotation = menu || cssMenu
-          event.preventDefault(); event.stopPropagation(); setMenu(false); setCssMenu(false); setVariablesOpen(false)
+        if (event.key === 'Escape' && (menu || variablesOpen || namingStyle)) {
+          const restoreNotation = menu
+          event.preventDefault(); event.stopPropagation(); setMenu(false); setVariablesOpen(false)
           if (restoreNotation) notationTrigger.current?.focus({ preventScroll: true })
           if (variablesOpen) variableTrigger.current?.focus({ preventScroll: true })
           if (namingStyle) { setStyleName(null); styleTrigger.current?.focus({ preventScroll: true }) }
@@ -393,26 +413,54 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           listLabel={tr('本地颜色变量')} emptyLabel={tr('没有匹配的颜色变量')}
           onSelect={id => onBindVariable?.(id)} onCancel={() => { setVariablesOpen(false); variableTrigger.current?.focus({ preventScroll: true }) }} />
         : <p className="muted">{tr('此文件还没有颜色变量')}</p>)}
-      {simple && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
-        style={{ backgroundColor: `hsl(${hue} 100% 50%)`, backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
+      {editable && parsed && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
+        style={{ backgroundColor: hueCss(parsed.space, hue), backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
         onPointerDown={event => { rangeEvents.onPointerDown(event); pickArea(event) }}
         onPointerMove={event => { if (drag.current) pickArea(event) }}
         {...{ onPointerUp: rangeEvents.onPointerUp, onPointerCancel: rangeEvents.onPointerCancel, onLostPointerCapture: rangeEvents.onLostPointerCapture }}>
-        {hsb && <i style={{ left: `${hsb.s * 100}%`, top: `${(1 - hsb.b) * 100}%`, background: draft.color }} />}
+        {boundary && <svg className="property-color-contrast-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={boundary} /></svg>}
+        {hsb && <i style={{ left: `${hsb.s * 100}%`, top: `${(1 - hsb.b) * 100}%`, background: pickerCss(parsed) }} />}
       </div>}
       <div className="property-color-sliders">
         <button type="button" className="property-color-dropper" aria-label={tr('从画布取色')} onClick={() => onSample()}>{dropperIcon()}</button>
         <div>
-          {simple && <input type="range" className="property-color-hue" aria-label={tr('色相滑块')} min={0} max={360} step={1} value={Math.round(hue)}
-            {...rangeEvents} onChange={event => { const next = Number(event.target.value); setHeldHue(next); if (hsb && hsb.s > 0.001) update({ color: formatHex(hsbToRgb(next, hsb.s, hsb.b)) }) }} />}
+          {editable && parsed && <input type="range" className="property-color-hue" aria-label={tr('色相滑块')} min={0} max={360} step={1} value={Math.round(hue)}
+            {...rangeEvents} onChange={event => {
+              const nextHue = Number(event.target.value); setHeldHue(nextHue)
+              if (!hsb || hsb.s <= 0.001) return
+              const encoded = hsbToRgb(nextHue, hsb.s, hsb.b)
+              update({ color: formatPickerColor(parsed.space, [encoded[0] / 255, encoded[1] / 255, encoded[2] / 255], depth, parsed.alpha) })
+            }} />}
           <input type="range" className="property-color-opacity" aria-label={tr('填充不透明度滑块')} min={0} max={100} step={0.1}
-            style={{ ['--picker-swatch' as string]: simple ? draft.color : '#000000' }}
+            style={{ ['--picker-swatch' as string]: editable && parsed ? pickerCss(parsed) : '#000000' }}
             value={/^\d*(?:\.\d*)?$/.test(draft.opacity) && Number(draft.opacity) <= 100 ? Number(draft.opacity) : 100}
             {...rangeEvents} onChange={event => update({ opacity: event.target.value })} />
         </div>
       </div>
+      {editable && parsed && <div className="property-color-tools">
+        {parsed.space === 'display-p3' ? <GamutBadge color={draft.color} /> : <span className="color-gamut-badge" data-gamut="srgb">sRGB</span>}
+        {clipped && parsed.space === 'srgb' && <span className="color-gamut-badge" data-out-of-srgb="">{tr('超 sRGB')}</span>}
+        <label>{tr('色域')}<select aria-label={tr('色域')} value={parsed.space} onChange={event => {
+          const next = event.target.value === 'display-p3' ? 'display-p3' : 'srgb'
+          const encoded = reencodeParsed(parsed, next, depth)
+          if (!encoded) return
+          setClipped(encoded.clipped)
+          update({ color: encoded.color })
+        }}>
+          <option value="srgb">sRGB</option>
+          <option value="display-p3">Display P3</option>
+        </select></label>
+        <label>{tr('色深')}<select aria-label={tr('色深')} value={String(depth)} onChange={event => {
+          const next = event.target.value === '16' ? 16 : 8
+          setDepth(next)
+          update({ color: formatPickerColor(parsed.space, parsed.rgb, next, parsed.alpha) })
+        }}>
+          <option value="8">8-bit</option>
+          <option value="16">16-bit</option>
+        </select></label>
+      </div>}
       <div className="property-color-mode">
-        <button ref={notationTrigger} type="button" aria-label={tr('颜色模型')} aria-haspopup="listbox" aria-expanded={menu} onClick={() => { setMenu(value => !value); setCssMenu(false) }}>{notationLabel[notation]}</button>
+        <button ref={notationTrigger} type="button" aria-label={tr('颜色模型')} aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu(value => !value)}>{notationLabel[notation]}</button>
         {menu && <div ref={notationMenu} className="property-color-menu" role="listbox" onKeyDown={event => {
           if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
           const items = [...(notationMenu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
@@ -425,21 +473,34 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
             : (index - 1 + items.length) % items.length
           items[next]?.focus({ preventScroll: true })
         }}>
-          {(['HEX', 'RGB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => { setNotation(id); setMenu(false) }}>{notationLabel[id]}</button>)}
-          <button type="button" aria-expanded={cssMenu} onClick={() => setCssMenu(value => !value)}>CSS</button>
-          {cssMenu && (['HSL', 'HSB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => { setNotation(id); setMenu(false); setCssMenu(false) }}>{notationLabel[id]}</button>)}
+          {(['HEX', 'RGB', 'CSS', 'HSL', 'HSB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => chooseNotation(id)}>{notationLabel[id]}</button>)}
         </div>}
-        {notation === 'HEX' || !simple ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={draft.color} data-hex-mask={simple ? 'true' : undefined} spellCheck={false}
+        {notation === 'CSS' && editable ? <label className="property-color-hex">{tr('CSS 颜色')}<input ref={color} aria-label={tr('CSS 颜色')} value={cssDraft ?? formatCssColor(draft.color, draft.opacity)} spellCheck={false}
+          aria-invalid={!valid} onChange={event => {
+            const text = event.target.value
+            setCssDraft(text)
+            const next = parseCssColorEntry(text, draft.color, depth)
+            if (next) { setCssDraft(null); update(next) }
+          }}
+          onBlur={() => setCssDraft(null)}
+          onCompositionStart={() => { composing.current = true; onComposition(true) }}
+          onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
+          : notation === 'HEX' || !editable ? <label className="property-color-hex">{tr('颜色值')}<input ref={color} aria-label={tr('填充颜色值')} value={draft.color} data-hex-mask={eightBitSrgb ? 'true' : undefined} spellCheck={false}
           aria-invalid={!valid} onChange={event => updateColorText(event.target.value)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
           : <div className="property-color-channels">{channels!.map((value, index) => {
             const name = (notation === 'RGB' ? ['R', 'G', 'B'] : notation === 'HSB' ? ['H', 'S', 'B'] : ['H', 'S', 'L'])[index]
-            return <label key={name}>{name}<input aria-label={notation === 'RGB' ? tr(`填充 ${name}`) : `${notation} ${name}`} inputMode="numeric" value={String(value)}
-              onChange={event => { if (event.target.value.trim() === '' || !simple) return; const next = Number(event.target.value); if (!Number.isFinite(next)) return; update({ color: applyNotationChannel(draft.color, notation, index, next) }) }} />
+            return <label key={name}>{name}<input aria-label={notation === 'RGB' ? tr(`填充 ${name}`) : `${notation} ${name}`} inputMode={depth === 16 && notation === 'RGB' ? 'decimal' : 'numeric'} value={value}
+              onChange={event => {
+                if (event.target.value.trim() === '' || !channelNotation) return
+                const next = Number(event.target.value)
+                if (!Number.isFinite(next)) return
+                update({ color: channelNotation === 'RGB' ? colorWithRgbChannel(draft.color, index, next, depth) : colorWithNotation(draft.color, channelNotation, index, next, depth) })
+              }} />
             </label>
           })}</div>}
-        {notation !== 'HEX' && simple && <input ref={color} className="property-color-raw" aria-label={tr('填充颜色值')} value={draft.color} spellCheck={false}
+        {channelNotation && editable && <input ref={color} className="property-color-raw" aria-label={tr('填充颜色值')} value={draft.color} spellCheck={false}
           aria-invalid={!valid} onChange={event => updateColorText(event.target.value)}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} />}
@@ -449,10 +510,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>
         <span aria-hidden="true">%</span>
       </div>
-      {!simple && <label>{tr('显示方式')}<select aria-label={tr('颜色显示方式')} value={displayMode} onChange={event => setDisplayMode(event.target.value as 'native' | 'hex')}>
+      {contrast && <p className="property-color-contrast" data-grade={contrast.grade}>{tr('对比度')} {contrast.ratio.toFixed(2)} · {tr(contrast.grade)} · {tr('相对页面背景')}</p>}
+      {!editable && <label>{tr('显示方式')}<select aria-label={tr('颜色显示方式')} value={displayMode} onChange={event => setDisplayMode(event.target.value as 'native' | 'hex')}>
         <option value="native">{tr('原始颜色 / CSS')}</option><option value="hex">{tr('HEX 预览')}</option>
       </select></label>}
-      {!simple && displayMode === 'hex' && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
+      {((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
     </>}
     {error && <p role="alert">{tr(error)}</p>}
     {!liveSolidFill && <div className="property-color-actions">
@@ -462,7 +524,22 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   </div>, document.body)
 }
 
-const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', HSL: 'HSL', HSB: 'HSB' }
+const notationLabel: Record<ColorNotation, string> = { HEX: 'Hex', RGB: 'RGB', CSS: 'CSS', HSL: 'HSL', HSB: 'HSB' }
+
+export function GamutBadge({ color }: { color: string }) {
+  const { tr } = usePropertyText()
+  const mark = gamutMark(color)
+  if (!mark) return null
+  return <>
+    <span className="color-gamut-badge" data-gamut={mark.space}>{mark.label}</span>
+    {mark.out && <span className="color-gamut-badge" data-gamut={mark.space} data-out-of-srgb="">{tr('超 sRGB')}</span>}
+  </>
+}
+
+function swatchBackground(value: string) {
+  const parsed = parsePickerColor(value)
+  return parsed ? pickerCss(parsed) : value
+}
 const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片' } as const
 
 function typeIcon(id: string) {

@@ -1,11 +1,12 @@
 import { usePropertyText } from './property-interface-messages'
-import { InlineColorDialog, SolidFillColorInput } from './ColorPickerPopover'
+import { GamutBadge, InlineColorDialog, SolidFillColorInput } from './ColorPickerPopover'
 import type { PaintColorTarget } from './property-preview'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Pipette } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { displayColorHex, validColor } from './color'
+import { commitPaintReadout, paintReadout, swatchPaint } from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { requestCanvasColor } from './canvas-color-picker'
@@ -36,6 +37,7 @@ function LegacyColorInput({
   const editor = useContext(PendingEditContext),
     current = useRef({ value, onChange }),
     swatch = useRef<HTMLInputElement>(null),
+    wideSwatch = useRef<HTMLButtonElement>(null),
     controller = useRef<AbortController | null>(null),
     mounted = useRef(true),
     [pickerOpen, setPickerOpen] = useState(false),
@@ -137,13 +139,39 @@ function LegacyColorInput({
               validate={next => hexColor.test(next)} onCommit={next => onChange(next.toLowerCase())} />
           ) : <span className="color-readout">{shown}</span>}
         </>
+      ) : swatchPaint(value) ? (
+        <>
+          <button ref={wideSwatch} type="button" className="color-swatch-trigger" aria-haspopup="dialog" aria-expanded={pickerOpen}
+            aria-label={editableHex ? (locale === 'en' ? `${label} picker` : `${label} 色板`) : label}
+            style={{ background: swatchPaint(value) ?? undefined }}
+            onClick={(e) => {
+              e.preventDefault()
+              if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
+              setError('')
+              setPickerOpen(open => !open)
+            }} />
+          <GamutBadge color={value} />
+          {pickerOpen && <InlineColorDialog trigger={wideSwatch} color={value}
+            onCommit={next => { setPickerOpen(false); applyColor(next) }}
+            onCancel={() => setPickerOpen(false)}
+            onSample={() => void sample()} />}
+          {editableHex ? (
+            <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
+              value={paintReadout(value)} diagnosticFamily={InputFamily.color}
+              normalize={text => commitPaintReadout(text, value)}
+              validate={next => validColor(next, true)} onCommit={next => onChange(next)} />
+          ) : <span className="color-readout" title={value}>{paintReadout(value)}</span>}
+        </>
       ) : (
-        <DraftInput diagnosticFamily={InputFamily.color}
-          aria-label={label}
-          value={value}
-          onCommit={onChange}
-          validate={(color) => validColor(color, true)}
-        />
+        <>
+          {/^color\(/i.test(value) && <GamutBadge color={value} />}
+          <DraftInput diagnosticFamily={InputFamily.color}
+            aria-label={label}
+            value={value}
+            onCommit={onChange}
+            validate={(color) => validColor(color, true)}
+          />
+        </>
       )}
       <button type="button" aria-label={locale === 'en' ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => void sample()}>
         <Pipette size={13} />
