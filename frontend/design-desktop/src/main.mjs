@@ -756,7 +756,7 @@ register('renderer-ready', (value) => {
   rendererReady = true
   for (const command of pendingCommands.splice(0)) sendCommand(command)
   flushPluginLaunch()
-  return { status: 'ok' }
+  return pendingFiles.length ? { status: 'ok', hasPendingOpen: true } : { status: 'ok' }
 }, false)
 
 // Native design-render (Metal/wgpu) serve-mode bridge: opt-in renderer path

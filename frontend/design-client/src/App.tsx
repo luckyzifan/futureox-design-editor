@@ -1389,7 +1389,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         editor.notify(result.message)
         return
       }
-      if (result.status === 'ok' && desktopSession) {
+      if (result.status === 'ok' && result.hasPendingOpen && desktopSession) {
         const opened = await desktopSession.openPending(async payload => {
           if (active) await handlePendingImport(payload)
         })

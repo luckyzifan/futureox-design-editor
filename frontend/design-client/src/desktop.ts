@@ -444,7 +444,7 @@ export interface DesktopBridge {
   setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
-  rendererReady?(): Promise<DesktopResult>
+  rendererReady?(): Promise<DesktopResult<{ hasPendingOpen?: true }>>
   performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
     list(): Promise<DesktopResult<{ fonts: DesktopFont[]; truncated: boolean; skippedCollections: number }>>

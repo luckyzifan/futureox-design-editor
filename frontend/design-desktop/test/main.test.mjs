@@ -2240,13 +2240,16 @@ test('#1946: Finder open-file queues .sketch and .fig alongside .fd and exposes 
     const figPath = path.join(state.root, 'sample.fig')
     const figBytes = Buffer.from('fig-kiwi-test')
     await writeFile(figPath, figBytes)
+    assert.deepEqual(await state.invoke('renderer-ready'), { status: 'ok' })
     state.electron.app.emit('open-file', { preventDefault() {} }, figPath)
+    assert.deepEqual(await state.invoke('renderer-ready'), { status: 'ok', hasPendingOpen: true })
     const pending = await state.invoke('open-pending')
     assert.equal(pending.status, 'ok')
     assert.equal(pending.kind, 'import')
     assert.equal(pending.displayName, 'sample.fig')
     assert.deepEqual(Buffer.from(pending.bytes), figBytes)
     assert.ok(!('path' in pending))
+    assert.deepEqual(await state.invoke('renderer-ready'), { status: 'ok' })
 
     assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
     const figmaFile = state.menu.find(item => item.label === 'File').submenu
