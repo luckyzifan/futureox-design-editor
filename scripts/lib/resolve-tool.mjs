@@ -48,5 +48,12 @@ export function spawnPlan(command, args, { env = process.env, platform = process
   if (platform !== 'win32') return { command: resolved, args, shell: false }
   if (!BATCH.has(path.extname(resolved).toLowerCase())) return { command: resolved, args, shell: false }
   const line = [resolved, ...args].map(quoteForCmd).join(' ')
-  return { command: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', line], shell: false }
+  // cmd.exe /s /c strips one outermost pair of quotes; windowsVerbatimArguments
+  // prevents libuv from backslash-escaping the inner quotes into \"...\".
+  return {
+    command: env.ComSpec ?? 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    shell: false,
+    windowsVerbatimArguments: true,
+  }
 }
