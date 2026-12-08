@@ -3646,18 +3646,29 @@ export class GpuRenderer {
       }
     }
     if(this.sourceTileOcclusion&&p.kind==='radial'&&this.gradientAxisGrid(n,p))return this.paint(n,p,mask,undefined,true)
-    if (this.driver.managed && this.driver.name === 'webgpu' && this.driver.captureDisplay &&
-        ['linear','radial','angular','diamond'].includes(p.kind) && n.rect.w*n.rect.h>262_144 &&
-        n.rect.w*n.rect.h<=4_194_304 && source.rect.w===n.rect.w && source.rect.h===n.rect.h)
-      return this.paintWithCooperativeGradient(n,p,mask)
-    if (p.kind !== 'image' || !this.driver.managed || this.driver.name !== 'webgpu' || this.imageAtlas ||
+    if (this.driver.managed && this.driver.name === 'webgpu' &&
+        ['linear','radial','angular','diamond'].includes(p.kind) &&
+        source.rect.w===n.rect.w && source.rect.h===n.rect.h) {
+      if (samplingFieldOverGuard(n.rect) && (this.driver.uploadParameters || this.driver.uploadLinear) &&
+          exactBlendLattice([n.rect, source.rect]) &&
+          !this.imageGrids.get(p)?.has(this.sampleIndex ?? 4) && !this.gradientAxisGrid(n, p))
+        return this.paintSourceGradientBands(n, p, mask)
+      if (this.driver.captureDisplay && n.rect.w*n.rect.h>262_144 && n.rect.w*n.rect.h<=4_194_304)
+        return this.paintWithCooperativeGradient(n,p,mask)
+    }
+    const imageGridPath = this.driver.managed || (this.scene.coherentSamples && this.sampleIndex !== undefined)
+    if (p.kind !== 'image' || !imageGridPath || this.driver.name !== 'webgpu' ||
         !samplingFieldOverGuard(n.rect) ||
         source.rect.w !== n.rect.w || source.rect.h !== n.rect.h || !exactBlendLattice([n.rect, source.rect]))
       return this.paint(n, p, mask, undefined, true)
+    const uri = p.image || ''
+    const intoAtlas = this.imageAtlas
     const level = this.imageLevel(n, p)
-    const raw = this.sourceSrgbImage(p, level)
+    const originFor = (): [number, number] =>
+      intoAtlas ? (this.imageOrigins.get(this.imageKey(uri, level, true, p.adjust)) ?? [0, 0]) : [0, 0]
+    const raw = this.driver.managed && !intoAtlas ? this.sourceSrgbImage(p, level) : undefined
     let window: ReturnType<GpuRenderer['sourceImagePaint']>
-    if (!raw) {
+    if (!raw && this.driver.managed && !intoAtlas) {
       try { window = this.sourceImagePaint(n, p) }
       catch (error) {
         if (!(error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
@@ -3670,9 +3681,10 @@ export class GpuRenderer {
           if (retried) return this.paint(n, p, mask, retried.image, true, retried.field)
           const sample = this.sampleIndex ?? 4
           if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
-          const loaded = this.imageFor(p.image || '', level, false, p.adjust)
-          if (this.prepareLargeImageAxes(n, p, loaded, level)) return this.paint(n, p, mask, undefined, true)
-          return this.paintImageFieldRegions(n, p, mask, loaded, level)
+          const loaded = this.imageFor(uri, level, intoAtlas, p.adjust)
+          const origin = originFor()
+          if (this.prepareLargeImageAxes(n, p, loaded, level, 1, origin)) return this.paint(n, p, mask, undefined, true)
+          return this.paintImageFieldRegions(n, p, mask, loaded, level, origin)
         }).finally(() => {
           this.release(...retained)
           const count = (this.admissionPins.get(mask.texture) || 1) - 1
@@ -3684,11 +3696,25 @@ export class GpuRenderer {
     const sample = this.sampleIndex ?? 4
     if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
     const finishBounded = (image: Surface) => {
-      if (this.prepareLargeImageAxes(n, p, image, level)) return this.paint(n, p, mask, undefined, true)
-      return this.paintImageFieldRegions(n, p, mask, image, level)
+      const origin = originFor()
+      if (this.driver.managed) {
+        if (this.prepareLargeImageAxes(n, p, image, level, 1, origin))
+          return this.paint(n, p, mask, undefined, true)
+      } else {
+        // Axis-aligned unmanaged images use a 2-row compact field via
+        // image_byte_sampling_field_placed in one cached GPU pass even over 4M px.
+        // Only genuinely oversize non-separable fields (> 64 MiB) chunk regionally.
+        try {
+          this.imageGrid(n, p, image, level, origin, undefined, 1)
+          return this.paint(n, p, mask, undefined, true)
+        } catch (error) {
+          if (!isSamplingFieldOverGuardError(error)) throw error
+        }
+      }
+      return this.paintImageFieldRegions(n, p, mask, image, level, origin)
     }
     if (raw) return finishBounded(raw)
-    const admitted = this.admitImageFor(p.image || '', level, false, p.adjust, [mask])
+    const admitted = this.admitImageFor(uri, level, intoAtlas, p.adjust, [mask])
     return admitted instanceof Promise ? admitted.then(finishBounded) : finishBounded(admitted)
   }
   private async paintWithCooperativeGradient(n:GpuNode,p:GpuPaint,mask:Surface):Promise<Surface> {
@@ -3732,9 +3758,17 @@ export class GpuRenderer {
     return this.paint(n,p,mask,undefined,true)
   }
   private async paintSourceGradientBands(n:GpuNode,p:GpuPaint,mask:Surface,nativeDemand?:Rect):Promise<Surface>{
-    if(!this.driver.uploadParameters)throw Error('Gradient parameter upload unavailable')
+    const upload = this.driver.uploadParameters || this.driver.uploadLinear
+    if(!upload)throw Error('Gradient parameter upload unavailable')
     const source=n.previewSource||n,b=n.rect,sample=this.sampleIndex??4
-    const paint=JSON.stringify({kind:p.kind,color:'#000000',angle:p.angle,transform:p.transform,stops:p.stops.map(s=>({offset:s.offset,color:'#000000'}))})
+    const paint = JSON.stringify({
+      kind: p.kind,
+      color: '#000000',
+      angle: p.angle,
+      transform: p.transform,
+      stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
+      ...(p.paintProjection ? { paintProjection: p.paintProjection } : {}),
+    })
     const original=JSON.stringify(source.rect),matrix=new Float64Array(source.matrix),size=new Float64Array(n.size)
     const draw=nativeDemand ?? this.drawRegion(b) ?? rect(0,0,b.w,b.h)
     await this.reclaimForSurface(b);this.checkFrameCurrent()
@@ -3742,21 +3776,24 @@ export class GpuRenderer {
     try{
       this.driver.clear(output.texture)
       const table=p.stops.length>32?this.gradientStopTable(p):mask
-      const rows=Math.max(1,Math.min(128,Math.floor(131072/Math.max(1,draw.w))))
+      const columns=Math.min(draw.w,4096)
+      const rows=Math.max(1,Math.min(128,Math.floor(131072/Math.max(1,columns))))
       for(let y=draw.y;draw.w&&y<draw.y+draw.h;y+=rows){
-        const band=rect(draw.x,y,draw.w,Math.min(rows,draw.y+draw.h-y)),bytes=band.w*band.h*16
-        if (nativeDemand) this.fastWork.add('gradientWindowBuildPixels',band.w*band.h)
-        await this.reclaimForSurface(band);this.checkFrameCurrent()
-        const tile=rect(source.rect.x+band.x,source.rect.y+band.y,band.w,band.h)
-        const field=this.materialField(['source-gradient-band',source.rect,tile,source.matrix,n.size,paint,sample],tile,
-          ()=>gradient_sampling_grid_region(original,JSON.stringify(tile),matrix,size,paint,sample),this.driver.uploadParameters,undefined,bytes,false)
-        try{
-          const u=parameters(b,mask.rect,table.rect,mask.rect)
-          u[16]=2;this.configurePaint(u,n,p);u.set([1,band.x,band.y,0],188)
-          this.driver.pass(output.texture,u,[mask.texture,table.texture,mask.texture,field.texture],band)
-          this.passPixels+=band.w*band.h
-        }finally{this.retireUpload(field.texture)}
-        const pause=this.yieldEncoding();if(pause)await pause
+        for(let x=draw.x;x<draw.x+draw.w;x+=columns){
+          const band=rect(x,y,Math.min(columns,draw.x+draw.w-x),Math.min(rows,draw.y+draw.h-y)),bytes=band.w*band.h*16
+          if (nativeDemand) this.fastWork.add('gradientWindowBuildPixels',band.w*band.h)
+          await this.reclaimForSurface(band);this.checkFrameCurrent()
+          const tile=rect(source.rect.x+band.x,source.rect.y+band.y,band.w,band.h)
+          const field=this.materialField(['source-gradient-band',source.rect,tile,source.matrix,n.size,paint,sample],tile,
+            ()=>gradient_sampling_grid_region(original,JSON.stringify(tile),matrix,size,paint,sample),upload,undefined,bytes,false)
+          try{
+            const u=parameters(b,mask.rect,table.rect,mask.rect)
+            u[16]=2;this.configurePaint(u,n,p);u.set([1,band.x,band.y,0],188)
+            this.driver.pass(output.texture,u,[mask.texture,table.texture,mask.texture,field.texture],band)
+            this.passPixels+=band.w*band.h
+          }finally{this.retireUpload(field.texture)}
+          const pause=this.yieldEncoding();if(pause)await pause
+        }
       }
       const result=output;output=undefined;return result
     }finally{this.release(output)}
@@ -3793,7 +3830,7 @@ export class GpuRenderer {
   }
   /** Probe one original phase only. A certified full compact field stays
    * reusable across bands; only its dense fallback needs regional generation. */
-  private prepareLargeImageAxes(n: GpuNode, p: GpuPaint, image: Surface, level: number, callsite = 1): boolean {
+  private prepareLargeImageAxes(n: GpuNode, p: GpuPaint, image: Surface, level: number, callsite = 1, origin: [number, number] = [0, 0]): boolean {
     if (this.imageGrids.get(p)?.has(this.sampleIndex ?? 4)) return true
     if (this.scene.compactImageFields === false || import.meta.env.VITE_DESIGN_IMAGE_AXES === '0') return false
     const source = n.previewSource || n
@@ -3803,7 +3840,7 @@ export class GpuRenderer {
     try { values = image_sampling_axes_placed(JSON.stringify(source.rect), new Float64Array(source.matrix),
       new Float64Array(n.size), new Uint32Array(this.baseDims(p.image || '')),
       JSON.stringify({ kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile }),
-      this.sampleIndex ?? 4, level, new Int32Array([0, 0]), sketchBitmap, motionAxis)
+      this.sampleIndex ?? 4, level, new Int32Array(origin), sketchBitmap, motionAxis)
     } catch (error) {
       // The kernel rejects a whole-support proof over its sampling-field
       // guards instead of shrinking it. The regional path below stays exact
@@ -3816,15 +3853,15 @@ export class GpuRenderer {
       throw this.failureOrigin(error, 6, 2, this.imageFieldSnapshot(n, callsite, 2, 2, 0, level))
     }
     if (!values.length) { this.imageFieldDiagnostic(n, callsite, 2, 3, 2, level); return false }
-    this.imageGrid(n, p, image, level, [0, 0], values, callsite)
+    this.imageGrid(n, p, image, level, origin, values, callsite)
     return true
   }
-  private async paintImageFieldRegions(n: GpuNode, p: GpuPaint, mask: Surface, image: Surface, level: number): Promise<Surface> {
+  private async paintImageFieldRegions(n: GpuNode, p: GpuPaint, mask: Surface, image: Surface, level: number, origin: [number, number] = [0, 0]): Promise<Surface> {
     const source = n.previewSource || n, alreadyPinned = this.sequentialImagePins.has(image.texture)
     if (!alreadyPinned) this.sequentialImagePins.add(image.texture)
     let out: Surface | undefined, regions = 0, fieldBytes = 0, maxFieldBytes = 0, maxWidth = 0, maxHeight = 0, succeeded = false
     try {
-      const outputBytes = n.rect.w * n.rect.h * 16
+      const outputBytes = n.rect.w * n.rect.h * (this.driver.managed ? 16 : 4)
       if (!this.free.get(`${n.rect.w}:${n.rect.h}`)?.length && this.workingBytes + outputBytes > this.frameBudget)
         await this.reclaimScratch(outputBytes)
       this.checkFrameCurrent(); this.requireImageResidencyCurrent()
@@ -3848,11 +3885,13 @@ export class GpuRenderer {
           // discarded below. Keep its upload out of the current-frame cache
           // pins so retireUpload can reclaim it only after a real checkpoint.
           // Whole-image compact fields and shared filter support remain cached.
-          field = this.imageGrid(regionNode, regionPaint, image, level, [0, 0], undefined, 2, false)
+          field = this.imageGrid(regionNode, regionPaint, image, level, origin, undefined, 2, false)
           regions++; fieldBytes += field.texture.bytes; maxFieldBytes = Math.max(maxFieldBytes, field.texture.bytes)
           maxWidth = Math.max(maxWidth, w); maxHeight = Math.max(maxHeight, h)
           const u = parameters(n.rect, mask.rect, image.rect, mask.rect)
-          u[16] = 2; this.configurePaint(u, n, p); u.set([field.rect.x, field.rect.y], 204)
+          u[16] = 2; this.configurePaint(u, n, p)
+          if (origin[0] !== 0 || origin[1] !== 0) u[186] = 1
+          u.set([field.rect.x, field.rect.y], 204)
           this.driver.pass(out.texture, u, [mask.texture, image.texture, mask.texture, field.texture], draw)
           this.passPixels += draw.w * draw.h
         } finally {
@@ -3860,7 +3899,7 @@ export class GpuRenderer {
           if (field) this.retireUpload(field.texture)
         }
       }
-      if (this.imageZeroOverSource(n, p, mask, image)) out.imageZeroOverIdentity = true
+      if (this.driver.managed && this.imageZeroOverSource(n, p, mask, image)) out.imageZeroOverIdentity = true
       const painted = out; out = undefined; succeeded = true; return painted
     } finally {
       this.release(out)
@@ -3895,14 +3934,13 @@ export class GpuRenderer {
         return this.paintSourceGradientBands(n,p,mask,rect(limit.x-n.rect.x,limit.y-n.rect.y,limit.w,limit.h))
     }
     if (admit && !parameterField && this.driver.name === 'webgpu' && this.driver.managed &&
-        n.rect.w*n.rect.h > SAMPLING_DENSE_PIXEL_LIMIT && ['linear','radial','angular','diamond'].includes(p.kind) &&
+        samplingFieldOverGuard(n.rect) && ['linear','radial','angular','diamond'].includes(p.kind) &&
         source.rect.w === n.rect.w && source.rect.h === n.rect.h &&
-        (this.scene.sourceDetailTile || this.outputFrame?.present && !this.outputFrame.readback &&
-          !this.driver.hdr && !this.driver.displayMath && !this.scene.softwareRaster &&
-          exactBlendLattice([n.rect,source.rect])) &&
+        (this.driver.uploadParameters || this.driver.uploadLinear) &&
+        exactBlendLattice([n.rect,source.rect]) &&
         !this.fixedUnitGradient(n,p) && !this.imageGrids.get(p)?.has(this.sampleIndex??4) && !this.gradientAxisGrid(n,p)) {
-      // Both analytic and coherent display paths can exceed the dense field
-      // cap. The bands keep the original paint domain and sample coordinates.
+      // Exact region-bounded gradient bands preserve every global sample
+      // coordinate while staying strictly under the 64 MiB parameter field cap.
       return this.paintSourceGradientBands(n,p,mask)
     }
     let imageLevel = 0
@@ -9485,6 +9523,24 @@ export class GpuRenderer {
     const certified = smallGaussianSigma === undefined && radius <= 512 ? this.certifiedKernel(radius, true) : undefined
     // Authored Gaussians use the established full-density canvas
     // operator. Other boxes keep the original exact rational rounding.
+    // Mode 22 is strictly shift-invariant: when an analytic region sits beyond
+    // 2^20 (1,048,576) from the global origin, rebase both rects to (0,0) for
+    // the filter pass so prefix/box shaders keep exact lattice admission.
+    const rebaseFilter = !this.drawRegion(output) &&
+      [output.x, output.y, output.x + output.w, output.y + output.h,
+        current.rect.x, current.rect.y, current.rect.x + current.rect.w, current.rect.y + current.rect.h]
+        .some(v => Math.abs(v) > 1_048_576)
+    if (rebaseFilter) {
+      const localOutput = rect(0, 0, output.w, output.h)
+      const localCurrent: Surface = {
+        ...current,
+        rect: rect(current.rect.x - output.x, current.rect.y - output.y, current.rect.w, current.rect.h),
+      }
+      const filtered = this.run(22, localOutput, certified ? [localCurrent, kernel, certified] : [localCurrent, kernel],
+        u => u.set([radius, axis, 0, smallGaussianSigma !== undefined ? 4 : gaussian ? 2 : this.prefixAllowed ? 3 : 1], 36),
+        channels, undefined, false, undefined, true)
+      return { ...filtered, rect: output }
+    }
     return this.run(22, output, certified ? [current, kernel, certified] : [current, kernel],
       u => u.set([radius, axis, 0, smallGaussianSigma !== undefined ? 4 : gaussian ? 2 : this.prefixAllowed ? 3 : 1], 36), channels)
   }
@@ -9964,7 +10020,7 @@ export class GpuRenderer {
         layer = fused instanceof Promise ? await fused : fused
         continue
       }
-      const painted = await (p.kind === 'image' && samplingFieldOverGuard(n.rect)
+      const painted = await ((p.kind === 'image' || ['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) && samplingFieldOverGuard(n.rect)
         ? this.paintWithBoundedImageFields(n, p, mask)
         : this.paint(n, p, mask, undefined, true))
       if(this.driver.managed&&(this.scene.interactionRetained||this.surfaceNeedsAdmission(layer.rect)))
@@ -10029,7 +10085,9 @@ export class GpuRenderer {
         finally { this.release(clipped) }
         continue
       }
-      const painted = ((pendingSurfaceAdmission = this.paint(n, s.paint, strokeMask, undefined, true), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+      const painted = await ((s.paint.kind === 'image' || ['linear', 'radial', 'angular', 'diamond'].includes(s.paint.kind)) && samplingFieldOverGuard(n.rect)
+        ? this.paintWithBoundedImageFields(n, s.paint, strokeMask)
+        : this.paint(n, s.paint, strokeMask, undefined, true))
       if(this.driver.managed&&(this.scene.interactionRetained||this.surfaceNeedsAdmission(layer.rect)))
         await this.reclaimForSurface(layer.rect)
       const next = this.merge(painted, layer, s.paint.blend)

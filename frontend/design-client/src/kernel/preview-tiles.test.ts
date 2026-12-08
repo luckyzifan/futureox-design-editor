@@ -220,3 +220,21 @@ it('128 MiB preparation response budget splits spatially down to 64px and fails 
   await expect(renderPreviewTiles(256, 128, mixed, 256)).rejects.toThrow('device lost')
   expect(mixed).toHaveBeenCalledOnce()
 })
+
+it('64 MiB sampling/parameter field budget splits spatially into exact subtiles and fails closed on device loss', async () => {
+  for (const message of ['Sampling coordinate field exceeds 64 MiB', 'Parameter field exceeds 64 MiB']) {
+    const admission = new PreviewAdmission()
+    let failed = 0
+    const result = await renderPreviewTiles(256, 128, async tile => {
+      if (tile.width > 64) { failed++; throw Error(message) }
+      return pixels(tile, true)
+    }, 256, admission)
+    expect(failed).toBeGreaterThan(0)
+    expect(result.pixels).toEqual(pixels({ x: 0, y: 0, width: 256, height: 128 }, true))
+    expect(admission.shouldSplit({ x: 0, y: 0, width: 256, height: 128 })).toBe(true)
+
+    const mixed = vi.fn(async () => { throw Error(`${message}; device lost`) })
+    await expect(renderPreviewTiles(256, 128, mixed, 256)).rejects.toThrow('device lost')
+    expect(mixed).toHaveBeenCalledOnce()
+  }
+})
