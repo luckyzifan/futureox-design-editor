@@ -134,7 +134,7 @@ export class PreparationChannel {
       // Bounded, content-free host font transfer accounting. A dropped face
       // means the host fallback set did not fit its byte budget.
       const fontPayload = reply.fontPayload
-      if (fontPayload && Number.isSafeInteger(fontPayload.faces) && Number.isSafeInteger(fontPayload.dropped) &&
+      if (this.diagnostics?.enabled() && fontPayload && Number.isSafeInteger(fontPayload.faces) && Number.isSafeInteger(fontPayload.dropped) &&
           (fontPayload.faces as number) >= 0 && (fontPayload.faces as number) <= 64 &&
           (fontPayload.dropped as number) >= 0 && (fontPayload.dropped as number) <= 64)
         this.diagnostics?.record('preparation', { count: fontPayload.faces as number, dropped: fontPayload.dropped as number })

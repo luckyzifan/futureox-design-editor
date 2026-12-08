@@ -424,6 +424,10 @@ test('each document load requests host fonts again instead of reusing a complete
   ports.port2.onmessage = event => {
     const { id, method } = event.data as { id: number; method: string }
     requests.push(method)
+    if (method === 'host_platform_fonts_v1') {
+      ports.port2.postMessage({ id, value: new TextEncoder().encode('[]'), settings: 'null' })
+      return
+    }
     if (method === 'host_fonts_v1') {
       hostCalls += 1
       const json = hostCalls === 1 ? '[{"family":"ABeeZee"}]' : '[{"family":"Helvetica"}]'
@@ -477,5 +481,37 @@ test('the host platform fallback set transfers once and installs before document
       '[{"family":"ABeeZee"}]',
       '[{"family":"ABeeZee"}]',
     ])
+  } finally { channel.close(); ports.port2.close() }
+})
+
+test('a failed platform font transfer retries without skipping authored faces', async () => {
+  const ports = new MessageChannel()
+  const encode = (json: string) => new TextEncoder().encode(json)
+  const installed: string[] = []
+  const platform = '[{"family":"Platform","platformFallback":true}]'
+  const document = '[{"family":"Authored"}]'
+  const assets = {
+    color_settings: () => 'null',
+    load_local_fonts(value: string) { installed.push(value); return 1 },
+    free() {},
+  }
+  const channel = new PreparationChannel(ports.port1, undefined, true)
+  const kernel = new RenderKernel(assets as unknown as VectorEngine, 'canvas', channel)
+  let attempts = 0
+  ports.port2.onmessage = ({ data: { id, method } }) => {
+    if (method === 'host_platform_fonts_v1') {
+      attempts += 1
+      ports.port2.postMessage(attempts === 1 ? { id, error: 'unavailable' } : { id, value: encode(platform) })
+    } else if (method === 'host_fonts_v1') {
+      ports.port2.postMessage({ id, value: encode(document), settings: 'null' })
+    } else {
+      ports.port2.postMessage({ id, value: null, settings: 'null', stateReceipt: { protocol: 1, nonce: 'doc' } })
+    }
+  }
+  try {
+    await kernel.load_document('{"id":"doc-1"}')
+    await kernel.load_document('{"id":"doc-2"}')
+    expect(attempts).toBe(2)
+    expect(installed).toEqual([document, platform, document])
   } finally { channel.close(); ports.port2.close() }
 })

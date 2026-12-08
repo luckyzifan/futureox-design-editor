@@ -28,15 +28,17 @@ function sceneTransport(transport: boolean | ScenePacketTransport | undefined): 
  * per-document one. The native preparation resolves them once from its trusted
  * directories; every lane installs the same payload into its own WASM engine,
  * and `load_local_fonts` keeps those faces across later document payloads. */
-const hostPlatformFontPayloads = new WeakMap<PreparationChannel, Promise<string | undefined>>()
-function hostPlatformFontPayload(preparation: PreparationChannel): Promise<string | undefined> {
+const hostPlatformFontPayloads = new WeakMap<PreparationChannel, Promise<string>>()
+function hostPlatformFontPayload(preparation: PreparationChannel): Promise<string> {
   let payload = hostPlatformFontPayloads.get(preparation)
   if (!payload) {
     payload = preparation.request('canvas', 'host_platform_fonts_v1').then(reply => {
-      const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value) : undefined
-      return json === undefined || json === '[]' ? undefined : json
-    }, () => undefined)
+      const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value, 'platform') : undefined
+      if (json === undefined) throw Error('HOST_PLATFORM_FONTS_UNAVAILABLE')
+      return json
+    })
     hostPlatformFontPayloads.set(preparation, payload)
+    void payload.catch(() => hostPlatformFontPayloads.delete(preparation))
   }
   return payload
 }
@@ -235,12 +237,17 @@ export class RenderKernel {
     if (!this.preparation.hostFonts) return
     try {
       if (!this.platformFontsInstalled) {
-        const platform = await hostPlatformFontPayload(this.preparation)
+        const platform = await hostPlatformFontPayload(this.preparation).catch(() => undefined)
         if (this.revision !== revision || this.contentOwner !== owner) return
-        this.platformFontsInstalled = true
-        // Install before the document payload; the kernel retains these faces
-        // when the next payload replaces the document-scoped faces.
-        if (platform !== undefined) this.applyLocalFontsToAssets(platform)
+        if (platform !== undefined) {
+          try {
+            if (platform !== '[]') this.applyLocalFontsToAssets(platform)
+            this.platformFontsInstalled = true
+          } catch {
+            // Continue loading the authored document's faces. A later document
+            // can retry the platform set once the renderer's owner changes.
+          }
+        }
       }
       const reply = await this.preparation.request(this.lane, 'host_fonts_v1')
       if (this.revision !== revision || this.contentOwner !== owner) return

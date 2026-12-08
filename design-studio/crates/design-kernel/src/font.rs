@@ -2259,7 +2259,9 @@ impl Fonts {
         // Document faces are replaced, but the host-owned platform fallback set
         // belongs to the renderer session: every later document payload keeps
         // it, so the host transfers those faces once instead of per document.
-        self.retain_platform_fallbacks();
+        let previous_source = self.local_source_fonts;
+        let previous = std::mem::take(&mut self.local);
+        self.local = Self::platform_fallbacks_from(&previous);
         self.clear_derived_path_caches();
         if prepared.is_empty() {
             self.refresh_resources_stamp();
@@ -2267,12 +2269,18 @@ impl Fonts {
         }
         self.local_source_fonts = true;
         for (bytes, index, keys, system_fallback, platform_fallback) in prepared {
-            if system_fallback {
-                self.install_sketch_system_fallback_face(bytes, index)?;
+            let installed = if system_fallback {
+                self.install_sketch_system_fallback_face(bytes, index)
             } else if platform_fallback {
-                self.install_platform_fallback_face(bytes, index, keys)?;
+                self.install_platform_fallback_face(bytes, index, keys)
             } else {
-                self.install_local_face(bytes, index, keys)?;
+                self.install_local_face(bytes, index, keys)
+            };
+            if let Err(error) = installed {
+                self.local = previous;
+                self.local_source_fonts = previous_source;
+                self.refresh_resources_stamp();
+                return Err(error);
             }
         }
         self.refresh_resources_stamp();
@@ -2379,22 +2387,16 @@ impl Fonts {
     /// Drop document-scoped host faces and keep the host-installed platform
     /// fallback set with its priority order. `install_local_fonts_json` calls
     /// this for every new document payload, on native and WASM lanes alike.
-    fn retain_platform_fallbacks(&mut self) {
-        if self.local.platform_fallbacks.is_empty() {
-            self.local = LocalFonts::default();
-            return;
-        }
-        let mut retained = LocalFonts::default();
-        std::mem::swap(&mut self.local, &mut retained);
+    fn platform_fallbacks_from(previous: &LocalFonts) -> LocalFonts {
         let mut kept = LocalFonts::default();
-        for id in retained.platform_fallbacks {
-            if let Some(face) = retained.faces.remove(&id) {
+        for id in &previous.platform_fallbacks {
+            if let Some(face) = previous.faces.get(id) {
                 kept.total_bytes += face.bytes.len();
-                kept.faces.insert(id.clone(), face);
-                kept.platform_fallbacks.push(id);
+                kept.faces.insert(id.clone(), face.clone());
+                kept.platform_fallbacks.push(id.clone());
             }
         }
-        self.local = kept;
+        kept
     }
     /// Copy this document's retained Sketch source names. When the set changes,
     /// native hosts drop the previous document's faces and resolve the new
@@ -8318,6 +8320,33 @@ mod fig_text_flow_tests {
         let entries: serde_json::Value = serde_json::from_str(&tight.json).unwrap();
         assert_eq!(entries.as_array().unwrap().len(), 1);
         assert_eq!(entries[0]["family"], "ABeeZee");
+    }
+
+    #[test]
+    fn rejected_document_faces_preserve_the_installed_face_set() {
+        let (abeezee, _) = fallback_test_fonts();
+        let entry = |variant: usize, fallback: bool| {
+            let mut bytes = abeezee.clone();
+            bytes.extend_from_slice(&variant.to_le_bytes());
+            platform_face_entry(&format!("ABeeZee {variant}"), &bytes, fallback)
+        };
+        let mut fonts = Fonts::new();
+        fonts.load(&abeezee).unwrap();
+        let mut original: Vec<_> = (0..MAX_HOST_FONTS - 1)
+            .map(|variant| entry(variant, true))
+            .collect();
+        original.push(entry(MAX_HOST_FONTS - 1, false));
+        assert_eq!(
+            fonts.install_local_fonts_json(&serde_json::Value::Array(original).to_string()).unwrap(),
+            MAX_HOST_FONTS,
+        );
+        let before = fonts.resources_stamp;
+        let oversized = serde_json::json!([entry(MAX_HOST_FONTS, false), entry(MAX_HOST_FONTS + 1, false)]);
+
+        assert!(fonts.install_local_fonts_json(&oversized.to_string()).is_err());
+        assert_eq!(fonts.resources_stamp, before);
+        assert_eq!(fonts.local.faces.len(), MAX_HOST_FONTS);
+        assert_eq!(fonts.local.platform_fallbacks.len(), MAX_HOST_FONTS - 1);
     }
 
     /// Native and WASM fallback frames must agree once the host has resolved
