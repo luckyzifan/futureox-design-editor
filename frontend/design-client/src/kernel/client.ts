@@ -5,7 +5,7 @@ import { FrameMeasurements } from './frame-measurements'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
 import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
-import { bitmapRotationPatch } from './interaction-patch-transforms'
+import { bitmapRotationPatch, transformOnlyPatch } from './interaction-patch-transforms'
 import { operationCorrelation } from '../canvas-operation-terminal'
 import { AuthoredPreparationBinding } from './authored-preparation-binding'
 import type { PreparationStateReceiptV1 } from './preparation-state'
@@ -1042,6 +1042,7 @@ export class KernelClient {
         let localFonts: string | undefined
         let patch: string | undefined
         let bitmapRotation = false
+        let transformOnly = false
         let deriveFrom: PreparationStateReceiptV1 | undefined
         let derivedTransforms:Record<string,import('../model').Matrix>|undefined
         let patchBaseReceipt: PreparationStateReceiptV1 | undefined
@@ -1079,6 +1080,13 @@ export class KernelClient {
               const bitmap = !interaction && options.renderIntent==='canvas' && options.tileViewport?.length===0 &&
                 !png && !readback && bitmapRotationPatch(snapshot, transition.patch)
               bitmapRotation = !!bitmap
+              const compact = !bitmap && !!beforeReceipt && transition.canAcknowledge &&
+                !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
+                (options.renderIntent === 'canvas' || options.synchronizeCanvasOnly === true) &&
+                Object.values(transition.patch.nodes).some(node => node?.fills.some(fill =>
+                  fill.kind === 'image' && typeof fill.image === 'string' && fill.image.length > 4096)) &&
+                transformOnlyPatch(snapshot, transition.patch)
+              transformOnly = !!compact
               // Small certified leaf writes use the same JSON codec without
               // waiting for the native serializer's separate IPC turn.
               const inlineHistory = import.meta.env.VITE_DESIGN_NATIVE_HISTORY_INLINE_PATCH !== '0' &&
@@ -1095,10 +1103,12 @@ export class KernelClient {
                 patchEntries.every(n => !!n && (!n.network || n.network.vertices.length <= 256) &&
                   (!n.vectorGeometry || (n.vectorGeometry.fill.length <= 256 &&
                     (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
-              const inline = !interaction && !!nativeSerializer && smallInlineNodes &&
+              const inline = !compact && !interaction && !!nativeSerializer && smallInlineNodes &&
                 (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
-              patch = bitmap ? JSON.stringify(bitmap) : inline && boundedPatchWire(inline)
-                ? inline : await serializePatchForWorker(transition.patch, nativeSerializer)
+              patch = bitmap ? JSON.stringify(bitmap)
+                : compact ? JSON.stringify(compact)
+                : inline && boundedPatchWire(inline) ? inline
+                : await serializePatchForWorker(transition.patch, nativeSerializer)
               if (beforeReceipt && transition.canAcknowledge && boundedPatchWire(patch)) patchBaseReceipt = beforeReceipt
             }
           } else serialized = await serializeDocumentForWorker(document, nativeSerializer)
@@ -1157,6 +1167,7 @@ export class KernelClient {
             patchBaseReceipt,
             documentPatch: patch,
             ...(bitmapRotation ? { bitmapRotation: true } : {}),
+            ...(transformOnly ? { transformOnly: true } : {}),
             baseDocumentRevision,
             documentRevision: revision,
             channel: interaction ? 'interaction' : 'canvas',
