@@ -41,6 +41,7 @@ export type SourceWorkspace = {
   editor:Editor; ready:boolean; busy:boolean; locked:boolean; dirty:boolean; name:string; notice:string; error:string
   failureStage?:SourceFailureStage; stageReport?:SourceStageReport
   onOpeningStatus?:(status:'ready'|'failed')=>void
+  openingOverlayActive?:boolean
   canvas:RefObject<HTMLDivElement|null>; navigation:ReactNode; showLayers:boolean; warnings:string[]
   dismissWarnings():void; dismissError?():void; cancel():void; save():Promise<void>; exportFile():Promise<void>; leave():Promise<void>; openFile(file:File):Promise<void>
   prepareExport(open:()=>void):void
@@ -139,9 +140,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
   const nativeSnapshotRef=useRef(nativeSnapshot);nativeSnapshotRef.current=nativeSnapshot
   const [busy,setBusy]=useState(false),busyRef=useRef(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
   const firstOpeningReported = useRef(false)
+  const [openingOverlayPending, setOpeningOverlayPending] = useState(() => !!onInitialOpening)
   const onOpeningStatus = useCallback((result: 'ready' | 'failed') => {
     if (!onInitialOpening || firstOpeningReported.current) return
     firstOpeningReported.current = true
+    setOpeningOverlayPending(false)
     if (result === 'ready') onInitialOpening('canvas')
     onInitialOpening(result)
   }, [onInitialOpening])
@@ -818,12 +821,13 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
     !(nativeSnapshot?.viewportSubset?shared:includesMaterials(knownKeys,neededKeys))
   return renderWorkbench({editor,ready:!!active||overview||!!opening,busy,locked:editorLocked,dirty:!!active&&editor.authoredDocument!==baseline.current,
     onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
+    openingOverlayActive:Boolean(onInitialOpening&&openingOverlayPending),
     name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,warnings,
     prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
     selectedMaterialBox:browsing?chosenMaterial?.placed:undefined,
     pickMaterial:browsing?pickMaterial:undefined,
-    navigatingMaterials:overview&&!!opening&&!!nativePresentedToken.current&&viewportDemand.current&&(!busy||detailRunning.current),
+    navigatingMaterials:overview&&!!opening&&viewportDemand.current&&(!busy||detailRunning.current)&&(!!nativePresentedToken.current||!nativeSnapshot||!!nativeSnapshot.materialKeys),
     prepareSourceDisplay:!active&&openingGeneration!==undefined&&/\.sketch$/i.test(initialFile?.name??''),
     openingPreview:!active?opening:undefined,openingPage:sourcePage||undefined,focusedMaterial,onDetail:requestViewportDetail,onViewport:(box,anchor,density)=>{zoomAnchor.current=anchor;quick.setViewport(box,density,anchor)},hideNative:!!opening&&(showOpening||missingScope&&!shared),
     parkNative:!!opening&&!!nativeSnapshot?.materialKeys&&(!detailIndices.length||missingScope||nativeSnapshot.token!==lastMaterialToken.current),pageBoxes:!active?scopedBoxes:undefined,openPreviewPoint,

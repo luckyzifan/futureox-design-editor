@@ -1885,6 +1885,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const openingOverlay = <DocumentOpening activity={openingActivity} english={locale === 'en'} />
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
+  const openingOverlayActive = Boolean(
+    (openingActivity && openingActivity.phase !== 'ready') ||
+    showFileActivity ||
+    (importing && !showHome) ||
+    source?.openingOverlayActive,
+  )
   const fileActivity = activityKind({ ready, switching, transitioning: !!(desktopStatus.transitioning && !desktopPrompt), importing })
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file}
@@ -2736,6 +2742,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+            suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}

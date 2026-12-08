@@ -24,9 +24,10 @@ export function SourceDocumentStatus({source}:{source:SourceWorkspace}) {
     const timer=setTimeout(()=>setDismissed(identity),5000)
     return()=>clearTimeout(timer)
   },[identity,source.error,pending,source.notice])
-  // Automatic material refinement reports in the canvas badge. Keep the
-  // file operation card available for initial loading and genuine errors.
-  const showStatus=identity!==dismissed&&(source.error||!source.navigatingMaterials&&(source.notice||pending))
+  // Automatic material refinement and active document opening own their own
+  // visual progress; keep the file operation card for explicit operations and
+  // genuine errors so multiple loading indicators never overlap.
+  const showStatus=identity!==dismissed&&(source.error||!source.openingOverlayActive&&!source.navigatingMaterials&&(source.notice||pending))
   if(!showStatus&&!source.warnings.length)return null
   const kind=source.error?sourceErrorKind(source.error):undefined
   const title=tr(source.error

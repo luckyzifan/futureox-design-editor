@@ -123,20 +123,19 @@ export function useSourceOpening(bridge:LargeDocumentBridge, generation:number|u
 export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, width:number, height:number, dpr:number,
   pageId?:string, focused?:number) {
   const visible:{index:number;area:number;missing:boolean}[]=[]
-  let pageFits=true
   for (let i=0;i<source.items.length;i++){
     const item=source.items[i];if(pageId&&item.pageId!==pageId)continue
     const b=item.placed,x=b.x*view.zoom+view.x,y=b.y*view.zoom+view.y,w=b.width*view.zoom,h=b.height*view.zoom
-    if(x<0||y<0||x+w>width||y+h>height)pageFits=false
     const dx=Math.min(width,x+w)-Math.max(0,x),dy=Math.min(height,y+h)-Math.max(0,y)
     if(dx<=0||dy<=0)continue
     if(i===focused) return [i]
-    // Small catalogue images already represent materials at overview scale.
-    // Request a precision scene only for appreciable on-screen artwork.
+    // Small catalogue images already represent dense grids at overview scale.
+    // Request a precision scene for appreciable on-screen artwork even when
+    // the artboard fits the viewport so large boards never stay blurry at 176px.
     const missing=source.finished&&!source.images.has(i)
     if(missing || Math.max(w,h)*dpr>256 && dx*dy>=width*height/64)visible.push({index:i,area:dx*dy,missing})
   }
-  return visible.filter(v=>focused!==undefined||!pageFits||v.missing).sort((a,b)=>b.area-a.area).slice(0,16).map(v=>v.index).sort((a,b)=>a-b)
+  return visible.sort((a,b)=>b.area-a.area).slice(0,16).map(v=>v.index).sort((a,b)=>a-b)
 }
 export type SourceThumbnailCoverage=RefObject<((view:CanvasCamera,width:number,height:number,requirement?:'all'|'any',maximumScale?:number)=>boolean)|undefined>
 const Thumbnail=memo(function Thumbnail({item,index,src,loaded,onImageReady}:{item:SourceCanvasItem;index:number;src:string;loaded:Map<number,string>;onImageReady?:()=>void}){

@@ -65,3 +65,9 @@ test('background viewport refinement does not reopen the file loading card',()=>
  expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
  expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
 })
+
+test('active document opening overlay suppresses the floating source status card while preserving errors',()=>{
+ const source={error:'',notice:'正在绘制完整画板 1 / 20…',busy:true,warnings:[],openingOverlayActive:true,nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
+})
