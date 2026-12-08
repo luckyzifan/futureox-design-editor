@@ -1574,7 +1574,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     [interactionDocument, state.selection, uiMode, editor.interactionActive, editor.sessionGeneration, interactionReady, interactionScene, drag.current?.kind,gpuReadyRevision, screenPaper, endGpuMove])
   const sliceEntries = useMemo(() => entries.filter(entry => state.doc.nodes[entry.id].kind === 'slice'),
     [entries, state.doc])
-  const lastOpenedSession = useRef(editor.sessionGeneration)
+  const initialView = editor.state.view
+  const isFreshDefaultCamera = initialView.x === 40 && initialView.y === 40 && initialView.zoom === 1
+  const lastOpenedSession = useRef(
+    editor.sessionGeneration > 0 && editor.preservedViewSession !== editor.sessionGeneration && isFreshDefaultCamera
+      ? -1
+      : editor.sessionGeneration,
+  )
   useLayoutEffect(() => {
     const session = editor.sessionGeneration
     if (lastOpenedSession.current === session) return

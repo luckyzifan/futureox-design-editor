@@ -266,17 +266,59 @@ function axisAlignedParent(matrix: Matrix, width: number, height: number): Bound
   return { x: matrix[4], y: matrix[5], width: width * matrix[0], height: height * matrix[3] }
 }
 
-function paintIndependent(document: DesignDocument, id: string, seen = new Set<string>()): boolean {
+function hasOpaqueNormalSolidFill(node: DesignDocument['nodes'][string]): boolean {
+  return node.fills.some(fill => {
+    if (!fill.visible || fill.kind !== 'solid' || fill.blend !== 'normal' || fill.opacity !== 1) return false
+    const color = fill.color.trim()
+    if (/^#[0-9a-f]{6}$/i.test(color) || /^#[0-9a-f]{3}$/i.test(color)) return true
+    if (/^#[0-9a-f]{8}$/i.test(color)) return color.slice(7).toLowerCase() === 'ff'
+    if (/^#[0-9a-f]{4}$/i.test(color)) return color[4].toLowerCase() === 'f'
+    const slash = color.match(/\/\s*([0-9.]+)(%?)\s*\)$/)
+    if (slash) {
+      const alpha = Number(slash[1])
+      return slash[2] === '%' ? alpha >= 100 : alpha >= 1
+    }
+    if (/^rgb\(/i.test(color)) return true
+    const rgba = color.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/i)
+    if (rgba) return Number(rgba[1]) >= 1
+    return false
+  })
+}
+
+/** A Sketch-style children[0] opaque rectangular mask covering the entire
+ * clipped frame produces alpha === 1 inside parent.clip and is skipped during
+ * sibling painting, so its effect is bit-identical to parent.clip alone. */
+function redundantFullFrameRectMask(document: DesignDocument, parent: DesignDocument['nodes'][string]): string | undefined {
+  if (!parent.clip || parent.radii?.some(radius => radius > 0) || !(parent.width > 0 && parent.height > 0)) return undefined
+  const firstId = parent.children[0]
+  const mask = firstId ? document.nodes[firstId] : undefined
+  if (!mask?.visible || !mask.mask || mask.maskChain || mask.maskType === 'luminance' ||
+      mask.kind !== 'rectangle' || mask.children.length > 0 || mask.network || mask.vectorGeometry ||
+      mask.booleanOperation || mask.radii?.some(radius => radius > 0) || mask.opacity !== 1 ||
+      mask.effects.some(e => e.visible) || hasVisibleParentStroke(mask)) return undefined
+  const [sx, b, c, sy, tx, ty] = mask.transform
+  if (b !== 0 || c !== 0 || !(sx > 0 && sy > 0) || !(mask.width > 0 && mask.height > 0) ||
+      tx > 0 || ty > 0 || tx + mask.width * sx < parent.width || ty + mask.height * sy < parent.height) return undefined
+  if (mask.maskType !== 'shape' && mask.maskType !== 'outline' && !hasOpaqueNormalSolidFill(mask)) return undefined
+  for (let i = 1; i < parent.children.length; i++) {
+    const sibling = document.nodes[parent.children[i]]
+    if (sibling?.mask || sibling?.maskChain || sibling?.maskType) return undefined
+  }
+  return firstId
+}
+
+function paintIndependent(document: DesignDocument, id: string, seen = new Set<string>(), allowRedundantRootMask = false): boolean {
   if (seen.has(id) || seen.size > 4096) return false
   seen.add(id)
   const n = document.nodes[id]
   if (!n?.visible) return true
   if (!effectsAreKnown(n.effects) || n.mask || n.maskType || n.maskChain ||
       n.effects.some(e => e.visible && (e.kind === 'background-blur' || e.kind === 'glass'))) return false
-  if (n.blend === 'normal') return n.children.every(child => paintIndependent(document, child, seen))
+  const skipMaskId = allowRedundantRootMask && n.blend === 'normal' ? redundantFullFrameRectMask(document, n) : undefined
+  if (n.blend === 'normal') return n.children.every(child => child === skipMaskId || paintIndependent(document, child, seen, false))
   return n.blend === 'pass-through' && n.opacity === 1 && !n.clip && !n.effects.some(e => e.visible) &&
     [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)].every(p => !p.visible || p.blend === 'normal') &&
-    n.children.every(child => paintIndependent(document, child, seen))
+    n.children.every(child => paintIndependent(document, child, seen, false))
 }
 
 function paddedEntry(document: DesignDocument, entry: SceneEntry): Bounds {
@@ -315,16 +357,18 @@ function buildSiblingIntervalLayers(document: DesignDocument, pageId: string, id
       Object.keys(parent.bindings || {}).length || Object.keys(parent.variableModes || {}).length) return null
   const index = parent.children.indexOf(id)
   if (index < 0 || parent.children.indexOf(id, index + 1) !== -1) return null
-  if (parent.children.filter(child => document.nodes[child]?.visible).length < 2) return null
+  const redundantMaskId = redundantFullFrameRectMask(document, parent)
+  if (id === redundantMaskId) return null
+  if (parent.children.filter(child => child !== redundantMaskId && document.nodes[child]?.visible).length < 2) return null
   const entries = publishedEntries ?? scene(document, pageId)
   const entry = entries.find(item => item.id === id)
   const parentEntry = parentId ? entries.find(item => item.id === parentId) : undefined
   if (!entry || !parentEntry || entry.parent !== parentId) return null
   const frame = axisAlignedParent(parentEntry.matrix, parent.width, parent.height)
   if (!frame) return null
-  if (parent.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType) ||
+  if (parent.children.some(child => child !== redundantMaskId && (document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType)) ||
       page.children.some(child => document.nodes[child]?.mask || document.nodes[child]?.maskChain || document.nodes[child]?.maskType)) return null
-  if (!page.children.every(child => paintIndependent(document, child)) || !paintIndependent(document, id)) return null
+  if (!page.children.every(child => paintIndependent(document, child, new Set(), true)) || !paintIndependent(document, id)) return null
   const byId = new Map(entries.map(item => [item.id, item]))
   const boundsFor = (childIds: readonly string[], includeFrame: boolean) => {
     const childSet = new Set(childIds)

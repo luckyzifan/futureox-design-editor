@@ -5573,10 +5573,59 @@ impl Engine {
         {
             return Err("Sibling interval parent is not an isolated axis-aligned frame".into());
         }
-        if page.children.iter().chain(parent.children.iter()).any(|id| {
+        let redundant_mask_id = (|| -> Option<&str> {
+            if !parent.clip || parent.radii.iter().any(|&r| r > 0.) || !(parent.width > 0. && parent.height > 0.) {
+                return None;
+            }
+            let first_id = parent.children.first()?.as_str();
+            let mask = source.nodes.get(first_id)?;
+            if !mask.visible
+                || !mask.mask
+                || mask.mask_chain.is_some()
+                || mask.mask_type.as_deref() == Some("luminance")
+                || mask.kind != "rectangle"
+                || !mask.children.is_empty()
+                || mask.network.is_some()
+                || mask.vector_geometry.is_some()
+                || mask.boolean_operation.is_some()
+                || mask.radii.iter().any(|&r| r > 0.)
+                || mask.opacity != 1.
+                || mask.effects.iter().any(|e| e.visible)
+                || crate::individual_stroke::node_has_visible_stroke(mask)
+            {
+                return None;
+            }
+            let m = mask.transform.0;
+            if m[1] != 0. || m[2] != 0. || !(m[0] > 0. && m[3] > 0.)
+                || !(mask.width > 0. && mask.height > 0.)
+                || m[4] > 0.
+                || m[5] > 0.
+                || m[4] + mask.width * m[0] < parent.width
+                || m[5] + mask.height * m[3] < parent.height
+            {
+                return None;
+            }
+            let opaque_mask = matches!(mask.mask_type.as_deref(), Some("shape" | "outline"))
+                || mask.fills.iter().any(|fill| {
+                    fill.visible
+                        && fill.kind == "solid"
+                        && fill.blend == "normal"
+                        && fill.opacity == 1.
+                        && crate::color::parse(&fill.color, crate::color::ColorSpace::Srgb)
+                            .is_ok_and(|(_, _, alpha)| alpha >= 1.)
+                });
+            opaque_mask.then_some(first_id)
+        })();
+        if page.children.iter().any(|id| {
             source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
+        }) || parent.children.iter().any(|id| {
+            redundant_mask_id != Some(id.as_str())
+                && source.nodes.get(id).is_some_and(|node| node.mask || node.mask_chain.is_some() || node.mask_type.is_some())
         }) {
             return Err("Sibling interval crosses a mask".into());
+        }
+        if redundant_mask_id.is_some() && start == 0 && end == 1 && !clip_children {
+            return Err("Sibling interval cannot isolate a redundant full-frame mask".into());
         }
         let mut scoped = self.snapshot_static_worker().ok_or("Animated sibling interval is unsupported")?;
         let mut patch = crate::editing::DocumentPatch { fields: Default::default(), nodes: Default::default() };
