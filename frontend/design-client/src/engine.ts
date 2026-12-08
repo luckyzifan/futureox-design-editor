@@ -50,9 +50,9 @@ import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
 import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
-import { prunePrototypeReferences, prototypeNeedsSchema12 } from './prototype'
+import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
+import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
@@ -1094,6 +1094,8 @@ export class Editor {
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))
           draft.schemaVersion = PROTOTYPE_FIXED_SCHEMA
+        if (draft.schemaVersion < PROTOTYPE_STICKY_SCHEMA && prototypeNeedsSchema39(authored))
+          draft.schemaVersion = PROTOTYPE_STICKY_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA && hasExtendedPrototypeTriggers(draft))
           draft.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
         if (draft.schemaVersion < MOTION_VARIABLE_SCHEMA && authored.designSystem !== before.doc.designSystem &&

@@ -58,6 +58,7 @@ export const overrideFields = [
   'exportSettings',
   'layoutGrids',
   'fixedToViewport',
+  'stickyScroll',
   'width',
   'height',
   'transform',

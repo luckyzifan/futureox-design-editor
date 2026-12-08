@@ -1848,7 +1848,9 @@ impl<'a> FigExporter<'a> {
             };
             m.insert("scrollDirection".into(), json!(scroll));
         }
-        if n.fixed_to_viewport == Some(true) {
+        if n.sticky_scroll == Some(true) {
+            m.insert("scrollBehavior".into(), json!("STICKY_SCROLLS"));
+        } else if n.fixed_to_viewport == Some(true) {
             m.insert("scrollBehavior".into(), json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"));
         }
 
