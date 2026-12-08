@@ -50,6 +50,57 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
 }
+fn subtree_reads_backdrop(scene: &GpuScene, id: &str, depth: usize) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    let Some(n) = scene.nodes.get(id) else {
+        return false;
+    };
+    if n.passthrough
+        || n.rotated_backdrop_bounds.is_some()
+        || n.optical_prefix_next.is_some()
+        || n.texture_replay.is_some()
+        || futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some()
+    {
+        return true;
+    }
+    n.children
+        .iter()
+        .any(|c| subtree_reads_backdrop(scene, c, depth + 1))
+}
+
+/// Static, plan-invariant admission predicate for 4-layer fused normal
+/// compositing (`LAYER_BATCH_SHADER`). Shared by `PrefixCache::prepare`,
+/// `draw_scalar`, and `draw_list_inner` so prefix checkpoint boundaries always
+/// land on `run_starts`.
+fn layer_batch_descriptor(scene: &GpuScene, id: &str) -> crate::layer_batch::BatchableLayer {
+    let Some(n) = scene.nodes.get(id) else {
+        return crate::layer_batch::BatchableLayer {
+            plain_normal: false,
+            reads_backdrop: false,
+        };
+    };
+    let reads_backdrop = subtree_reads_backdrop(scene, id, 0);
+    // In float compositing (RGBA32F), hardware blending is unavailable so
+    // fusing 2..=4 independent normal layers cuts full-canvas ping-pong passes
+    // by up to 4x with 0-ULP RN32 parity. Exclude clipping containers that use
+    // the in-place path and very large isolated surfaces to keep VRAM bounded.
+    let plain_normal = scene.float_compositing
+        && !reads_backdrop
+        && n.opacity > 0.
+        && n.blend == "normal"
+        && n.mask_id.is_none()
+        && !n.mask
+        && !n.clip
+        && !has_blended_outer_shadow(n)
+        && n.rect.pixels() <= 1_000_000;
+    crate::layer_batch::BatchableLayer {
+        plain_normal,
+        reads_backdrop,
+    }
+}
+
 fn has_blended_outer_shadow(n: &GpuNode) -> bool {
     if n.mask {
         return false;
@@ -466,26 +517,122 @@ pub(crate) fn render(
     }
     let color = rgb(scene, &scene.background)?;
     let checker = rgb(scene, "#eeeeee")?;
-    let mut planes = if scene.coherent_samples && !scene.float_compositing {
-        // Byte coherent frames seed all four sample planes with identical
-        // content; one MRT pass stores exactly what the four single-plane
-        // seed draws wrote.
-        c.frame.run_planes(12., scene.extent, |u| {
-            seed_parameters(scene, color, checker, u);
-        })?
-    } else {
-        let mut planes = Vec::new();
-        for _ in 0..if scene.coherent_samples { 4 } else { 1 } {
-            planes.push(c.frame.run(12., scene.extent, &[], |u| {
-                seed_parameters(scene, color, checker, u);
-            })?);
+    // Dynamic lower-stack GPU prefix cache (`photocraft` `prefix.rs` pattern):
+    // compute exact subtree witnesses and plan-invariant `run_starts` so
+    // edits/drags high in a deep stack restore lower roots via 1 GPU copy per plane.
+    let witnesses = crate::prefix_cache::build_root_witnesses(scene);
+    let prefix_plan = if let Some(ref wits) = witnesses {
+        let batch_descs: Vec<crate::layer_batch::BatchableLayer> = scene
+            .roots
+            .iter()
+            .map(|id| layer_batch_descriptor(scene, id))
+            .collect();
+        let runs = crate::layer_batch::plan_layer_batch_runs(&batch_descs);
+        let mut starts = crate::layer_batch::run_starts(&runs);
+        // Never split an atomic >=8-leaf MRT instanced solid batch in byte mode:
+        // splitting at index 7 of an 8-leaf batch would drop both halves below
+        // the instanced batch threshold and inflate 1 MRT pass into dozens.
+        if !scene.float_compositing && scene.coherent_samples {
+            let sampled_areas = c.frame.instanced_area_batch();
+            let mut tmp = Vec::new();
+            let mut i = 0usize;
+            while i < scene.roots.len() {
+                tmp.clear();
+                let eligible = scene
+                    .nodes
+                    .get(&scene.roots[i])
+                    .is_some_and(|n| leaf_instances(scene, n, sampled_areas, &mut tmp).unwrap_or(false));
+                if !eligible {
+                    i += 1;
+                    continue;
+                }
+                let mut end = i + 1;
+                while end < scene.roots.len() {
+                    let before = tmp.len();
+                    let ok = scene.nodes.get(&scene.roots[end]).is_some_and(|n| {
+                        leaf_instances(scene, n, sampled_areas, &mut tmp).unwrap_or(false)
+                    });
+                    if !ok {
+                        tmp.truncate(before);
+                        break;
+                    }
+                    end += 1;
+                }
+                if end - i >= 8 {
+                    for slot in &mut starts[i + 1..end] {
+                        *slot = false;
+                    }
+                }
+                i = end;
+            }
         }
-        planes
-    };
-    if scene.coherent_samples {
-        planes = c.draw_list(&scene.roots, planes, None, 0)?;
+        Some(c.frame.prepare_prefix(scene, wits, &starts))
     } else {
-        planes[0] = c.draw_scalar(&scene.roots, planes[0], None, 0)?;
+        None
+    };
+
+    let (mut planes, resume_root, capture_at) = if let Some(plan) = prefix_plan {
+        let planes = if let Some(slot) = plan.restore_slot {
+            c.frame.restore_prefix_planes(slot, scene.extent)?
+        } else if scene.coherent_samples && !scene.float_compositing {
+            c.frame.run_planes(12., scene.extent, |u| {
+                seed_parameters(scene, color, checker, u);
+            })?
+        } else {
+            let mut planes = Vec::new();
+            for _ in 0..if scene.coherent_samples { 4 } else { 1 } {
+                planes.push(c.frame.run(12., scene.extent, &[], |u| {
+                    seed_parameters(scene, color, checker, u);
+                })?);
+            }
+            planes
+        };
+        (planes, plan.resume_root, plan.capture_at)
+    } else {
+        let planes = if scene.coherent_samples && !scene.float_compositing {
+            // Byte coherent frames seed all four sample planes with identical
+            // content; one MRT pass stores exactly what the four single-plane
+            // seed draws wrote.
+            c.frame.run_planes(12., scene.extent, |u| {
+                seed_parameters(scene, color, checker, u);
+            })?
+        } else {
+            let mut planes = Vec::new();
+            for _ in 0..if scene.coherent_samples { 4 } else { 1 } {
+                planes.push(c.frame.run(12., scene.extent, &[], |u| {
+                    seed_parameters(scene, color, checker, u);
+                })?);
+            }
+            planes
+        };
+        (planes, 0usize, None)
+    };
+
+    let draw_root_slice = |c: &mut Compositor<'_, '_, '_>,
+                           slice: &[String],
+                           planes: Vec<Surface>|
+     -> Result<Vec<Surface>, String> {
+        if slice.is_empty() {
+            return Ok(planes);
+        }
+        if scene.coherent_samples {
+            c.draw_list(slice, planes, None, 0)
+        } else {
+            let mut planes = planes;
+            planes[0] = c.draw_scalar(slice, planes[0], None, 0)?;
+            Ok(planes)
+        }
+    };
+
+    if let (Some(k), Some(wits)) = (capture_at, &witnesses)
+        && k > resume_root
+        && k < scene.roots.len()
+    {
+        planes = draw_root_slice(&mut c, &scene.roots[resume_root..k], planes)?;
+        c.frame.capture_prefix_planes(&planes, k, wits);
+        planes = draw_root_slice(&mut c, &scene.roots[k..], planes)?;
+    } else {
+        planes = draw_root_slice(&mut c, &scene.roots[resume_root..], planes)?;
     }
     let (mut output, width, height) = if let Some(p) = &scene.resolve {
         let r = Rect::new(0, 0, p.width, p.height);
@@ -733,7 +880,69 @@ impl Compositor<'_, '_, '_> {
             return Err("Native GPU scene nesting exceeds 64".into());
         }
         let scene = self.scene;
-        for id in ids {
+        let batch_runs = if scene.float_compositing
+            && clip.is_none()
+            && self.frame.layer_batch_enabled()
+        {
+            let descs: Vec<_> = ids
+                .iter()
+                .map(|id| layer_batch_descriptor(scene, id))
+                .collect();
+            Some(crate::layer_batch::plan_layer_batch_runs(&descs))
+        } else {
+            None
+        };
+        let mut idx = 0usize;
+        while idx < ids.len() {
+            if let Some(ref runs) = batch_runs
+                && runs[idx] > 1
+            {
+                let run_len = runs[idx];
+                let mut batch: Vec<(Surface, f32)> = Vec::with_capacity(run_len);
+                let flush_batch =
+                    |this: &mut Self,
+                     target: &mut Surface,
+                     batch: &mut Vec<(Surface, f32)>|
+                     -> Result<(), String> {
+                        if batch.is_empty() {
+                            return Ok(());
+                        }
+                        let next = this.frame.compose_layer_batch(*target, batch, false)?;
+                        this.frame.release(&[*target]);
+                        for (s, _) in batch.drain(..) {
+                            this.frame.release(&[s]);
+                        }
+                        *target = next;
+                        Ok(())
+                    };
+                for id in &ids[idx..idx + run_len] {
+                    let Some(n) = scene.nodes.get(id) else {
+                        continue;
+                    };
+                    if n.opacity <= 0. {
+                        continue;
+                    }
+                    let (source, under_shadows) = self.scalar_node(n, target, depth)?;
+                    if !under_shadows.is_empty() {
+                        flush_batch(self, &mut target, &mut batch)?;
+                        for (shadow, shadow_blend) in under_shadows.into_iter().rev() {
+                            let next_target =
+                                self.merge(shadow, target, &shadow_blend, n.opacity, clip)?;
+                            if next_target.id != target.id {
+                                self.frame.release(&[target]);
+                            }
+                            self.frame.release(&[shadow]);
+                            target = next_target;
+                        }
+                    }
+                    batch.push((source, n.opacity as f32));
+                }
+                flush_batch(self, &mut target, &mut batch)?;
+                idx += run_len;
+                continue;
+            }
+            let id = &ids[idx];
+            idx += 1;
             let Some(n) = scene.nodes.get(id) else {
                 continue;
             };
@@ -2212,10 +2421,43 @@ impl Compositor<'_, '_, '_> {
             }
         }
         let ids = &expanded;
+        let batch_runs = if scene.float_compositing
+            && clip.is_none()
+            && !omit_optics
+            && self.frame.layer_batch_enabled()
+        {
+            let descs: Vec<_> = ids
+                .iter()
+                .map(|id| layer_batch_descriptor(scene, id))
+                .collect();
+            Some(crate::layer_batch::plan_layer_batch_runs(&descs))
+        } else {
+            None
+        };
+        let mut pending_batch: Vec<(Vec<Surface>, f32)> = Vec::new();
+        let mut pending_batch_limit = 0usize;
         let mut at = 0;
         let mut optical_prefix: Option<(&str, Vec<Surface>)> = None;
         let mut paint_before: Option<&String>=None;
         while at < ids.len() {
+            let cur_idx = at;
+            let run_len = batch_runs.as_ref().map_or(1, |r| r[cur_idx]);
+            if pending_batch.is_empty() && run_len > 1 {
+                pending_batch_limit = run_len;
+            } else if !pending_batch.is_empty() && run_len > 0 {
+                // Defensive flush if a run boundary arrives early.
+                for i in 0..targets.len() {
+                    let slice: Vec<(Surface, f32)> =
+                        pending_batch.iter().map(|(ls, op)| (ls[i], *op)).collect();
+                    let old = targets[i];
+                    targets[i] = self.frame.compose_layer_batch(old, &slice, false)?;
+                    self.frame.release(&[old]);
+                }
+                for (ls, _) in pending_batch.drain(..) {
+                    self.frame.release(&ls);
+                }
+                pending_batch_limit = if run_len > 1 { run_len } else { 0 };
+            }
             if optical_prefix.as_ref().is_some_and(|(next,_)| *next!=ids[at]) {
                 self.frame.release(&optical_prefix.take().unwrap().1);
                 paint_before=None;
@@ -2641,6 +2883,7 @@ impl Compositor<'_, '_, '_> {
                 }
             }
             let (layers, under_shadows) = self.effects(n, layers, &mut coverage)?;
+            let had_under_shadows = !under_shadows.is_empty();
             for (shadow_planes, shadow_blend) in under_shadows.into_iter().rev() {
                 for i in 0..4 {
                     let old = targets[i];
@@ -2655,6 +2898,42 @@ impl Compositor<'_, '_, '_> {
                     }
                 }
                 self.frame.release(&shadow_planes);
+            }
+            if pending_batch_limit > 1
+                && !had_under_shadows
+                && coverage.is_none()
+                && !n.passthrough
+                && n.blend == "normal"
+                && clip.is_none()
+            {
+                pending_batch.push((layers, n.opacity as f32));
+                if pending_batch.len() >= pending_batch_limit {
+                    for i in 0..targets.len() {
+                        let slice: Vec<(Surface, f32)> =
+                            pending_batch.iter().map(|(ls, op)| (ls[i], *op)).collect();
+                        let old = targets[i];
+                        targets[i] = self.frame.compose_layer_batch(old, &slice, false)?;
+                        self.frame.release(&[old]);
+                    }
+                    for (ls, _) in pending_batch.drain(..) {
+                        self.frame.release(&ls);
+                    }
+                    pending_batch_limit = 0;
+                }
+                continue;
+            }
+            if !pending_batch.is_empty() {
+                for i in 0..targets.len() {
+                    let slice: Vec<(Surface, f32)> =
+                        pending_batch.iter().map(|(ls, op)| (ls[i], *op)).collect();
+                    let old = targets[i];
+                    targets[i] = self.frame.compose_layer_batch(old, &slice, false)?;
+                    self.frame.release(&[old]);
+                }
+                for (ls, _) in pending_batch.drain(..) {
+                    self.frame.release(&ls);
+                }
+                pending_batch_limit = 0;
             }
             for i in 0..4 {
                 let old = targets[i];
@@ -2675,6 +2954,18 @@ impl Compositor<'_, '_, '_> {
             self.frame.release(&layers);
             if let Some(coverage) = coverage {
                 self.frame.release(&coverage);
+            }
+        }
+        if !pending_batch.is_empty() {
+            for i in 0..targets.len() {
+                let slice: Vec<(Surface, f32)> =
+                    pending_batch.iter().map(|(ls, op)| (ls[i], *op)).collect();
+                let old = targets[i];
+                targets[i] = self.frame.compose_layer_batch(old, &slice, false)?;
+                self.frame.release(&[old]);
+            }
+            for (ls, _) in pending_batch.drain(..) {
+                self.frame.release(&ls);
             }
         }
         if let Some((_,planes))=optical_prefix { self.frame.release(&planes); }

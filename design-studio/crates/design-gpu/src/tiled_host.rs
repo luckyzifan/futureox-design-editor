@@ -104,6 +104,7 @@ impl TiledFrameHost {
             render_ms,
             encode_ms: 0.,
             readback_ms: 0.,
+            gpu_timing: None,
         })
     }
 
@@ -130,6 +131,7 @@ impl TiledFrameHost {
             render_ms,
             encode_ms: 0.,
             readback_ms: 0.,
+            gpu_timing: None,
         })
     }
 }

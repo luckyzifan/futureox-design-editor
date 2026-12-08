@@ -973,6 +973,7 @@ impl TileCache {
             render_ms,
             encode_ms: 0.,
             readback_ms: 0.,
+            gpu_timing: None,
         }))
     }
 
@@ -1148,6 +1149,7 @@ impl TileCache {
             render_ms: 0.,
             encode_ms: 0.,
             readback_ms: 0.,
+            gpu_timing: None,
         })
     }
 
@@ -1281,6 +1283,7 @@ impl TileCache {
             render_ms: self.stats.render_ms,
             encode_ms: totals.encode_ms,
             readback_ms: totals.readback_ms,
+            gpu_timing: None,
         };
         self.remember_pan_frame(engine, options, &frame);
         self.stats.cache_bytes = frame.rgba.len() + frame.linear.as_ref().map_or(0, |v| v.len() * 4);
@@ -1474,6 +1477,7 @@ impl TileCache {
             render_ms: started.elapsed().as_secs_f64() * 1000.,
             encode_ms: totals.encode_ms,
             readback_ms: totals.readback_ms,
+            gpu_timing: None,
         })
     }
 
@@ -1779,6 +1783,7 @@ mod tests {
             render_ms: 3.0,
             encode_ms: 2.0,
             readback_ms: 0.5,
+            gpu_timing: None,
         }
     }
 

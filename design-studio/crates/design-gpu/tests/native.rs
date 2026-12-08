@@ -533,11 +533,19 @@ async fn gpu_ordered_batches_survive_command_pages() {
     assert_parity(&mut gpu, &d, &o);
     let mut engine = Engine::new();
     engine.load_document(&d).unwrap();
-    let rendered = gpu.render(&engine.compile_gpu(&o).unwrap()).unwrap();
+    let scene = engine.compile_gpu(&o).unwrap();
+    // Clear the prefix checkpoint captured during `assert_parity` so this
+    // check exercises cold full-stack queue paging across multiple submissions.
+    gpu.clear_prefix_cache();
+    let rendered = gpu.render(&scene).unwrap();
     assert!(
         rendered.submissions > 1,
         "fixture must exercise queue paging"
     );
+    // Warm repeat must hit the prefix cache with byte-identical output and fewer submissions.
+    let warm = gpu.render(&scene).unwrap();
+    assert_eq!(warm.rgba, rendered.rgba);
+    assert!(warm.submissions < rendered.submissions);
 }
 
 #[tokio::test]

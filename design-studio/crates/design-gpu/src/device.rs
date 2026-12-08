@@ -1,17 +1,42 @@
+use crate::health::{DEFAULT_WAIT_TIMEOUT, DeviceHealth, TripleErrorScope, WaitOutcome};
+use crate::layer_batch::{LAYER_BATCH_SHADER, LayerBatchUniforms, MAX_LAYER_BATCH};
+use crate::prefix_cache::{PrefixCache, PrefixCacheStats, PrefixPlan, RootWitness};
+use crate::timing::{GpuTimer, GpuTiming, TIMESTAMP_FEATURES};
 use futureox_design_kernel::{
     gpu::{BYTE_VECTOR_SHADER, GpuScene, SOLID_BATCH_SHADER, VECTOR_SHADER, exact_filter_shader},
     math::Rect,
     memory::{GpuMemoryCategory, GpuMemoryLedger},
 };
 use serde::Serialize;
-use std::{cell::OnceCell, collections::HashMap};
 use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     num::NonZeroU64,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 const UNIFORM_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum staging buffer size allocated during GPU texture readback (32 MiB).
+/// Larger surfaces are read back in row bands reusing a single staging buffer,
+/// eliminating multi-hundred-MiB readback OOM spikes on 8K/16K HDR exports.
+pub const MAX_READBACK_STAGING_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Compute the number of rows per readback band for a 256-byte-aligned row
+/// `stride` and total `height` under `max_staging_bytes`.
+/// Always returns at least `1` when `height > 0` so progress is guaranteed.
+pub fn readback_band_rows(stride: u32, height: u32, max_staging_bytes: u64) -> u32 {
+    if height == 0 {
+        return 0;
+    }
+    if stride == 0 {
+        return height;
+    }
+    (max_staging_bytes / u64::from(stride)).clamp(1, u64::from(height)) as u32
+}
 pub(crate) const MAX_COMMANDS: usize = 262_144;
 pub(crate) const MAX_SCENE_NODES: usize = 20_000;
 pub(crate) const MAX_SCENE_CURVE_WORDS: usize = 2_000_000;
@@ -47,20 +72,29 @@ pub struct RenderedFrame {
     pub render_ms: f64,
     pub encode_ms: f64,
     pub readback_ms: f64,
+    /// Opt-in hardware GPU timestamp execution timing (disabled by default;
+    /// `None` unless enabled via `NativeGpu::set_gpu_timing_enabled(true)` and
+    /// supported by the adapter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_timing: Option<GpuTiming>,
 }
 pub struct NativeGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     solid_layout: wgpu::BindGroupLayout,
+    vector_module: wgpu::ShaderModule,
+    area_module: wgpu::ShaderModule,
+    vector_pipeline_layout: wgpu::PipelineLayout,
     float_paint: FloatPaintPipelines,
     float_filter_module: wgpu::ShaderModule,
     float_filter_layout: wgpu::PipelineLayout,
     float_filter: OnceCell<wgpu::RenderPipeline>,
-    byte_motion: wgpu::RenderPipeline,
-    byte_zoom: wgpu::RenderPipeline,
-    area: wgpu::RenderPipeline,
-    byte_area: wgpu::RenderPipeline,
+    // Secondary pipelines compiled lazily on first use to keep startup fast.
+    byte_motion: OnceCell<wgpu::RenderPipeline>,
+    byte_zoom: OnceCell<wgpu::RenderPipeline>,
+    area: OnceCell<wgpu::RenderPipeline>,
+    byte_area: OnceCell<wgpu::RenderPipeline>,
     paint: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
@@ -70,8 +104,22 @@ pub struct NativeGpu {
     /// Identical seed content for all four coherent sample planes in one pass.
     planes_paint: wgpu::RenderPipeline,
     slide_layout: wgpu::BindGroupLayout,
-    slide_box: wgpu::ComputePipeline,
-    errors: Arc<Mutex<Vec<String>>>,
+    slide_module: wgpu::ShaderModule,
+    slide_pipeline_layout: wgpu::PipelineLayout,
+    slide_box: OnceCell<wgpu::ComputePipeline>,
+    /// Lazy 4-layer fused normal-blend compositing pipeline (`LAYER_BATCH_SHADER`).
+    layer_batch_layout: wgpu::BindGroupLayout,
+    layer_batch_pipeline_layout: wgpu::PipelineLayout,
+    layer_batch_module: OnceCell<wgpu::ShaderModule>,
+    layer_batch_float: OnceCell<wgpu::RenderPipeline>,
+    layer_batch_byte: OnceCell<wgpu::RenderPipeline>,
+    layer_batch_enabled: Cell<bool>,
+    /// Dynamic lower-stack GPU prefix cache (bounded by `MAX_PREFIX_CACHE_BYTES`).
+    prefix_cache: RefCell<PrefixCache>,
+    /// Opt-in non-blocking multi-flush GPU timestamp timer (disabled by default).
+    timer: RefCell<Option<GpuTimer>>,
+    gpu_timing_enabled: Cell<bool>,
+    health: DeviceHealth,
     description: AdapterDescription,
     /// Persistent CPU-side asset decoder so repeated compositions reuse
     /// decoded assets (and materialized mip levels) instead of re-decoding
@@ -353,31 +401,21 @@ impl NativeGpu {
             }
         };
         let info = adapter.get_info();
+        let required_features = if adapter.features().contains(TIMESTAMP_FEATURES) {
+            TIMESTAMP_FEATURES
+        } else {
+            wgpu::Features::empty()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Core self-developed vector engine"),
+                required_features,
                 ..Default::default()
             })
             .await
             .map_err(|e| format!("Native GPU device: {e}"))?;
-        let errors = Arc::new(Mutex::new(Vec::new()));
-        let sink = errors.clone();
-        device.on_uncaptured_error(Arc::new(move |e| {
-            if let Ok(mut errors) = sink.lock()
-                && errors.len() < 32
-            {
-                errors.push(e.to_string());
-            }
-        }));
-        let sink = errors.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            if let Ok(mut errors) = sink.lock()
-                && errors.len() < 32
-            {
-                errors.push(format!("GPU device lost ({reason:?}): {message}"));
-            }
-        });
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let health = DeviceHealth::watch(&device);
+        let scope = TripleErrorScope::push(&device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared self-developed vector WGSL"),
             source: wgpu::ShaderSource::Wgsl(VECTOR_SHADER.into()),
@@ -505,6 +543,12 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
+        let vector_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Vector single-input pipeline layout"),
+                bind_group_layouts: &[Some(&layout)],
+                ..Default::default()
+            });
         let float_paint = if info.backend == wgpu::Backend::Metal {
             // Metal emits a fragment variant synchronously. Keep the module
             // and bindings ready, then compile only the passes this frame
@@ -528,11 +572,6 @@ impl NativeGpu {
                 None,
             ))
         };
-        let area = pipeline(false, false, wgpu::TextureFormat::Rgba32Float, true, None);
-        // Motion alone needs the full single-round sampler on byte targets.
-        let byte_motion = pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, false, Some(61.));
-        let byte_zoom = pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, false, Some(62.));
-        let byte_area = pipeline(false, false, wgpu::TextureFormat::Rgba8Unorm, true, None);
         let slide_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Integer sliding box blur"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../design-kernel/shaders/slide-blur.wgsl").into()),
@@ -563,19 +602,47 @@ impl NativeGpu {
                 },
             ],
         });
-        let slide_box = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Sliding box"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let slide_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Sliding box"),
                 bind_group_layouts: &[Some(&slide_layout)],
                 immediate_size: 0,
-            })),
-            module: &slide_module,
-            entry_point: Some("slideBox"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        if let Some(error) = scope.pop().await {
+            });
+        let mut layer_batch_entries = vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: NonZeroU64::new(112),
+            },
+            count: None,
+        }];
+        for binding in 1..=5 {
+            layer_batch_entries.push(wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
+        let layer_batch_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Fused 4-layer normal batch inputs"),
+                entries: &layer_batch_entries,
+            });
+        let layer_batch_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Fused 4-layer normal batch"),
+                bind_group_layouts: &[Some(&layer_batch_layout)],
+                ..Default::default()
+            });
+        let timer = GpuTimer::new(&device, &queue);
+        if let Some(error) = scope.pop(&device, &health).await {
             return Err(format!("Native vector pipeline: {error}"));
         }
         Ok(Self {
@@ -583,23 +650,37 @@ impl NativeGpu {
             queue,
             layout,
             solid_layout,
+            vector_module: module,
+            area_module,
+            vector_pipeline_layout,
             paint,
             over,
             float_paint,
             float_filter_module,
             float_filter_layout,
             float_filter: OnceCell::new(),
-            byte_motion,
-            byte_zoom,
-            area,
-            byte_area,
+            byte_motion: OnceCell::new(),
+            byte_zoom: OnceCell::new(),
+            area: OnceCell::new(),
+            byte_area: OnceCell::new(),
             solid,
             solid_over,
             solid_planes,
             planes_paint,
             slide_layout,
-            slide_box,
-            errors,
+            slide_module,
+            slide_pipeline_layout,
+            slide_box: OnceCell::new(),
+            layer_batch_layout,
+            layer_batch_pipeline_layout,
+            layer_batch_module: OnceCell::new(),
+            layer_batch_float: OnceCell::new(),
+            layer_batch_byte: OnceCell::new(),
+            layer_batch_enabled: Cell::new(true),
+            prefix_cache: RefCell::new(PrefixCache::new(true)),
+            timer: RefCell::new(timer),
+            gpu_timing_enabled: Cell::new(false),
+            health,
             description: AdapterDescription {
                 name: info.name,
                 backend: format!("{:?}", info.backend),
@@ -637,6 +718,121 @@ impl NativeGpu {
         self.check_errors()?;
         Ok(self.float_filter.get_or_init(|| pipeline))
     }
+    fn area_pipeline(&self, floating: bool) -> Result<&wgpu::RenderPipeline, String> {
+        let slot = if floating { &self.area } else { &self.byte_area };
+        if let Some(pipeline) = slot.get() {
+            return Ok(pipeline);
+        }
+        let format = if floating {
+            wgpu::TextureFormat::Rgba32Float
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let pipeline = create_vector_pipeline(
+            &self.device,
+            &self.area_module,
+            &self.vector_pipeline_layout,
+            VectorPipelineOptions {
+                solid: false,
+                over: false,
+                format,
+                area: true,
+                exact_mode: None,
+            },
+        );
+        self.check_errors()?;
+        Ok(slot.get_or_init(|| pipeline))
+    }
+    fn byte_exact_mode_pipeline<'a>(
+        &self,
+        slot: &'a OnceCell<wgpu::RenderPipeline>,
+        mode: f64,
+    ) -> Result<&'a wgpu::RenderPipeline, String> {
+        if let Some(pipeline) = slot.get() {
+            return Ok(pipeline);
+        }
+        let pipeline = create_vector_pipeline(
+            &self.device,
+            &self.vector_module,
+            &self.vector_pipeline_layout,
+            VectorPipelineOptions {
+                solid: false,
+                over: false,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                area: false,
+                exact_mode: Some(mode),
+            },
+        );
+        self.check_errors()?;
+        Ok(slot.get_or_init(|| pipeline))
+    }
+    fn slide_box_pipeline(&self) -> Result<&wgpu::ComputePipeline, String> {
+        if let Some(pipeline) = self.slide_box.get() {
+            return Ok(pipeline);
+        }
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Sliding box"),
+            layout: Some(&self.slide_pipeline_layout),
+            module: &self.slide_module,
+            entry_point: Some("slideBox"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        self.check_errors()?;
+        Ok(self.slide_box.get_or_init(|| pipeline))
+    }
+    fn layer_batch_pipeline(&self, floating: bool) -> Result<&wgpu::RenderPipeline, String> {
+        let slot = if floating {
+            &self.layer_batch_float
+        } else {
+            &self.layer_batch_byte
+        };
+        if let Some(pipeline) = slot.get() {
+            return Ok(pipeline);
+        }
+        let module = self.layer_batch_module.get_or_init(|| {
+            self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Fused 4-layer normal batch WGSL"),
+                source: wgpu::ShaderSource::Wgsl(LAYER_BATCH_SHADER.into()),
+            })
+        });
+        let format = if floating {
+            wgpu::TextureFormat::Rgba32Float
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(if floating {
+                "Fused 4-layer normal batch (RGBA32F)"
+            } else {
+                "Fused 4-layer normal batch (RGBA8)"
+            }),
+            layout: Some(&self.layer_batch_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_layerbatch_normal"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs_layerbatch_normal"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.check_errors()?;
+        Ok(slot.get_or_init(|| pipeline))
+    }
     fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
             FloatPaintPipelines::Generic(pipeline) => Ok(pipeline),
@@ -668,27 +864,89 @@ impl NativeGpu {
     }
 
     /// Install a shared ledger (typically `Engine::gpu_memory_ledger()`).
-    /// Transfer any existing resident image allocation to the new owner.
-    /// The mutable borrow prevents a live Frame from straddling this swap.
+    /// Transfer any existing resident image and prefix-cache allocations to the
+    /// new owner. The mutable borrow prevents a live Frame from straddling this swap.
     pub fn set_memory_ledger(&mut self, ledger: GpuMemoryLedger) {
-        let bytes = self.image_texture_bytes.get();
+        let bytes = self.image_texture_bytes.get() + self.prefix_cache.borrow().bytes();
         if bytes > 0 {
             self.ledger.free(GpuMemoryCategory::Texture, bytes);
             ledger.alloc(GpuMemoryCategory::Texture, bytes);
         }
         self.ledger = ledger;
     }
-    /// Drop derived image residency when replacing a document. CPU decoded
-    /// images and GPU images share this lifetime boundary; evicting only GPU
-    /// textures otherwise leaves obsolete CPU images consuming decode budget.
+    /// Drop derived image and prefix-cache residency when replacing a document.
+    /// CPU decoded images, GPU images, and lower-stack prefix checkpoints share
+    /// this lifetime boundary.
     pub fn clear_image_cache(&mut self) {
-        let bytes = self.image_texture_bytes.replace(0);
+        let img_bytes = self.image_texture_bytes.replace(0);
         self.image_textures.get_mut().clear();
         self.images.get_mut().clear();
         self.image_generation.set(0);
         self.image_domain = None;
-        if bytes > 0 {
-            self.ledger.free(GpuMemoryCategory::Texture, bytes);
+        let prefix_bytes = self.prefix_cache.get_mut().clear();
+        let total = img_bytes + prefix_bytes;
+        if total > 0 {
+            self.ledger.free(GpuMemoryCategory::Texture, total);
+        }
+    }
+    /// Device health watcher (classified `Lost` / `OutOfMemory` / `Error`).
+    pub fn health(&self) -> &DeviceHealth {
+        &self.health
+    }
+    /// Enable or disable the dynamic lower-stack GPU prefix cache. Disabling
+    /// atomically frees any retained prefix checkpoint textures from the ledger.
+    pub fn set_prefix_cache_enabled(&mut self, enabled: bool) {
+        let before = self.prefix_cache.get_mut().bytes();
+        self.prefix_cache.get_mut().set_enabled(enabled);
+        let after = self.prefix_cache.get_mut().bytes();
+        let freed = before.saturating_sub(after);
+        if freed > 0 {
+            self.ledger.free(GpuMemoryCategory::Texture, freed);
+        }
+    }
+    /// Content-free prefix cache statistics (`hits`, `captures`, `roots_skipped`, `bytes`).
+    pub fn prefix_cache_stats(&self) -> PrefixCacheStats {
+        self.prefix_cache.borrow().stats
+    }
+    /// Atomically drop all cached lower-stack prefix checkpoints and return
+    /// their bytes to the memory ledger.
+    pub fn clear_prefix_cache(&mut self) {
+        let freed = self.prefix_cache.get_mut().clear();
+        if freed > 0 {
+            self.ledger.free(GpuMemoryCategory::Texture, freed);
+        }
+    }
+    /// Enable or disable 4-layer fused normal compositing (`LAYER_BATCH_SHADER`).
+    /// Parity tests toggle this off/on to prove exact 0-ULP equivalence.
+    pub fn set_layer_batch_enabled(&mut self, enabled: bool) {
+        self.layer_batch_enabled.set(enabled);
+    }
+    pub fn layer_batch_enabled(&self) -> bool {
+        self.layer_batch_enabled.get()
+    }
+    /// Opt-in hardware GPU timestamp execution timing (disabled by default per
+    /// content-free, bounded diagnostics policy).
+    pub fn set_gpu_timing_enabled(&mut self, enabled: bool) {
+        self.gpu_timing_enabled.set(enabled);
+        if !enabled && let Some(timer) = self.timer.get_mut().as_mut() {
+            timer.cancel();
+        }
+    }
+    /// Whether this adapter supports hardware encoder timestamp queries.
+    pub fn gpu_timing_supported(&self) -> bool {
+        self.timer.borrow().is_some()
+    }
+    /// Atomically discard mutable caches after any failed encode/submit/readback
+    /// so unexecuted commands cannot poison subsequent renders.
+    fn discard_failed_caches(&self) {
+        let freed = self.prefix_cache.borrow_mut().clear();
+        if freed > 0 {
+            self.ledger.free(GpuMemoryCategory::Texture, freed);
+        }
+        self.uniform_mirror.borrow_mut().clear();
+        self.instance_mirror.borrow_mut().clear();
+        if let Some(timer) = self.timer.borrow_mut().as_mut() {
+            timer.cancel();
         }
     }
     /// The device's GPU memory ledger (four buckets, peaks, `needs_free`).
@@ -735,11 +993,11 @@ impl NativeGpu {
         self.check_errors()
     }
     fn check_errors(&self) -> Result<(), String> {
-        let mut errors = self.errors.lock().map_err(|_| "GPU error state poisoned")?;
-        if errors.is_empty() {
-            Ok(())
+        if let Some(fault) = self.health.fault() {
+            self.discard_failed_caches();
+            Err(fault.to_string())
         } else {
-            Err(std::mem::take(&mut *errors).join("\n"))
+            Ok(())
         }
     }
     /// Keep one storage buffer for analytic segments. Identical pan/drag words
@@ -809,6 +1067,14 @@ impl NativeGpu {
     /// in an async host; the CLI and integration tests use one worker at a time.
     /// No CPU rasterization or silent fallback occurs in this function.
     pub fn render(&mut self, scene: &GpuScene) -> Result<RenderedFrame, String> {
+        self.render_with_readback_cap(scene, MAX_READBACK_STAGING_BYTES)
+    }
+
+    pub(crate) fn render_with_readback_cap(
+        &mut self,
+        scene: &GpuScene,
+        max_staging_bytes: u64,
+    ) -> Result<RenderedFrame, String> {
         self.check_errors()?;
         let started = Instant::now();
         self.curve_upload_bytes.set(0);
@@ -817,19 +1083,42 @@ impl NativeGpu {
         if scene.version != 7 {
             return Err("Unsupported GPU command version".into());
         }
-        let (frame, output, width, height) = self.compose(scene)?;
-        let passes = frame.stats().passes;
-        let encode_ms = started.elapsed().as_secs_f64() * 1000.;
-        let wait_started = Instant::now();
-        let readback = frame.readback(
-            output,
-            width,
-            height,
-            scene.presentation.as_ref().is_some_and(|preview|
-                scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)),
-        );
-        self.check_errors()?;
-        let mut result = readback?;
+        let px = u64::from(scene.width).saturating_mul(u64::from(scene.height));
+        let step: Result<(usize, f64, Instant, Result<RenderedFrame, String>), String> =
+            match self.compose_internal(scene, MAX_COMMANDS, Some(px)) {
+                Ok((frame, output, width, height)) => {
+                    let passes = frame.stats().passes;
+                    let encode_ms = started.elapsed().as_secs_f64() * 1000.;
+                    let wait_started = Instant::now();
+                    let readback = frame.readback(
+                        output,
+                        width,
+                        height,
+                        scene.presentation.as_ref().is_some_and(|preview|
+                            scene.color_management.is_none() && (scene.float_compositing || preview.scale < 1.)),
+                        max_staging_bytes,
+                    );
+                    Ok((passes, encode_ms, wait_started, readback))
+                }
+                Err(err) => Err(err),
+            };
+        let (passes, encode_ms, wait_started, readback) = match step {
+            Ok(ok) => ok,
+            Err(err) => {
+                self.discard_failed_caches();
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.check_errors() {
+            return Err(err);
+        }
+        let mut result = match readback {
+            Ok(ok) => ok,
+            Err(err) => {
+                self.discard_failed_caches();
+                return Err(err);
+            }
+        };
         result.render_ms = started.elapsed().as_secs_f64() * 1000.;
         result.encode_ms = encode_ms;
         result.readback_ms = wait_started.elapsed().as_secs_f64() * 1000.;
@@ -864,6 +1153,15 @@ impl NativeGpu {
         scene: &GpuScene,
         command_limit: usize,
     ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
+        self.compose_internal(scene, command_limit, None)
+    }
+
+    fn compose_internal<'a>(
+        &'a mut self,
+        scene: &GpuScene,
+        command_limit: usize,
+        timing_px: Option<u64>,
+    ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
         self.check_errors()?;
         if scene.version != 7 && scene.version != 8 {
             return Err("Unsupported GPU command version".into());
@@ -889,6 +1187,7 @@ impl NativeGpu {
             scene.color_management,
             scene.float_compositing,
             scene.software_raster,
+            timing_px,
         );
         frame.command_limit = command_limit.min(MAX_COMMANDS);
         let (output, width, height) =
@@ -900,17 +1199,19 @@ impl NativeGpu {
 
 impl Drop for NativeGpu {
     fn drop(&mut self) {
-        // Destructor-side ledger hook for device-resident images: they are
-        // freed only here or by the Frame::new eviction path, so device drop
-        // must clear their texture bytes or the ledger leaks live state.
-        let bytes: u64 = self
+        // Destructor-side ledger hook for device-resident images and prefix
+        // checkpoints: they are freed only here, by clear_* or by Frame::new
+        // eviction, so device drop must clear their texture bytes.
+        let image_bytes: u64 = self
             .image_textures
             .borrow()
             .values()
             .map(|e| e.width as u64 * e.height as u64 * if e.floating { 16 } else { 4 })
             .sum();
-        if bytes > 0 {
-            self.ledger.free(GpuMemoryCategory::Texture, bytes);
+        let prefix_bytes = self.prefix_cache.borrow_mut().clear();
+        let total = image_bytes + prefix_bytes;
+        if total > 0 {
+            self.ledger.free(GpuMemoryCategory::Texture, total);
         }
     }
 }
@@ -980,6 +1281,8 @@ pub(crate) struct Frame<'a> {
     ledger_frame_textures: u64,
     /// Storage-array bytes created with this frame (analytic segments).
     ledger_curves_bytes: u64,
+    /// True while a non-blocking GPU timestamp measurement is open for this frame.
+    timing_active: bool,
 }
 /// Destructor-side ledger hook for the padded readback buffer: a GPU buffer
 /// whose mapped range becomes a CPU copy (Figma category 4 blob). Drop-based
@@ -1144,6 +1447,7 @@ impl<'a> Frame<'a> {
         color: Option<futureox_design_kernel::color::ColorSettings>,
         floating: bool,
         software_raster: bool,
+        timing_px: Option<u64>,
     ) -> Self {
         let (curves, curve_capacity, curve_upload) = gpu.sync_curves(curves);
         gpu.curve_upload_bytes
@@ -1181,12 +1485,24 @@ impl<'a> Frame<'a> {
         ledger.alloc(GpuMemoryCategory::FixedArray, (MAX_INSTANCES * 4) as u64);
         ledger.alloc(GpuMemoryCategory::FixedArray, curve_capacity as u64);
         let ledger_curves_bytes = curve_capacity as u64;
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut timing_active = false;
+        if gpu.gpu_timing_enabled.get()
+            && let Some(px) = timing_px
+            && let Some(timer) = gpu.timer.borrow_mut().as_mut()
+        {
+            timer.collect();
+            if !timer.busy() {
+                timer.start(&mut encoder, px);
+                timing_active = true;
+            }
+        }
         let mut frame = Self {
             gpu,
             color,
             floating,
             software_raster: software_raster && !floating,
-            encoder: Some(gpu.device.create_command_encoder(&Default::default())),
+            encoder: Some(encoder),
             textures: Vec::new(),
             uniform: Some(uniform),
             uniforms,
@@ -1213,6 +1529,7 @@ impl<'a> Frame<'a> {
             ledger,
             ledger_frame_textures: 0,
             ledger_curves_bytes,
+            timing_active,
         };
         // wgpu initializes every newly allocated texture to transparent zero.
         frame.blank = frame
@@ -1225,6 +1542,13 @@ impl<'a> Frame<'a> {
         {
             let pressure = frame.ledger.needs_free();
             let mut freed_under_pressure = false;
+            if pressure {
+                let prefix_freed = gpu.prefix_cache.borrow_mut().clear();
+                if prefix_freed > 0 {
+                    gpu.ledger.free(GpuMemoryCategory::Texture, prefix_freed);
+                    freed_under_pressure = true;
+                }
+            }
             let mut persistent = gpu.image_textures.borrow_mut();
             let generation = gpu.image_generation.get();
             while (gpu.image_texture_bytes.get() > PERSISTENT_IMAGE_BYTES
@@ -1775,11 +2099,19 @@ impl<'a> Frame<'a> {
                 .instance_upload_bytes
                 .set(self.gpu.instance_upload_bytes.get() + uploaded);
         }
-        self.gpu
-            .queue
-            .submit([self.encoder.take().unwrap().finish()]);
+        let mut done_encoder = self.encoder.take().unwrap();
+        let mut next_encoder = self.gpu.device.create_command_encoder(&Default::default());
+        if self.timing_active
+            && let Some(timer) = self.gpu.timer.borrow_mut().as_mut()
+        {
+            timer.split(&mut done_encoder, &mut next_encoder);
+        }
+        self.gpu.queue.submit([done_encoder.finish()]);
+        if let Some(timer) = self.gpu.timer.borrow_mut().as_mut() {
+            timer.submitted();
+        }
         self.submissions += 1;
-        self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
+        self.encoder = Some(next_encoder);
         self.uniforms.clear();
     }
     pub fn add_instances(&mut self, data: &[f32]) -> Result<(u32, u32), String> {
@@ -1858,19 +2190,15 @@ impl<'a> Frame<'a> {
             return Err("GPU command work budget exceeded".into());
         }
         let pipeline = if u[16] == 31. {
-            if self.floating {
-                &self.gpu.area
-            } else {
-                &self.gpu.byte_area
-            }
+            self.gpu.area_pipeline(self.floating)?
         } else if self.floating && u[16] == 22. {
             self.gpu.float_filter_pipeline()?
         } else if self.floating {
             self.gpu.float_paint_pipeline(u[16])?
         } else if u[16] == 61. {
-            &self.gpu.byte_motion
+            self.gpu.byte_exact_mode_pipeline(&self.gpu.byte_motion, 61.)?
         } else if u[16] == 62. {
-            &self.gpu.byte_zoom
+            self.gpu.byte_exact_mode_pipeline(&self.gpu.byte_zoom, 62.)?
         } else if instances.is_some() && over {
             &self.gpu.solid_over
         } else if instances.is_some() {
@@ -2083,14 +2411,236 @@ impl<'a> Frame<'a> {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.textures[out.id].view) },
             ],
         });
+        let slide_pipeline = self.gpu.slide_box_pipeline()?;
         let lines = if axis < 0.5 { output_rect.h } else { output_rect.w };
         let mut pass = self.encoder.as_mut().unwrap().begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Sliding box"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.gpu.slide_box);
+        pass.set_pipeline(slide_pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(lines.div_ceil(64), 1, 1);
+        drop(pass);
+        self.draw_calls += 1;
+        Ok(out)
+    }
+    /// Whether 4-layer fused normal compositing is enabled on this device.
+    pub(crate) fn layer_batch_enabled(&self) -> bool {
+        self.gpu.layer_batch_enabled.get()
+    }
+    /// Plan prefix cache restore / dynamic edit-depth capture for `scene`.
+    pub(crate) fn prepare_prefix(
+        &mut self,
+        scene: &GpuScene,
+        witnesses: &[RootWitness],
+        valid_starts: &[bool],
+    ) -> PrefixPlan {
+        let plan = self
+            .gpu
+            .prefix_cache
+            .borrow_mut()
+            .prepare(scene, witnesses, valid_starts);
+        if plan.freed_bytes > 0 {
+            self.ledger
+                .free(GpuMemoryCategory::Texture, plan.freed_bytes);
+        }
+        plan
+    }
+    /// Restore a cached lower-stack prefix checkpoint into fresh active planes
+    /// via one GPU texture copy per plane.
+    pub(crate) fn restore_prefix_planes(
+        &mut self,
+        slot: usize,
+        rect: Rect,
+    ) -> Result<Vec<Surface>, String> {
+        self.flush_pending_draws();
+        let plane_count = {
+            let cache = self.gpu.prefix_cache.borrow();
+            cache
+                .checkpoint_textures(slot)
+                .ok_or_else(|| "Missing prefix cache checkpoint slot".to_string())?
+                .len()
+        };
+        let mut planes = Vec::with_capacity(plane_count);
+        for _ in 0..plane_count {
+            planes.push(self.acquire(rect)?);
+        }
+        let cache = self.gpu.prefix_cache.borrow();
+        let stored = cache
+            .checkpoint_textures(slot)
+            .ok_or_else(|| "Missing prefix cache checkpoint slot".to_string())?;
+        let extent = wgpu::Extent3d {
+            width: rect.w,
+            height: rect.h,
+            depth_or_array_layers: 1,
+        };
+        let encoder = self.encoder.as_mut().unwrap();
+        for (src, dst) in stored.iter().zip(&planes) {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: src,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[dst.id].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                extent,
+            );
+        }
+        Ok(planes)
+    }
+    /// Snapshot the current composited planes at `root_end` into the device's
+    /// bounded prefix cache and synchronize texture bytes with the ledger.
+    pub(crate) fn capture_prefix_planes(
+        &mut self,
+        planes: &[Surface],
+        root_end: usize,
+        witnesses: &[RootWitness],
+    ) {
+        if planes.is_empty() {
+            return;
+        }
+        self.flush_pending_draws();
+        let tex_refs: Vec<&wgpu::Texture> = planes
+            .iter()
+            .map(|s| &self.textures[s.id].texture)
+            .collect();
+        let extent = planes[0].rect;
+        let (allocated, freed) = self.gpu.prefix_cache.borrow_mut().capture(
+            &self.gpu.device,
+            self.encoder.as_mut().unwrap(),
+            &tex_refs,
+            extent,
+            self.floating,
+            root_end,
+            witnesses,
+        );
+        if freed > 0 {
+            self.ledger.free(GpuMemoryCategory::Texture, freed);
+        }
+        if allocated > 0 {
+            self.ledger.alloc(GpuMemoryCategory::Texture, allocated);
+        }
+    }
+    /// Fuse 1..=`MAX_LAYER_BATCH` (4) consecutive premultiplied normal-blended
+    /// source layers onto `dst` in ONE fragment pass (`LAYER_BATCH_SHADER`).
+    ///
+    /// Exactness modes:
+    /// - `floating == true`: RN32 IEEE-754 `addRN`/`mulRN` (0-ULP identical to
+    ///   sequential `vector.wgsl` mode 3/29 normal blends).
+    /// - `floating == false && q16_byte`: exact Q16 integer rounding (mode 29).
+    /// - `floating == false && !q16_byte`: standard RGBA8 source-over (mode 3).
+    pub(crate) fn compose_layer_batch(
+        &mut self,
+        dst: Surface,
+        layers: &[(Surface, f32)],
+        q16_byte: bool,
+    ) -> Result<Surface, String> {
+        if layers.is_empty() || layers.len() > MAX_LAYER_BATCH {
+            return Err("Layer batch must contain 1..=4 layers".into());
+        }
+        self.commands += 1;
+        if self.commands > self.command_limit {
+            return Err("GPU command work budget exceeded".into());
+        }
+        if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
+            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+        {
+            self.submit();
+        }
+        self.flush_pending_draws();
+        let out = self.acquire(dst.rect)?;
+        let pipeline = self.gpu.layer_batch_pipeline(self.floating)?;
+        let rect_arr = |r: Rect| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
+        let mut layer_rects = [[0f32; 4]; MAX_LAYER_BATCH];
+        let mut opacities = [0f32; MAX_LAYER_BATCH];
+        let mut ids = [self.blank.id; MAX_LAYER_BATCH];
+        for (i, &(surf, op)) in layers.iter().enumerate() {
+            if surf.id == out.id {
+                self.release(&[out]);
+                return Err("GPU texture feedback loop".into());
+            }
+            layer_rects[i] = rect_arr(surf.rect);
+            opacities[i] = op;
+            ids[i] = surf.id;
+        }
+        let mode_kind = if self.floating {
+            0.0
+        } else if q16_byte {
+            2.0
+        } else {
+            1.0
+        };
+        let params = LayerBatchUniforms {
+            dst_rect: rect_arr(dst.rect),
+            layer_rects,
+            opacities,
+            meta: [layers.len() as f32, mode_kind, 0.0, 0.0],
+        };
+        let offset = self.uniforms.len() as u32;
+        let raw = params.to_bytes();
+        self.uniforms.extend_from_slice(&raw);
+        self.uniforms.resize(offset as usize + 1024, 0);
+        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Fused 4-layer normal batch"),
+            layout: &self.gpu.layer_batch_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: self.uniform.as_ref().unwrap(),
+                        offset: 0,
+                        size: NonZeroU64::new(112),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[dst.id].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[ids[0]].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[ids[1]].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[ids[2]].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[ids[3]].view),
+                },
+            ],
+        });
+        self.passes += 1;
+        let mut pass = self
+            .encoder
+            .as_mut()
+            .unwrap()
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Fused 4-layer normal batch pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.textures[out.id].view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &[offset]);
+        pass.draw(0..3, 0..1);
         drop(pass);
         self.draw_calls += 1;
         Ok(out)
@@ -2100,10 +2650,12 @@ impl<'a> Frame<'a> {
         output: Surface,
         width: u32,
         height: u32,
+        max_staging_bytes: u64,
     ) -> Result<Vec<u8>, String> {
-        self.read_surface_rect(
+        self.read_surface_rect_banded(
             output,
             Rect::new(output.rect.x, output.rect.y, width, height),
+            max_staging_bytes,
         )
     }
     /// Exact typed readback for the f64 material bridge. Keep the cropped
@@ -2122,8 +2674,17 @@ impl<'a> Frame<'a> {
     }
     /// Read an absolute device-pixel rectangle out of a composited surface.
     /// The rectangle is clipped to the surface; reading is bounded by the
-    /// texture's real allocation, never by assumptions about its origin.
+    /// texture's real allocation and capped at `MAX_READBACK_STAGING_BYTES`
+    /// (32 MiB) via row-banded staging reuse + 100 ms cancellable polling.
     pub fn read_surface_rect(&mut self, output: Surface, region: Rect) -> Result<Vec<u8>, String> {
+        self.read_surface_rect_banded(output, region, MAX_READBACK_STAGING_BYTES)
+    }
+    pub(crate) fn read_surface_rect_banded(
+        &mut self,
+        output: Surface,
+        region: Rect,
+        max_staging_bytes: u64,
+    ) -> Result<Vec<u8>, String> {
         self.flush_pending_draws();
         let region = region.intersect(output.rect);
         if region.empty() {
@@ -2140,67 +2701,90 @@ impl<'a> Frame<'a> {
         };
         let stride = (width * bpp).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let readback_bytes = stride as u64 * height as u64;
-        // Constructor-side ledger hook: padded readback buffer — a GPU buffer
-        // whose mapped range becomes a CPU copy (Figma category 4, data blob
-        // with explicit CPU side). The guard frees on every exit path.
-        self.ledger.alloc(GpuMemoryCategory::Blob, readback_bytes);
-        let _blob = LedgerBlob(self.ledger.clone(), readback_bytes);
+        let band_rows = readback_band_rows(stride, height, max_staging_bytes);
+        let staging_bytes = u64::from(stride) * u64::from(band_rows);
+        // Constructor-side ledger hook: single reusable padded readback buffer
+        // bounded to <= max_staging_bytes (32 MiB default), freed on every exit.
+        self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes);
+        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes);
         let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Padded RGBA readback"),
-            size: readback_bytes,
+            label: Some("Bounded banded RGBA readback"),
+            size: staging_bytes,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        self.encoder.as_mut().unwrap().copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.textures[output.id].texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: origin_x,
-                    y: origin_y,
-                    z: 0,
+        let row_bytes = width as usize * bpp as usize;
+        let mut rgba = Vec::with_capacity(row_bytes * height as usize);
+        let mut row_offset = 0u32;
+        while row_offset < height {
+            let rows = band_rows.min(height - row_offset);
+            let copy_bytes = u64::from(stride) * u64::from(rows);
+            self.encoder.as_mut().unwrap().copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[output.id].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: origin_x,
+                        y: origin_y + row_offset,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: Some(height),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(rows),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.submit();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
-        self.gpu
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(Duration::from_secs(10)),
-            })
-            .map_err(|e| format!("GPU completion: {e}"))?;
-        rx.recv_timeout(Duration::from_secs(1))
-            .map_err(|e| format!("GPU mapping callback: {e}"))?
-            .map_err(|e| format!("GPU readback: {e}"))?;
-        let mapped = buffer
-            .get_mapped_range(..)
-            .map_err(|e| format!("GPU mapped range: {e}"))?;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * bpp as usize);
-        for row in mapped.chunks_exact(stride as usize) {
-            rgba.extend_from_slice(&row[..width as usize * bpp as usize]);
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.submit();
+            let done = Arc::new(AtomicBool::new(false));
+            let done_cb = done.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            buffer
+                .slice(0..copy_bytes)
+                .map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                    done_cb.store(true, Ordering::Release);
+                });
+            match self.gpu.health.poll_cancellable(
+                &self.gpu.device,
+                &done,
+                DEFAULT_WAIT_TIMEOUT,
+                None,
+            ) {
+                WaitOutcome::Finished => {}
+                WaitOutcome::Faulted => {
+                    return Err(self
+                        .gpu
+                        .health
+                        .fault()
+                        .map(|f| f.to_string())
+                        .unwrap_or_else(|| "GPU device faulted during readback".into()));
+                }
+                WaitOutcome::TimedOut => return Err("GPU readback timed out".into()),
+                WaitOutcome::Cancelled => return Err("GPU readback cancelled".into()),
+            }
+            rx.try_recv()
+                .map_err(|e| format!("GPU mapping callback: {e}"))?
+                .map_err(|e| format!("GPU readback: {e}"))?;
+            let mapped = buffer
+                .get_mapped_range(0..copy_bytes)
+                .map_err(|e| format!("GPU mapped range: {e}"))?;
+            for row in mapped.chunks_exact(stride as usize) {
+                rgba.extend_from_slice(&row[..row_bytes]);
+            }
+            drop(mapped);
+            buffer.unmap();
+            row_offset += rows;
         }
-        drop(mapped);
-        buffer.unmap();
         Ok(rgba)
     }
     /// Counters for callers composing sub-frames (the tile cache).
@@ -2219,8 +2803,30 @@ impl<'a> Frame<'a> {
         width: u32,
         height: u32,
         straight_bytes: bool,
+        max_staging_bytes: u64,
     ) -> Result<RenderedFrame, String> {
-        let rgba = self.read_surface_bytes(output, width, height)?;
+        // Close any active GPU timestamp query span before the final submit so
+        // it resolves alongside the readback copy without an extra GPU wait.
+        if self.timing_active {
+            self.flush_pending_draws();
+            if let Some(timer) = self.gpu.timer.borrow_mut().as_mut()
+                && let Some(encoder) = self.encoder.as_mut()
+            {
+                timer.finish(encoder);
+            }
+            self.timing_active = false;
+        }
+        let rgba = self.read_surface_bytes(output, width, height, max_staging_bytes)?;
+        let gpu_timing = if self.gpu.gpu_timing_enabled.get() {
+            self.gpu.health.poll_nonblocking(&self.gpu.device);
+            self.gpu
+                .timer
+                .borrow_mut()
+                .as_mut()
+                .and_then(GpuTimer::take)
+        } else {
+            None
+        };
         let (rgba, linear) = present_bytes(
             rgba,
             self.floating,
@@ -2239,12 +2845,18 @@ impl<'a> Frame<'a> {
             render_ms: 0.,
             encode_ms: 0.,
             readback_ms: 0.,
+            gpu_timing,
         })
     }
 }
 
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
+        if self.timing_active
+            && let Some(timer) = self.gpu.timer.borrow_mut().as_mut()
+        {
+            timer.cancel();
+        }
         if let (Some(uniform), Some(instances)) = (self.uniform.take(), self.instances.take()) {
             let mut uniforms = std::mem::take(&mut self.uniforms);
             uniforms.clear();
@@ -2404,5 +3016,69 @@ mod tests {
         let mut head = gpu;
         head[0] = 9;
         assert_eq!(resident_upload_span(&gpu, &head), Some((0, 4)));
+    }
+
+    #[test]
+    fn readback_band_rows_bounds_staging_to_budget_and_handles_edge_cases() {
+        // 1920x1080 RGBA8: stride = 7680 -> 8.29 MiB fits in a single 32 MiB band.
+        assert_eq!(
+            readback_band_rows(7680, 1080, MAX_READBACK_STAGING_BYTES),
+            1080
+        );
+        // 16384x16384 RGBA32F: stride = 262144 bytes -> 128 rows/band = exact 32 MiB.
+        assert_eq!(
+            readback_band_rows(262_144, 16_384, MAX_READBACK_STAGING_BYTES),
+            128
+        );
+        assert_eq!(128u64 * 262_144, MAX_READBACK_STAGING_BYTES);
+        // Huge single row > budget still guarantees 1 row progress.
+        assert_eq!(readback_band_rows(1024, 10, 512), 1);
+        assert_eq!(readback_band_rows(1024, 0, MAX_READBACK_STAGING_BYTES), 0);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(
+        not(feature = "hardware-tests"),
+        ignore = "run with --features hardware-tests on a GPU host"
+    )]
+    async fn banded_readback_matches_single_band_bit_for_bit_on_real_gpu() {
+        use futureox_design_kernel::{Engine, RenderOptions};
+        use serde_json::json;
+
+        let doc = json!({
+            "schemaVersion": 3,
+            "id": "banded-readback",
+            "name": "banded-readback",
+            "colorManagement": {
+                "documentSpace": "srgb",
+                "referenceWhiteNits": 203,
+                "peakLuminanceNits": 1000
+            },
+            "pages": [{"id": "p", "name": "p", "children": ["a", "b"], "background": "#102030"}],
+            "nodes": {
+                "a": {"id": "a", "kind": "rectangle", "width": 64, "height": 64,
+                    "fills": [{"kind": "linear", "color": "#ff3366", "angle": 35.0,
+                        "stops": [{"offset": 0.0, "color": "#ff3366"}, {"offset": 1.0, "color": "#22ccff"}]}]},
+                "b": {"id": "b", "kind": "ellipse", "width": 44, "height": 44,
+                    "transform": [1, 0, 0, 1, 10, 10],
+                    "fills": [{"kind": "solid", "color": "#ffee44", "opacity": 0.65}]}
+            }
+        });
+        let opts: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 64, "height": 64, "transparent": false,
+            "rasterProfile": "figma", "view": {"x": 0, "y": 0, "zoom": 1}
+        }))
+        .unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let scene = engine.compile_gpu(&opts).unwrap();
+
+        let mut gpu = NativeGpu::new(wgpu::Backends::PRIMARY).await.unwrap();
+        let full = gpu.render(&scene).unwrap();
+        // Force 8 bands (64 rows * 1024 stride = 64 KiB total -> cap at 8 KiB = 8 rows/band).
+        let banded = gpu.render_with_readback_cap(&scene, 8 * 1024).unwrap();
+        assert_eq!(full.rgba, banded.rgba, "banded RGBA must match single-band bit-for-bit");
+        assert_eq!(full.linear, banded.linear, "banded linear HDR must match single-band bit-for-bit");
+        assert!(banded.submissions > full.submissions, "tiny cap must actually execute multiple readback bands");
     }
 }

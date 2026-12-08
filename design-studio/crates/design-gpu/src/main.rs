@@ -691,6 +691,7 @@ fn serve_frame(
             render_ms: started.elapsed().as_secs_f64() * 1000.,
             encode_ms: 0.,
             readback_ms: 0.,
+            gpu_timing: None,
         }
     };
     *frames += 1;
