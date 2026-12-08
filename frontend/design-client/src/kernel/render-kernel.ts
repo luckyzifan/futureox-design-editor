@@ -343,7 +343,7 @@ export class RenderKernel {
         (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
       const reuseCurves = transport === 'curves' || transport === 'confirmed-curves' && this.resources.hasCurvePrograms
       const frameResources = isPoseLeaf
-        ? { sceneLz4: true, curveU16: true }
+        ? { sceneLz4: true, curveU16: true, omitImages: true }
         : clippedNativePose
         ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true, curveU16: true }
         : transport === 'exact' ? acknowledgement
