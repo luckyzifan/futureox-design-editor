@@ -1375,7 +1375,13 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
         let patchedPose=false, clippedBitmapPose=false, splicedLeaf=false
         let poseArena: CurveArenaSlot | undefined
         let bitmapRepairScene: GpuScene | undefined
+        const selectedPoseNode = session.baseDocument.nodes[ids[0]]
+        // Text and vector leaves use the established bounded queue. Expanding
+        // when that queue has no capture would delay their first moving frame.
+        const hasNativePoseSource = selectedPoseNode &&
+          selectedPoseNode.kind !== 'text' && selectedPoseNode.kind !== 'vector'
         const poseSubtreeEligible = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+          (queuedLeaf || hasNativePoseSource) &&
           session.native && ownsSelection && !session.affine && !session.bitmapPreviewOnly &&
           ids.length === 1 && !session.scene.softwareRaster && !session.scene.colorManagement &&
           !session.scene.displayFilters && !session.scene.displayMaterialSource && !session.scene.displayImageSource &&
