@@ -92,8 +92,7 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
   const before = editor.state.doc
   const epoch = editor.sessionGeneration
   const parents = allParents(before)
-  const parent = parents.get(containerIds[0])
-  if (!parent || containerIds.some(id => parents.get(id) !== parent)) return false
+  if (!containerIds.length || containerIds.some(id => !parents.get(id))) return false
   const styles: { sourceId: string; paint: DesignNode['fills'][number] }[] = []
   const proxyNodes: DesignNode[] = []
   for (const id of containerIds) {
@@ -118,12 +117,13 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
   const runGeometry = (editor as unknown as { runGeometry: (payload: unknown) => Promise<Point[][][]> }).runGeometry
   const results = await runGeometry.call(editor, { operation: 'outline', nodes: proxyNodes })
   if (editor.state.doc !== before || editor.sessionGeneration !== epoch) return false
-  const toParent = inverse(worldMatrix(before, parent, parents))
   const createdBySource = new Map<string, DesignNode[]>()
   for (const [index, contours] of results.entries()) {
     if (!contours?.length || !styles[index]) continue
     const { sourceId, paint: strokePaint } = styles[index]
     const source = before.nodes[sourceId]
+    const sourceParent = parents.get(sourceId)!
+    const toParent = inverse(worldMatrix(before, sourceParent, parents))
     const parentContours = contours.map(ring => ring.map(p => apply(toParent, p)))
     const flat = parentContours.flat()
     if (!flat.length) continue
@@ -140,9 +140,10 @@ async function outlineFigmaStrokedContainers(editor: Editor, containerIds: reado
   if (!createdBySource.size) return false
   const createdIds = [...createdBySource.values()].flatMap(list => list.map(n => n.id))
   const res = editor.change('轮廓化描边', draft => {
-    const siblings = draft.nodes[parent]?.children ?? draft.pages.find(p => p.id === parent)?.children
-    if (!siblings) return
     for (const [sourceId, outlines] of createdBySource) {
+      const sourceParent = parents.get(sourceId)!
+      const siblings = draft.nodes[sourceParent]?.children ?? draft.pages.find(p => p.id === sourceParent)?.children
+      if (!siblings) continue
       if (draft.nodes[sourceId]) {
         draft.nodes[sourceId].strokes = []
         delete draft.nodes[sourceId].strokeWeights
@@ -845,7 +846,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const roots = editor.topSelection()
         if (selection.length > 1 && roots.length < 2) break
         const parents = editor.parentMap(), parent = parents.get(roots[0])
-        if (roots.some(id => parents.get(id) !== parent)) break
+        if (roots.some(id => parents.get(id) !== parent)) {
+          editor.group(true)
+          break
+        }
         const siblings = parent ? before.nodes[parent]?.children ?? before.pages.find(page => page.id === parent)?.children : undefined
         const chosen = new Set(roots)
         const targetId = selection.length === 1 ? selection[0] : siblings?.find(id => chosen.has(id))
