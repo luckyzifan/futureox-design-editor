@@ -625,6 +625,9 @@ impl WorkspaceStore {
     /// The app chooses this path; it is never accepted from authored documents.
     /// Opening a corrupt, unrelated or future-version DB does not repair/reset it.
     pub async fn open(path: &Path) -> Result<Self> {
+        // A host path beyond MAX_PATH reaches the same file only through `\\?\`;
+        // every later journal, reserve and WAL path derives from this one.
+        let path = &crate::storage::normalize_long_path(path);
         // Filesystem metadata, creation and fsync must not block a Tokio worker,
         // including callers other than the desktop executable.
         let owned_path = path.to_path_buf();
@@ -1854,6 +1857,30 @@ mod autosave_recovery_tests {
             }],
             "nodes": {}
         })
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn deep_host_directory_opens_a_workspace_database() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let mut root = PathBuf::from(base.to_string_lossy().strip_prefix(r"\\?\").unwrap());
+        while root.as_os_str().len() <= 260 {
+            root.push("futureox-workspace-deep-segment");
+        }
+        let extended = crate::storage::normalize_long_path(&root);
+        fs::create_dir_all(&extended).unwrap();
+        let db = root.join("workspace.sqlite3");
+        assert!(db.as_os_str().len() > 260);
+        let store = WorkspaceStore::open(&db).await.unwrap();
+        let saved = store
+            .commit(&document("deep"), None, "deep-create")
+            .await
+            .unwrap();
+        store.close().await;
+        let reopened = WorkspaceStore::open(&db).await.unwrap();
+        assert_eq!(reopened.read(ID, None).await.unwrap().entry.hash, saved.hash);
+        reopened.close().await;
+        fs::remove_dir_all(extended).unwrap();
     }
 
     #[tokio::test]

@@ -66,19 +66,23 @@ fn save_with_hooks(
     }
     futureox_design_kernel::sketch::Document::from_sketch(bytes)
         .map_err(|_| "Invalid native Sketch snapshot")?;
+    // Windows only resolves paths beyond MAX_PATH through `\\?\`; a long save
+    // destination must reach the same file as its admission checks.
+    let path = crate::storage::normalize_long_path(path);
     let parent = path
         .parent()
         .ok_or("Missing Sketch destination directory")?;
     // Reject symlinks/reparse-style indirections visible at admission. This is
     // not a sandbox against a hostile process replacing ancestor directories.
     for ancestor in parent.ancestors() {
-        let m = fs::symlink_metadata(ancestor)
+        let probe = crate::storage::normalize_long_path(ancestor);
+        let m = fs::symlink_metadata(&probe)
             .map_err(|_| "Sketch destination directory unavailable")?;
         if !m.is_dir() || m.file_type().is_symlink() {
             return Err("Sketch destination requires ordinary directories".into());
         }
     }
-    match fs::symlink_metadata(path) {
+    match fs::symlink_metadata(&path) {
         Ok(_) => return Err("Sketch destination already exists; choose a new name".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("Sketch destination cannot be checked".into()),
@@ -112,7 +116,7 @@ fn save_with_hooks(
     cancelled(cancel)?;
     // Publish only after the complete file is durable and the destination is
     // still free. The Windows move fallback may consume the temporary file.
-    crate::storage::publish_new_file(&temp.0, path).map_err(
+    crate::storage::publish_new_file(&temp.0, &path).map_err(
         |_| "Sketch destination appeared or atomic publication failed; existing file retained",
     )?;
     let cleanup = match fs::remove_file(&temp.0) {
@@ -174,6 +178,33 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), bytes);
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
     }
+    #[cfg(windows)]
+    #[test]
+    fn deep_destination_beyond_max_path_saves_through_the_extended_prefix() {
+        let base = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let mut directory = PathBuf::from(base.to_string_lossy().strip_prefix(r"\\?\").unwrap());
+        while directory.as_os_str().len() <= 260 {
+            directory.push("futureox-sketch-deep-segment");
+        }
+        // Creation and cleanup use the prefix so the test also runs with
+        // long-path support disabled; the save itself receives the host spelling.
+        let extended = crate::storage::normalize_long_path(&directory);
+        fs::create_dir_all(&extended).unwrap();
+        let destination = directory.join("deep.sketch");
+        assert!(destination.as_os_str().len() > 260);
+        let bytes = native();
+        let cancel = AtomicBool::new(false);
+        let outcome = save_new(&destination, &bytes, &cancel).unwrap();
+        assert!(outcome.directory_synced);
+        assert!(outcome.warning.is_none());
+        assert_eq!(
+            fs::read(crate::storage::normalize_long_path(&destination)).unwrap(),
+            bytes
+        );
+        assert!(save_new(&destination, &bytes, &cancel).is_err());
+        fs::remove_dir_all(extended).unwrap();
+    }
+
     #[test]
     fn native_save_race_cancel_and_precommit_failure_never_clobber() {
         let f = Fixture::new();
