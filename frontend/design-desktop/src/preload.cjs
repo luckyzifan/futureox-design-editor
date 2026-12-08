@@ -33,6 +33,39 @@ if (documentBudgetArguments.length) {
   if (documentBudgetArguments.length !== 1 || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < 1024 * 1024 || documentMemoryBytes > 4 * 1024 ** 3)
     throw new TypeError('Invalid trusted document memory policy')
 }
+// Host-owned HDR display launch bit. Only the exact bare switch from the main
+// process enables it; any value form or duplicate fails closed before a bridge
+// is exposed, so a renderer can never relax float/HDR display presentation.
+const hdrDisplayArguments = process.argv.filter(value => value === '--desktop-hdr-display' || value.startsWith('--desktop-hdr-display='))
+if (hdrDisplayArguments.length > 1 || (hdrDisplayArguments.length === 1 && hdrDisplayArguments[0] !== '--desktop-hdr-display'))
+  throw new TypeError('--desktop-hdr-display must occur at most once without a value')
+const hdrDisplay = hdrDisplayArguments.length === 1
+// Host-reported primary display capability. Advisory and fail-closed: malformed
+// entries are dropped so the renderer keeps its CSS media-query behavior, and
+// Host reported values are normalized again by the renderer, so a bad argument
+// cannot inject an unrecognized color space or bit depth.
+const displayArguments = prefix => process.argv.filter(value => value.startsWith(prefix))
+const displayColorSpace = (() => {
+  const values = displayArguments('--desktop-display-color-space=')
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice('--desktop-display-color-space='.length)
+  return raw === 'srgb' || raw === 'display-p3' ? raw : undefined
+})()
+const displayBitDepth = prefix => {
+  const values = displayArguments(prefix)
+  if (values.length !== 1) return undefined
+  const raw = values[0].slice(prefix.length)
+  if (!/^[1-9][0-9]*$/.test(raw)) return undefined
+  const value = Number(raw)
+  return Number.isSafeInteger(value) && value <= 64 ? value : undefined
+}
+const displayDepthPerComponent = displayBitDepth('--desktop-display-depth-per-component=')
+const displayColorDepth = displayBitDepth('--desktop-display-color-depth=')
+const displayCapability = Object.freeze({
+  ...(displayColorSpace === undefined ? {} : { colorSpace: displayColorSpace }),
+  ...(displayDepthPerComponent === undefined ? {} : { depthPerComponent: displayDepthPerComponent }),
+  ...(displayColorDepth === undefined ? {} : { colorDepth: displayColorDepth }),
+})
 // An issued session may bind at most one pose port, one canvas-patch port, and one canvas-compile port from this top-level document.
 const terminalSessions = new Set()
 const canvasPatchSessions = new Set()
@@ -227,7 +260,14 @@ contextBridge.exposeInMainWorld(
       read: () => invoke('clipboard-read'),
       write: (value) => invoke('clipboard-write', value),
     }),
-    renderPolicy: Object.freeze({ cpuOnly: process.argv.includes('--core-cpu-only'), ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }) }),
+    renderPolicy: Object.freeze({
+      cpuOnly: process.argv.includes('--core-cpu-only'),
+      // Default off. The renderer pins this once; documents and render
+      // requests cannot override it.
+      hdrDisplay,
+      ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
+      ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
+    }),
     // Launch budget, not an execution policy: it only bounds how long the
     // first canvas waits for GPU programs before exact CPU presentation.
     ...(gpuColdStartFallbackMs === undefined ? {} : { gpuColdStartFallbackMs }),
