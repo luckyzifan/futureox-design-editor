@@ -97,7 +97,7 @@ test('Figma docks view controls in the inspector, keeps a canvas fallback, and S
   expect(document.querySelector('.prototype-preview-button')).toBeNull()
   expect(document.querySelector('[data-workspace-host="figma-inspector"]')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-inspector"]')).not.toBeNull()
-  expect(tools.querySelector('button[aria-label="编辑"]')).toBeNull()
+  expect(tools.querySelector<HTMLButtonElement>('button[aria-label="编辑"]')?.disabled).toBe(true)
   expect(insert.classList.contains('sketch-insert-tool')).toBe(true)
   expect(tools.querySelector('button[aria-label="画框"]')?.classList.contains('sketch-main-tool')).toBe(true)
   await act(async () => insert.click())

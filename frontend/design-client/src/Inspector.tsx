@@ -18,7 +18,6 @@ import { propertyUnits, dashInUnits, styleUnitDescription } from './property-uni
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
-import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { setMaskMode } from './mask-mode'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { PendingEditContext } from './pending-edit-context'
@@ -937,7 +936,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     </div>
     {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
-    {container(n) && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
+    {container(n) && (uiMode !== 'figma' || n.kind === 'frame') && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
       <label className="check-row geometry-clip">
       <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
       {tr("裁剪超出内容")}
@@ -1052,9 +1051,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
     <BoardPanel editor={editor} node={n} />
     <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
-      <summary>{locale === 'en' ? 'Repeat & component options' : '重复变换与组件选项'}</summary>
+      <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
-      {!activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
     </details>
   </> : <>
     <VectorBrushPanel editor={editor} node={n} />
@@ -1063,7 +1061,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
     <BoardPanel editor={editor} node={n} />
     <RepeatPanel editor={editor} node={n} />
-    {!activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
   </>
   return (
     <>
@@ -1356,11 +1353,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <section data-property-section="typography">
               <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>
               {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />}
-              {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
-                applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
-                searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量">
-                <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />
-              </PropertyVariableSlot> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
+              {uiMode !== 'figma' && <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
               {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
               {(() => {
                 const fontSizeControl = (
@@ -1460,7 +1453,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
         </section>}
         <section data-property-section="stroke">
-          <h3>{tr("描边")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
+          <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < 16) node.strokes.push(stroke())
           }, '添加描边'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
@@ -1877,12 +1870,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               onOpen={open => setSpatialOpen(open ? kind : null)} />)}
           {n.kind === 'frame' && !n.graphic && <PreserveDepthControl editor={editor} layer={n} />}
         </section>}
-        <SelectionColorsPanel editor={editor} />
+        {uiMode === 'figma' && <SelectionColorsPanel editor={editor} />}
         {uiMode === 'figma' && n.kind === 'frame' &&
           <LayoutGuidePanel key={`${editor.sessionGeneration}:${n.id}`} editor={editor} frame={n} ids={ids} compact />}
         </>}
-        {uiMode === 'sketch' && n.kind !== 'slice' &&
-          <SketchInteractionPanel editor={editor} doc={s.doc} selection={s.selection} armed={false} inline />}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
       </div>

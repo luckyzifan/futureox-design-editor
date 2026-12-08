@@ -440,13 +440,15 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   const items = canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true })
   const commands = items.map(item => item.command)
   expect(commands).toEqual([
-    'copy', 'paste-here', 'paste-to-replace',
-    'copy-as-svg', 'copy-as-png', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
-    'bring-to-front', 'send-to-back',
-    'group', 'frame-selection', 'flatten', 'outline-stroke', 'mask-selection',
-    'auto-layout', 'create-component',
+    'copy', 'paste', 'paste-to-replace',
+    'copy-as-svg', 'copy-as-png', 'copy-link', 'copy-properties', 'paste-properties',
+    'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
+    'group', 'frame-selection', 'rename',
+    'auto-layout',
+    'create-component',
+    'flatten', 'outline-stroke', 'mask-selection',
     'hide-selection', 'lock-selection',
-    'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+    'flip-horizontal', 'flip-vertical',
   ])
   expect(items.find(item => item.command === 'outline-stroke')?.disabled).toBe(true)
   expect(items.find(item => item.command === 'hide-selection')?.label).toBe('显示/隐藏')
@@ -457,9 +459,10 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   expect(english.find(item => item.command === 'lock-selection')?.label).toBe('Lock/Unlock')
   expect(english.find(item => item.command === 'outline-stroke')?.label).toBe('Outline stroke')
   interfacePreference.set({ locale: 'zh-CN' })
-  expect(moveToPageIndex(commands)).toBe(commands.indexOf('bring-to-front'))
-  expect(pluginsMenuIndex(commands)).toBe(commands.indexOf('hide-selection'))
-  for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'bring-forward', 'send-backward', 'undo', 'select-inverse', 'paste-over-selection'] as const)
+  expect(moveToPageIndex(commands)).toBe(commands.length)
+  expect(pluginsMenuIndex(commands)).toBe(commands.length)
+  expect(commands.indexOf('flip-vertical')).toBeLessThan(moveToPageIndex(commands))
+  for (const absent of ['cut', 'duplicate', 'delete', 'paste-in-place', 'paste-here', 'undo', 'select-inverse', 'paste-over-selection', 'copy-fills', 'copy-strokes', 'copy-effects', 'rotate-180', 'rotate-90-left', 'rotate-90-right'] as const)
     expect(commands, absent).not.toContain(absent)
   editor.select([])
   expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).map(item => item.command))
@@ -468,6 +471,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
 })
 
 test('context origin and layout choose the menu while the shortcut preference supplies key labels', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const { editor, parent, a, b } = rotatedFixture()
   const keys = { profile: 'figma-like', platform: 'mac', desktop: true } as const
   editor.select([parent.id])
@@ -482,7 +486,12 @@ test('context origin and layout choose the menu while the shortcut preference su
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: false })
   editor.select([a.id])
   const sketch = canvasContextItems(editor, keys, 'sketch', 'layers')
-  expect(sketch.slice(0, 7).map(item => item.command)).toEqual(['cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete'])
+  expect(sketch.slice(0, 6).map(item => item.command)).toEqual(['cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete'])
+  expect(sketch.map(item => item.command)).not.toContain('paste-to-replace')
+  expect(sketch.find(item => item.command === 'bring-forward')?.label).toBe('向前移动')
+  expect(sketch.find(item => item.command === 'bring-forward')?.shortcut).toBe('⌥⌘↑')
+  expect(sketch.find(item => item.command === 'bring-to-front')?.shortcut).toBe('⌃⌥⌘↑')
+  expect(sketch.at(-1)?.command).toBe('export-selected')
   expect(sketch.find(item => item.command === 'ungroup')?.disabled).toBe(true)
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: true, canSendBackward: false, canCombine: false })
   editor.select([a.id, b.id])
