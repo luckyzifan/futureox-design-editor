@@ -146,6 +146,12 @@ test('a second finger cancels the stroke and pinches the camera around the midpo
   await act(async () => pointer('pointerdown', 500, 400, { pointerId: 12, isPrimary: false }))
   // The half-drawn finger stroke is retired when the gesture starts.
   expect(editor.interactionActive).toBe(false)
+  // The first contact can move from an implicitly captured descendant to the
+  // canvas host. Losing the old capture leaves it in the gesture pair.
+  const child = host().querySelector('[data-testid="surface-boundary"]')!
+  const held = vi.spyOn(host(), 'hasPointerCapture').mockImplementation(id => id === 11)
+  await act(async () => pointer('lostpointercapture', 400, 400, { pointerId: 11, target: child }))
+  held.mockRestore()
   const version = editor.state.version
   await act(async () => {
     pointer('pointermove', 350, 400, { pointerId: 11 })

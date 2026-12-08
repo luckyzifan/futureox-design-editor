@@ -2973,7 +2973,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const family = pointerKind(e.pointerType), at = pointerTime(e)
     if (family === 'pen') {
       penContact.current = e.pointerId
-      ;(penPriority.current ??= new PenPriority()).note('pen', at)
+      const priority = (penPriority.current ??= new PenPriority())
+      priority.note('pen', at)
       // The stylus always wins over an accidental palm contact: drop the
       // touch-owned stroke or drag instead of letting it block the pen.
       if (pointerKind(pencil.current?.pointerType) === 'touch') cancelPencil(true, ActionReason.superseded)
@@ -3001,12 +3002,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     e.preventDefault()
     // A second contact is a viewport gesture. Extra fingers keep the running
     // gesture; they are tracked only so their release cannot end it early.
-    if (decision.action === 'pinch') { if (!pinch.current) beginPinch(e.pointerId, contacts); return true }
+    if (decision.action === 'pinch') { if (!pinch.current) beginPinch(contacts); return true }
     actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked,
       decision.reason === 'palm' ? ActionReason.superseded : ActionReason.wrongOwner)
     return true
   }
-  function beginPinch(pointerId: number, contacts: TouchContacts) {
+  function beginPinch(contacts: TouchContacts) {
     // A pinch owns the camera. Neither a half-drawn finger stroke nor a palm
     // drag may commit from it; a mouse stroke is left to the mouse.
     if (pointerKind(pencil.current?.pointerType) === 'touch') cancelPencil(true, ActionReason.superseded)
@@ -3016,8 +3017,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const pair = contacts.pair(), ids = contacts.ids()
     if (!pair || !ids) return
     pinch.current = { ids, from: pair, base: pendingBase() }
-    try { host.current?.setPointerCapture(pointerId) }
-    catch { /* A pointer that already left the surface is cleaned up by its up/cancel. */ }
+    for (const pointerId of ids) {
+      try { host.current?.setPointerCapture(pointerId) }
+      catch { /* A contact that has ended is cleaned up by its up or cancel event. */ }
+    }
   }
   /** Returns true when this finger move drove the pinch camera. */
   function gesturePointerMove(e: React.PointerEvent): boolean {
@@ -5015,6 +5018,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         restoreCancelledMarqueeSelection(cancelledDraft)
       }}
       onLostPointerCapture={(e) => {
+        if (e.pointerType === 'touch' && pinch.current?.ids.includes(e.pointerId) &&
+            host.current?.hasPointerCapture(e.pointerId)) return
         if(utility.active())utility.cancel(e.pointerId)
         // A captured finger that vanished must not stay in the gesture pair.
         if (e.pointerType === 'pen' || e.pointerType === 'touch') gesturePointerEnd(e.pointerId)
