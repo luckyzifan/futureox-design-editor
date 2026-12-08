@@ -3486,3 +3486,95 @@ html[data-reduced-motion=true] .animation-modal * {
 }
 .keyboard-placement-target::before { width: 15px; height: 1px; }
 .keyboard-placement-target::after { width: 1px; height: 15px; }
+
+/* Advanced typography: OpenType visual feature panel & nested list controls */
+.opentype-visual-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--workspace-border, #e2e5ec);
+  background: var(--workspace-field, #f7f8fb);
+}
+.opentype-visual-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--workspace-ink, #1e2430);
+}
+.opentype-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.opentype-group-title {
+  font-size: 10px;
+  color: var(--workspace-muted, #6b7280);
+}
+.opentype-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.opentype-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--workspace-border, #e2e5ec);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-ink, #1e2430);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.opentype-chip:hover {
+  border-color: var(--workspace-accent, #0d99ff);
+}
+.opentype-chip[aria-pressed="true"] {
+  background: var(--workspace-selected, #e6f2ff);
+  border-color: rgba(13, 153, 255, 0.55);
+  color: var(--workspace-accent, #0d99ff);
+  font-weight: 600;
+}
+.opentype-chip-sample {
+  font-family: ui-serif, Georgia, serif;
+  font-size: 12px;
+  min-width: 24px;
+  text-align: center;
+  opacity: 0.85;
+}
+.opentype-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list-indent-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f7fa);
+  font-size: 11px;
+}
+.list-indent-buttons {
+  display: flex;
+  gap: 4px;
+}
+.list-indent-buttons button {
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--workspace-border, #e2e5ec);
+  background: var(--workspace-panel, #ffffff);
+  cursor: pointer;
+}
+.list-indent-buttons button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

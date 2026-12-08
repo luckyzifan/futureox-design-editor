@@ -11,6 +11,8 @@ import { selectionSizeLabel } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade, type FadeHandle } from './sketch-fade-geometry'
 import { SketchFadeHandles } from './SketchFadeHandles'
+import { TextPathHandlesSvg } from './TextPathOverlay'
+import { projectPointOntoTextPath } from './typography-advanced'
 import { canUseSketchFade } from './SketchFadeSection'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
@@ -4679,6 +4681,51 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
   }
   const penMatrix = pen?.id ? worldMatrix(state.doc, pen.id) : identity()
+  const textPathNode = useMemo(() => {
+    if (state.tool !== 'select' || state.selection.length !== 1 || textEdit || hidePanChrome || ownedDrag) return null
+    const candidate = state.doc.nodes[state.selection[0]]
+    return candidate && !candidate.locked && candidate.kind === 'text' && candidate.textPath ? candidate : null
+  }, [state.tool, state.selection, state.doc, textEdit, hidePanChrome, ownedDrag])
+  const startTextPathHandleDrag = (nodeId: string, mode: 'offset' | 'normal', event: React.PointerEvent<SVGElement>) => {
+    const initial = editor.state.doc.nodes[nodeId]
+    if (!initial?.textPath || initial.locked) return
+    event.preventDefault()
+    const baseTextPath = structuredClone(initial.textPath)
+    const nodeInv = inverse(worldMatrix(editor.state.doc, nodeId))
+    if (!nodeInv.every(Number.isFinite)) return
+    editor.begin(mode === 'offset' ? '沿路径偏移' : '路径基线偏移')
+    const moveHandle = (moveEvent: PointerEvent) => {
+      if (!host.current) return
+      const rect = host.current.getBoundingClientRect()
+      const worldPt = screenToWorld(displayViewRef.current, {
+        x: moveEvent.clientX - rect.left,
+        y: moveEvent.clientY - rect.top,
+      })
+      const localPt = apply(nodeInv, worldPt)
+      const projected = projectPointOntoTextPath(baseTextPath.network, localPt, baseTextPath.reverse)
+      if (!projected) return
+      editor.preview({
+        [nodeId]: {
+          textPath: {
+            ...baseTextPath,
+            ...(mode === 'offset' ? { offset: projected.offset } : { normal: projected.normal }),
+          },
+        },
+      })
+    }
+    const finishHandle = (cancel: boolean) => {
+      window.removeEventListener('pointermove', moveHandle)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      if (cancel) editor.cancel()
+      else editor.commit()
+    }
+    const onUp = () => finishHandle(false)
+    const onCancel = () => finishHandle(true)
+    window.addEventListener('pointermove', moveHandle)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+  }
   const penLocalCursor = pen && cursor ? (pen.id ? apply(inverse(penMatrix), cursor) : cursor) : null
   const affordance = pen && penLocalCursor ? penAffordance(pen, penKeys.shift && pen.last ? (() => {
     const from = pen.network.vertices.find(vertex => vertex.id === pen.last)
@@ -6116,6 +6163,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 return <path d={penCurvePath(from, pen.outgoing, aim)} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
               })()}
             </g>
+          )}
+          {textPathNode && (
+            <TextPathHandlesSvg
+              node={textPathNode}
+              matrix={worldMatrix(state.doc, textPathNode.id)}
+              zoom={zoom}
+              locale={locale}
+              onDragStartOffset={e => startTextPathHandleDrag(textPathNode.id, 'offset', e)}
+              onDragNormalOffset={e => startTextPathHandleDrag(textPathNode.id, 'normal', e)}
+              onFlipDirection={() => {
+                editor.update([textPathNode.id], target => {
+                  if (target.textPath) target.textPath.reverse = !target.textPath.reverse
+                }, '翻转路径文字方向')
+              }}
+            />
           )}
           {hotspots.map(entry => <rect key={entry.id} data-testid="prototype-hotspot" transform={matrixString(entry.matrix)}
               width={state.doc.nodes[entry.id].width} height={state.doc.nodes[entry.id].height} fill="none"
