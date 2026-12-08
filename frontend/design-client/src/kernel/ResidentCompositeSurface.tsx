@@ -6,6 +6,7 @@ import type { PresentedFrame } from './Surface'
 import type { SurfaceProps } from './Surface'
 import { ResidentPresentation, type ResidentAcknowledgement } from './resident-presentation'
 import { registerContentPlane } from './content-plane'
+import { rasterCanvasCssSize } from './presentation'
 import type { CanvasCamera } from '../canvas-camera'
 import type { Bounds, DesignDocument } from '../model'
 import { renderExecutionPolicy, type KernelClient, type KernelOptions } from './client'
@@ -74,6 +75,7 @@ export function ResidentCompositeSurface(props: {
 /** Zoom of the picture already on screen, when this surface has not accepted one yet. */
   retainedZoom?: number
   panGestureActive?:boolean
+  commandCamera?:boolean
   livePanCamera?:SurfaceProps['livePanCamera']
   preserveZoomBasis?: boolean
   zoomInputActive?: boolean
@@ -140,7 +142,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     )) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
-    projection.update(backing.actual, live, p.width, p.height, true, p.overview)
+    const commandJump = !!panOwner?.isCommandView?.(live) && !p.panGestureActive
+    projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump)
   }
   const projectLivePanRef = useRef(projectLivePan)
   projectLivePanRef.current = projectLivePan
@@ -192,7 +195,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
     if(!allowed&&!newBacking)return
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview)
+    const commandJump = !!p.commandCamera && !p.panGestureActive
+    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -205,8 +209,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (followed && projection && backing && allowed &&
         (coalescedSameZoomPan(followed, p.view) ||
           canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
-            !!p.overview && projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview))))
-      projection.update(backing.actual, followed, p.width, p.height, true, p.overview)
+            !!p.overview && projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
+      const followedCommandJump = (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
+      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump)
+    }
     return { ...projected, allowed, view: shown }
   }
   repaint.current = () => {
@@ -387,15 +393,23 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
       camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
     const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-      atomicCanvas.current && !p.interaction?.active && !p.zoomInputActive && !p.panGestureActive &&
-      p.settledDocument !== p.sourceDocument &&
+      atomicCanvas.current && !p.progressiveBlurDragActive && !p.zoomInputActive && !p.panGestureActive &&
       !!camera && camera.client === p.client && cameraMatchesTarget &&
       !(camera.actual.interaction && !moved) &&
       camera.source.document.id === p.sourceDocument.id &&
       camera.source.pageId === p.pageId &&
-      camera.source.epoch === p.presentation?.epoch &&
-      (p.presentation?.document !== p.sourceDocument ||
-        (!!moved && moving === interaction.current && !!interaction.current?.holdingReleasedMove))
+      camera.source.epoch === (p.presentation?.epoch ?? p.presentationEpoch) &&
+      ((!p.interaction?.active &&
+        (p.presentation?.document !== p.sourceDocument ||
+          (!!p.presentation?.preview && p.settledDocument !== p.sourceDocument &&
+            (camera.source.document !== p.sourceDocument || camera.actual.interaction)) ||
+          (!!scopedOverlay && scopedOverlay.document.id === p.sourceDocument.id &&
+            scopedOverlay.document !== p.sourceDocument && !!camera.actual.gpuOverlay))) ||
+        (!p.interaction?.active && !!moved && moving === interaction.current && !!interaction.current?.holdingReleasedMove &&
+          p.settledDocument !== p.sourceDocument) ||
+        (!!p.interaction?.active && !moved && p.settledDocument !== p.sourceDocument &&
+          (p.presentation?.document !== p.sourceDocument ||
+            (!!p.presentation?.preview && camera.source.document !== p.sourceDocument))))
     if (deferNarrowFrame || deferZoomComposite || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
@@ -426,7 +440,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // smaller wheel step are the same clear; atomic presentation does not
       // make that submit safe.
       const heldZoom=acceptedCamera.current?.actual.view.zoom??actualPresentation.current?.view.zoom??p.retainedZoom??0
-      const panPreview=heldZoom>0&&!suppressCameraPreviewForZoom(heldZoom,p.view.zoom)&&!zoomOutBeyondPreview(heldZoom,p.view.zoom)&&!moved&&allowIncompletePanPreview({allowed:p.allowPanPreview &&
+      const commandHold=(!!p.commandCamera&&!p.panGestureActive)||!!cameraProjection.current?.holdingCommandJump
+      const panPreview=!commandHold&&heldZoom>0&&!suppressCameraPreviewForZoom(heldZoom,p.view.zoom)&&!zoomOutBeyondPreview(heldZoom,p.view.zoom)&&!moved&&allowIncompletePanPreview({allowed:p.allowPanPreview &&
         (atomicCanvas.current || actualPresentation.current?.view.zoom===p.view.zoom),frame:p.presentation,
         document:p.sourceDocument,revision:p.contentRevision,pageId:p.pageId,width:p.width,height:p.height,dpr:p.dpr,items:p.items,backing:p.panBacking})
       const backingDensity = camera && !camera.actual.interaction ? camera.actual.view.zoom * camera.actual.dpr : 0
@@ -535,12 +550,13 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     el.className = 'kernel-compositor'
     el.dataset.compositor = 'webgpu-resident'
     el.dataset.frameVisible = 'true'
+    const size = rasterCanvasCssSize(p.width, p.height, p.dpr)
     Object.assign(el.style, {
       position: 'absolute',
       left: '0',
       top: '0',
-      width: `${p.width}px`,
-      height: `${p.height}px`,
+      width: `${size.width}px`,
+      height: `${size.height}px`,
       pointerEvents: 'none',
     })
     host.current!.append(el)
@@ -630,7 +646,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           const nav = cameraProjection.current, previous = acceptedCamera.current?.actual, target = latest.current
           const projectionAllowed = canProject(target, acceptedCamera.current)
           if (bitmap && projectionAllowed && nav && previous && actual.preview && target.overview &&
-              target.view.zoom < previous.view.zoom && !nav.history.canAdvance(previous,actual,target,target.overview)) return
+              ((target.view.zoom < previous.view.zoom && !nav.history.canAdvance(previous,actual,target,target.overview)) ||
+                ((!!(target.commandCamera && !target.panGestureActive) || nav.holdingCommandJump) &&
+                  !nav.history.coversPage(actual,target,target.overview)))) return
           if (bitmap && keepCompleteCameraBacking(previous,actual,projectionAllowed,
               nav?.zooming || target.preserveZoomBasis && target.zoomInputActive,
               target,previous ? nav?.history.reversibleBasis(previous,actual,target.overview) : nav?.history.completeFrame,
@@ -784,7 +802,8 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       p.client.retireInteractionDocument?.()
     interactionOwner.current = { client: p.client, documentId: p.sourceDocument.id, epoch: p.presentationEpoch }
     if (canvas.current && (!atomicCanvas.current || !acceptedCamera.current)) {
-      const w = `${p.width}px`, h = `${p.height}px`
+      const size = rasterCanvasCssSize(p.width, p.height, p.dpr)
+      const w = `${size.width}px`, h = `${size.height}px`
       if (canvas.current.style.width !== w) canvas.current.style.width = w
       if (canvas.current.style.height !== h) canvas.current.style.height = h
     }

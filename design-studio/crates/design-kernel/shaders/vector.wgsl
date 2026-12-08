@@ -1451,7 +1451,8 @@ fn sketchMotionStage(p:vec2<f32>)->vec4<f32>{
 fn motionBlurPixel(p:vec2<f32>)->vec4<f32>{
  if(u(9).w>0.){return sketchMotionStage(p);}
  let header=motionKernelTap(0u);var sum=vec4<f32>(0);
- for(var i=0u;i<u32(header.x);i=i+1u){let tap=motionKernelTap(1u+2u*i);let weight=motionKernelTap(2u+2u*i).x;
+ let tapCount=min(u32(max(header.x,0.)),4096u);
+ for(var i=0u;i<tapCount;i=i+1u){let tap=motionKernelTap(1u+2u*i);let weight=motionKernelTap(2u+2u*i).x;
   sum=addRN4(sum,mulRN4(motionSample(p,tap),vec4<f32>(weight)));
  }
  return vec4<f32>(divideRN(sum.x,header.y),divideRN(sum.y,header.y),divideRN(sum.z,header.y),divideRN(sum.w,header.y));
@@ -1698,7 +1699,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
   if(mode==27){return smp(sourceA,clamp(p,u(1).xy+0.5,u(1).xy+u(1).zw-0.5),u(1));}
   if(mode==29||mode==28){let dst=smp(sourceB,p,u(2));if(mode==28&&(any(p<u(1).xy)||any(p>=u(1).xy+u(1).zw))){return dst;}let a=smp(sourceA,p,u(1));var opacity=u(4).z;if(u(4).w>0.5){opacity=opacity*at(sourceC,p,u(3)).a;}if(mode==28){return addRN4(mulRN4(dst,vec4<f32>(addRN(1.,-opacity))),mulRN4(a,vec4<f32>(opacity)));}return over(dst,mulRN4(a,vec4<f32>(opacity)),0);}
   if(mode==6){let a=smp(sourceA,p,u(1));let b=smp(sourceB,p-u(9).yz,u(2)).a;let outside=select(b,mulRN(b,select(0.,(1.-min(1.,a.a*u(10).y))/max(1.-a.a,1e-6),a.a<1.)),u(10).y>0.5);let coverage=select(outside,mulRN(a.a,addRN(1.,-b)),u(9).w>0.5);return mulRN4(mulRN4(vec4<f32>(u(7).yzw,1.),vec4<f32>(u(8).x)),vec4<f32>(coverage));}
-  if(mode==18){let scale=u(9).z;let q=(p-u(9).xy)/scale;if(scale>=1.){return at(sourceA,floor(q)+0.5,u(1));}let lo=(p-0.5-u(9).xy)/scale;let hi=(p+0.5-u(9).xy)/scale;var total=vec4<f32>(0);for(var y=i32(floor(lo.y));y<i32(ceil(hi.y));y=y+1){for(var x=i32(floor(lo.x));x<i32(ceil(hi.x));x=x+1){let cell=vec2<f32>(f32(x),f32(y));let w=max(vec2<f32>(0),min(hi,cell+1.)-max(lo,cell))*scale;total=total+at(sourceA,cell+0.5,u(1))*w.x*w.y;}}return total;}
+  if(mode==18){let scale=u(9).z;if(scale<=0.){return vec4<f32>(0);}let q=(p-u(9).xy)/scale;if(scale>=1.){return at(sourceA,floor(q)+0.5,u(1));}let lo=(p-0.5-u(9).xy)/scale;let hi=(p+0.5-u(9).xy)/scale;let y0=i32(floor(lo.y));let y1=min(i32(ceil(hi.y)),y0+4096);let x0=i32(floor(lo.x));let x1=min(i32(ceil(hi.x)),x0+4096);var total=vec4<f32>(0);for(var y=y0;y<y1;y=y+1){for(var x=x0;x<x1;x=x+1){let cell=vec2<f32>(f32(x),f32(y));let w=max(vec2<f32>(0),min(hi,cell+1.)-max(lo,cell))*scale;total=total+at(sourceA,cell+0.5,u(1))*w.x*w.y;}}return total;}
  }
 
  if(mode==22){let radius=u(9).x;let reach=i32(ceil(radius));let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),u(9).y<0.5);var total=vec4<f32>(0);
@@ -1720,9 +1721,9 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
   let total=round(at(sourceA,q,u(1))*255.)+round(at(sourceA,q+vec2<f32>(1,0),u(1))*255.)+round(at(sourceA,q+vec2<f32>(0,1),u(1))*255.)+round(at(sourceA,q+vec2<f32>(1,1),u(1))*255.);
   return figmaNormalized4(vec4<u32>(total));}
  if(mode==19){let q=floor(p-u(0).xy)*2.+0.5;return (at(sourceA,q,u(1))+at(sourceA,q+vec2<f32>(1,0),u(1))+at(sourceA,q+vec2<f32>(0,1),u(1))+at(sourceA,q+vec2<f32>(1,1),u(1)))*0.25;}
- if(mode==18){let scale=u(9).z;let q=(p-u(9).xy)/scale;if(scale>=1.){return at(sourceA,floor(q)+0.5,u(1));}
- let lo=(p-0.5-u(9).xy)/scale;let hi=(p+0.5-u(9).xy)/scale;var total=vec4<u32>(0);
- for(var y=i32(floor(lo.y));y<i32(ceil(hi.y));y=y+1){for(var x=i32(floor(lo.x));x<i32(ceil(hi.x));x=x+1){let cell=vec2<f32>(f32(x),f32(y));
+ if(mode==18){let scale=u(9).z;if(scale<=0.){return vec4<f32>(0);}let q=(p-u(9).xy)/scale;if(scale>=1.){return at(sourceA,floor(q)+0.5,u(1));}
+ let lo=(p-0.5-u(9).xy)/scale;let hi=(p+0.5-u(9).xy)/scale;let y0=i32(floor(lo.y));let y1=min(i32(ceil(hi.y)),y0+4096);let x0=i32(floor(lo.x));let x1=min(i32(ceil(hi.x)),x0+4096);var total=vec4<u32>(0);
+ for(var y=y0;y<y1;y=y+1){for(var x=x0;x<x1;x=x+1){let cell=vec2<f32>(f32(x),f32(y));
   let w=vec2<u32>(round(clamp((cell+1.-lo)*scale,vec2<f32>(0),vec2<f32>(1))*4096.))-vec2<u32>(round(clamp((cell-lo)*scale,vec2<f32>(0),vec2<f32>(1))*4096.));
   total=total+vec4<u32>(round(at(sourceA,cell+0.5,u(1))*255.))*w.x*w.y;}}
  let quotient=total>>vec4<u32>(24);let r=total&vec4<u32>(0x00ffffffu);let up=(r>vec4<u32>(0x00800000u))|((r==vec4<u32>(0x00800000u))&((quotient&vec4<u32>(1))!=vec4<u32>(0)));return vec4<f32>(quotient+select(vec4<u32>(0),vec4<u32>(1),up))/255.;}
@@ -1752,7 +1753,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
  if(mode==15){let a=smp(sourceA,p,u(1));var src=a*u(4).z;if(u(4).w>0.5){src=src*at(sourceC,p,u(3)).a;}return src;}
  if(mode==3&&u(60).x<0.5&&u(4).z<1.&&(u(4).y==1.||u(4).y==2.)){let a=smp(sourceA,p,u(1));let dst=vec4<u32>(round(smp(sourceB,p,u(2))*255.));let src=vec4<u32>(round(a*255.));var opacity=u(4).z;if(u(4).w>0.5){opacity=opacity*at(sourceC,p,u(3)).a;}let weight=u32(round(clamp(opacity,0.,1.)*65535.));let denominator=16711425u;var sum=dst*(denominator-src.a*weight)+src*(255u*weight);if(u(4).y==1.){sum=vec4<u32>(src.rgb*weight*(vec3<u32>(255u-dst.a)+dst.rgb)+dst.rgb*(denominator-src.a*weight),sum.a);}else{sum=vec4<u32>(src.rgb*weight*(vec3<u32>(255)-dst.rgb)+dst.rgb*denominator,sum.a);}let q=sum/vec4<u32>(denominator);let rem=sum-q*denominator;return vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),rem*2u>vec4<u32>(denominator)))/255.;}
  if(mode==3){let a=smp(sourceA,p,u(1));var opacity=u(4).z;var src=a*opacity;if(u(4).w>0.5){let coverage=at(sourceC,p,u(3)).a;src=src*coverage;opacity=opacity*coverage;}return over(smp(sourceB,p,u(2)),src,clippedBlend(u(4).y,opacity));}
- if(mode==4||mode==5){let radius=i32(u(9).x);let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),u(9).y<0.5);var total=vec4<f32>(0);var alpha=select(1.,0.,u(9).z>0.5);for(var i=-radius;i<=radius;i=i+1){var v:vec4<f32>;if(mode==5&&u(9).w>0.5){v=at(sourceA,p+axis*f32(i),u(1));}else{v=smp(sourceA,p+axis*f32(i),u(1));}if(mode==4){total=total+v;}else{alpha=select(min(alpha,v.a),max(alpha,v.a),u(9).z>0.5);}}if(mode==4){return total/f32(2*radius+1);}return vec4<f32>(0,0,0,alpha);}
+ if(mode==4||mode==5){let radius=clamp(i32(u(9).x),0,4096);let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),u(9).y<0.5);var total=vec4<f32>(0);var alpha=select(1.,0.,u(9).z>0.5);for(var i=-radius;i<=radius;i=i+1){var v:vec4<f32>;if(mode==5&&u(9).w>0.5){v=at(sourceA,p+axis*f32(i),u(1));}else{v=smp(sourceA,p+axis*f32(i),u(1));}if(mode==4){total=total+v;}else{alpha=select(min(alpha,v.a),max(alpha,v.a),u(9).z>0.5);}}if(mode==4){return total/f32(2*radius+1);}return vec4<f32>(0,0,0,alpha);}
  if(mode==6){let a=smp(sourceA,p,u(1));if(u(9).x>0.5){let b=smpBytes(sourceB,p-u(9).yz,u(2)).a;let outside=select(b,b*select(0.,(255.-min(255.,round(a.a*255.)*u(10).y))/max(255.-round(a.a*255.),1.),round(a.a*255.)<255.),u(10).y>0.5);let coverage=select(outside,round(a.a*255.)*(1.-b/255.),u(9).w>0.5);let alpha=u32(round(clamp(u(8).x*coverage,0.,255.)*65536.));let colors=vec4<u32>(round(vec4<f32>(u(7).yzw,1.)*255.));let numerator=colors*alpha;let denominator=16711680u;let q=numerator/vec4<u32>(denominator);let r=numerator-q*denominator;let up=(r*2u>vec4<u32>(denominator))|((r*2u==vec4<u32>(denominator))&((q&vec4<u32>(1))!=vec4<u32>(0)));return vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),up))/255.;}let b=smp(sourceB,p-u(9).yz,u(2)).a;let outside=select(b,b*select(0.,(1.-min(1.,a.a*u(10).y))/max(1.-a.a,1e-6),a.a<1.),u(10).y>0.5);let coverage=select(outside,a.a*(1.-b),u(9).w>0.5);let alpha=u(8).x*coverage;let result=vec4<f32>(u(7).yzw*alpha,alpha);if(u(9).x>0.5){return round(result*255.)/255.;}return result;}
  if(mode==60){return colorControlsPixel(smp(sourceA,p,u(1)));}
  if(mode==30){return vec4<f32>(maskLumRN(smp(sourceA,p,u(1)).rgb));}

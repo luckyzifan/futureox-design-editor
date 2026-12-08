@@ -84,6 +84,11 @@ let rebuildApplicationMenu = () => {}
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const smoke = process.argv.includes('--desktop-smoke')
+// Chromium publishes collected feature states only with `gpu-info-update`.
+// Reading earlier returns the pre-collection default (`disabled_software`)
+// and would misreport a working GPU as software.
+let gpuInfoPublished = false
+app.once('gpu-info-update', () => { gpuInfoPublished = true })
 const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
@@ -185,7 +190,7 @@ const renderCheckOutput = path.join(app.getPath('userData'), 'render-check')
 const serveRenderCheck = renderCheckHandler(renderCheck, renderCheckOutput, () => ({
   host: 'electron', electron: process.versions.electron, chromium: process.versions.chrome,
   platform: process.platform, arch: process.arch, cpuOnly,
-  gpuFeatureStatus: app.getGPUFeatureStatus(),
+  gpuFeatureStatus: gpuInfoPublished ? app.getGPUFeatureStatus() : null,
   windowVisible: window?.isVisible(), windowFocused: window?.isFocused(),
 }))
 if (renderCheck) console.log(`DESKTOP_RENDER_CHECK_OUTPUT ${renderCheckOutput}`)
