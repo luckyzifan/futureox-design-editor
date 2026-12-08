@@ -210,6 +210,7 @@ type FrameTitleEditState = {
   initial: string
 }
 type CanvasPointerInput = React.PointerEvent | PointerEvent
+const shapeParameters = new Set(['arcStart', 'arcSweep', 'arcInner', 'cornerRadius', 'points', 'innerRadius'])
 type Drag = {
   renderFallbackCount?: number
   actionSamples?: number
@@ -5548,9 +5549,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               {showTransformHandles && state.tool !== 'scale' && chromeSelected.length === 1 && ['ellipse', 'polygon', 'star'].includes(chromeDocument.nodes[chromeSelected[0].id].kind) && !chromeDocument.nodes[chromeSelected[0].id].network && (() => {
                 const n = chromeDocument.nodes[chromeSelected[0].id]
                 const angle = Math.PI / n.points - Math.PI / 2
-                const shapeDrag = drag.current?.kind === 'parameter' && drag.current.node?.id === n.id
-                const shapeFields = new Set(['arcStart', 'arcSweep', 'arcInner', 'cornerRadius', 'points', 'innerRadius'])
-                const draggingShape = !!shapeDrag && shapeFields.has(String(drag.current?.parameter))
+                const liveDrag = drag.current
+                const draggingShape = liveDrag?.kind === 'parameter' && liveDrag.node?.id === n.id &&
+                  liveDrag.parameter !== undefined && shapeParameters.has(liveDrag.parameter)
+                if (liveDrag && !draggingShape) return null
                 const hovered = hover === n.id
                 const handles: { field: NonNullable<Drag['parameter']>; point: Point; history: string; title: string }[] = []
                 if (n.kind === 'ellipse') {
