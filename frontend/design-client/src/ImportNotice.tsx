@@ -10,19 +10,11 @@ export function isStaleOverrideWarning(message: string): boolean {
 }
 
 const ROUTINE_COMPATIBILITY_WARNINGS = [
-  'Sketch: native-blur-portable-kernel',
-  'Sketch: legacy-mixed-flex-constraints-require-native-resize',
-  'Sketch: modern-layout-untranslated-fields-retained',
-  'Sketch: shapepath-point-corner-radius-not-modeled',
   'Sketch: operand boolean flags remain source metadata',
   'Sketch: zero-sized layers use a minimum selection box',
-  'Sketch: fonts without embedded resources use the default font',
-  '部分 FIG 导出预设选项超出支持范围',
 ]
 
-/** Routine internal format/metadata diagnostics should stay out of the user's way
- * on normal file open (Figma/Sketch parity). Only actionable loss, clipping, or
- * missing-reference notices surface in the floating canvas banner. */
+/** Keep notices about visual changes, editing limits and export settings visible. */
 export function isActionableImportWarning(message: string): boolean {
   const trimmed = message.trim()
   if (!trimmed) return false
