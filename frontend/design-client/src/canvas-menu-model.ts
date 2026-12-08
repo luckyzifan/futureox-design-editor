@@ -40,7 +40,6 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   const { doc, selection, busy } = editor.state, nodes = selection.map((id) => doc.nodes[id]).filter(Boolean)
   const roots = editor.topSelection(), parents = editor.parentMap(), locks = lockedSelectionIds(editor)
   const mutable = !!roots.length && !locks.length && !busy && !editor.interactionActive
-  const siblings = roots.length > 0 && roots.every((id) => parents.get(id) === parents.get(roots[0]))
   // Desktop Figma order: clipboard, copy/paste as, stacking, group/frame,
   // auto layout, component, show/lock, flip, geometry, then extras.
   const items: CanvasMenuItem[] = []
@@ -64,16 +63,16 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'bring-forward', label: '向上一层', group: 'order', disabled: !mutable },
     { command: 'send-backward', label: '向下一层', group: 'order', disabled: !mutable },
     { command: 'send-to-back', label: '置于底层', group: 'order', disabled: !mutable },
-    { command: 'group', label: '编组', group: 'structure', disabled: !mutable || !siblings },
-    { command: 'frame-selection', label: '创建选区画板', group: 'structure', disabled: !mutable || !siblings },
+    { command: 'group', label: '编组', group: 'structure', disabled: !mutable },
+    { command: 'frame-selection', label: '创建选区画板', group: 'structure', disabled: !mutable },
   )
   if (nodes.length && nodes.every((n) => (['group', 'frame', 'section'].includes(n.kind) || n.booleanOperation) && !n.component && !n.instance && !n.componentSet))
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !mutable })
   if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
-  if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable || !siblings })
+  if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
-    { command: 'create-component', label: '创建组件', group: 'component', disabled: !mutable || !siblings },
+    { command: 'create-component', label: '创建组件', group: 'component', disabled: !mutable },
     { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || nodes.length !== 1 || !nodes[0].instance },
     locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: busy }
       : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy },
@@ -91,12 +90,12 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   } else if (nodes.length &&
              nodes.every((n) => !n.instanceOrigin && n.kind !== 'slice' && (n.kind === 'text' ? n.text.trim().length > 0 : (!n.component && !n.instance && !n.componentSet))) &&
              nodes.some((n) => (n.kind === 'text' && n.text.trim().length > 0) || n.strokes.some((stroke) => stroke.visible && stroke.width > 0)))
-    items.push({ command: 'outline-stroke', label: '轮廓化描边', group: 'geometry', disabled: !mutable || !siblings })
+    items.push({ command: 'outline-stroke', label: '轮廓化描边', group: 'geometry', disabled: !mutable })
   const singleMask = nodes.length === 1 &&
     !nodes[0].instanceOrigin && (nodes[0].visible || nodes[0].mask)
   if (nodes.length) items.push({
     command: 'mask-selection', label: singleMask && nodes[0].mask ? '移除蒙版' : '用作蒙版', group: 'geometry',
-    disabled: !mutable || !siblings || (roots.length < 2 && !singleMask),
+    disabled: !mutable || (roots.length < 2 && !singleMask),
   })
   if (context.uiMode === 'sketch' && nodes.length) {
     items.push({ command: 'fit-frame-content', label: '调整尺寸以适应内容', group: 'geometry',
