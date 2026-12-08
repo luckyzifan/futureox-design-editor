@@ -1,5 +1,5 @@
-import { networkD } from './geometry'
-import type { Edge, Network, Point } from './model'
+import { networkD, strokeWalks, vertexIndex } from './geometry'
+import type { Network, Point } from './model'
 
 export const MAX_OPENTYPE_FEATURES = 16
 export const MAX_LIST_LEVEL = 4
@@ -153,57 +153,33 @@ export type TextPathPolyline = {
   totalLength: number
 }
 
-function orderNetworkEdges(network: Network): { edge: Edge; reversed: boolean }[] {
-  if (!network.edges.length) return []
-  const degree = new Map<string, number>()
-  for (const e of network.edges) {
-    degree.set(e.from, (degree.get(e.from) ?? 0) + 1)
-    degree.set(e.to, (degree.get(e.to) ?? 0) + 1)
-  }
-  const used = new Set<string>()
-  const ordered: { edge: Edge; reversed: boolean }[] = []
-  const startVertex =
-    network.vertices.find(v => (degree.get(v.id) ?? 0) === 1)?.id ?? network.edges[0].from
-
-  let current = startVertex
-  while (ordered.length < network.edges.length) {
-    const nextEdge = network.edges.find(
-      e => !used.has(e.id) && (e.from === current || e.to === current),
-    )
-    if (nextEdge) {
-      used.add(nextEdge.id)
-      const reversed = nextEdge.to === current && nextEdge.from !== current
-      ordered.push({ edge: nextEdge, reversed })
-      current = reversed ? nextEdge.from : nextEdge.to
-    } else {
-      const remaining = network.edges.find(e => !used.has(e.id))
-      if (!remaining) break
-      used.add(remaining.id)
-      ordered.push({ edge: remaining, reversed: false })
-      current = remaining.to
-    }
-  }
-  return ordered
-}
-
 export function buildTextPathPolyline(
   network: Network,
   reverse: boolean,
   subdivisions = 24,
 ): TextPathPolyline {
-  const verts = new Map(network.vertices.map(v => [v.id, v]))
-  const chain = orderNetworkEdges(network)
+  const verts = vertexIndex(network)
+  const walks = strokeWalks(network)
   const points: Point[] = []
-  for (const { edge, reversed } of chain) {
+  if (walks.length !== 1) return { points, distances: [], totalLength: 0 }
+  const chain = walks[0].edges
+  // The kernel orients the stroke so the first authored edge runs forward.
+  if (chain.find(step => step.edge === network.edges[0])?.reverse) {
+    chain.reverse()
+    for (const step of chain) step.reverse = !step.reverse
+  }
+  for (const { edge, reverse: reversed } of chain) {
     const start = verts.get(reversed ? edge.to : edge.from)
     const end = verts.get(reversed ? edge.from : edge.to)
-    if (!start || !end) continue
-    const c1 = reversed ? (edge.c2 || start) : (edge.c1 || start)
-    const c2 = reversed ? (edge.c1 || end) : (edge.c2 || end)
-    const firstStep = points.length === 0 ? 0 : 1
-    for (let i = firstStep; i <= subdivisions; i++) {
-      points.push(cubicAt(start, c1, c2, end, i / subdivisions))
+    if (!start || !end) return { points: [], distances: [], totalLength: 0 }
+    if (!points.length) points.push(start)
+    if (!edge.c1 && !edge.c2) {
+      if (start.x !== end.x || start.y !== end.y) points.push(end)
+      continue
     }
+    const c1 = (reversed ? edge.c2 : edge.c1) ?? start
+    const c2 = (reversed ? edge.c1 : edge.c2) ?? end
+    for (let i = 1; i <= subdivisions; i++) points.push(cubicAt(start, c1, c2, end, i / subdivisions))
   }
   if (reverse) points.reverse()
   const distances: number[] = points.length ? [0] : []
@@ -230,8 +206,8 @@ export function sampleTextPathAtDistance(
   offset: number,
   normal: number,
   reverse: boolean,
+  poly = buildTextPathPolyline(network, reverse),
 ): TextPathSample | null {
-  const poly = buildTextPathPolyline(network, reverse)
   if (poly.points.length < 2 || poly.totalLength <= 1e-6) return null
   const clamped = Math.max(0, Math.min(poly.totalLength, Number.isFinite(offset) ? offset : 0))
   let idx = 0
@@ -250,8 +226,7 @@ export function sampleTextPathAtDistance(
   const dy = p1.y - p0.y
   const len = Math.hypot(dx, dy) || 1
   const tangent: Point = { x: dx / len, y: dy / len }
-  // Outward/upward normal perpendicular to tangent
-  const normalVec: Point = { x: tangent.y, y: -tangent.x }
+  const normalVec: Point = { x: -tangent.y, y: tangent.x }
   const safeNormal = Number.isFinite(normal) ? normal : 0
   const baselinePoint: Point = {
     x: anchor.x + normalVec.x * safeNormal,
@@ -273,7 +248,13 @@ export function projectPointOntoTextPath(
   localPoint: Point,
   reverse: boolean,
 ): { offset: number; normal: number; distance: number } | null {
-  const poly = buildTextPathPolyline(network, reverse)
+  return projectPointOntoTextPathPolyline(buildTextPathPolyline(network, reverse), localPoint)
+}
+
+export function projectPointOntoTextPathPolyline(
+  poly: TextPathPolyline,
+  localPoint: Point,
+): { offset: number; normal: number; distance: number } | null {
   if (poly.points.length < 2 || !Number.isFinite(localPoint.x) || !Number.isFinite(localPoint.y)) {
     return null
   }
@@ -297,8 +278,8 @@ export function projectPointOntoTextPath(
       bestOffset = poly.distances[i] + segLen * t
       const tx = abx / segLen
       const ty = aby / segLen
-      const nx = ty
-      const ny = -tx
+      const nx = -ty
+      const ny = tx
       bestNormal = (localPoint.x - px) * nx + (localPoint.y - py) * ny
     }
   }

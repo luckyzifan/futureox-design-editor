@@ -139,17 +139,18 @@ describe('Text on Path visual sampling and handle projection', () => {
     expect(sample.tangent.x).toBeCloseTo(1, 3)
     expect(sample.tangent.y).toBeCloseTo(0, 3)
     expect(sample.baselinePoint.x).toBeCloseTo(50, 3)
-    expect(sample.baselinePoint.y).toBeCloseTo(38, 3)
+    expect(sample.baselinePoint.y).toBeCloseTo(62, 3)
 
-    const rev = sampleTextPathAtDistance(straightPath, 50, 0, true)!
+    const rev = sampleTextPathAtDistance(straightPath, 50, 12, true)!
     expect(rev.anchor.x).toBeCloseTo(150, 3)
     expect(rev.tangent.x).toBeCloseTo(-1, 3)
+    expect(rev.baselinePoint.y).toBeCloseTo(38, 3)
   })
 
   test('projects pointer drag coordinates onto path offset and perpendicular baseline offset', () => {
     const projected = projectPointOntoTextPath(straightPath, { x: 80, y: 35 }, false)!
     expect(projected.offset).toBeCloseTo(80, 1)
-    expect(projected.normal).toBeCloseTo(15, 1)
+    expect(projected.normal).toBeCloseTo(-15, 1)
 
     const curvePoly = buildTextPathPolyline(curvedPath, false)
     expect(curvePoly.totalLength).toBeGreaterThan(200)
@@ -159,5 +160,10 @@ describe('Text on Path visual sampling and handle projection', () => {
     const back = projectPointOntoTextPath(curvedPath, apex.anchor, false)!
     expect(back.offset).toBeCloseTo(curvePoly.totalLength / 2, 0)
     expect(Math.abs(back.normal)).toBeLessThan(1)
+  })
+
+  test('keeps the first authored line forward even when the end vertex is first', () => {
+    const network = { ...straightPath, vertices: [...straightPath.vertices].reverse() }
+    expect(buildTextPathPolyline(network, false).points).toMatchObject([{ x: 0, y: 50 }, { x: 200, y: 50 }])
   })
 })
