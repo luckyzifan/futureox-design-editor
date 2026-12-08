@@ -27,7 +27,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
-import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
+import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -87,7 +87,7 @@ import type { PencilCap } from './freehand'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { SketchPointControls } from './SketchPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
-import React, { memo, useContext, useEffect, useSyncExternalStore, useRef, useState } from 'react'
+import React, { memo, useContext, useEffect, useMemo, useSyncExternalStore, useRef, useState } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, ImagePlus, Link2, Unlink2, Minimize2, RotateCw, Palette } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -202,14 +202,25 @@ function PaintEditor({
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
   useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
   const hex = paintReadout(p.color)
-  const changeKind = (next: Paint['kind'] | 'none', patch?: { color: string; opacity: number }) => {
-    const base = { ...latestPaint.current, ...patch }
+  const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
+  const gradientTrigger = useRef<HTMLButtonElement>(null)
+  const { kind, angle, stops } = p
+  const gradientKind = isEditableGradient(kind) ? kind : undefined
+  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, stops }),
+    [gradientKind, angle, stops])
+  const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
+    const base = { ...latestPaint.current }
+    if (typeof patch?.color === 'string') base.color = patch.color
+    if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
     if (next === 'none') onChange({ ...base, visible: false })
     else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
     else {
       const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
       onChange({ ...withoutMesh, kind: next, visible: true })
     }
+    const keepOpen = patch?.keepOpen && isEditableGradient(next)
+    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
+    setGradientPicker(keepOpen ? { focusOpacity: false } : null)
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
   const chooseVideo = channel === 'fill' && figma
@@ -307,8 +318,16 @@ function PaintEditor({
         }} />}
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={inline || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
-        {target ? <>
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
+        {gradientKind ? <>
+          <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
+            aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
+            onClick={() => setGradientPicker(current => current && !current.focusOpacity ? null : { focusOpacity: false })} />
+          <span className="paint-hex paint-gradient-name">{tr(gradientKindText[gradientKind])}</span>
+          <button type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
+            aria-expanded={!!gradientPicker?.focusOpacity}
+            onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
+        </> : target ? <>
           <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
           {inline ? <>
             <DraftInput className="paint-inline-color"
@@ -341,6 +360,8 @@ function PaintEditor({
           imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
+      {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
+        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
       {p.kind !== 'solid' && (
         <details>
           <summary>{tr("填充变换 / 图片裁切")}</summary>
@@ -428,7 +449,7 @@ function PaintEditor({
                 }}
               />
               <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
-                label={tr("位置 %")}
+                label={tr("位置 %")} caption="位置"
                 value={s.offset * 100}
                 min={0}
                 max={100}
