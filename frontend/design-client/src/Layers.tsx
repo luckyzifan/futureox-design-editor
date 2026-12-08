@@ -7,6 +7,7 @@ import { getShortcutProfile } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
 import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
 import { displayedLayerChildren } from './layer-order'
+import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
@@ -230,6 +231,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
   const rowHeight = uiMode === 'sketch' ? 25 : 32
+  const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc) : undefined, [uiMode, s.doc])
   const setLayerExpanded = (id: string, expanded: boolean, includeDescendants = false) => {
     const ids = includeDescendants ? visibleLayerBranch(s.doc, id) : [id]
     setDisclosure(old => {
@@ -667,7 +669,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
-              { Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet)
+              { Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
+              crop = maskCrops?.get(id)
             return (
               <div
                 key={id}
@@ -735,12 +738,15 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   height: rowHeight,
                   left: 0,
                   right: 0,
-                  paddingLeft: uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 14,
+                  paddingLeft: (uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 14) + (crop ? 18 : 0),
                   boxShadow: drop?.id === id ? drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : `inset 0 ${drop.position === 'above' ? 2 : -2}px var(--workspace-accent)` : undefined,
                 }}
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
                 data-sketch-variant-set={sketchSet || undefined}
                 data-figma-component={figmaComponent || undefined}
+                data-mask-role={uiMode === 'figma' && n.mask ? 'mask' : undefined}
+                data-mask-crop={crop ? 'up' : undefined}
+                data-mask-id={crop?.maskId}
                 data-sketch-template={uiMode === 'sketch' && n.sketchTemplate || undefined}
                 aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
                   ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}
@@ -840,6 +846,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
                 />}
+                {crop && <span className="mask-crop-arrow" data-testid="mask-crop-arrow" title={locale === 'en' ? 'Clipped by the mask below' : '受下方蒙版裁切'} aria-hidden="true">↑</span>}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') { setRenaming(null); restoreFocusAfterRename(id) } }}
                   onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) setRenaming(null) }}>

@@ -19,7 +19,8 @@ import { TransparentOverlay } from './TransparentOverlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchPreviewFrames } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
@@ -37,6 +38,7 @@ import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, ty
 import { animatePrototypeScroll } from './prototype-scroll'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
@@ -74,6 +76,7 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
 export function PrototypePlayer({
   document: liveDocument,
   inline = false,
+  presentation = false,
   sketch = false,
   nativePreview,
   previewNotice,
@@ -84,6 +87,7 @@ export function PrototypePlayer({
 }: {
   document: DesignDocument
   inline?: boolean
+  presentation?: boolean
   sketch?: boolean
   previewNotice?: string
   nativePreview?: {
@@ -99,6 +103,7 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
+  const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
   const [displayMode, setDisplayMode] = useState(() =>
     nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
   const native = !!nativePreview
@@ -126,6 +131,24 @@ export function PrototypePlayer({
   }, [hint])
   useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
   const [viewport, setViewport] = useState({ width: 900, height: 720 })
+  const stageRef = useRef<HTMLDivElement>(null)
+  const [stageBox, setStageBox] = useState({ width: 860, height: 620 })
+  useLayoutEffect(() => {
+    if (!presentation) return
+    const node = stageRef.current
+    if (!node) return
+    const measure = () => {
+      const box = node.getBoundingClientRect()
+      const width = Math.max(160, Math.floor(box.width - 48))
+      const height = Math.max(120, Math.floor(box.height - 48))
+      setStageBox(previous => previous.width === width && previous.height === height ? previous : { width, height })
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [presentation])
   useLayoutEffect(() => {
     if (!sketch) return
     const update = () => setViewport({
@@ -137,7 +160,7 @@ export function PrototypePlayer({
     return () => window.removeEventListener('resize', update)
   }, [sketch, native, hideToolbar])
   const source = inline || sketch ? openingDocument : liveDocument
-  const [state, setState] = useState(() => initialPrototype(source, startNode, startPage, sketch)),
+  const [state, setState] = useState(() => initialPrototype(source, openingStart, startPage, sketch)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
@@ -287,12 +310,16 @@ export function PrototypePlayer({
   const scrollY = overflow === 'vertical' || overflow === 'both'
   const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
   const fitWidth = viewport.width / Math.max(1, screen.width)
-  const zoom = sketch
+  const zoom = presentation
+    ? displayMode === 'actual' ? 1 : Math.max(0.05, Math.min(4, stageBox.width / Math.max(1, screen.width), stageBox.height / Math.max(1, screen.height)))
+    : sketch
     ? displayMode === 'actual' ? 1 : displayMode === 'width' ? fitWidth
       : Math.min(1, fitWidth, viewport.height / Math.max(1, screen.height))
     : Math.min(1, 900 / Math.max(1, frame.width), overflow === undefined ? 1 : 720 / Math.max(1, frame.height))
-  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(screen.width * zoom))
-  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(screen.height * zoom))
+  const width = presentation ? Math.max(2, Math.ceil(screen.width * zoom))
+    : Math.min(sketch ? viewport.width : Infinity, Math.ceil(screen.width * zoom))
+  const height = presentation ? Math.max(2, Math.ceil(screen.height * zoom))
+    : Math.min(sketch ? viewport.height : 720, Math.ceil(screen.height * zoom))
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
   let contentRight = frame.x + frame.width
@@ -539,6 +566,23 @@ export function PrototypePlayer({
     placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
   }
   const renderedDoc = fixedViews?.main ?? visibleDoc
+  const presentationSidebar = !presentation ? null : (() => {
+    const listed = source.pages.find(item => item.id === page.id) ?? source.pages[0]
+    const flows = prototypeFlowsOnPage(source, listed?.id ?? page.id)
+    const frames: { id: string; name: string }[] = []
+    for (const id of listed?.children ?? []) {
+      const node = source.nodes[id]
+      if (!node) continue
+      if (node.componentSet || node.kind === 'section') {
+        for (const child of node.children) {
+          const member = source.nodes[child]
+          if (member?.kind === 'frame' && !member.instanceOrigin) frames.push({ id: member.id, name: member.name })
+        }
+      } else if (node.kind === 'frame' && !node.instanceOrigin) frames.push({ id: node.id, name: node.name })
+    }
+    const flowStarts = new Set(flows.map(flow => flow.startNode))
+    return { flows, frames: frames.filter(frame => !flowStarts.has(frame.id)) }
+  })()
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
@@ -591,15 +635,16 @@ export function PrototypePlayer({
     }
   }
   const restartFrom = (id = startNode) => {
+    const next = presentation ? presentationFrame(snapshot.current, startPage, id) ?? id : id
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(initialPrototype(snapshot.current, id, startPage, sketch))
+    setState(initialPrototype(snapshot.current, next, startPage, sketch))
     setError('')
     scroll.current?.scrollTo(0, 0)
     setScrollPosition({ left: 0, top: 0 })
   }
-  return (
-    <div ref={inline ? null : backdrop} className={native ? 'prototype-native' : inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
+  const presentationView = (
+    <div ref={inline ? null : backdrop} className={native ? 'prototype-native' : presentation ? 'prototype-presentation' : inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
       if (sketch && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey &&
           !event.nativeEvent.isComposing && !(event.target as HTMLElement).matches('input,select,textarea')) {
         const mode = event.shiftKey && event.code === 'Digit0' ? 'fit' :
@@ -623,7 +668,7 @@ export function PrototypePlayer({
         if (!event.repeat && !exportingRef.current) onClose()
       }
     }}>
-      <div className="prototype-player" data-sketch-preview={sketch || undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
+      <div className="prototype-player" data-sketch-preview={sketch || undefined} data-presentation={presentation ? 'true' : undefined} data-hotspot-hints={presentation ? 'true' : undefined} data-presented-frame={presentation ? current : undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
         {hideToolbar && <button type="button" className="prototype-restore-toolbar" data-testid="prototype-restore-toolbar"
           aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'} onClick={() => setHideToolbar(false)}><Ellipsis size={17}/></button>}
         <header hidden={hideToolbar}>
@@ -636,6 +681,12 @@ export function PrototypePlayer({
             aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
             title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
             onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
+          {presentation && <>
+            <button type="button" data-testid="prototype-zoom-fit" aria-pressed={displayMode === 'fit'}
+              onClick={() => setDisplayMode('fit')}>{locale === 'en' ? 'Fit' : '适应'}</button>
+            <button type="button" data-testid="prototype-zoom-actual" aria-pressed={displayMode === 'actual'}
+              onClick={() => setDisplayMode('actual')}>100%</button>
+          </>}
           {picker ? <>
             <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current}
               onChange={event => restartFrom(event.currentTarget.value)}>
@@ -737,6 +788,8 @@ export function PrototypePlayer({
             </button>
           </div>
         )}
+        <PresentationShell enabled={presentation} stageRef={stageRef} sidebar={presentationSidebar} locale={locale}
+          current={current} onStart={restartFrom}>
         <div data-sketch-hints={native && !hideHints && !!hint || undefined}
           style={{ position: 'relative', marginTop: hideToolbar ? 'auto' : undefined }}
           onClickCapture={sketch ? event => {
@@ -908,9 +961,35 @@ export function PrototypePlayer({
             </div>
           )})}
         </div>
+        </PresentationShell>
       </div>
     </div>
   )
+  return presentation && typeof document !== 'undefined' ? createPortal(presentationView, document.body) : presentationView
+}
+
+function PresentationShell({ enabled, stageRef, sidebar, locale, current, onStart, children }: {
+  enabled: boolean
+  stageRef: RefObject<HTMLDivElement | null>
+  sidebar: { flows: { id: string; name: string; startNode: string }[]; frames: { id: string; name: string }[] } | null
+  locale: string
+  current: string
+  onStart: (id: string) => void
+  children: ReactNode
+}) {
+  if (!enabled || !sidebar) return children
+  const en = locale === 'en'
+  return <div className="prototype-presentation-body">
+    <aside className="prototype-flow-sidebar" data-testid="prototype-flow-sidebar" aria-label={en ? 'Prototype flows' : '原型流程'}>
+      {sidebar.flows.map(flow => <button key={flow.id || flow.startNode} type="button" aria-pressed={current === flow.startNode}
+        onClick={() => onStart(flow.startNode)}>{flow.name}</button>)}
+      {sidebar.frames.map(frame => <button key={frame.id} type="button" data-frame-id={frame.id} aria-pressed={current === frame.id}
+        onClick={() => onStart(frame.id)}>{frame.name}</button>)}
+    </aside>
+    <div className="prototype-stage" ref={stageRef}>
+      <div className="prototype-device-frame" data-testid="prototype-device-frame">{children}</div>
+    </div>
+  </div>
 }
 
 const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom }: {
