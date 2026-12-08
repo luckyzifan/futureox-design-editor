@@ -274,7 +274,7 @@ fn note_window(state: &mut State, message: &str) {
         state.window_limit = Some(message.to_owned());
     }
 }
-pub(super) const MAX_THUMB_SIDE:u32=176;
+pub(super) const MAX_THUMB_SIDE:u32=384;
 pub(super) const MAX_THUMB_ENCODED:usize=192*1024;
 fn catalogue_side(items:&[super::canvas_layout::Item])->u32 {
     let mut low=1;

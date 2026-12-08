@@ -16,6 +16,7 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
   const pageName = current?.[1] || (source.openingPage ? source.openingPage : tr('全部页面'))
   const materialCount = source.openingPreview?.items.length ?? source.nativeCanvas?.snapshot.roots
   const status=source.nativeCanvas?.status,shown=status?.view
+  const refining = status?.phase === 'loading' || status?.phase === 'refining'
   const sharp = !source.hideNative&&status?.phase==='ready'&&status.sharp===true&&
     !!shown&&shown.x===view.x&&shown.y===view.y&&shown.zoom===view.zoom
   const background = page ? displayColorHex(page.background) || page.background : ''
@@ -40,7 +41,7 @@ export function SourcePageInspector({ source, editor }: { source: SourceWorkspac
     </section>
     <section>
       <h3>{tr('画面')}</h3>
-      <p className="source-picture-state" data-sharp={sharp ? 'true' : 'false'}>{sharp ? tr('清晰') : tr('低分辨率预览')}</p>
+      <p className="source-picture-state" data-sharp={sharp ? 'true' : 'false'}>{sharp ? tr('清晰') : refining ? tr('正在精修…') : tr('低分辨率预览')}</p>
       <p>{tr('双击左侧素材进入原始图层。精修完整画板后，画面换成清晰的原始像素。')}</p>
     </section>
   </aside>
