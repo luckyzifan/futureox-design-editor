@@ -535,8 +535,8 @@ export function PrototypePlayer({
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
   const stickyViews = useMemo(
-    () => scrolls ? prototypeStickyViews(doc, fixedViews?.main ?? visibleDoc, current, scrollX || scrollY, sketch) : null,
-    [doc, fixedViews, visibleDoc, current, scrollX, scrollY, scrolls, sketch],
+    () => scrollY ? prototypeStickyViews(doc, fixedViews?.main ?? visibleDoc, current, true, sketch) : null,
+    [doc, fixedViews, visibleDoc, current, scrollY, sketch],
   )
   const stickyIds = useMemo(() => stickyViews?.ids ?? new Set<string>(), [stickyViews])
   const authoredDevice = readPrototypeDevicePreset(doc, doc.nodes[current])

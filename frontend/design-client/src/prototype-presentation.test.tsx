@@ -102,6 +102,28 @@ describe('Smart Animate matching, overlay backdrop & device frame presets', () =
     expect(match.onlyInTo).toEqual(['CTA Button'])
   })
 
+  test('excludes duplicate siblings, different shapes, and layers under unmatched parents from the match count', () => {
+    const doc = blank('smart-animate-ambiguous')
+    const source = node('frame', 0, 0, 200, 200)
+    const destination = node('frame', 300, 0, 200, 200)
+    const oldParent = node('group'); oldParent.name = 'Source group'
+    const newParent = node('group'); newParent.name = 'Destination group'
+    const rectangle = node('rectangle'); rectangle.name = 'Badge'
+    const ellipse = node('ellipse'); ellipse.name = 'Badge'
+    const oldNested = node('rectangle'); oldNested.name = 'Nested title'
+    const newNested = node('rectangle'); newNested.name = 'Nested title'
+    const oldDuplicate = node('rectangle'); oldDuplicate.name = 'Card'
+    const oldSibling = node('rectangle'); oldSibling.name = 'Card'
+    const newCard = node('rectangle'); newCard.name = 'Card'
+    oldParent.children = [oldNested.id]
+    newParent.children = [newNested.id]
+    source.children = [oldParent.id, rectangle.id, oldDuplicate.id, oldSibling.id]
+    destination.children = [newParent.id, ellipse.id, newCard.id]
+    const graph = [source, destination, oldParent, newParent, rectangle, ellipse, oldNested, newNested, oldDuplicate, oldSibling, newCard]
+    doc.nodes = Object.fromEntries(graph.map(node => [node.id, node]))
+    expect(smartAnimateMatchedLayers(doc, source.id, destination.id).matchedNames).toEqual([])
+  })
+
   test('overlay backdrop config formats rgba CSS and persists cleanly in bindings', () => {
     const doc = blank('overlay-backdrop')
     const modal = node('frame', 0, 0, 300, 200)

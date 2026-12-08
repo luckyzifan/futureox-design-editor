@@ -231,8 +231,8 @@ export type SmartAnimateMatchSummary = {
   onlyInTo: string[]
 }
 
-/** Identifies descendant layers with matching names across two artboards/frames,
- * mirroring the kernel's Smart Animate name-based interpolation matcher. */
+/** Mirrors the kernel's ID-first match and unique name/kind fallback within
+ * each pair of matched parents. Unmatched branches dissolve as a whole. */
 export function smartAnimateMatchedLayers(
   doc: DesignDocument,
   fromFrameId: string | undefined,
@@ -241,33 +241,52 @@ export function smartAnimateMatchedLayers(
   if (!fromFrameId || !toFrameId || fromFrameId === toFrameId) {
     return { matchedNames: [], onlyInFrom: [], onlyInTo: [] }
   }
-  const collectNames = (rootId: string): Set<string> => {
-    const names = new Set<string>()
-    const root = doc.nodes[rootId]
-    if (!root) return names
-    const walk = (id: string) => {
-      const node = doc.nodes[id]
-      if (!node) return
-      const trimmed = node.name.trim()
-      if (trimmed) names.add(trimmed)
-      node.children.forEach(walk)
-    }
-    root.children.forEach(walk)
-    return names
-  }
-  const fromNames = collectNames(fromFrameId)
-  const toNames = collectNames(toFrameId)
+  const from = doc.nodes[fromFrameId], to = doc.nodes[toFrameId]
+  if (!from || !to) return { matchedNames: [], onlyInFrom: [], onlyInTo: [] }
   const matchedNames: string[] = []
-  const onlyInFrom: string[] = []
-  const onlyInTo: string[] = []
-  for (const name of fromNames) {
-    if (toNames.has(name)) matchedNames.push(name)
-    else onlyInFrom.push(name)
+  const onlyInFrom = new Set<string>(), onlyInTo = new Set<string>()
+  const children = (node: DesignNode) => node.children.flatMap(id => doc.nodes[id] ? [doc.nodes[id]] : [])
+  const keyFor = (node: DesignNode) => JSON.stringify([node.name, node.kind])
+  const unmatched = (start: DesignNode, names: Set<string>) => {
+    const pending = [start]
+    while (pending.length) {
+      const node = pending.pop()!
+      if (node.name) names.add(node.name)
+      pending.push(...children(node).reverse())
+    }
   }
-  for (const name of toNames) {
-    if (!fromNames.has(name)) onlyInTo.push(name)
+  const compare = (oldParent: DesignNode, newParent: DesignNode) => {
+    const prior = children(oldParent)
+    const remaining = new Map(children(newParent).map(node => [node.id, node]))
+    const oldCounts = new Map<string, number>()
+    const candidates = new Map<string, Set<DesignNode>>()
+    for (const node of prior) {
+      const key = keyFor(node)
+      oldCounts.set(key, (oldCounts.get(key) ?? 0) + 1)
+    }
+    for (const node of remaining.values()) {
+      const key = keyFor(node)
+      const group = candidates.get(key) ?? new Set<DesignNode>()
+      group.add(node)
+      candidates.set(key, group)
+    }
+    for (const node of prior) {
+      const key = keyFor(node), group = candidates.get(key)
+      const matched = remaining.get(node.id) ??
+        (node.name && oldCounts.get(key) === 1 && group?.size === 1 ? group.values().next().value : undefined)
+      if (!matched) {
+        unmatched(node, onlyInFrom)
+        continue
+      }
+      remaining.delete(matched.id)
+      candidates.get(keyFor(matched))?.delete(matched)
+      if (node.name) matchedNames.push(node.name)
+      compare(node, matched)
+    }
+    for (const node of remaining.values()) unmatched(node, onlyInTo)
   }
-  return { matchedNames, onlyInFrom, onlyInTo }
+  compare(from, to)
+  return { matchedNames, onlyInFrom: [...onlyInFrom], onlyInTo: [...onlyInTo] }
 }
 
 export type DeviceFramePresetId =
