@@ -275,8 +275,11 @@ export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en
 function contextPresentation(item: CanvasMenuItem, locale: 'zh-CN' | 'en'): CanvasMenuItem {
   if (item.command === 'hide-selection' || item.command === 'show-selection')
     return { ...item, label: locale === 'en' ? 'Show/Hide' : '显示/隐藏' }
-  if (item.command === 'lock-selection' || item.command === 'unlock-selection')
+  if (item.command === 'lock-selection' || item.command === 'unlock-selection') {
+    // An unlocked child of a locked parent keeps the ancestor-unlock wording.
+    if (item.label === '解锁图层及父级' || item.label === 'Unlock layers and ancestors') return item
     return { ...item, label: locale === 'en' ? 'Lock/Unlock' : '锁定/解锁' }
+  }
   return item
 }
 /** A rectangle with no stroke still lists Outline stroke, disabled. */

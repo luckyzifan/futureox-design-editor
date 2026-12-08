@@ -608,3 +608,22 @@ test('explicit ellipse conversion produces editable curves rather than a 96-edge
   editor.undo(); expect(editor.state.doc).toEqual(before)
   editor.dispose()
 })
+
+test('Figma right-click keeps the ancestor unlock label for a child of a locked parent', () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const doc = blank('ancestor lock menu'), parent = node('frame', 0, 0, 200, 200), child = node('rectangle', 10, 10, 40, 40)
+  parent.children = [child.id]
+  parent.locked = true
+  doc.nodes = { [parent.id]: parent, [child.id]: child }
+  doc.pages[0].children = [parent.id]
+  const editor = new Editor(doc)
+  editor.select([child.id])
+  const label = (locale: 'zh-CN' | 'en') => {
+    interfacePreference.set({ locale })
+    return canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).find(item => item.command === 'unlock-selection')?.label
+  }
+  expect(label('zh-CN')).toBe('解锁图层及父级')
+  expect(label('en')).toBe('Unlock layers and ancestors')
+  editor.dispose()
+  interfacePreference.reset()
+})
