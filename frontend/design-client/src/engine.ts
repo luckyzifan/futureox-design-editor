@@ -33,6 +33,7 @@ import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { pageMoveRoots } from './layer-drop'
+import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
@@ -1956,6 +1957,17 @@ export class Editor {
       return true
     })
   }
+  /** Locked and unlocked layers together must not be partly moved or deleted. */
+  selectionSplitsLocked() {
+    const doc = this.state.doc, parents = this.parentMap()
+    let locked = false, open = false
+    for (const id of this.state.selection) {
+      if (!doc.nodes[id]) continue
+      if (isEffectivelyLocked(doc, id, parents)) locked = true
+      else open = true
+    }
+    return locked && open
+  }
   entries() {
     const entries = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
     return entries ? [...entries] : scene(this.state.doc, this.state.page)
@@ -2120,15 +2132,20 @@ export class Editor {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
     const sketchProperties = source === 'properties' && interfacePreference.getSnapshot().uiMode === 'sketch'
+    const parents = this.parentMap()
+    const exempt = label === '切换锁定' || label === '切换可见性' || label === '重命名图层'
     const action = this.interactionActive ? undefined : beginEditorAction(this, CanvasAction.layer, source === 'properties' ? ActionSource.properties : ActionSource.unknown, commandCode)
     try {
+    // Sketch treats a locked layer, including one under a locked parent, as
+    // read-only in the inspector. Figma still edits that layer from the sidebar.
+    if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) return
     const result = this.change(
       label,
       (d) => {
         for (const id of ids) {
           const n = d.nodes[id]
           if (n) {
-            if (n.locked && source !== 'properties' && !['切换锁定', '切换可见性', '重命名图层'].includes(label)) continue
+            if (!exempt && isEffectivelyLocked(d, id, parents) && !(source === 'properties' && !sketchProperties)) continue
             const drawBrush = n.vectorBrush ? {
               strokeWidth: n.strokes[0]?.width,
               brushWidth: n.vectorBrush.width,
@@ -2161,6 +2178,7 @@ export class Editor {
   remove() {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)
     try {
+    if (this.selectionSplitsLocked()) return
     const ids = this.topSelection()
     // Figma clears the selection. Sketch stays on the next Layer List sibling.
     const selection = interfacePreference.getSnapshot().uiMode === 'sketch'
@@ -2777,7 +2795,7 @@ export class Editor {
       while (p) { if (selected.has(p) || d.nodes[p]?.locked) return false; p = parents.get(p) }
       return true
     })
-    if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || d.nodes[parent].locked : !d.pages.some(p => p.id === parent))) return
+    if (!roots.length || (d.nodes[parent] ? !container(d.nodes[parent]) || isEffectivelyLocked(d, parent, parents) : !d.pages.some(p => p.id === parent))) return
     if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canNestSketchRoots(d.nodes[parent], roots.map(id => d.nodes[id]))) return
     let ancestor: string | undefined = parent
     while (ancestor) {
@@ -3653,6 +3671,7 @@ export class Editor {
     } catch (error) { this.notify(String(error)); return false }
   }
   transformSelection(m: Matrix, label = '变换图层') {
+    if (this.selectionSplitsLocked()) return
     const ids = this.topSelection(),
       parents = allParents(this.state.doc)
     this.change(label, (d) => {
