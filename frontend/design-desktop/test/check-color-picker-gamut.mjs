@@ -20,7 +20,12 @@ const artifacts = process.env.FUTUREOX_COLOR_PICKER_ARTIFACTS
 
 const scratch = await createTestScratch('color-picker-gamut-')
 const shots = path.join(scratch.root, 'shots')
+const profile = path.join(scratch.root, 'profile')
 await mkdir(shots)
+if (hardware) await mkdir(profile, { mode: 0o700 })
+const launchFlags = hardware
+  ? ['--desktop-acceptance-profile=' + profile]
+  : ['--desktop-gui-test', '--core-cpu-only']
 let app
 const errors = []
 
@@ -44,10 +49,11 @@ try {
     executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
     chromiumSandbox: true,
     cwd: desktop,
-    args: [desktop, '--desktop-gui-test', ...(hardware ? [] : ['--core-cpu-only'])],
+    args: [desktop, ...launchFlags],
     env: scratch.environment(reviewEnvironment()),
+    timeout: 20000,
   })
-  const page = await app.firstWindow()
+  const page = await app.firstWindow({ timeout: 15000 })
   page.setDefaultTimeout(15000)
   page.on('pageerror', error => errors.push(error.message))
   const host = await app.evaluate(({ BrowserWindow }) => {
@@ -56,7 +62,7 @@ try {
     const [width, height] = win.getContentSize()
     return { width, height, argv: process.argv.filter(arg => arg.startsWith('--')) }
   })
-  assert.ok(host.argv.includes('--desktop-gui-test'))
+  for (const flag of launchFlags) assert.ok(host.argv.includes(flag))
   assert.equal(host.argv.includes('--core-cpu-only'), !hardware)
   assert.ok(host.width >= 1400 && host.width <= 1480, `content width ${host.width}`)
   assert.ok(host.height >= 900 && host.height <= 980, `content height ${host.height}`)
