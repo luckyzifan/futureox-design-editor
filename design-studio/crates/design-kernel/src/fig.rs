@@ -1836,6 +1836,8 @@ impl FigImporter {
             node.bindings.insert("figScrollBehavior".into(), behavior.into());
             if matches!(behavior, "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME" | "FIXED_WHEN_SCROLLING") {
                 node.fixed_to_viewport = Some(true);
+            } else if behavior == "STICKY_SCROLLS" {
+                node.sticky_scroll = Some(true);
             } else {
                 untranslated.push(format!("scrollBehavior={behavior} retained as non-executable source metadata"));
             }
@@ -5349,6 +5351,9 @@ pub fn document_from_canvas(
     }
     if doc.requires_schema37() || doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) {
         version = version.max(37);
+    }
+    if doc.nodes.values().any(|n| n.sticky_scroll.is_some()) {
+        version = version.max(39);
     }
     if doc.nodes.values().any(|n| {
         n.fills
