@@ -143,6 +143,7 @@ pub fn boolean_with_rules(
     let key = |p: Point| ((p.x / snap).round() as i64, (p.y / snap).round() as i64);
     let mut edges: BTreeMap<(Key, Key), (Point, Point)> = BTreeMap::new();
     let source_lines: Vec<_> = segments.iter().map(|s| (s.a, s.b)).collect();
+    let lines = LineIndex::new(&source_lines);
     let coordinate_noise = 64. * f64::EPSILON * magnitude;
     for s in &mut segments {
         s.cuts.sort_by(f64::total_cmp);
@@ -161,21 +162,7 @@ pub fn boolean_with_rules(
             // disappears. Ignore only coincident lines at arithmetic noise.
             let probe_distance = (len * 0.001).min(eps * 8.);
             let reach = probe_distance * 4.;
-            let clearance = source_lines
-                .iter()
-                .filter(|(p, q)| {
-                    mid.x + reach >= p.x.min(q.x)
-                        && mid.x - reach <= p.x.max(q.x)
-                        && mid.y + reach >= p.y.min(q.y)
-                        && mid.y - reach <= p.y.max(q.y)
-                })
-                .filter_map(|(p, q)| {
-                    let d = *q - *p;
-                    let t = ((mid - *p).dot(d) / d.dot(d)).clamp(0., 1.);
-                    let distance = (mid - (*p + d * t)).length();
-                    (distance > coordinate_noise).then_some(distance)
-                })
-                .fold(f64::INFINITY, f64::min);
+            let clearance = lines.clearance(mid, reach, coordinate_noise);
             let normal = (b - a).normal() * probe_distance.min(clearance * 0.25);
             let l = filled(mid + normal);
             let r = filled(mid - normal);
@@ -243,4 +230,190 @@ pub fn boolean_with_rules(
         }
     }
     Ok(out)
+}
+
+/// Source lines sorted by their left bound, with a segment tree of right
+/// bounds, so the clearance probe visits only lines whose bounding box can
+/// meet its `mid ± reach` window instead of scanning every line. The visited
+/// set is exactly the linear scan's, so the minimum clearance is unchanged.
+struct LineIndex<'a> {
+    lines: &'a [(Point, Point)],
+    bounds: Vec<[f64; 4]>,
+    left: Vec<f64>,
+    line: Vec<u32>,
+    tree: Vec<f64>,
+    pad: usize,
+}
+impl<'a> LineIndex<'a> {
+    fn new(lines: &'a [(Point, Point)]) -> Self {
+        let bounds: Vec<[f64; 4]> = lines
+            .iter()
+            .map(|(p, q)| [p.x.min(q.x), p.x.max(q.x), p.y.min(q.y), p.y.max(q.y)])
+            .collect();
+        let mut order: Vec<u32> = (0..lines.len() as u32).collect();
+        order.sort_by(|a, b| bounds[*a as usize][0].total_cmp(&bounds[*b as usize][0]));
+        let left: Vec<f64> = order.iter().map(|i| bounds[*i as usize][0]).collect();
+        let pad = lines.len().next_power_of_two().max(1);
+        let mut tree = vec![f64::NEG_INFINITY; 2 * pad];
+        for (slot, line) in order.iter().enumerate() {
+            tree[pad + slot] = bounds[*line as usize][1];
+        }
+        for node in (1..pad).rev() {
+            tree[node] = tree[2 * node].max(tree[2 * node + 1]);
+        }
+        Self {
+            lines,
+            bounds,
+            left,
+            line: order,
+            tree,
+            pad,
+        }
+    }
+    /// Minimum distance from `mid` to a line whose bounding box overlaps the
+    /// `mid ± reach` window, ignoring coincident lines at `noise`.
+    fn clearance(&self, mid: Point, reach: f64, noise: f64) -> f64 {
+        let hi = mid.x + reach;
+        let lo = mid.x - reach;
+        let low = mid.y - reach;
+        let high = mid.y + reach;
+        let limit = self.left.partition_point(|left| *left <= hi);
+        let mut best = f64::INFINITY;
+        if limit > 0 {
+            self.walk(1, 0, self.pad, limit, lo, &mut |line| {
+                let [min_x, max_x, min_y, max_y] = self.bounds[line];
+                if min_x > hi || max_x < lo || min_y > high || max_y < low {
+                    return;
+                }
+                let (p, q) = self.lines[line];
+                let d = q - p;
+                let t = ((mid - p).dot(d) / d.dot(d)).clamp(0., 1.);
+                let distance = (mid - (p + d * t)).length();
+                if distance > noise {
+                    best = f64::min(best, distance);
+                }
+            });
+        }
+        best
+    }
+    fn walk(
+        &self,
+        node: usize,
+        start: usize,
+        end: usize,
+        limit: usize,
+        lo: f64,
+        visit: &mut impl FnMut(usize),
+    ) {
+        if start >= limit || self.tree[node] < lo {
+            return;
+        }
+        if end - start == 1 {
+            visit(self.line[start] as usize);
+            return;
+        }
+        let mid = (start + end) / 2;
+        self.walk(2 * node, start, mid, limit, lo, &mut *visit);
+        self.walk(2 * node + 1, mid, end, limit, lo, &mut *visit);
+    }
+}
+
+#[cfg(test)]
+mod clearance_tests {
+    use super::{LineIndex, Point};
+
+    /// The linear scan the index replaces: every line is tested.
+    fn clearance_linear(lines: &[(Point, Point)], mid: Point, reach: f64, noise: f64) -> f64 {
+        lines
+            .iter()
+            .filter(|(p, q)| {
+                mid.x + reach >= p.x.min(q.x)
+                    && mid.x - reach <= p.x.max(q.x)
+                    && mid.y + reach >= p.y.min(q.y)
+                    && mid.y - reach <= p.y.max(q.y)
+            })
+            .filter_map(|(p, q)| {
+                let d = *q - *p;
+                let t = ((mid - *p).dot(d) / d.dot(d)).clamp(0., 1.);
+                let distance = (mid - (*p + d * t)).length();
+                (distance > noise).then_some(distance)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Deterministic xorshift so the equivalence check needs no dependency.
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+    fn unit(state: &mut u64) -> f64 {
+        (next(state) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn indexed_clearance_matches_the_linear_scan_bitwise() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for round in 0..64 {
+            let count = [0, 1, 2, 3, 7, 64, 257, 1200][round % 8];
+            let mut lines: Vec<(Point, Point)> = Vec::with_capacity(count);
+            for i in 0..count {
+                // Every twelfth line repeats its predecessor so coincident
+                // edges are covered as well.
+                if i % 12 == 11 && i > 0 {
+                    lines.push(lines[i - 1]);
+                    continue;
+                }
+                let a = Point::new(unit(&mut state) * 800. - 400., unit(&mut state) * 800. - 400.);
+                let (dx, dy) = (unit(&mut state) - 0.5, unit(&mut state) - 0.5);
+                // Mix long spanning lines with ordinary short segments.
+                let scale = if unit(&mut state) < 0.1 { 700. } else { 40. };
+                lines.push((a, Point::new(a.x + dx * scale, a.y + dy * scale)));
+            }
+            let index = LineIndex::new(&lines);
+            for probe in 0..200usize {
+                let mid = if lines.is_empty() {
+                    Point::new(unit(&mut state) * 4. - 2., unit(&mut state) * 4. - 2.)
+                } else {
+                    match probe % 4 {
+                        // Probe on a vertex, on a line, and in free space.
+                        0 => {
+                            Point::new(unit(&mut state) * 800. - 400., unit(&mut state) * 800. - 400.)
+                        }
+                        1 => lines[probe % lines.len()].0,
+                        2 => {
+                            let (p, q) = lines[probe % lines.len()];
+                            p.lerp(q, unit(&mut state))
+                        }
+                        _ => Point::new(unit(&mut state) * 4. - 2., unit(&mut state) * 4. - 2.),
+                    }
+                };
+                for reach in [0., 1e-9, 32. * 1e-8, 1e-3, 3.] {
+                    for noise in [0., 64. * f64::EPSILON * 400.] {
+                        assert_eq!(
+                            index.clearance(mid, reach, noise).to_bits(),
+                            clearance_linear(&lines, mid, reach, noise).to_bits(),
+                            "round {round} probe {probe} reach {reach} noise {noise}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_clearance_keeps_non_finite_probeline_results() {
+        // A non-finite coordinate neither enters the fold nor panics.
+        let lines = [
+            (Point::new(f64::NAN, 0.), Point::new(4., 0.)),
+            (Point::new(0., 0.), Point::new(0., 10.)),
+        ];
+        let index = LineIndex::new(&lines);
+        assert_eq!(
+            index.clearance(Point::new(0., 0.), 0.5, 0.).to_bits(),
+            clearance_linear(&lines, Point::new(0., 0.), 0.5, 0.).to_bits()
+        );
+        assert_eq!(index.clearance(Point::new(100., 100.), 0.5, 0.), f64::INFINITY);
+    }
 }
