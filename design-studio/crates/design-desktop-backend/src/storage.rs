@@ -483,7 +483,6 @@ fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
 /// Windows resolves paths longer than `MAX_PATH` only through extended-length
 /// prefixes (`\\?\` for drive paths and `\\?\UNC\` for network shares).
 /// Relative, drive-relative, and already-verbatim paths are returned unchanged.
-#[cfg(any(windows, test))]
 pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
     #[cfg(not(windows))]
     {
