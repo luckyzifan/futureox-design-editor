@@ -12,10 +12,6 @@ export class ColorPresenter {
   private lost = false
   private disposed = false
   bitmapTransport = false
-  /// A runtime that silently ignores `colorSpace` must not receive P3 values.
-  private spaceSupported = true
-  private presentUsage =
-    GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
   private constructor(
     private canvas: HTMLCanvasElement,
     private device: GPUDevice,
@@ -29,35 +25,16 @@ export class ColorPresenter {
     })
   }
   private configure() {
-    const apply = () =>
-      this.context.configure({
-        device: this.device,
-        format: 'rgba16float',
-        usage: this.presentUsage,
-        alphaMode: 'premultiplied',
-        colorSpace: this.space,
-        toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
-      })
-    try {
-      apply()
-    } catch (error) {
-      const base = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST
-      if (this.presentUsage === base) throw error
-      // `usage` beyond RENDER_ATTACHMENT is optional per canvas format. Keep
-      // float presentation, drop the bitmap transport, and retry once.
-      this.presentUsage = base
-      this.bitmapTransport = false
-      apply()
-    }
+    this.context.configure({
+      device: this.device,
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      alphaMode: 'premultiplied',
+      colorSpace: this.space,
+      toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
+    })
     const actual = this.context.getConfiguration()
-    const echoed = (actual as { colorSpace?: string } | null)?.colorSpace
-    if (this.spaceSupported && echoed !== this.space) {
-      // Unknown/omitted echo means the runtime will interpret these floats in
-      // its default (sRGB) space; never send P3 values on that assumption.
-      this.spaceSupported = false
-      this.space = 'srgb'
-      apply()
-    }
     if (actual?.format !== 'rgba16float' || (this.hdr && actual.toneMapping?.mode !== 'extended'))
       throw new Error('浏览器未接受 HDR 浮点显示配置')
   }
@@ -111,7 +88,7 @@ export class ColorPresenter {
       height > this.device.limits.maxTextureDimension2D
     )
       throw new Error('浮点显示尺寸超限')
-    const space = this.spaceSupported && matchMedia('(color-gamut: p3)').matches ? 'display-p3' : 'srgb',
+    const space = matchMedia('(color-gamut: p3)').matches ? 'display-p3' : 'srgb',
       hdr = matchMedia('(dynamic-range: high)').matches
     if (space !== this.space || hdr !== this.hdr) {
       this.space = space

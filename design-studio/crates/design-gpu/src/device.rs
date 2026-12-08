@@ -6,6 +6,7 @@ use futureox_design_kernel::{
 use serde::Serialize;
 use std::{cell::OnceCell, collections::HashMap};
 use std::{
+    borrow::Cow,
     num::NonZeroU64,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -148,6 +149,7 @@ enum ComposePipelines {
     },
 }
 
+#[cfg(windows)]
 fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
     let raw = std::env::var("FUTUREOX_DX12_COMPILER").unwrap_or_default();
     let value = raw.trim();
@@ -446,14 +448,28 @@ impl NativeGpu {
                 errors.push(format!("GPU device lost ({reason:?}): {message}"));
             }
         });
+        let lazy_dx12 = info.backend == wgpu::Backend::Dx12;
+        let shader_sources = (
+            Cow::Borrowed(VECTOR_SHADER),
+            Cow::Borrowed(BYTE_VECTOR_SHADER),
+            Cow::Owned(futureox_design_kernel::gpu::area_shader()),
+        );
+        #[cfg(windows)]
+        let shader_sources = if lazy_dx12 {
+            let dx12 = crate::dx12_shader::sources()?;
+            (Cow::Owned(dx12.vector), Cow::Owned(dx12.byte_vector), Cow::Owned(dx12.area))
+        } else {
+            shader_sources
+        };
+        let (vector_source, byte_source, area_source) = shader_sources;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared self-developed vector WGSL"),
-            source: wgpu::ShaderSource::Wgsl(VECTOR_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(vector_source),
         });
         let byte_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Byte-surface vector program"),
-            source: wgpu::ShaderSource::Wgsl(BYTE_VECTOR_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(byte_source),
         });
         let solid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Instanced solid-batch vector program"),
@@ -465,7 +481,7 @@ impl NativeGpu {
         });
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
-            source: wgpu::ShaderSource::Wgsl(futureox_design_kernel::gpu::area_shader().into()),
+            source: wgpu::ShaderSource::Wgsl(area_source),
         });
         let buffer_entry = |binding, ty, size, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -553,7 +569,6 @@ impl NativeGpu {
                 },
             )
         };
-        let lazy_dx12 = info.backend == wgpu::Backend::Dx12;
         let solid = pipeline(true, false, wgpu::TextureFormat::Rgba8Unorm, false, None);
         let solid_over = pipeline(true, true, wgpu::TextureFormat::Rgba8Unorm, false, None);
         let planes_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2593,7 +2608,11 @@ mod tests {
     #[test]
     fn composed_shader_sources_parse_and_validate() {
         use futureox_design_kernel::gpu;
+        let dx12 = crate::dx12_shader::sources().unwrap();
         let sources: Vec<(&str, String)> = vec![
+            ("dx12-vector", dx12.vector),
+            ("dx12-byte", dx12.byte_vector),
+            ("dx12-area", dx12.area),
             ("vector", gpu::VECTOR_SHADER.to_owned()),
             ("byte-vector", gpu::BYTE_VECTOR_SHADER.to_owned()),
             ("solid-batch", gpu::SOLID_BATCH_SHADER.to_owned()),

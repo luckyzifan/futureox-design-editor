@@ -917,8 +917,7 @@ private queuedNativeInteractionPresentation = false
     this.device.addEventListener('uncapturederror', (e) => this.errors.push(e.error.message))
     this.context = this.canvas.getContext('webgpu')!
     if (!this.context) throw new Error('WebGPU Canvas 不可用')
-    const floatCanvas = this.linearLight && this.hdr
-    this.format = floatCanvas ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat()
+    this.format = this.linearLight && this.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat()
     this.context.configure({
       device: this.device,
       format: this.format,
@@ -927,19 +926,6 @@ private queuedNativeInteractionPresentation = false
       toneMapping: { mode: this.hdr ? 'extended' : 'standard' },
     })
     this.hdr = this.hdr && this.context.getConfiguration()?.toneMapping?.mode === 'extended'
-    if (floatCanvas && !this.hdr) {
-      // The runtime ignored `toneMapping`; a 16F canvas would then reinterpret
-      // extended-range values with version-dependent transfer/color rules.
-      // Demote the canvas itself, not just the flag.
-      this.format = navigator.gpu.getPreferredCanvasFormat()
-      this.context.configure({
-        device: this.device,
-        format: this.format,
-        alphaMode: 'premultiplied',
-        colorSpace: 'srgb',
-        toneMapping: { mode: 'standard' },
-      })
-    }
     const paintEntryPoint = managedBackgroundEntryPoint(this.managed, this.displayMath, import.meta.env.VITE_DESIGN_MANAGED_MODE12_ENTRY)
     const compositorCode =
         `const BYTE_SURFACE:bool=${!this.managed};\n` +

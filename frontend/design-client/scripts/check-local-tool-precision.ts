@@ -9,7 +9,7 @@ const server=spawn('bun',['node_modules/vite/bin/vite.js','--host','127.0.0.1','
 let log='',browser:any;server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d)
 try{
  const base=await new Promise<string>((resolve,reject)=>{const t=setTimeout(()=>reject(Error(log)),20000);server.stdout.on('data',()=>{const m=log.match(/http:\/\/127.0.0.1:\d+/);if(m){clearTimeout(t);resolve(m[0])}})})
- browser=await chromium.launch({headless:true,chromiumSandbox:true,args: process.platform === 'darwin' ? ['--use-angle=metal'] : []});const page=await browser.newPage();page.on('console',m=>{if(m.text().startsWith('KERNEL_LIVE_ROW '))console.log(m.text())});await page.goto(base+'/gpu-check.html')
+ browser=await chromium.launch({headless:true,chromiumSandbox:true,args:['--use-angle=metal']});const page=await browser.newPage();page.on('console',m=>{if(m.text().startsWith('KERNEL_LIVE_ROW '))console.log(m.text())});await page.goto(base+'/gpu-check.html')
  const rows=await page.evaluate(async()=>{
   const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!adapter||adapter.info.isFallbackAdapter)throw Error('Hardware WebGPU required')
   const {KernelClient}=await import('/src/kernel/client.ts'),{blank,node,paint,effect}=await import('/src/model.ts'),{defaultColorSettings}=await import('/src/color.ts')

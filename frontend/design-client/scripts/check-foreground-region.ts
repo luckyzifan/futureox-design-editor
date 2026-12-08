@@ -12,7 +12,7 @@ const server = await createServer({ root: new URL('..', import.meta.url).pathnam
 await server.listen()
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 try {
-  browser = await chromium.launch({ headless: true, chromiumSandbox: true, args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] })
+  browser = await chromium.launch({ headless: true, chromiumSandbox: true, args: ['--use-angle=metal'] })
   const page = await browser.newPage()
   page.on('console', message => { if (message.text().startsWith('FOREGROUND ')) console.log(message.text()) })
   await page.goto(server.resolvedUrls!.local[0] + 'gpu-check.html')

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 const output=await mkdtemp(join(tmpdir(),'fd-alpha-shader-'))
 const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response('<!doctype html><canvas width="256" height="256"></canvas>',{headers:{'content-type':'text/html'}})})
-const browser=await chromium.launch({headless:true,chromiumSandbox:true,args: process.platform === 'darwin' ? ['--use-angle=metal'] : []})
+const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:['--use-angle=metal']})
 try{
  const page=await browser.newPage();await page.goto(`http://127.0.0.1:${server.port}`)
  const result=await page.evaluate(()=>{

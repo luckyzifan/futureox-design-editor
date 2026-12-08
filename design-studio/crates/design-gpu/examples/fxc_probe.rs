@@ -19,9 +19,8 @@
 
 use std::time::Instant;
 
-use futureox_design_kernel::gpu::{
-    BYTE_VECTOR_SHADER, SOLID_BATCH_SHADER, VECTOR_SHADER, area_shader, exact_filter_shader,
-};
+use futureox_design_gpu::dx12_shader;
+use futureox_design_kernel::gpu::{SOLID_BATCH_SHADER, exact_filter_shader};
 use wgpu::{
     BackendOptions, Backends, BindGroupLayout, ColorTargetState, ColorWrites, ComputePipelineDescriptor,
     DeviceDescriptor, Dx12BackendOptions, Dx12Compiler, FragmentState, Instance, InstanceDescriptor,
@@ -296,12 +295,17 @@ async fn run(compiler: Dx12Compiler, want: &dyn Fn(&str) -> bool) {
         .await
         .expect("DX12 device");
 
+    let shaders = dx12_shader::sources().expect("compose DX12 shaders");
+    let vector_shader = shaders.vector.as_str();
+    let byte_shader = shaders.byte_vector.as_str();
+    let area_shader = shaders.area.as_str();
+
     // Dump HLSL first: it does not touch the GPU.
     for (name, source) in [
-        ("vector", VECTOR_SHADER),
-        ("byte", BYTE_VECTOR_SHADER),
+        ("vector", vector_shader),
+        ("byte", byte_shader),
         ("solid", SOLID_BATCH_SHADER),
-        ("area", &area_shader()),
+        ("area", area_shader),
         ("filter", &exact_filter_shader()),
         ("slide", include_str!("../../design-kernel/shaders/slide-blur.wgsl")),
     ] {
@@ -398,15 +402,15 @@ async fn run(compiler: Dx12Compiler, want: &dyn Fn(&str) -> bool) {
     let modes = probe_modes();
     if want("vector") {
         for &mode in &modes {
-            record(compile_render(&device, &format!("float-paint-{mode}"), VECTOR_SHADER, "quad", "fragment", TextureFormat::Rgba32Float, false, Some(mode as f64)).await);
+            record(compile_render(&device, &format!("float-paint-{mode}"), vector_shader, "quad", "fragment", TextureFormat::Rgba32Float, false, Some(mode as f64)).await);
         }
     }
     if want("byte") {
         for &mode in &modes {
-            record(compile_render(&device, &format!("byte-{mode}"), BYTE_VECTOR_SHADER, "quad", "fragment", TextureFormat::Rgba8Unorm, false, Some(mode as f64)).await);
+            record(compile_render(&device, &format!("byte-{mode}"), byte_shader, "quad", "fragment", TextureFormat::Rgba8Unorm, false, Some(mode as f64)).await);
         }
         if std::env::var("FXC_PROBE_OVER").as_deref() == Ok("1") {
-            record(compile_render(&device, "byte-3-over", BYTE_VECTOR_SHADER, "quad", "fragment", TextureFormat::Rgba8Unorm, true, Some(3.)).await);
+            record(compile_render(&device, "byte-3-over", byte_shader, "quad", "fragment", TextureFormat::Rgba8Unorm, true, Some(3.)).await);
         }
     }
     if want("solid") {
@@ -414,9 +418,8 @@ async fn run(compiler: Dx12Compiler, want: &dyn Fn(&str) -> bool) {
         record(compile_render_solid(&device, &layout, &solid_layout, "solid-over", SOLID_BATCH_SHADER, "solidQuad", "solidFragment", TextureFormat::Rgba8Unorm).await);
     }
     if want("area") {
-        let area = area_shader();
-        record(compile_render(&device, "area", &area, "areaQuad", "areaFragment", TextureFormat::Rgba32Float, false, None).await);
-        record(compile_render(&device, "byte-area", &area, "areaQuad", "areaFragment", TextureFormat::Rgba8Unorm, false, None).await);
+        record(compile_render(&device, "area", area_shader, "areaQuad", "areaFragment", TextureFormat::Rgba32Float, false, None).await);
+        record(compile_render(&device, "byte-area", area_shader, "areaQuad", "areaFragment", TextureFormat::Rgba8Unorm, false, None).await);
     }
     if want("filter") {
         let filter = exact_filter_shader();
@@ -426,8 +429,8 @@ async fn run(compiler: Dx12Compiler, want: &dyn Fn(&str) -> bool) {
         record(compile_compute(&device, "slide", include_str!("../../design-kernel/shaders/slide-blur.wgsl"), "slideBox").await);
     }
     if std::env::var("FXC_PROBE_GENERIC").as_deref() == Ok("1") {
-        record(compile_render(&device, "generic-byte-paint", BYTE_VECTOR_SHADER, "quad", "fragment", TextureFormat::Rgba8Unorm, false, None).await);
-        record(compile_render(&device, "generic-float-paint", VECTOR_SHADER, "quad", "fragment", TextureFormat::Rgba32Float, false, None).await);
+        record(compile_render(&device, "generic-byte-paint", byte_shader, "quad", "fragment", TextureFormat::Rgba8Unorm, false, None).await);
+        record(compile_render(&device, "generic-float-paint", vector_shader, "quad", "fragment", TextureFormat::Rgba32Float, false, None).await);
     }
 
     println!("summary: {ok} ok, {failed} failed");

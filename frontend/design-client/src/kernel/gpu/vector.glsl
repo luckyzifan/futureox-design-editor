@@ -117,18 +117,18 @@ vec3 setSatRN(vec3 c,float amount){
  if(totalLessRN(c[indices.y],c[indices.x])){uint t=indices.x;indices.x=indices.y;indices.y=t;}
  if(totalLessRN(c[indices.z],c[indices.y])){uint t=indices.y;indices.y=indices.z;indices.z=t;}
  if(totalLessRN(c[indices.y],c[indices.x])){uint t=indices.x;indices.x=indices.y;indices.y=t;}
- float result[3]=float[3](0.,0.,0.);
+ vec3 result=vec3(0);
  if(c[indices.z]>c[indices.x]){
   result[indices.y]=divideRN(mulRN(addRN(c[indices.y],-c[indices.x]),amount),addRN(c[indices.z],-c[indices.x]));
   result[indices.z]=amount;
  }
- return vec3(result[0],result[1],result[2]);
+ return result;
 }
 vec3 setLumRN(vec3 initialColor,float desiredLum){
  float shift=addRN(desiredLum,-lumRN(initialColor));vec3 c=vec3(addRN(initialColor.x,shift),addRN(initialColor.y,shift),addRN(initialColor.z,shift));
  float l=lumRN(c);float low=min(min(c.x,c.y),c.z);float high=max(max(c.x,c.y),c.z);
- if(low<0.){float d=max(addRN(l,-low),1e-10);c=vec3(addRN(l,divideRN(mulRN(addRN(c.x,-l),l),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),l),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),l),d)));}
- if(high>1.){float d=max(addRN(high,-l),1e-10);float k=addRN(1.,-l);c=vec3(addRN(l,divideRN(mulRN(addRN(c.x,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.y,-l),k),d)),addRN(l,divideRN(mulRN(addRN(c.z,-l),k),d)));}
+ if(low<0.){for(uint i=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),l),max(addRN(l,-low),1e-10)));}}
+ if(high>1.){for(uint i=0u;i<3u;i=i+1u){c[i]=addRN(l,divideRN(mulRN(addRN(c[i],-l),addRN(1.,-l)),max(addRN(high,-l),1e-10)));}}
  return c;
 }
 float maskLumRN(vec3 c){return clamp(addRN(addRN(mulRN(c.x,0.2126),mulRN(c.y,0.7152)),mulRN(c.z,0.0722)),0.,1.);}
@@ -279,8 +279,6 @@ float distanceField(vec2 p){vec2 q=decodePoint(at(sourceB,p,u[2]));return q.x<0.
 // BEGIN GENERATED MATERIAL MATH
 uint materialSelect(uint a,uint b,bool s){return s?b:a;}
 int materialSelect(int a,int b,bool s){return s?b:a;}
-float materialSelect(float a,float b,bool s){return s?b:a;}
-vec4 materialSelect(vec4 a,vec4 b,bvec4 s){return vec4(s.x?b.x:a.x,s.y?b.y:a.y,s.z?b.z:a.z,s.w?b.w:a.w);}
 // Independently derived bounded RGBA8 sampling arithmetic. Inputs must satisfy
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
@@ -349,11 +347,13 @@ uint softwareLerpByte(uint a,uint b,uint weight){
  return uint(int(a)+materialSelect(int(rounded),-int(rounded),product<0));
 }
 uvec4 softwareSampleBytes(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy){
- return uvec4(
-  softwareLerpByte(softwareLerpByte(p0.x,p1.x,wx),softwareLerpByte(p2.x,p3.x,wx),wy),
-  softwareLerpByte(softwareLerpByte(p0.y,p1.y,wx),softwareLerpByte(p2.y,p3.y,wx),wy),
-  softwareLerpByte(softwareLerpByte(p0.z,p1.z,wx),softwareLerpByte(p2.z,p3.z,wx),wy),
-  softwareLerpByte(softwareLerpByte(p0.w,p1.w,wx),softwareLerpByte(p2.w,p3.w,wx),wy));
+ uvec4 result=uvec4(0u);
+ for(uint channel=0u;channel<4u;channel=channel+1u){
+  uint top=softwareLerpByte(p0[channel],p1[channel],wx);
+  uint bottom=softwareLerpByte(p2[channel],p3[channel],wx);
+  result[channel]=softwareLerpByte(top,bottom,wy);
+ }
+ return result;
 }
 float softwareNormalizeByte(uint value){return mulRN(float(value),uintBitsToFloat(0x3b808081u));}
 vec4 softwareByteValue(uvec4 value){
@@ -403,14 +403,14 @@ vec4 figmaNormalized4(uvec4 sum){
  return vec4(float(figmaNormalizedResolveSum(sum.x)),float(figmaNormalizedResolveSum(sum.y)),float(figmaNormalizedResolveSum(sum.z)),float(figmaNormalizedResolveSum(sum.w)))/255.;
 }
 uvec4 matPower5(uint m){
- uint value[4]=uint[4](m,0u,0u,0u);
+ uvec4 value=uvec4(m,0u,0u,0u);
  for(uint n=0u;n<4u;n=n+1u){uint carry=0u;for(uint i=0u;i<4u;i=i+1u){uvec2 p=wideMultiply(value[i],m);uint lo=p.x+carry;carry=p.y+materialSelect(0u,1u,lo<p.x);value[i]=lo;}}
- return uvec4(value[0],value[1],value[2],value[3]);
+ return value;
 }
 uint matTop(uvec4 v){if(v.w!=0u){return 96u+highestBit(v.w);}if(v.z!=0u){return 64u+highestBit(v.z);}if(v.y!=0u){return 32u+highestBit(v.y);}return highestBit(v.x);}
 uvec4 matNormalize(uvec4 v,uint top){
- uint shift=127u-top;uint words=shift/32u;uint bits=shift%32u;uint result[4]=uint[4](0u,0u,0u,0u);
- for(uint i=0u;i<4u;i=i+1u){if(i>=words){result[i]=v[i-words]<<bits;if(bits!=0u&&i>words){result[i]=result[i]|(v[i-words-1u]>>(32u-bits));}}}return uvec4(result[0],result[1],result[2],result[3]);
+ uint shift=127u-top;uint words=shift/32u;uint bits=shift%32u;uvec4 result=uvec4(0u);
+ for(uint i=0u;i<4u;i=i+1u){if(i>=words){result[i]=v[i-words]<<bits;if(bits!=0u&&i>words){result[i]=result[i]|(v[i-words-1u]>>(32u-bits));}}}return result;
 }
 int matPowerCompare(uint m,int e,uint alpha){
  if(m==0u){return -1;}uvec4 value=matPower5(m);uint top=matTop(value);uint ae=(alpha>>23u)&255u;uint am=(alpha&0x7fffffu)|materialSelect(0u,0x800000u,ae!=0u);uint atop=highestBit(am);
@@ -784,10 +784,8 @@ vec4 captureTriangle(vec2 p){
   if(pair==0.){continue;}
   vec2 left=p;vec2 right=p;
   float size=u[1][axis+2u];float step=divideRN(1.,size);float uv=divideRN(p[axis],size);
-  float lv=mulRN(divideRN(addRN(mulRN(addRN(uv,-mulRN(step,a)),wa),mulRN(addRN(uv,-mulRN(step,b)),wb)),pair),size);
-  float rv=mulRN(divideRN(addRN(mulRN(addRN(uv,mulRN(step,a)),wa),mulRN(addRN(uv,mulRN(step,b)),wb)),pair),size);
-  left=vec2(materialSelect(left.x,lv,axis==0u),materialSelect(left.y,lv,axis!=0u));
-  right=vec2(materialSelect(right.x,rv,axis==0u),materialSelect(right.y,rv,axis!=0u));
+  left[axis]=mulRN(divideRN(addRN(mulRN(addRN(uv,-mulRN(step,a)),wa),mulRN(addRN(uv,-mulRN(step,b)),wb)),pair),size);
+  right[axis]=mulRN(divideRN(addRN(mulRN(addRN(uv,mulRN(step,a)),wa),mulRN(addRN(uv,mulRN(step,b)),wb)),pair),size);
   vec4 value=addRN4(captureSample(left),captureSample(right));
   sum=vec4(positiveFmaRN(value.x,pair,sum.x),positiveFmaRN(value.y,pair,sum.y),positiveFmaRN(value.z,pair,sum.z),positiveFmaRN(value.w,pair,sum.w));
   weight=addRN(weight,mulRN(2.,pair));
@@ -859,10 +857,10 @@ vec4 analyticGlass(vec2 p){
     float phase=addRN(t,addRN(0.5,-mulRN(float(channel),0.5)));
     if(BYTE_SURFACE){
      vec4 ray=opticalRay(p,field.xy,addRN(1.,mulRN(phase,dispersion)));
-     value=materialSelect(value,vec4(ray[channel]),bvec4(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.w);
+     value[channel]=ray[channel];value.w=max(value.w,ray.w);
     }else{
      vec2 ray=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
-     value=materialSelect(value,vec4(ray.x),bvec4(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.y);
+     value[channel]=ray.x;value.w=max(value.w,ray.y);
     }
    }
    }
@@ -922,7 +920,7 @@ vec4 materialGlass(vec2 p){
     float phase=addRN(tt,addRN(0.5,-mulRN(float(ch),0.5)));
     float s=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     vec4 ray=materialSample(p,vec2(mulRN(nx,s),mulRN(ny,s)));
-    val=materialSelect(val,vec4(ray[ch]),bvec4(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
+    val[ch]=ray[ch];val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4(weight)));
    weights=addRN(weights,weight);
@@ -948,7 +946,7 @@ uint previewByteRound(float value){
 }
 uvec4 previewStraightBytes(vec4 value){
  uvec4 bytes=uvec4(0);bytes.w=previewByteRound(value.w);
- if(value.w>1e-10){bytes=uvec4(previewByteRound(divideRN(value.x,value.w)),previewByteRound(divideRN(value.y,value.w)),previewByteRound(divideRN(value.z,value.w)),bytes.w);}
+ if(value.w>1e-10){for(uint c=0u;c<3u;c=c+1u){bytes[c]=previewByteRound(divideRN(value[c],value.w));}}
  return bytes;
 }
 uint previewCDF(float edge,float lo,float scale){return uint(round(mulRN(clamp(mulRN(addRN(edge,-lo),scale),0.,1.),4096.)));}
@@ -964,13 +962,14 @@ vec4 bytePreview(vec2 point){
    uint wx=previewCDF(float(x+1),lo.x,scale)-previewCDF(float(x),lo.x,scale);
    uint wy=previewCDF(float(y+1),lo.y,scale)-previewCDF(float(y),lo.y,scale);
    uvec4 pixel=previewStraightBytes(at(sourceA,vec2(float(x)+0.5,float(y)+0.5),u[1]));
-   total=uvec4(total.x+((pixel.x*pixel.w+127u)/255u)*wx*wy,total.y+((pixel.y*pixel.w+127u)/255u)*wx*wy,total.z+((pixel.z*pixel.w+127u)/255u)*wx*wy,total.w+pixel.w*wx*wy);
+   for(uint c=0u;c<3u;c=c+1u){total[c]=total[c]+((pixel[c]*pixel.w+127u)/255u)*wx*wy;}
+   total.w=total.w+pixel.w*wx*wy;
   }}
-  {uint w0=total.x>>24u;uint t0=total.x&0xffffffu;uint w1=total.y>>24u;uint t1=total.y&0xffffffu;uint w2=total.z>>24u;uint t2=total.z&0xffffffu;uint w3=total.w>>24u;uint t3=total.w&0xffffffu;bytes=uvec4(w0+materialSelect(0u,1u,t0>0x800000u||(t0==0x800000u&&(w0&1u)!=0u)),w1+materialSelect(0u,1u,t1>0x800000u||(t1==0x800000u&&(w1&1u)!=0u)),w2+materialSelect(0u,1u,t2>0x800000u||(t2==0x800000u&&(w2&1u)!=0u)),w3+materialSelect(0u,1u,t3>0x800000u||(t3==0x800000u&&(w3&1u)!=0u)));}
-  if(bytes.w==0u){bytes=uvec4(0);}else{uint q=bytes.w*2u;bytes=uvec4(min(255u,(bytes.x*510u+bytes.w)/q),min(255u,(bytes.y*510u+bytes.w)/q),min(255u,(bytes.z*510u+bytes.w)/q),bytes.w);}
+  for(uint c=0u;c<4u;c=c+1u){uint whole=total[c]>>24u;uint tail=total[c]&0xffffffu;bytes[c]=whole+materialSelect(0u,1u,tail>0x800000u||(tail==0x800000u&&(whole&1u)!=0u));}
+  if(bytes.w==0u){bytes=uvec4(0);}else{for(uint c=0u;c<3u;c=c+1u){bytes[c]=min(255u,(bytes[c]*510u+bytes.w)/(bytes.w*2u));}}
  }
  vec4 result=vec4(bytes)/255.;
- if(u[4].y>0.5){result=vec4(mulRN(result.x,result.w),mulRN(result.y,result.w),mulRN(result.z,result.w),result.w);}
+ if(u[4].y>0.5){for(uint c=0u;c<3u;c=c+1u){result[c]=mulRN(result[c],result.w);}}
  return result;
 }
 // Image addresses are compiled from the same binary64 transforms as CPU
