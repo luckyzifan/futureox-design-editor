@@ -268,6 +268,53 @@ test('createDesktopHostFontSource matches Sketch source fonts from metadata, fon
   }
 })
 
+test('createDesktopHostFontSource resolves canonical aliases, Chinese names, nearest family weights, and preserves unshipped ABeeZee guard', async () => {
+  const doc = sketchHostFontDoc('alias-host-doc', 'SFProText-Semibold')
+  doc.designSystem!.fontSources = {
+    n1: { style: '苹方-简 Medium' },
+    n2: { style: 'Alibaba PuHuiTi-Bold' },
+    n3: { style: 'HarmonyOS_Sans_SC_Medium' },
+    n4: { style: 'CustomBrand-DemiBold' },
+    n5: { style: 'ABeeZee-Bold' },
+  }
+
+  const fonts: DesktopFont[] = [
+    { id: 'sf-reg', family: 'SF Pro', style: 'Regular', postscript: 'SFPro-Regular', index: 0, weight: 400 },
+    { id: 'sf-semi', family: 'SF Pro', style: 'Semibold', postscript: 'SFPro-Semibold', index: 0, weight: 600 },
+    { id: 'pf-med', family: 'PingFang SC', style: 'Medium', postscript: 'PingFangSC-Medium', index: 0, weight: 500 },
+    { id: 'ali-bold', family: 'Alibaba PuHuiTi 2.0', style: 'Bold', postscript: 'AlibabaPuHuiTi-2-85-Bold', index: 0, weight: 700 },
+    { id: 'hm-reg', family: 'HarmonyOS Sans SC', style: 'Regular', postscript: 'HarmonyOS_Sans_SC', index: 0, weight: 400 },
+    { id: 'cb-semi', family: 'CustomBrand', style: 'SemiBold', postscript: 'CustomBrand-SemiBold', index: 0, weight: 600 },
+    { id: 'ab-reg', family: 'ABeeZee', style: 'Regular', postscript: 'ABeeZee-Regular', index: 0, weight: 400 },
+  ]
+  const bridge: NonNullable<DesktopBridge['fonts']> = {
+    async list() {
+      return { status: 'ok', fonts, truncated: false, skippedCollections: 0 }
+    },
+    async read({ id }) {
+      const font = fonts.find(f => f.id === id)
+      if (!font) return { status: 'error', code: 'NOT_FOUND', message: 'missing' }
+      return { status: 'ok', font, data: ABEEZEE_REGULAR_B64, index: 0, sourceIndex: 0, extracted: false }
+    },
+  }
+
+  const source = createDesktopHostFontSource(bridge)
+  const payload = await source(JSON.stringify(doc))
+  const parsed = JSON.parse(payload as string) as Array<{ postscript?: string }>
+  const postscripts = parsed.map(item => item.postscript)
+  expect(postscripts).toEqual(
+    expect.arrayContaining([
+      'SFPro-Semibold',
+      'PingFangSC-Medium',
+      'AlibabaPuHuiTi-2-85-Bold',
+      'HarmonyOS_Sans_SC',
+      'CustomBrand-SemiBold',
+    ]),
+  )
+  // Unshipped ABeeZee-Bold must never silently map to ABeeZee-Regular
+  expect(postscripts).not.toContain('ABeeZee-Regular')
+})
+
 test('WASM preparation channel forwards resolved localFonts on load_document and clears them on owner switch', async () => {
   const ports = new MessageChannel()
   const remote = new VectorEngine()

@@ -1,0 +1,55 @@
+{
+  "family": "PT Serif",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif/OFL.txt",
+      "bytes": 4434,
+      "sha1": "d2da33ea3c2426fdb254658ea714e5c6566e415c",
+      "sha256": "ddf311c28ddf5a5ad9747649837346b67bed9d356789c3072bb27dbce49e514d"
+    },
+    {
+      "file": "PTSerif-Regular.ttf",
+      "upstreamFile": "PT_Serif-Web-Regular.ttf",
+      "style": "Regular",
+      "postscript": "PTSerif-Regular",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif/PT_Serif-Web-Regular.ttf",
+      "bytes": 359048,
+      "sha1": "cc4709ae0d3195bc76b84d2fc0619fbf5bc8872f",
+      "sha256": "a4951fade06ff8f09b7673aa81ffb65a8cd409e24d3289a6dc670bc4dda2557a"
+    },
+    {
+      "file": "PTSerif-Bold.ttf",
+      "upstreamFile": "PT_Serif-Web-Bold.ttf",
+      "style": "Bold",
+      "postscript": "PTSerif-Bold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif/PT_Serif-Web-Bold.ttf",
+      "bytes": 339996,
+      "sha1": "4bd156af504ac636c09ef6ca5a10dc7fa0d272ec",
+      "sha256": "038ba7336bd7ea14f12ad155bed51a4345cac5153275d521dec3ba04021c526e"
+    },
+    {
+      "file": "PTSerif-Italic.ttf",
+      "upstreamFile": "PT_Serif-Web-Italic.ttf",
+      "style": "Italic",
+      "postscript": "PTSerif-Italic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif/PT_Serif-Web-Italic.ttf",
+      "bytes": 375356,
+      "sha1": "c827b6d812498640e85eff92e0cb883aceed65ad",
+      "sha256": "f57e95ff9dc85691a3b2e193f2028db36f6663939a46c0fc4f286d618b80b7ce"
+    },
+    {
+      "file": "PTSerif-BoldItalic.ttf",
+      "upstreamFile": "PT_Serif-Web-BoldItalic.ttf",
+      "style": "Bold Italic",
+      "postscript": "PTSerif-BoldItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ptserif/PT_Serif-Web-BoldItalic.ttf",
+      "bytes": 337580,
+      "sha1": "069cd7532c83168fdd74024db4c663713c7a424c",
+      "sha256": "f003788ba08981eb0988b3557a6f224a53dab49c20e283e8b74d5af3c466f8be"
+    }
+  ]
+}

@@ -18,6 +18,13 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
 
 const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
 
+async function attachBundledSketchFonts(result: ImportedDesign): Promise<void> {
+  const fonts = await matchBundledImportFonts(result.document)
+  if (fonts.changed > 0 && fonts.missing.length === 0 && Array.isArray(result.warnings)) {
+    result.warnings = result.warnings.filter(warning => !warning.includes('fonts without embedded resources'))
+  }
+}
+
 function sketchByteSource(value: unknown): { size: number; read?: () => Promise<ArrayBuffer>; buffer?: ArrayBuffer } {
   if (value instanceof ArrayBuffer) return { size: value.byteLength, buffer: value }
   if (value && typeof value === 'object' && typeof (value as File).arrayBuffer === 'function' && typeof (value as File).size === 'number') {
@@ -56,6 +63,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
       const result = JSON.parse(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
       result.document.id = uid()
       result.document.name = event.data.name || result.document.name
+      await attachBundledSketchFonts(result)
       self.postMessage({ result })
       return
     }
@@ -117,6 +125,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
       result = JSON.parse(format==='sketch-library' ? import_sketch_library_json(bytes) : import_sketch_json(bytes))
       if (format !== 'sketch-library') result.document.id = uid()
       result.document.name = name || result.document.name
+      if (format === 'sketch') await attachBundledSketchFonts(result)
     } else if (format === 'pdf') {
       await initializeKernelModule()
       const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')
