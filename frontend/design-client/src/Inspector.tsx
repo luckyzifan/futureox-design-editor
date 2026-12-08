@@ -48,6 +48,7 @@ import { selectionParentBounds, rotateNode, selectionLocalBounds } from './canva
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } from './rotation-field'
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
+import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
 import {
   applyImageFillMode,
@@ -790,6 +791,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const hasAutoLayout = n.layout !== undefined && n.layout.mode !== 'none'
   const autoLayoutLabel = tr(hasAutoLayout ? '移除自动布局' : '添加自动布局')
   const parents = editor.parentMap(s.doc)
+  const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
+  const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
@@ -940,7 +943,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {proportion}
       {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
         aria-label={locale === 'en' ? 'Scale' : '缩放'}
-        disabled={n.locked || s.busy || editor.interactionActive}
+        disabled={layerLocked || s.busy || editor.interactionActive}
         onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
     </div>
     {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
@@ -1075,7 +1078,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   </>
   return (
     <>
-    <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} aria-label={propertyOwnerLabel(n.name, locale)}>
+    <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
           <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
@@ -1099,7 +1102,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <button
               type="button"
               data-testid="figma-quick-create-component"
-              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || n.locked}
+              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || layerLocked}
               aria-label={tr('创建组件')}
               title={tr('创建组件')}
               onClick={() => void dispatchEditorCommand(editor, 'create-component')}
@@ -1110,7 +1113,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               type="button"
               data-testid="figma-quick-mask"
               aria-pressed={!!n.mask}
-              disabled={s.busy || editor.interactionActive || !!n.instanceOrigin || n.locked || (!n.visible && !n.mask)}
+              disabled={s.busy || editor.interactionActive || !!n.instanceOrigin || layerLocked || (!n.visible && !n.mask)}
               aria-label={tr(n.mask ? '移除蒙版' : '用作蒙版')}
               title={tr(n.mask ? '移除蒙版' : '用作蒙版')}
               onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
@@ -1129,6 +1132,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }}>⋯</button>
         </div>
       </div>
+      <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
@@ -1158,7 +1162,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {angleField}
               <div className="geometry-actions">
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
-                  disabled={s.busy || editor.interactionActive || n.locked}
+                  disabled={s.busy || editor.interactionActive || layerLocked}
                   onClick={() => update(node => rotateNode(node, figmaRotationDegrees(node.transform) + 90,
                     selectionLocalBounds(editor.state.doc, node.id)), '旋转 90°')}><RotateCw size={15} />
                     {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
@@ -1242,10 +1246,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {(n.kind === 'frame' || (sketchStyles && (n.kind === 'text' || n.kind === 'section'))) &&
                 <button type="button" aria-label={tr('调整尺寸以适应内容')}
                 title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() }) : '')}
-                disabled={n.locked || !canFitFrameContents(s.doc, n, sketchStyles)}
+                disabled={layerLocked || !canFitFrameContents(s.doc, n, sketchStyles)}
                 onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={15} /></button>}
               {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
-                disabled={n.locked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
+                disabled={layerLocked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
                 {hasAutoLayout ? <Minus size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
               </button>}
@@ -1943,6 +1947,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
       </div>
+      </fieldset>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>
     {presetFrameId === n.id && presetGate === 'ready' && <FramePresetPanel editor={editor} intent="apply" onClose={() => setPresetFrameId(null)} />}

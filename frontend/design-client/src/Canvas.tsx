@@ -80,6 +80,7 @@ import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
+import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
@@ -454,6 +455,43 @@ function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize, projec
       {knob(handle.index + 4, mid, handle.edgeCursor)}
     </g>
   })
+}
+
+function LockedSelectionChrome({ mode, corners, zoom, project, label, onUnlock }: {
+  mode: 'figma' | 'sketch'
+  corners: readonly Point[]
+  zoom: number
+  project?: (point: Point) => Point
+  label: string
+  onUnlock: () => void
+}) {
+  if (!corners.length) return null
+  if (mode === 'sketch') {
+    return <g data-testid="sketch-lock-handles" pointerEvents="none">
+      {corners.map((corner, index) => {
+        const at = project ? project(corner) : corner
+        const r = project ? 3.5 : 3.5 / zoom
+        return <rect key={index} data-testid="sketch-lock-handle" x={at.x - r} y={at.y - r} width={r * 2} height={r * 2}
+          fill="none" stroke={selectionStroke('sketch')} strokeWidth={project ? 1.25 : 1.25 / zoom} />
+      })}
+    </g>
+  }
+  let x = -Infinity, y = Infinity
+  for (const corner of corners) {
+    if (corner.x > x) x = corner.x
+    if (corner.y < y) y = corner.y
+  }
+  const at = project ? project({ x, y }) : { x, y }
+  const s = project ? 16 : 16 / zoom
+  const pad = project ? 2 : 2 / zoom
+  return <g data-testid="canvas-lock-badge" transform={`translate(${at.x + pad} ${at.y - s - pad})`} style={{ cursor: 'pointer' }}
+    onPointerDown={event => { event.stopPropagation(); event.preventDefault(); onUnlock() }}>
+    <title>{label}</title>
+    <rect width={s} height={s} rx={project ? 3 : 3 / zoom} fill="#ffffff" stroke={SELECTION_BLUE} strokeWidth={project ? 1 : 1 / zoom} />
+    <path fill="none" stroke={SELECTION_BLUE} strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"
+      transform={`translate(${s * 0.18} ${s * 0.12}) scale(${s / 16})`}
+      d="M5 7.2V5.4a3 3 0 0 1 6 0v1.8M3.6 7.2h8.8V13H3.6z" />
+  </g>
 }
 
 function MeasurementGuides({ measurements, labels, zoom, hidden, crisp, testId = 'canvas-measurement', pillPrefix = 'canvas-distance-pill' }: {
@@ -2698,7 +2736,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const preserveFrameContents = !!shortcut.preserveFrameContents
         if (preserveFrameContents && !editableFrameCrop(editor)) return
         e.preventDefault()
-        if (['select', 'scale'].includes(editor.state.tool) && editor.topSelection().length) {
+        if (['select', 'scale'].includes(editor.state.tool) && editor.topSelection().length && !editor.selectionSplitsLocked()) {
           if (mode === 'figma' && !e.repeat) recordShortcutUse(shortcut)
           const command = shortcut.command
           nudge.step(e, preserveFrameContents ? '裁切画框' : '键盘调整图层尺寸',
@@ -2759,6 +2797,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           }, '微移矢量节点'))
         } else if (!editor.state.selection.length) {
           // Mac Figma: Arrow and Shift+Arrow with nothing selected do not pan.
+        } else if (editor.selectionSplitsLocked()) {
+          // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
         } else if (editor.topSelection().length) {
           const stackMove = mode === 'sketch' ? sketchStackArrowPlan(editor, e.key, e.shiftKey) : undefined
           if (stackMove) {
@@ -3389,6 +3429,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         dragKind = 'marquee'
         setRubber({ ...p, width: 0, height: 0 })
       }
+    }
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && editor.selectionSplitsLocked()) {
+      if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
+      return
     }
     const sourceDocument=editor.state.doc,sourceParents=editor.parentMap(sourceDocument)
     const sourceEntries=sourceDocument===state.doc?entries:scene(sourceDocument,s.page)
@@ -5097,7 +5141,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           })
         }).map(entry => ({ id: entry.id, name: editor.state.doc.nodes[entry.id].name,
           locked: entry.locked || !interactivePath(editor.state.doc, editor.state.page, entry.id, false, parents).length }))
-        if (uiMode === 'sketch' && e.shiftKey) {
+        if (opensDirectLayerPicker(uiMode, e, shortcutPlatform())) {
           setLayerMenuPreview(null)
           setContextMenu(candidates.length ? {
             x: e.clientX, y: e.clientY, worldPoint: point, candidates, origin: 'canvas', layerPickerOnly: true,
@@ -5789,7 +5833,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
           {selectionChromeOn && (
-            <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={chromeSelected.length}>
+            <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined} data-selection-count={chromeSelected.length}>
               {uiMode === 'sketch' && chromeDocument === state.doc && state.sketchColorHover?.map(id => {
                 const entry = chromeScene.entry(id)
                 const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
@@ -5849,6 +5893,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 shapeRendering="crispEdges"
                 pointerEvents="none"
               />}
+              {zoom <= 16 && showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
+                corners={spatialOutline ?? drawnCorners} zoom={zoom} label={locale === 'en' ? 'Unlock' : '解锁图层'}
+                onUnlock={() => {
+                  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+                  void dispatchEditorCommand(editor, 'unlock-selection')
+                }} />}
               <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} />
               {zoom <= 16 && showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
@@ -6142,7 +6192,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         {zoom > 16 && selectionChromeOn && (() => {
           const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
           return (
-            <g className="selection selection-screen-chrome" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={chromeSelected.length}>
+            <g className="selection selection-screen-chrome" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined} data-selection-count={chromeSelected.length}>
               {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
                 const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
                 if (!geometric?.length) return null
@@ -6168,6 +6218,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 shapeRendering="crispEdges"
                 pointerEvents="none"
               />}
+              {showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
+                corners={spatialOutline ?? drawnCorners} zoom={zoom} project={toScreen}
+                label={locale === 'en' ? 'Unlock' : '解锁图层'}
+                onUnlock={() => {
+                  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+                  void dispatchEditorCommand(editor, 'unlock-selection')
+                }} />}
               {showTransformHandles && drawnHandles.map(h => {
                 const a = toScreen(h.point), b = toScreen(h.next)
                 return <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
