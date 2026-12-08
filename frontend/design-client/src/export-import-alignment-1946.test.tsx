@@ -170,8 +170,11 @@ test('#1946: AllAssetsExport shows checkerboard thumbnails, pixel dimensions, la
 
   const folderBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('导出到文件夹'))!
   expect(folderBtn).toBeDefined()
-  await act(async () => folderBtn.click())
-  expect(exportAssetsDirectory).toHaveBeenCalledOnce()
+  await act(async () => {
+    folderBtn.click()
+    await vi.waitFor(() => expect(exportAssetsDirectory).toHaveBeenCalledOnce())
+  })
+  expect(document.body.textContent).toContain('已导出 1 个文件')
 })
 
 test('#1946: embedded raster admission includes HEIC alongside PNG, JPEG, WebP, GIF, and TIFF', () => {
