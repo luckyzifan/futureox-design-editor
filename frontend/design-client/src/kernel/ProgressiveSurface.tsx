@@ -9,7 +9,7 @@ import { shouldUseExactCpuFallback } from './cpu-fallback'
 import { renderFailureFields } from './render-failure-telemetry'
 import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmFigCanvas } from './fig-canvas-warmup'
@@ -18,6 +18,7 @@ import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage
 import { recordRenderDiagnostic, renderDiagnosticError, renderDiagnostics } from './render-diagnostics'
 import type { BackendPreference } from './gpu/types'
 import type { ColorPresenter } from './color-presenter'
+import { FloatDisplayError, floatDisplayFailureReason } from './float-canvas-configuration'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRingsFromHost } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
@@ -163,7 +164,10 @@ function displayOwner(): DisplayOwner {
     async acquire(canvas) {
       if (disposed) throw new Error('Display closed')
       root ??= import('./color-presenter').then(async ({ ColorPresenter }) => {
-        const presenter = await ColorPresenter.create(document.createElement('canvas'))
+        const presenter = await ColorPresenter.create(
+          document.createElement('canvas'),
+          renderExecutionPolicy.hdrCompositing,
+        )
         if (disposed) {
           presenter.dispose()
           throw new Error('Display closed')
@@ -198,6 +202,7 @@ const Tile = memo(function Tile({
   onReady,
   onGone,
   onError,
+  onDisplayFailure,
   frame,
   active,
   layer,
@@ -213,6 +218,7 @@ const Tile = memo(function Tile({
   onReady: (id: string, serial: number, managed: boolean) => void
   onGone: (id: string, serial: number) => void
   onError: (id: string, serial: number, message: string) => void
+  onDisplayFailure: (error: FloatDisplayError) => void
   frame: DisplayFrame | null
   active: boolean
   /** Completed-frame base, coarse fill, and current precision respectively. */
@@ -292,9 +298,10 @@ const Tile = memo(function Tile({
         }
       } catch (error) {
         releasePresenter()
-        if (alive) onError(tile.key, tile.serial, color
-          ? `精确浮点瓦片显示失败，保留上一完整画布：${String(error)}`
-          : String(error))
+        if (alive) {
+          if (color && error instanceof FloatDisplayError) onDisplayFailure(error)
+          else onError(tile.key, tile.serial, color ? '精确浮点瓦片绘制失败' : String(error))
+        }
       } finally {
         if (!alive) releasePresenter()
       }
@@ -304,7 +311,7 @@ const Tile = memo(function Tile({
       onGone(tile.key, tile.serial)
       releasePresenter()
     }
-  }, [tile, color, owner, onReady, onGone, onError, publishLod])
+  }, [tile, color, owner, onReady, onGone, onError, onDisplayFailure, publishLod])
   return (
     <>
       {underlay && (
@@ -380,7 +387,7 @@ const Tile = memo(function Tile({
   if (
     prev.locale !== next.locale || prev.tile !== next.tile || prev.color !== next.color || prev.owner !== next.owner ||
     prev.onReady !== next.onReady || prev.onGone !== next.onGone ||
-    prev.onError !== next.onError || prev.publishLod !== next.publishLod ||
+    prev.onError !== next.onError || prev.onDisplayFailure !== next.onDisplayFailure || prev.publishLod !== next.publishLod ||
     prev.active !== next.active || prev.layer !== next.layer
   )
     return false
@@ -418,14 +425,23 @@ export function ProgressiveSurfaceImpl(
     import.meta.env.VITE_DESIGN_ACTIVE_GESTURE_PRIORITY!=='0'&&import.meta.env.VITE_DESIGN_RETAINED_INPUT_PRIORITY!=='0')&&!!props.interaction?.active&&
     props.interaction.document===doc&&!!props.interaction.control.current?.blocksCanvasRefinement?.(doc,props.interaction.selection,view)
   const capability = useDisplayCapability()
+  const [rejectedDisplay, setRejectedDisplay] = useState<{ capability: string; reason: string }>()
+  const displayFallback = rejectedDisplay?.capability === capability ? rejectedDisplay.reason : undefined
+  const rejectDisplay = useCallback((error: FloatDisplayError) => {
+    setRejectedDisplay(previous => previous?.capability === capability ? previous
+      : { capability, reason: floatDisplayFailureReason(error) })
+  }, [capability])
   // HDR presentation follows the pinned host policy (default off). Managed
-  // computation remains linear; with HDR off its final tiles arrive as encoded
-  // SDR bytes, so no float display payload or managed presenter is requested.
-  const hdrCompositing = renderExecutionPolicy.hdrCompositing
+  // computation stays linear. A display rejection restarts the viewport with
+  // encoded SDR output so tiles from the two display modes never mix.
+  const hdrCompositing = renderExecutionPolicy.hdrCompositing && !displayFallback
   const previewPrecision = JSON.stringify([renderExecutionPolicy.desktopFullMath, renderExecutionPolicy.desktopDisplay,
-    renderExecutionPolicy.hdrCompositing, renderExecutionPolicy.imageMips, renderExecutionPolicy.imageAtlas])
-  const singleCanvas = typeof WebGL2RenderingContext !== 'undefined' && !(hdrCompositing && doc.colorManagement)
-  const displayCapability = hdrCompositing && doc.colorManagement ? capability : undefined
+    hdrCompositing, renderExecutionPolicy.imageMips, renderExecutionPolicy.imageAtlas])
+  // Keep the mounted presentation surface during the format transition so
+  // the previous complete tile set can cover the new viewport.
+  const singleCanvas = typeof WebGL2RenderingContext !== 'undefined' &&
+    !(renderExecutionPolicy.hdrCompositing && doc.colorManagement)
+  const displayCapability = renderExecutionPolicy.hdrCompositing && doc.colorManagement ? capability : undefined
   const latestContext = useRef(props)
   latestContext.current = props
   const overviewPresentation = useRef<ProjectedPageOverview | undefined>(undefined)
@@ -2132,6 +2148,7 @@ export function ProgressiveSurfaceImpl(
               pixelPreview: props.pixelPreview || undefined,
               rasterProfile,
               tileViewport: ordered,
+              sdrTilePresentation: doc.colorManagement && displayFallback ? true : undefined,
               ...(clippedCommit && !prefetchOnly ? { clippedCommitTiles: true } : {}),
               ...(prefetchOnly ? {} : { tileFillPriorities: ordered.map(tile => priorities.get(tile)!) }),
               tilePrepareViewport: import.meta.env.VITE_DESIGN_PREPARE_CACHE === '0' ? undefined :
@@ -4267,6 +4284,7 @@ export function ProgressiveSurfaceImpl(
         data-viewport-preview-tiles={visible.filter(tile=>tile.viewportPreview&&cachedPreviewTile(tile)).length}
         data-native-capture-tiles={visible.filter(tile=>tile.nativeCapture&&ready.current.has(tile.key)).length}
         data-display-mode={singleCanvas ? 'single-gpu-canvas' : 'managed-tiles'}
+        data-display-fallback={doc.colorManagement ? displayFallback : undefined}
         data-revision={displayed?.revision || 0}
         data-camera-x={displayed?.view.x ?? view.x}
         data-camera-y={displayed?.view.y ?? view.y}
@@ -4481,6 +4499,7 @@ export function ProgressiveSurfaceImpl(
               onReady={readyHandler}
               onGone={goneHandler}
               onError={errorHandler}
+              onDisplayFailure={rejectDisplay}
               frame={displayed}
               active={props.visible !== false && (fineVisible || baseVisible || lodVisible || cachedVisible || sharperVisible)}
               layer={fineVisible ? 3 : sharperVisible ? 2.5 : cachedVisible ? 2 : lodVisible ? 1 : 0}

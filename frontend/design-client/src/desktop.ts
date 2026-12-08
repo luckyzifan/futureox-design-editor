@@ -457,7 +457,21 @@ export interface DesktopBridge {
   }
   readonly plugins?: PluginBridge
   readonly documentCapacity?: Readonly<{ memoryBytes: number }>
-  readonly renderPolicy: Readonly<{ cpuOnly: boolean; gpuWorkingBudgetMiB?: number }>
+  readonly renderPolicy: Readonly<{
+    cpuOnly: boolean
+    /** Host launch configuration for HDR/float display payloads. Defaults off;
+     * a renderer or document can never enable it. */
+    hdrDisplay?: boolean
+    /** Zero-content primary display capability read by the host process. A
+     * recognized color space replaces the CSS gamut query; bit depths are
+     * advisory (see `host-display-policy.ts`). */
+    display?: Readonly<{
+      colorSpace?: 'srgb' | 'display-p3'
+      depthPerComponent?: number
+      colorDepth?: number
+    }>
+    gpuWorkingBudgetMiB?: number
+  }>
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
   readonly gpuColdStartFallbackMs?: number
