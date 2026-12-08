@@ -1,5 +1,6 @@
 // Desktop vector editing proof for issue #1928. Pass --webgpu for GPU presentation.
 import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,8 +14,10 @@ const { _electron, expect } = requireClient('@playwright/test')
 const electronBinary = requireDesktop('electron')
 const webgpu = process.argv.includes('--webgpu')
 const primaryKey = process.platform === 'darwin' ? 'Meta' : 'Control'
+const artifactDirectory = process.env.FUTUREOX_VECTOR_TEST_ARTIFACT_DIR?.trim()
 
 await assertCurrentDesktopBuild(desktopDir)
+if (artifactDirectory) await mkdir(artifactDirectory, { recursive: true })
 const scratch = await createTestScratch('vector-edit-1928-')
 const pageErrors = []
 let app
@@ -269,13 +272,12 @@ try {
   await expect.poll(async () => (await state()).pageChildren.length).toBe(beforeIds.length)
   console.log('[PASS] rotate copies preview follows the center and commits one undo step')
   assert.deepEqual(pageErrors, [])
-  await page.screenshot({ path: '/opt/cursor/artifacts/vector-edit-depth-1928.png' })
-  console.log('[PASS] screenshot /opt/cursor/artifacts/vector-edit-depth-1928.png')
+  if (artifactDirectory) await page.screenshot({ path: path.join(artifactDirectory, 'vector-edit-depth-1928.png') })
 } catch (error) {
   failed = error
   try {
-    const shot = app && await app.firstWindow()
-    if (shot) await shot.screenshot({ path: '/opt/cursor/artifacts/vector-edit-depth-1928-failed.png' })
+    const shot = artifactDirectory && app && await app.firstWindow()
+    if (shot) await shot.screenshot({ path: path.join(artifactDirectory, 'vector-edit-depth-1928-failed.png') })
   } catch { /* The window may already be gone. */ }
   throw error
 } finally {
