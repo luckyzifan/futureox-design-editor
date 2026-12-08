@@ -1,0 +1,138 @@
+import { afterEach, describe, expect, test } from 'vitest'
+import { Editor } from './engine'
+import { blank, node, paint, type Paint } from './model'
+import {
+  applyImageFillMode,
+  canFillNodeWithPlacedImage,
+  clearPlaceImageQueue,
+  closeImageCrop,
+  consumeNextPlaceImage,
+  enqueuePlaceImages,
+  fillNodeWithPlacedImage,
+  IMAGE_ADJUST_FIELDS,
+  imageCropSnapshot,
+  imageFillMode,
+  isPlaceQueueCurrent,
+  placeImageAtPoint,
+  placeImageInRect,
+  placeImageSnapshot,
+  requestImageCrop,
+  resizeCropBounds,
+  updateImageAdjustField,
+} from './image-editing'
+
+const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
+
+const editors: Editor[] = []
+afterEach(() => {
+  closeImageCrop()
+  clearPlaceImageQueue()
+  editors.splice(0).forEach(e => e.dispose())
+})
+
+function makeEditor() {
+  const doc = blank('ImageEditing')
+  const rect = node('rectangle', 20, 30, 200, 120)
+  rect.fills = [{ ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'cover' }]
+  doc.nodes[rect.id] = rect
+  doc.pages[0].children = [rect.id]
+  const editor = new Editor(doc)
+  editor.select([rect.id])
+  editors.push(editor)
+  return { editor, rect }
+}
+
+describe('image-editing (#1927)', () => {
+  test('4-state Fill/Fit/Crop/Tile mode transitions keep canonical Paint fields clean', () => {
+    const base: Paint = { ...paint('#ffffff'), kind: 'image', image: PNG_1X1, fit: 'cover' }
+    expect(imageFillMode(base)).toBe('fill')
+
+    const fit = applyImageFillMode(base, 'fit')
+    expect(fit.fit).toBe('contain')
+    expect(fit.tile).toBeUndefined()
+    expect(fit.transform).toBeUndefined()
+    expect(imageFillMode(fit)).toBe('fit')
+
+    const tile = applyImageFillMode(fit, 'tile')
+    expect(tile.tile?.mode).toBe('grid')
+    expect(tile.transform).toBeUndefined()
+    expect(imageFillMode(tile)).toBe('tile')
+
+    const crop = applyImageFillMode(tile, 'crop')
+    expect(crop.tile).toBeUndefined()
+    expect(imageFillMode(crop, true)).toBe('crop')
+
+    const fill = applyImageFillMode({ ...crop, transform: [2, 0, 0, 2, -0.5, -0.5] }, 'fill')
+    expect(fill.fit).toBe('cover')
+    expect(fill.transform).toBeUndefined()
+    expect(fill.tile).toBeUndefined()
+    expect(imageFillMode(fill)).toBe('fill')
+  })
+
+  test('7-slider image adjustments clamp [-100, 100] and remove identity object when reset to 0', () => {
+    expect(IMAGE_ADJUST_FIELDS.map(f => f.key)).toEqual([
+      'exposure', 'contrast', 'color', 'temperature', 'tint', 'highlights', 'shadows',
+    ])
+    const edited = updateImageAdjustField(undefined, 'color', 45)
+    expect(edited?.color).toBeCloseTo(0.45)
+    const clamped = updateImageAdjustField(edited, 'exposure', 250)
+    expect(clamped?.exposure).toBe(1)
+    const backZero = updateImageAdjustField(updateImageAdjustField(clamped, 'exposure', 0), 'color', 0)
+    expect(backZero).toBeUndefined()
+  })
+
+  test('interactive crop box handles clamp strictly within node bounds', () => {
+    const start = { x: 20, y: 10, width: 100, height: 80 }
+    expect(resizeCropBounds(start, 'nw', -50, -50, 200, 120)).toEqual({ x: 0, y: 0, width: 120, height: 90 })
+    expect(resizeCropBounds(start, 'se', 500, 500, 200, 120)).toEqual({ x: 20, y: 10, width: 180, height: 110 })
+    expect(resizeCropBounds(start, 'e', -200, 0, 200, 120, 4)).toEqual({ x: 20, y: 10, width: 4, height: 80 })
+    expect(resizeCropBounds(start, 'move', 200, -50, 200, 120)).toEqual({ x: 100, y: 0, width: 100, height: 80 })
+  })
+
+  test('image crop session rejects non-image or locked nodes and tracks valid image nodes', () => {
+    const { editor, rect } = makeEditor()
+    expect(requestImageCrop(editor, rect.id)).toBe(true)
+    expect(imageCropSnapshot()?.nodeId).toBe(rect.id)
+    closeImageCrop()
+    expect(imageCropSnapshot()).toBeNull()
+
+    editor.update([rect.id], n => { n.locked = true }, 'lock')
+    expect(requestImageCrop(editor, rect.id)).toBe(false)
+  })
+
+  test('batch place-image queue places sequential images, supports drag rect and filling existing shape with undo', () => {
+    const { editor, rect } = makeEditor()
+    const items = [
+      { uri: PNG_1X1, width: 320, height: 240, name: 'hero.png' },
+      { uri: PNG_1X1, width: 120, height: 80, name: 'card.png' },
+      { uri: PNG_1X1, width: 64, height: 64, name: 'avatar.png' },
+    ]
+    expect(enqueuePlaceImages(editor, items)).toBe(true)
+    expect(isPlaceQueueCurrent(editor, placeImageSnapshot())).toBe(true)
+    expect(placeImageSnapshot().total).toBe(3)
+
+    const first = consumeNextPlaceImage()!
+    const id1 = placeImageAtPoint(editor, first, { x: 400, y: 300 })
+    expect(id1).toBeTruthy()
+    expect(editor.state.doc.nodes[id1!].name).toBe('hero')
+    expect(editor.state.doc.nodes[id1!].width).toBe(320)
+    expect(editor.state.doc.nodes[id1!].height).toBe(240)
+
+    const second = consumeNextPlaceImage()!
+    const id2 = placeImageInRect(editor, second, { x: 10, y: 10, width: 150, height: 90 })
+    expect(id2).toBeTruthy()
+    expect(editor.state.doc.nodes[id2!].width).toBe(150)
+    expect(editor.state.doc.nodes[id2!].height).toBe(90)
+
+    const third = consumeNextPlaceImage()!
+    const targetShape = node('rectangle', 500, 500, 80, 80)
+    editor.change('add shape', doc => { doc.nodes[targetShape.id] = targetShape; doc.pages[0].children.push(targetShape.id) })
+    expect(canFillNodeWithPlacedImage(editor.state.doc.nodes[targetShape.id])).toBe(true)
+    expect(fillNodeWithPlacedImage(editor, targetShape.id, third)).toBe(true)
+    expect(editor.state.doc.nodes[targetShape.id].fills.some(f => f.kind === 'image' && f.image === PNG_1X1)).toBe(true)
+    expect(placeImageSnapshot().items).toHaveLength(0)
+
+    editor.undo()
+    expect(editor.state.doc.nodes[targetShape.id].fills.some(f => f.kind === 'image')).toBe(false)
+  })
+})
