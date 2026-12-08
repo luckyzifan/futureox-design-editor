@@ -705,9 +705,10 @@ test('resident prefix scratch stays owned across submitted frames and samples co
   } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
-test('prefix counter readback and console logging stay off by default when GPU diagnostics are disabled', async () => {
+test('HDR prefix counter readback stays off when diagnostics are disabled', async () => {
   const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
   const resident = await residentPrefixBoundary(true)
+  resident.driver.hdr = true
   try {
     for (let i = 0; i < 4; i++) await resident.finish()
     expect(resident.driver.completedResourceEpoch).toBe(4)
@@ -718,6 +719,7 @@ test('prefix counter readback and console logging stay off by default when GPU d
     expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
   } finally { await resident.close() }
   const nonresident = await residentPrefixBoundary(false)
+  nonresident.driver.hdr = true
   try {
     await nonresident.finish()
     expect(nonresident.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
@@ -727,6 +729,16 @@ test('prefix counter readback and console logging stay off by default when GPU d
     expect(nonresident.driver.scratchBytes).toBe(0)
     expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
   } finally { await nonresident.close() }
+})
+
+test('the SDR prefix path retains its original counter and release sequence', async () => {
+  const f = await residentPrefixBoundary(false)
+  try {
+    await f.finish()
+    expect(f.prefix.encodeCountersReadback).toHaveBeenCalledOnce()
+    expect(f.prefix.readCounters).toHaveBeenCalledOnce()
+    expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
+  } finally { await f.close() }
 })
 
 test.each(['negative-control', 'nonresident'] as const)('%s preserves the original prefix completion and release', async mode => {
