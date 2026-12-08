@@ -163,7 +163,7 @@ import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
-import { blank, blankForLocale, demo, uid, copyName, type DesignDocument } from './model'
+import { blankForLocale, demo, uid, copyName, type DesignDocument } from './model'
 import {
   localOpen,
   localList,
