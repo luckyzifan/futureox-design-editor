@@ -459,6 +459,8 @@ export interface DesktopBridge {
   /** Desktop motion encode. Absent on the web. Never includes a filesystem path. */
   readonly videoEncode?: VideoEncodeBridge
   nativeRenderStats?(): Promise<string | null>
+  /** Shows the local document library in the OS file manager. No path is returned. */
+  revealWorkspaceLibrary?(request?: { id?: string }): Promise<DesktopResult>
   listCatalog(): Promise<DesktopResult<{ projects: CatalogProject[]; directories: CatalogDirectory[]; files: CatalogFile[] }>>
   selectCatalogDirectory(): Promise<DesktopResult<{ project: CatalogProject; directory: CatalogDirectory }>>
   scanCatalogDirectory(request: { directoryHandle: string }): Promise<DesktopResult<{ directoryId: string; files: CatalogFile[]; truncated: boolean }>>

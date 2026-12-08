@@ -26,9 +26,9 @@ beforeEach(async()=>{
 })
 afterEach(async()=>{await act(async()=>root.unmount());editor.dispose();dom.window.close();vi.unstubAllGlobals()})
 function RetainedEditor(){useState(()=>{mounts++;return 0});return <div data-testid="editor-retained">Canvas retained</div>}
-function Harness({ready=true,startupError,chooseLayout=false}:{ready?:boolean;startupError?:string;chooseLayout?:boolean}){
+function Harness({ready=true,startupError,chooseLayout=false,onCreateTemplate,libraries}:{ready?:boolean;startupError?:string;chooseLayout?:boolean;onCreateTemplate?:(id:string)=>Promise<boolean>;libraries?:{id:string;name:string}[]}){
  const [home,setHome]=useState(true),[showSettings,setShowSettings]=useState(false)
- return <div className={home?'home-route-active':''}><header><button type="button" onClick={()=>setHome(true)}>首页</button></header><main className="editor-workspace"><HomeCanvasGate home={home}><RetainedEditor/></HomeCanvasGate></main>{home&&<LocalHome source={source} ready={ready} startupError={startupError} currentName={editor.state.doc.name} chooseLayout={chooseLayout} onResume={()=>setHome(false)} onNew={onNew} onOpenFile={onOpenFile} onSettings={()=>{settings();setShowSettings(true)}}/>}{showSettings&&<SettingsDialog editor={editor} onClose={()=>setShowSettings(false)}/>}<footer>Footer</footer></div>
+ return <div className={home?'home-route-active':''}><header><button type="button" onClick={()=>setHome(true)}>首页</button></header><main className="editor-workspace"><HomeCanvasGate home={home}><RetainedEditor/></HomeCanvasGate></main>{home&&<LocalHome source={source} ready={ready} startupError={startupError} currentName={editor.state.doc.name} chooseLayout={chooseLayout} libraries={libraries} onResume={()=>setHome(false)} onNew={onNew} onOpenFile={onOpenFile} onCreateTemplate={onCreateTemplate} onSettings={()=>{settings();setShowSettings(true)}}/>}{showSettings&&<SettingsDialog editor={editor} onClose={()=>setShowSettings(false)}/>}<footer>Footer</footer></div>
 }
 async function render(ready=true){await act(async()=>{root.render(<Harness ready={ready}/>);await Promise.resolve()})}
 const button=(text:string)=>[...document.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.includes(text))!
@@ -121,7 +121,7 @@ test('per-entry menu opens from the corner button and from right-click, then ope
  source={...source,ops:ops()};await render()
  await act(async()=>entryMenu('Alpha').click())
  expect(document.querySelector('[role="menu"]')?.getAttribute('aria-label')).toBe('文档操作 · Alpha')
- expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','重命名','创建副本','移入回收站'])
+ expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','重命名','创建副本','添加星标','移入回收站'])
  await act(async()=>menuItem('打开').click())
  expect(source.open).toHaveBeenCalledWith('a');expect(home()).toBeNull()
  await act(async()=>root.render(<Harness/>));await act(async()=>button('首页').click());expect(home()).not.toBeNull()
@@ -167,7 +167,9 @@ test('sort toggle reorders by name while staying on Home; entries without ops hi
  await act(async()=>button('最近修改').click())
  expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha'])
  source={kind:'web-local',list:vi.fn(async()=>records),open:vi.fn(async()=>true)};await act(async()=>root.render(<Harness/>))
- expect(document.querySelector('.local-home-entry-menu')).toBeNull();expect(document.querySelector('[role="menu"]')).toBeNull()
+ await act(async()=>entryMenu('Alpha').click())
+ expect([...document.querySelectorAll('[role="menuitem"]')].map(b=>b.textContent)).toEqual(['打开','添加星标'])
+ expect(document.querySelector('[role="menuitem"]')?.textContent).not.toBe('重命名')
 })
 test('desktop workspace Home transitions from loading status to ready without alert banners',async()=>{
  source={kind:'desktop-workspace',list:vi.fn(async()=>records),open:vi.fn(async()=>true),ops:ops()}
@@ -180,4 +182,97 @@ test('desktop workspace Home transitions from loading status to ready without al
  expect(document.querySelector('.local-home-error')).toBeNull()
  expect((document.querySelector('[data-testid="home-new-design"]') as HTMLButtonElement).disabled).toBe(false)
  expect([...document.querySelectorAll('.local-home-file strong')].map(n=>n.textContent)).toEqual(['Beta','Alpha'])
+})
+
+const names = () => [...document.querySelectorAll('.local-home-file strong')].map(node => node.textContent)
+test('sort direction and format filter narrow the same recent list', async () => {
+ source = { kind: 'web-local', list: vi.fn(async () => [...records, { id: 's', name: 'Poster.sketch', revision: 1, updatedAt: 500, deleted: false }, { id: 'f', name: 'Board.fig', revision: 1, updatedAt: 400, deleted: false }]), open: vi.fn(async () => true) }
+ await render()
+ expect(names()).toEqual(['Beta', 'Alpha', 'Poster.sketch', 'Board.fig'])
+ await act(async () => button('降序').click())
+ expect(names()).toEqual(['Board.fig', 'Poster.sketch', 'Alpha', 'Beta'])
+ await act(async () => button('名称').click())
+ expect(names()).toEqual(['Alpha', 'Beta', 'Board.fig', 'Poster.sketch'])
+ await act(async () => button('升序').click())
+ expect(names()).toEqual(['Poster.sketch', 'Board.fig', 'Beta', 'Alpha'])
+ const select = document.querySelector<HTMLSelectElement>('[aria-label="文件格式"]')!
+ await act(async () => { select.value = 'sketch'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+ expect(names()).toEqual(['Poster.sketch'])
+ await act(async () => { select.value = 'fd'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+ expect(names()).toEqual(['Beta', 'Alpha'])
+})
+
+test('right-click menu follows the cursor and the corner button keeps its own anchor', async () => {
+ source = { ...source, ops: ops() }
+ await render()
+ const entry = [...document.querySelectorAll('.local-home-entry')].find(node => node.textContent?.includes('Alpha'))!
+ await act(async () => entry.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 180 })))
+ const menu = document.querySelector<HTMLElement>('[role="menu"]')!
+ expect(menu.dataset.anchor).toBe('cursor')
+ expect(menu.style.left).toBe('320px')
+ expect(menu.style.top).toBe('180px')
+ await act(async () => entryMenu('Alpha').click())
+ expect(document.querySelector<HTMLElement>('[role="menu"]')!.dataset.anchor).toBe('button')
+ expect(document.querySelector<HTMLElement>('[role="menu"]')!.style.left).toBe('')
+})
+
+test('stars, folders and trash are separate sections over the same designs', async () => {
+ const entryOps = { ...ops(), restore: vi.fn(async () => true) }
+ source = { ...source, ops: entryOps }
+ await render()
+ await act(async () => button('星标').click())
+ expect(document.querySelector('.local-home-empty')?.textContent).toContain('还没有星标')
+ await act(async () => button('最近').click())
+ await act(async () => entryMenu('Alpha').click())
+ await act(async () => menuItem('添加星标').click())
+ await act(async () => button('星标').click())
+ expect(names()).toEqual(['Alpha'])
+ await act(async () => button('项目 / 文件夹').click())
+ await act(async () => button('新建文件夹').click())
+ const input = document.querySelector<HTMLInputElement>('[aria-label="文件夹名称"]')!
+ Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'Client')
+ await act(async () => { input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+ await act(async () => button('Client').click())
+ expect(document.querySelector('.local-home-empty')?.textContent).toContain('还没有设计')
+ await act(async () => button('全部文件夹').click())
+ await act(async () => button('最近').click())
+ await act(async () => entryMenu('Alpha').click())
+ await act(async () => menuItem('移动到文件夹 · Client').click())
+ await act(async () => button('草稿').click())
+ expect(names()).toEqual(['Beta'])
+ await act(async () => button('项目 / 文件夹').click())
+ await act(async () => button('Client').click())
+ expect(names()).toEqual(['Alpha'])
+ await act(async () => button('回收站').click())
+ expect(names()).toEqual(['Trashed'])
+ await act(async () => entryMenu('Trashed').click())
+ await act(async () => menuItem('恢复').click())
+ expect(entryOps.restore).toHaveBeenCalledExactlyOnceWith('c', 2)
+})
+
+test('multi-select trashes every selected design once', async () => {
+ const entryOps = ops()
+ source = { ...source, ops: entryOps }
+ await render()
+ const box = (name: string) => document.querySelector<HTMLInputElement>(`[aria-label="选择 ${name}"]`)!
+ await act(async () => box('Alpha').click())
+ await act(async () => box('Beta').click())
+ await act(async () => document.querySelector<HTMLButtonElement>('.local-home-batch button')!.click())
+ expect(entryOps.trash).toHaveBeenCalledTimes(2)
+ expect(entryOps.trash).toHaveBeenCalledWith('a', 1)
+ expect(entryOps.trash).toHaveBeenCalledWith('b', 3)
+})
+
+test('a starter template and the open design libraries use the home sections', async () => {
+ const onCreateTemplate = vi.fn(async () => true)
+ await act(async () => { root.render(<Harness onCreateTemplate={onCreateTemplate} libraries={[{ id: 'lib', name: 'Team Kit' }]} />); await Promise.resolve() })
+ await act(async () => button('模板').click())
+ await act(async () => document.querySelector<HTMLButtonElement>('[data-home-template="ios"]')!.click())
+ expect(onCreateTemplate).toHaveBeenCalledExactlyOnceWith('ios')
+ expect(home()).toBeNull()
+ await act(async () => { root.render(<Harness libraries={[{ id: 'lib', name: 'Team Kit' }]} />); await Promise.resolve() })
+ await act(async () => button('首页').click())
+ await act(async () => button('组件库').click())
+ expect(document.querySelector('.local-home-libraries')?.textContent).toContain('Team Kit')
+ expect(document.querySelector('.local-home')?.textContent).toContain('资源面板')
 })

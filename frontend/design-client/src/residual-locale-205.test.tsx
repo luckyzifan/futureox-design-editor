@@ -102,7 +102,7 @@ function sampleHome() {
     newDesign: textOf('.local-home-actions button:nth-of-type(1)'),
     openDesign: textOf('.local-home-actions button:nth-of-type(2)'),
     refresh: textOf('.local-home-filter > button'),
-    settings: textOf('.local-home-sidebar nav button:nth-of-type(2)'),
+    settings: textOf('.local-home-sidebar [data-home-nav="settings"]'),
     searchLabel: labelOf('input'),
     searchPlaceholder: document.querySelector('input')?.getAttribute('placeholder') ?? '',
     searchValue: (document.querySelector('input') as HTMLInputElement | null)?.value ?? '',

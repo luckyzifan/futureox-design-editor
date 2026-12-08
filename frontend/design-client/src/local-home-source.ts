@@ -1,15 +1,26 @@
 import type { DesktopSession } from './desktop-session'
 import type { LocalEntry } from './local-store'
 
-export type HomeEntry = Pick<LocalEntry,'id'|'name'|'revision'|'updatedAt'|'deleted'>
-/** Per-document metadata operations surfaced on Home entries. Optional per
- * source kind: only the desktop workspace session owns all three today. */
+export type HomeEntry = Pick<LocalEntry,'id'|'name'|'revision'|'updatedAt'|'deleted'> & { format?: 'fd' | 'fig' | 'sketch' }
+/** Per-document metadata operations surfaced on Home entries. Rename, duplicate
+ * and trash stay optional so a host can offer restore or export alone. */
 export type HomeDocumentOps = {
-  rename:(id:string,name:string)=>Promise<boolean>
-  duplicate:(id:string)=>Promise<boolean>
-  trash:(id:string,revision:number)=>Promise<boolean>
+  rename?:(id:string,name:string)=>Promise<boolean>
+  duplicate?:(id:string)=>Promise<boolean>
+  trash?:(id:string,revision:number)=>Promise<boolean>
+  restore?:(id:string,revision:number)=>Promise<boolean>
+  exportFile?:(id:string,revision:number)=>Promise<boolean>
+  reveal?:(id:string)=>Promise<boolean>
 }
-export type HomeSource = { kind:'web-local'|'desktop-workspace'|'desktop-files'; list:(limit?:number)=>Promise<HomeEntry[]>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps }
+export type HomeSource = {
+  kind:'web-local'|'desktop-workspace'|'desktop-files'
+  list:(limit?:number)=>Promise<HomeEntry[]>
+  listDeleted?:()=>Promise<HomeEntry[]>
+  open:(id:string)=>Promise<boolean>
+  /** Cache-first artboard preview. Listing itself stays metadata-only. */
+  preview?:(entry:HomeEntry)=>Promise<string | undefined>
+  ops?:HomeDocumentOps
+}
 type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
@@ -21,6 +32,11 @@ export function localHomeSource(desktop: DesktopHomeSession | null | undefined, 
     if(result.status==='cancelled')return []
     if(result.status!=='ok')throw new Error(result.message)
     return result.documents
+  },listDeleted:async()=>{
+    const result=await desktop.listWorkspace(true)
+    if(result.status==='cancelled')return []
+    if(result.status!=='ok')throw new Error(result.message)
+    return result.documents.filter(document=>document.deleted)
   },open:async id=>{
     const opened=await desktop.openWorkspace(id)
     if(!opened&&desktop.status.error)throw new Error(desktop.status.error)
@@ -28,13 +44,16 @@ export function localHomeSource(desktop: DesktopHomeSession | null | undefined, 
   },ops:{
     rename:(id,name)=>desktop.renameWorkspaceFile(id,name),
     duplicate:id=>desktop.duplicateWorkspaceFile(id),
-    trash:async(id,revision)=>{
-      const result=await desktop.trashWorkspace({id,revision})
-      if(result.status==='cancelled')return false
-      if(result.status!=='ok')throw new Error(result.message)
-      return true
-    }
+    trash:(id,revision)=>trashResult(desktop,id,revision,true),
+    restore:(id,revision)=>trashResult(desktop,id,revision,false),
   }}
+}
+
+async function trashResult(desktop: DesktopHomeSession, id: string, revision: number, deleted: boolean) {
+  const result=await desktop.trashWorkspace({id,revision},deleted)
+  if(result.status==='cancelled')return false
+  if(result.status!=='ok')throw new Error(result.message)
+  return true
 }
 
 /** Native menus bypass DOM inert/focus boundaries. Admit file operations only

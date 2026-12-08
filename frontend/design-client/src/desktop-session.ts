@@ -276,6 +276,23 @@ export class DesktopSession {
       return true
     })
   }
+  /** Read a saved head without adopting it or marking the session busy.
+   * Home thumbnails use this; a busy save or close returns nothing. */
+  async peekWorkspaceDocument(id: string): Promise<{ document: DesignDocument; revision: number } | undefined> {
+    const store = this.bridge.workspace
+    if (!store || this.active || this.disposed || this.closeSnapshot !== undefined) return
+    const head = await store.open({ id })
+    if (this.active || this.disposed || head.status !== 'ok' || head.deleted || head.id !== id || head.documentJson === undefined) return
+    try {
+      const json = nativeDesignJson(head.documentJson)
+      assertDocumentJson(json)
+      const document: DesignDocument = JSON.parse(json)
+      if (document.id !== id) return
+      return { document, revision: head.revision }
+    } catch {
+      return
+    }
+  }
   openWorkspace(id: string) {
     if (this.disposed || this.closeSnapshot !== undefined || this.active) return Promise.resolve(false)
     return this.openWorkspaceRequest(this.beginTabRequest(id))

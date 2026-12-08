@@ -17,10 +17,11 @@ import { SketchSessionHost } from './sketch-session.mjs'
 import { serveSourceBitmap } from './source-bitmap.mjs'
 import { LargeDocumentHost } from './large-document.mjs'
 import { publishedDocumentJson } from './document-json.mjs'
+import { revealWorkspaceLibrary } from './workspace-reveal.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, shell, ClipboardItem, powerMonitor, safeStorage } from 'electron'
 import path from 'node:path'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -844,6 +845,13 @@ register('live-new-window',async value=>{
     return {status:'ok',windowId:id}
   } finally { pendingPeerLaunches-- }
 })
+register('workspace-reveal-library', async (value) => {
+  const params = value === undefined ? {} : record(value, ['id'])
+  if (params.id !== undefined) workspaceIdentity(params.id)
+  const root = workspaceRoots.current
+  if (!root?.storagePath) return { status: 'error', code: 'WORKSPACE_REVEAL_UNAVAILABLE', message: '本机文档库不可显示' }
+  return revealWorkspaceLibrary(shell, workspaceRoots.config(root).workspaceDb)
+}, false)
 register('workspace-list', async (value) => {
   const r = value === undefined ? {} : record(value, ['includeDeleted', 'limit'])
   if (r.includeDeleted !== undefined && typeof r.includeDeleted !== 'boolean') throw new Error('Invalid workspace filter')

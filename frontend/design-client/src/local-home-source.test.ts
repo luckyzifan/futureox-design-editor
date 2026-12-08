@@ -20,11 +20,13 @@ test('native cancellation stays false; native list/open failure is not converted
 })
 test('workspace Home routes rename/duplicate/trash to the session; cancelled stays false and errors propagate',async()=>{
  const native=desktop(),source=localHomeSource(native,web());expect(source.ops).toBeDefined()
- await source.ops!.rename('local-a','Two');expect(native.renameWorkspaceFile).toHaveBeenCalledWith('local-a','Two')
- await source.ops!.duplicate('local-a');expect(native.duplicateWorkspaceFile).toHaveBeenCalledWith('local-a')
- expect(await source.ops!.trash('local-a',2)).toBe(false);expect(native.trashWorkspace).toHaveBeenCalledWith({id:'local-a',revision:2})
- vi.mocked(native.trashWorkspace).mockResolvedValue({status:'ok',id:'local-a',name:'A',revision:3,hash:'h',updatedAt:1,deleted:true});expect(await source.ops!.trash('local-a',3)).toBe(true)
- vi.mocked(native.trashWorkspace).mockResolvedValue({status:'error',code:'WORKSPACE_CONFLICT',message:'冲突'});await expect(source.ops!.trash('local-a',3)).rejects.toThrow('冲突')
+ await source.ops!.rename!('local-a','Two');expect(native.renameWorkspaceFile).toHaveBeenCalledWith('local-a','Two')
+ await source.ops!.duplicate!('local-a');expect(native.duplicateWorkspaceFile).toHaveBeenCalledWith('local-a')
+ expect(await source.ops!.trash!('local-a',2)).toBe(false);expect(native.trashWorkspace).toHaveBeenCalledWith({id:'local-a',revision:2},true)
+ vi.mocked(native.trashWorkspace).mockResolvedValue({status:'ok',id:'local-a',name:'A',revision:3,hash:'h',updatedAt:1,deleted:true});expect(await source.ops!.trash!('local-a',3)).toBe(true)
+ vi.mocked(native.trashWorkspace).mockResolvedValue({status:'ok',id:'local-a',name:'A',revision:4,hash:'h',updatedAt:1,deleted:false});expect(await source.ops!.restore!('local-a',4)).toBe(true);expect(native.trashWorkspace).toHaveBeenCalledWith({id:'local-a',revision:4},false)
+ vi.mocked(native.listWorkspace).mockResolvedValue({status:'ok',documents:[{...entries[0],hash:'h',deleted:true},{id:'local-b',name:'B',revision:1,updatedAt:2,deleted:false,hash:'b'}]});expect(await source.listDeleted!()).toEqual([{...entries[0],hash:'h',deleted:true}])
+ vi.mocked(native.trashWorkspace).mockResolvedValue({status:'error',code:'WORKSPACE_CONFLICT',message:'冲突'});await expect(source.ops!.trash!('local-a',3)).rejects.toThrow('冲突')
 })
 test('web-local and file-only Home stay metadata-only without per-entry operations',async()=>{
  expect(localHomeSource(null,web()).ops).toBeUndefined()
