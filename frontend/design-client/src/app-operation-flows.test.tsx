@@ -2149,7 +2149,7 @@ test.each([
     await act(async () => menu.click())
   } else {
     expect(manualSave).toBeUndefined()
-    expect(button('导出副本…')).toBeDefined()
+    expect(button('导出设计副本 (.fd)…')).toBeDefined()
   }
   const inspect = button('预览原生 Sketch（只读）'), edit = button('编辑原生 Sketch（有限支持）')
   if (layout === 'figma') {

@@ -26,7 +26,7 @@ import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   APP_URL,
@@ -300,6 +300,17 @@ let activeHandle
 const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
+const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.sketch', '.pdf'])
+const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff'])
+const RASTER_IMPORT_BYTE_LIMIT = 64 * 1024 * 1024
+const LARGE_DOCUMENT_BYTES = 64 * 1024 * 1024
+const openFileFilters = () => [
+  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  ...fileFilters(),
+  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'tif', 'tiff'] },
+  { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
+]
 let sketchInspectionEpoch = 0
 
 function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath) {
@@ -1080,6 +1091,51 @@ register('open', async (value) => {
   if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
   return readPortableDesign(selection.filePaths[0])
 })
+register('open-file-dialog', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  const selection = await dialog.showOpenDialog(window, {
+    title: desktopText[interfaceLocale].openDesign,
+    properties: ['openFile'],
+    filters: openFileFilters(),
+  })
+  if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
+  const selected = selection.filePaths[0]
+  if (typeof selected !== 'string' || selected.length > 32 * 1024 || selected.includes('\0') || !path.isAbsolute(selected)) {
+    throw Object.assign(new Error('Invalid native document path'), { code: 'INVALID_PATH' })
+  }
+  const extension = path.extname(selected).toLowerCase()
+  if (extension === '.fd') {
+    const opened = await readPortableDesign(selected)
+    return { ...opened, kind: 'fd' }
+  }
+  const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
+  if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
+    throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
+  }
+  const info = await stat(selected)
+  if (!info.isFile()) {
+    throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
+  }
+  if ((extension === '.json' || extension === '.sketch') && info.size > LARGE_DOCUMENT_BYTES) {
+    const opened = await largeDocuments.open(undefined, selected)
+    if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(selected), large: opened }
+    return opened
+  }
+  const limit = isImage ? RASTER_IMPORT_BYTE_LIMIT : DOCUMENT_BYTE_LIMIT
+  if (info.size > limit) {
+    throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
+  }
+  const bytes = await readFile(selected)
+  if (bytes.byteLength > limit) {
+    throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
+  }
+  return {
+    status: 'ok',
+    kind: isImage ? 'image' : 'import',
+    displayName: path.basename(selected),
+    bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+  }
+})
 register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -1855,9 +1911,19 @@ async function buildWindow() {
             },
           ] : []),
           {
-            label: 'Export copy…',
+            label: 'Export design copy (.fd)…',
             accelerator: interfaceMode === 'sketch' ? 'CmdOrCtrl+Alt+Shift+S' : 'CmdOrCtrl+Shift+S',
             click: () => sendCommand('saveAs'),
+          },
+          {
+            label: 'Export…',
+            accelerator: 'CmdOrCtrl+Shift+E',
+            registerAccelerator: false,
+            click: () => sendCommand('export-all-assets'),
+          },
+          {
+            label: 'Export PNG @2x',
+            click: () => sendCommand('export-png'),
           },
           ...(interfaceMode === 'sketch' ? [
             { label: 'Command Bar', registerAccelerator:false,

@@ -2030,17 +2030,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const timer = setTimeout(() => setRefineDocument(renderedDocument), 80)
     return () => clearTimeout(timer)
   }, [renderedDocument, editPreviewSupported, gpuPreviewAvailable, editor.interactionActive, filterGesture])
-  function zoomCanvas(command: 'zoomIn' | 'zoomOut' | 'zoom100') {
-    if (drag.current || pencil.current || utility.active()) return
-    flushView()
-    const view = editor.state.view
-    const zoom = command === 'zoom100' ? 1 : zoomStep(view.zoom, command === 'zoomIn' ? 1 : -1)
-    editor.set({ view: zoomAt(view, zoom, editor.pointerScreen || { x: (host.current?.clientWidth || size.width) / 2, y: (host.current?.clientHeight || size.height) / 2 }) })
-  }
-  useEffect(() => desktopBridge()?.onCommand((command) => {
-    if (editor.state.busy || (typeof document !== 'undefined' && shortcutTargetOwnsKeyboard(document.activeElement))) return
-    if (command === 'zoomIn' || command === 'zoomOut' || command === 'zoom100') zoomCanvas(command)
-  }), [editor])
   function finishPen(mode: 'select' | 'deselect' = 'select') {
     const p = penRef.current
     if (!p) return
