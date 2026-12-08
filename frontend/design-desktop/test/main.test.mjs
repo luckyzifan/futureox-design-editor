@@ -42,6 +42,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     platform,
     windows: [],
     recent: [],
+    revealed: [],
     quitCalls: 0,
     stopCalls: 0,
     protocolRegistrations: 0,
@@ -170,6 +171,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       encryptString() { throw new Error('unavailable') },
       decryptString() { throw new Error('unavailable') },
     },
+    shell: { showItemInFolder(target) { state.revealed.push(target) } },
     clipboard: {
       read: async()=>state.clipboardItems||[],
       write: async items=>{
@@ -268,8 +270,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)
@@ -1045,6 +1047,12 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
     assert.equal(state.textCommand,'copy')
     assert.equal((await state.invoke('text-command','delete')).status,'ok')
     assert.equal(state.textCommand,'delete')
+    assert.equal((await state.invoke('workspace-reveal', { path: '/tmp/secret' })).status, 'error')
+    assert.deepEqual(state.revealed, [])
+    assert.equal((await state.invoke('workspace-reveal')).status, 'ok')
+    assert.equal(state.revealed.length, 1)
+    assert.equal(state.revealed[0].includes('secret'), false)
+    assert.ok(state.revealed[0] === state.root || state.revealed[0].startsWith(state.root + path.sep))
   } finally { await state.dispose() }
 })
 

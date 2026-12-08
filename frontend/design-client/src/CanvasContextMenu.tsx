@@ -90,7 +90,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const [branch, setBranch] = useState<OpenBranch | null>(null)
   const [pluginRows, setPluginRows] = useState<{ grant: string; name: string }[]>([])
   const submenuId = useId()
-  const context = useRef({ session: editor.sessionGeneration, page: state.page, version: state.version, selection: state.selection.join('\n') })
+  const context = useRef({ x, y, session: editor.sessionGeneration, page: state.page, version: state.version, selection: state.selection.join('\n') })
+  if (context.current.x !== x || context.current.y !== y)
+    context.current = { x, y, session: editor.sessionGeneration, page: state.page, version: state.version, selection: state.selection.join('\n') }
   const profile = useShortcutProfile()
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas'
   const primaryBranch = layerPickerOnly ? 'layers' : null
@@ -245,7 +247,8 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const pluginPicker = branchButton('plugins', state.busy || editor.interactionActive)
   const pagePicker = (disabled: boolean) => branchButton('pages', !send && disabled)
   function menuCommand(item: (typeof items)[number]) {
-    return <button type="button" role="menuitem" key={item.command} data-menu-command={item.command} aria-label={item.label} disabled={item.disabled}
+    return <button type="button" role="menuitem" key={item.command} data-menu-command={item.command} aria-label={item.label}
+      aria-checked={item.checked} disabled={item.disabled}
       className={item.danger ? 'context-danger' : undefined}
       onPointerEnter={event => {
         if (!flyout || !root.current?.contains(event.currentTarget)) return
@@ -256,7 +259,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         if (!item.disabled) event.currentTarget.focus({ preventScroll: true })
       }}
       onClick={() => action(item.command)}>
-      <span className="context-label">{item.label}</span>{item.shortcut && <kbd>{item.shortcut}</kbd>}
+      <span className="context-label">{typeof item.checked === 'boolean' && <Check size={13} aria-hidden="true" style={{ visibility: item.checked ? 'visible' : 'hidden', flex: 'none' }} />}{item.label}</span>{item.shortcut && <kbd>{item.shortcut}</kbd>}
     </button>
   }
   const byCommand = new Map(items.map(item => [item.command, item]))
@@ -309,7 +312,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   let previousGroup = ''
   return createPortal(<>
     <div ref={root} role="menu" aria-label={primaryBranch ? labels[primaryBranch] : menuLabel} className="canvas-context-menu"
-      data-ui-mode={uiMode} style={{ left: position.x, top: position.y, maxHeight: Math.max(160, window.innerHeight - position.y - 8) }} tabIndex={-1}
+      data-ui-mode={uiMode} data-menu-origin={origin} style={{ left: position.x, top: position.y, maxHeight: Math.max(160, window.innerHeight - position.y - 8) }} tabIndex={-1}
       onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
       onPointerLeave={() => onLayerPreview?.(null)} onScroll={() => { if (flyout) closeBranch(false) }}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
