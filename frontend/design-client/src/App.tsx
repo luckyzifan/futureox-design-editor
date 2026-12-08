@@ -33,6 +33,8 @@ import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImageImport } from './append-image-files'
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
+import { enqueuePlaceImages, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
+import { assertImportInputBytes } from './import-input-policy'
 import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
@@ -138,6 +140,7 @@ import {
   AlignVerticalDistributeCenter,
   Check,
   HelpCircle,
+  ImagePlus,
   Puzzle, Box, Spline,
   Play,
   Clapperboard,
@@ -684,10 +687,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
     } finally { setImporting(false); trace.finish() }
   }
-  async function placeMediaFiles(list: File[]) {
-    const images = list.filter(file => RASTER_IMPORT_EXTENSION.test(file.name))
+  async function placeVideoFiles(list: File[]) {
     const videos = list.filter(file => /\.(webm|mp4)$/i.test(file.name))
-    if (images.length) await importImageFiles(images)
     for (const file of videos) {
       try { await appendVideoFile(editor, file) }
       catch (error) {
@@ -699,7 +700,41 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
     }
   }
-  const placeMediaInput = useRef<HTMLInputElement>(null)
+  const placeVideoInput = useRef<HTMLInputElement>(null)
+  const placeImageInput = useRef<HTMLInputElement>(null)
+  const placePickerGeneration = useSyncExternalStore(subscribePlaceImage, placeImagePickerGeneration)
+  const lastPlacePickerGen = useRef(placePickerGeneration)
+  const placingImageFiles = useRef(false)
+  async function queuePlacedImageFiles(files: File[]) {
+    if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
+    if (!commitPendingEdits(editor)) return
+    const session = editor.sessionGeneration, docId = editor.state.doc.id, pageId = editor.state.page
+    const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+    placingImageFiles.current = true
+    setImporting(true)
+    try {
+      assertImportInputBytes(files.reduce((total, file) => total + file.size, 0))
+      const decoded: PlaceImageItem[] = []
+      for (const file of files) {
+        assertImportInputBytes(file.size)
+        const image = await imageData(file, maxPixels)
+        if (editor.sessionGeneration !== session || editor.state.doc.id !== docId || editor.state.page !== pageId) return
+        decoded.push({ uri: image.data, width: image.width, height: image.height, name: file.name })
+      }
+      if (enqueuePlaceImages(editor, decoded)) {
+        editor.set({ tool: 'select' })
+        editor.notify(decoded.length > 1
+          ? `已加载 ${decoded.length} 张图片，单击或拖拽画布依次置入`
+          : '已加载图片，单击或拖拽画布落图，或点击图层直接填充')
+      } else editor.notify('图片队列未能加载')
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      editor.notify(`图片加载失败: ${detail}`)
+    } finally {
+      placingImageFiles.current = false
+      setImporting(false)
+    }
+  }
   const switchLifetime = useRef(0)
   useEffect(() => {
     switchLifetime.current++
@@ -835,6 +870,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  useEffect(() => {
+    if (placePickerGeneration === lastPlacePickerGen.current) return
+    lastPlacePickerGen.current = placePickerGeneration
+    if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
+    placeImageInput.current?.click()
+  }, [placePickerGeneration, ready, showHome, source, editor])
   const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&
     !sketchComponentsVisible && s.selection.length===1
       ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined
@@ -1716,9 +1757,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         e.preventDefault(); command('new')
       } else if (uiMode === 'figma' && desktopSession?.supportsWorkspace && key === 't' && !e.shiftKey) {
         e.preventDefault(); openFigmaNewTab()
-      } else if (!showHome && uiMode === 'figma' && key === 'k' && e.shiftKey && !e.altKey) {
-        e.preventDefault()
-        placeMediaInput.current?.click()
       }
     }
     const allAssetsShortcut = (event: KeyboardEvent) => {
@@ -2030,11 +2068,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {shapeTools.map(({ id, label, key, icon: Icon }) => (
                   <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
                 ))}
-                <button type="button" role="menuitem" tabIndex={-1} aria-label={english ? 'Place image/video' : '置入图片/视频'} onClick={() => {
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowShapes(false); requestPlaceImagePicker() }}>
+                  <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
+                </button>
+                <button type="button" role="menuitem" tabIndex={-1} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
                   if (!commitPendingEdits(editor)) return
                   setShowShapes(false)
-                  placeMediaInput.current?.click()
-                }}><span>{english ? 'Place image/video' : '置入图片/视频'}</span><kbd>{formatShortcutCombo('Shift+Mod+K', shortcutContext.platform)}</kbd></button>
+                  placeVideoInput.current?.click()
+                }}><span>{english ? 'Place video' : '置入视频'}</span></button>
               </ToolPopover>
               {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
                 <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
@@ -2168,13 +2209,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     </button>}
   </>
   return (<>
-    <input ref={placeMediaInput} type="file" hidden multiple data-testid="place-image-video"
-      accept={`${RASTER_FILE_ACCEPT},${LOCAL_VIDEO_ACCEPT}`}
-      aria-label={english ? 'Place image or video' : '置入图片或视频'}
+    <input ref={placeVideoInput} type="file" hidden multiple data-testid="place-video-input"
+      accept={LOCAL_VIDEO_ACCEPT}
+      aria-label={english ? 'Place video' : '置入视频'}
       onChange={event => {
         const chosen = [...(event.currentTarget.files ?? [])]
         event.currentTarget.value = ''
-        if (chosen.length) void placeMediaFiles(chosen)
+        if (chosen.length) void placeVideoFiles(chosen)
       }} />
     <div
       ref={panelHost}
@@ -2763,6 +2804,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onToggleFloating={() => setVariableWorkspace(state => state === 'expanded' ? 'floating' : 'expanded')}
           onClose={returnFromVariables} />}
       </main>}
+      <input ref={placeImageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden data-testid="place-image-input"
+        onChange={e => {
+          const files = [...(e.currentTarget.files || [])]
+          e.currentTarget.value = ''
+          if (files.length) void queuePlacedImageFiles(files)
+        }} />
       <BatchRenameDialog editor={editor} />
       <SketchMakeGridDialog editor={editor} />
       {uiMode === 'sketch' && <SketchRotateCopiesDialog editor={editor} />}
