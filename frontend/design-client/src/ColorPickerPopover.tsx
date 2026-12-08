@@ -8,7 +8,7 @@ import type { PaintColorTarget } from './property-preview'
 import { paint, type Paint } from './model'
 import { validColor } from './color'
 import {
-  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel,   contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
+  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, normalizePaintHex, notationReadout, pageBackgroundRgb, parseCssColorEntry, parsePickerColor, pickerCss,
   reencodeParsed, rgbToHsb, type ChannelDepth, type ColorNotation,
 } from './color-field'
