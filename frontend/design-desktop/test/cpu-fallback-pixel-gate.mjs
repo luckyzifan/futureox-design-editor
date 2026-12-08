@@ -11,7 +11,9 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+// Directory file URLs keep a trailing separator. On Windows that backslash
+// escapes the quoted app path, so resolve the script file instead.
+const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 await assertCurrentDesktopBuild(desktop)
 const { _electron, expect } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
 const electron = createRequire(path.join(desktop, 'package.json'))('electron')
