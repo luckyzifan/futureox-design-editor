@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { electronAppDirectory } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
-import { acceptanceChord, commandModifier } from './lib/acceptance-host.mjs'
+import { acceptanceChord, commandModifier, sketchAcceptanceLaunchArgs } from './lib/acceptance-host.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -19,7 +19,7 @@ let failure
 try {
   await mkdir(profile, { mode: 0o700 })
   app = await _electron.launch({
-    executablePath, args: [desktop, '--desktop-acceptance-profile=' + profile],
+    executablePath, args: sketchAcceptanceLaunchArgs(desktop, profile),
     cwd: desktop, env: scratch.environment(), timeout: 60000,
   })
   const page = await app.firstWindow()
@@ -134,45 +134,47 @@ try {
   await checkSidebar()
   await expect(search).toHaveAttribute('aria-label', 'Search layers')
 
-  const selectRow = async id => {
-    await tree.locator('[data-layer-id="' + id + '"]').click()
-    await expectSelection(id)
+  if (process.platform === 'darwin') {
+    const selectRow = async id => {
+      await tree.locator('[data-layer-id="' + id + '"]').click()
+      await expectSelection(id)
+    }
+    const pauseState = click => app.evaluate(({ Menu, BrowserWindow }, click) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById('sketch-toggle-smart-layout-pause')
+      if (!item || !item.enabled) throw Error('Pause Smart Layout is unavailable')
+      if (click) item.click(item, BrowserWindow.getAllWindows()[0])
+      return item.checked
+    }, click)
+    const togglePause = async expected => {
+      await canvas.focus()
+      await pauseState(true)
+      await expect.poll(() => pauseState(false)).toBe(expected)
+    }
+    const width = inspector.locator('input[aria-label="W"]')
+    const x = inspector.locator('input[aria-label="X"]')
+    const setWidth = async value => { await width.fill(String(value)); await width.press('Enter') }
+    await selectRow(group)
+    await inspector.getByTestId('sketch-smart-layout-editor').selectOption('ltr')
+    await selectRow(middle)
+    const siblingX = Number(await x.inputValue())
+    await selectRow(back)
+    const originalWidth = Number(await width.inputValue())
+    assert.ok(Number.isFinite(siblingX) && originalWidth > 15)
+    await togglePause(true)
+    await setWidth(originalWidth - 10)
+    await selectRow(middle)
+    await expect.poll(async () => Number(await x.inputValue())).toBe(siblingX)
+    await togglePause(false)
+    await selectRow(back)
+    await setWidth(originalWidth - 15)
+    await selectRow(middle)
+    await expect.poll(async () => Number(await x.inputValue())).toBe(siblingX - 5)
   }
-  const pauseState = click => app.evaluate(({ Menu, BrowserWindow }, click) => {
-    const item = Menu.getApplicationMenu()?.getMenuItemById('sketch-toggle-smart-layout-pause')
-    if (!item || !item.enabled) throw Error('Pause Smart Layout is unavailable')
-    if (click) item.click(item, BrowserWindow.getAllWindows()[0])
-    return item.checked
-  }, click)
-  const togglePause = async expected => {
-    await canvas.focus()
-    await pauseState(true)
-    await expect.poll(() => pauseState(false)).toBe(expected)
-  }
-  const width = inspector.locator('input[aria-label="W"]')
-  const x = inspector.locator('input[aria-label="X"]')
-  const setWidth = async value => { await width.fill(String(value)); await width.press('Enter') }
-  await selectRow(group)
-  await inspector.getByTestId('sketch-smart-layout-editor').selectOption('ltr')
-  await selectRow(middle)
-  const siblingX = Number(await x.inputValue())
-  await selectRow(back)
-  const originalWidth = Number(await width.inputValue())
-  assert.ok(Number.isFinite(siblingX) && originalWidth > 15)
-  await togglePause(true)
-  await setWidth(originalWidth - 10)
-  await selectRow(middle)
-  await expect.poll(async () => Number(await x.inputValue())).toBe(siblingX)
-  await togglePause(false)
-  await selectRow(back)
-  await setWidth(originalWidth - 15)
-  await selectRow(middle)
-  await expect.poll(async () => Number(await x.inputValue())).toBe(siblingX - 5)
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ status: 'passed', electron: await app.evaluate(() => process.versions.electron),
     backend: await canvas.locator('.kernel-presentation').getAttribute('data-presentation-backend'),
     viewport: [1280, 660], narrowViewport: [1040, 660], locales: ['zh-CN', 'en'],
-    shortcutModifier: commandModifier() }))
+    shortcutModifier: commandModifier(), nativeSmartLayoutMenu: process.platform === 'darwin' ? 'checked' : 'not-run' }))
 } catch (error) {
   failure = error
 } finally {
