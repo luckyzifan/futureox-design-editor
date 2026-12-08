@@ -1417,14 +1417,20 @@ pub fn image_byte_sampling_field_placed(
     }
     Ok(values)
 }
+enum GradientShape {
+    LinearPlane,
+    Linear { sin: f64, cos: f64, norm: f64 },
+    Angular(f64),
+    Diamond { sin: f64, cos: f64 },
+    Radial,
+}
+
 pub(crate) struct GradientCoordinates {
-    kind: String,
+    shape: GradientShape,
     inverse: Transform,
     projection: Option<crate::spatial::PaintProjection>,
     w: f64,
     h: f64,
-    angle: f64,
-    angle_axes: (f64, f64),
     paint_inverse: Option<Transform>,
     fixed_gradient: Option<crate::fixed_gradient::FixedGradient>,
     offsets: Vec<f64>,
@@ -1435,20 +1441,27 @@ impl GradientCoordinates {
         let inverse = matrix.inverse_composed(bounds)?;
         let mut offsets: Vec<f64> = paint.stops.iter().map(|s| s.offset).collect();
         offsets.sort_by(f64::total_cmp);
-        let angle = paint.angle.to_radians();
-        let angle_axes = if matches!(paint.kind.as_str(), "linear" | "diamond") {
-            angle.sin_cos()
-        } else {
-            (0., 1.)
+        // The shape and its trigonometric coefficients are immutable across
+        // the field. Cache those scalars, leaving each sample's operation order intact.
+        let shape = match paint.kind.as_str() {
+            "linear" if paint.transform.is_some() => GradientShape::LinearPlane,
+            "linear" => {
+                let (sin, cos) = paint.angle.to_radians().sin_cos();
+                GradientShape::Linear { sin, cos, norm: (cos.abs() + sin.abs()).max(1e-12) }
+            }
+            "angular" => GradientShape::Angular(paint.angle.to_radians()),
+            "diamond" => {
+                let (sin, cos) = paint.angle.to_radians().sin_cos();
+                GradientShape::Diamond { sin, cos }
+            }
+            _ => GradientShape::Radial,
         };
         Ok(Self {
-            kind: paint.kind.clone(),
+            shape,
             inverse,
             projection: active_paint_projection(),
             w: size[0],
             h: size[1],
-            angle,
-            angle_axes,
             paint_inverse: paint.transform.map(|m| m.inverse()).transpose()?,
             fixed_gradient: if active_paint_projection().is_some() {
                 None
@@ -1488,12 +1501,6 @@ impl GradientCoordinates {
                 |g| f64::from(g.parameter(device)),
             )
             .clamp(0., 1.);
-        self.weights(t)
-    }
-    fn weights(&self, t: f64) -> Option<(usize, usize, f32)> {
-        if self.offsets.is_empty() {
-            return None;
-        }
         let index = self.offsets.partition_point(|offset| *offset < t);
         if index == 0 {
             Some((0, 0, 0.))
@@ -1512,24 +1519,17 @@ impl GradientCoordinates {
         }
     }
     fn gradient_t(&self, u: f64, v: f64) -> f64 {
-        if self.kind == "linear" {
-            let (s, c) = self.angle_axes;
-            if self.paint_inverse.is_some() {
-                u
-            } else {
-                ((u - 0.5) * c + (v - 0.5) * s) / (c.abs() + s.abs()).max(1e-12) + 0.5
-            }
-        } else if self.kind == "angular" {
-            ((v - 0.5).atan2(u - 0.5) - self.angle).rem_euclid(std::f64::consts::TAU)
-                / std::f64::consts::TAU
-        } else if self.kind == "diamond" {
-            let (s, c) = self.angle_axes;
-            (c * (u - 0.5) + s * (v - 0.5))
+        match self.shape {
+            GradientShape::LinearPlane => u,
+            GradientShape::Linear { sin, cos, norm } =>
+                ((u - 0.5) * cos + (v - 0.5) * sin) / norm + 0.5,
+            GradientShape::Angular(angle) =>
+                ((v - 0.5).atan2(u - 0.5) - angle).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU,
+            GradientShape::Diamond { sin, cos } => (cos * (u - 0.5) + sin * (v - 0.5))
                 .abs()
-                .max((-s * (u - 0.5) + c * (v - 0.5)).abs())
-                * 2.
-        } else {
-            ((u - 0.5) * 2.).hypot((v - 0.5) * 2.)
+                .max((-sin * (u - 0.5) + cos * (v - 0.5)).abs())
+                * 2.,
+            GradientShape::Radial => ((u - 0.5) * 2.).hypot((v - 0.5) * 2.),
         }
     }
 }
@@ -1647,32 +1647,10 @@ fn gradient_parameters(rect:Rect,coordinates:&GradientCoordinates,sample:Option<
             .ok_or("Invalid gradient sample index")?,
         None => (0.5, 0.5),
     };
-    let encode = |weights: Option<(usize, usize, f32)>| {
-        weights.map_or([-1., -1., 0., 0.], |(a, b, k)| [a as f32, b as f32, k, 0.])
-    };
-    if let Some(fixed) = &coordinates.fixed_gradient {
-        let max_x = i64::from(rect.x).abs().max((i64::from(rect.x) + i64::from(rect.w)).abs());
-        let max_y = i64::from(rect.y).abs().max((i64::from(rect.y) + i64::from(rect.h)).abs());
-        let inverse = coordinates.inverse.0;
-        // Keep the scalar path's finite-local-coordinate check for extreme
-        // transforms. The magnitude bound covers every term before addition.
-        if max_x <= 32768 && max_y <= 32768 &&
-            (0..2).all(|axis| (inverse[axis].abs() * max_x as f64 +
-                inverse[axis + 2].abs() * max_y as f64 + inverse[axis + 4].abs()).is_finite()) {
-            let [x, y, origin] = fixed.coefficients();
-            // All accepted sample offsets lie on the eighth-pixel lattice.
-            // Form the same signed numerator and use the existing ties-even
-            // conversion rather than recomputing an affine map per pixel.
-            let bias = x * (offset.0 * 8.) as i64 + y * (offset.1 * 8.) as i64 + origin * 8;
-            let (dx, dy) = (x * 8, y * 8);
-            return crate::sampling::parameter_grid(rect, |x, y| {
-                let numerator = dx * i64::from(x) + dy * i64::from(y) + bias;
-                Ok(encode(coordinates.weights(f64::from(fixed.parameter_from_numerator(numerator)))))
-            });
-        }
-    }
     crate::sampling::parameter_grid(rect, |x, y| {
-        Ok(encode(coordinates.locate(Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1))))
+        Ok(coordinates
+            .locate(Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1))
+            .map_or([-1., -1., 0., 0.], |(a, b, k)| [a as f32, b as f32, k, 0.]))
     })
 }
 enum SampleImage {
@@ -2653,33 +2631,6 @@ fn premultiply_byte_color(color: Pixel, opacity: f32) -> Pixel {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fixed_gradient_regions_match_scalar_stops_at_each_sample() {
-        let paint: Paint = serde_json::from_value(serde_json::json!({
-            "kind": "linear", "color": "#ffffff", "angle": -37.5,
-            "stops": [
-                {"offset": 0.0, "color": "#102030"}, {"offset": 0.25, "color": "#607080"},
-                {"offset": 0.25, "color": "#a0b0c0"}, {"offset": 1.0, "color": "#e0efff"}
-            ]
-        })).unwrap();
-        let original = Rect::new(-37, -21, 135, 85);
-        let region = Rect::new(-30, -10, 123, 67);
-        let matrix = Transform([1.25, 0.125, -0.25, 0.875, -22., 15.]);
-        let size = [64., 41.];
-        let coordinates = GradientCoordinates::new(&paint, size, matrix, original).unwrap();
-        assert!(coordinates.fixed_gradient.is_some());
-        for sample in [None, Some(0), Some(1), Some(2), Some(3)] {
-            let offset = sample.map_or((0.5, 0.5), |i| crate::fidelity::SAMPLE_OFFSETS[i]);
-            let reference = crate::sampling::parameter_grid(region, |x, y| {
-                let point = Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1);
-                Ok(coordinates.locate(point)
-                    .map_or([-1., -1., 0., 0.], |(a, b, t)| [a as f32, b as f32, t, 0.]))
-            }).unwrap();
-            let actual = gradient_sampling_grid_region(original, region, matrix, size, &paint, sample).unwrap();
-            assert!(reference.iter().map(|v| v.to_bits()).eq(actual.iter().map(|v| v.to_bits())));
-        }
-    }
 
     fn fields_match_dense(
         rect: Rect, matrix: Transform, size: [f64; 2], image: [u32; 2], paint: &Paint,
