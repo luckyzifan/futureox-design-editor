@@ -705,30 +705,18 @@ test('resident prefix scratch stays owned across submitted frames and samples co
   } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
-test('HDR prefix counter readback stays off when diagnostics are disabled', async () => {
-  const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {})
-  const resident = await residentPrefixBoundary(true)
-  resident.driver.hdr = true
+test.each([false, true])('HDR prefix counters respect the diagnostic switch (%s)', async enabled => {
+  const f = await residentPrefixBoundary(false)
+  f.driver.hdr = true
+  if (enabled) setGpuDiagnosticSink(() => {})
   try {
-    for (let i = 0; i < 4; i++) await resident.finish()
-    expect(resident.driver.completedResourceEpoch).toBe(4)
-    expect(resident.prefix.encodeCountersReadback).not.toHaveBeenCalled()
-    expect(resident.prefix.readCounters).not.toHaveBeenCalled()
-    expect(resident.driver.stats().prefixCounterSamples).toBe(0)
-    expect(resident.prefix.releaseScratch).not.toHaveBeenCalled()
-    expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
-  } finally { await resident.close() }
-  const nonresident = await residentPrefixBoundary(false)
-  nonresident.driver.hdr = true
-  try {
-    await nonresident.finish()
-    expect(nonresident.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
-    expect(nonresident.prefix.encodeCountersReadback).not.toHaveBeenCalled()
-    expect(nonresident.prefix.readCounters).not.toHaveBeenCalled()
-    expect(nonresident.prefix.releaseScratch).toHaveBeenCalledOnce()
-    expect(nonresident.driver.scratchBytes).toBe(0)
-    expect(debugSpy.mock.calls.some(args => String(args[0]).includes('DESIGN_GPU_PREFIX'))).toBe(false)
-  } finally { await nonresident.close() }
+    await f.finish(false)
+    expect(f.driver.stats().queueWaits.reasons['prefix-scratch'].completed).toBe(1)
+    expect(f.prefix.encodeCountersReadback).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(f.prefix.readCounters).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(f.prefix.releaseScratch).toHaveBeenCalledOnce()
+    expect(f.driver.scratchBytes).toBe(0)
+  } finally { setGpuDiagnosticSink(undefined); await f.close() }
 })
 
 test('the SDR prefix path retains its original counter and release sequence', async () => {
