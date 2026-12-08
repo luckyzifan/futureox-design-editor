@@ -74,6 +74,7 @@ import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
 import { DesignAgentDock } from './design-ai/DesignAgentDock'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
+import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
 import { SketchFindColor } from './SketchFindColor'
@@ -219,7 +220,6 @@ const utilityToolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
   { id: 'measure', label: '测量', icon: toolGlyph.measure },
   { id: 'slice', label: '切片', icon: toolGlyph.slice },
   { id: 'crop', label: '裁切', icon: toolGlyph.crop },
-  { id: 'comments', label: '评论', icon: toolGlyph.comments },
 ]
 const figmaDrawPaintTools = new Set<Tool>(['brush', 'marker', 'washi-tape'])
 const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
@@ -1022,6 +1022,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [importing, setImporting] = useState(false)
   const switchGate = useRef<object | null>(null)
   const panelHost = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const shell = panelHost.current
+    if (!shell) return
+    const apply = () => {
+      const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
+      const chrome = editorBottomChrome(panel?.getBoundingClientRect().height ?? 0)
+      if (chrome > 0) shell.style.setProperty('--editor-bottom-chrome', `${chrome}px`)
+      else shell.style.removeProperty('--editor-bottom-chrome')
+    }
+    apply()
+    if (typeof ResizeObserver === 'undefined') return () => shell.style.removeProperty('--editor-bottom-chrome')
+    const observer = new ResizeObserver(apply)
+    const panel = shell.querySelector<HTMLElement>(':scope > .animation-panel')
+    if (panel) observer.observe(panel)
+    return () => {
+      observer.disconnect()
+      shell.style.removeProperty('--editor-bottom-chrome')
+    }
+  }, [showAnimation])
   const leftPanel = useRef<HTMLDivElement>(null), rightPanel = useRef<HTMLDivElement>(null)
   const leftPanelToggle = useRef<HTMLButtonElement>(null), rightPanelToggle = useRef<HTMLButtonElement>(null)
   const panelActionsSummary = useRef<HTMLElement>(null)

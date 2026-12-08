@@ -1,6 +1,6 @@
 import { useInterfacePreferences } from './interface-preference'
 import { canvasText } from './canvas-interface-messages'
-import { figmaStatusClearance } from './figma-toolbar-layout'
+import { figmaStatusClearance, figmaViewCapsuleOffset } from './figma-toolbar-layout'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, FolderOpen, Layers, Shapes, SlidersHorizontal, Variable } from 'lucide-react'
@@ -20,6 +20,23 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     const toolbar = host.current, canvas = toolbar?.closest('.canvas-workspace')
     if (!toolbar || !canvas) return
     const shell = toolbar.closest<HTMLElement>('.editor-shell')
+    const placeCapsule = () => {
+      const capsule = toolbar.querySelector<HTMLElement>(':scope > .figma-view-tools')
+      if (!capsule || shell?.getAttribute('data-ui-mode') !== 'figma') return
+      const canvasBox = canvas.getBoundingClientRect()
+      const toolBox = toolbar.getBoundingClientRect()
+      const capsuleBox = capsule.getBoundingClientRect()
+      const offset = figmaViewCapsuleOffset(canvasBox, toolBox, capsuleBox)
+      if (!offset) {
+        capsule.style.removeProperty('right')
+        capsule.style.removeProperty('bottom')
+        return
+      }
+      const right = `${offset.right}px`
+      const bottom = `${offset.bottom}px`
+      if (capsule.style.right !== right) capsule.style.right = right
+      if (capsule.style.bottom !== bottom) capsule.style.bottom = bottom
+    }
     const place = () => {
       // This `left` value is the visual center and only matches a bottom toolbar
       // shifted with translateX(-50%). This effect runs on the canvas toolbar.
@@ -28,18 +45,21 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
       toolbar.style.left = `${Math.max(half + 8, Math.min(window.innerWidth / 2 - box.left, box.width - half - 8))}px`
       if (shell?.getAttribute('data-ui-mode') === 'figma') {
         const bottom = Number.parseFloat(window.getComputedStyle(toolbar).bottom)
-        const box = toolbar.getBoundingClientRect()
-        const clearance = figmaStatusClearance(bottom, box.height)
+        const height = toolbar.getBoundingClientRect().height
+        const clearance = figmaStatusClearance(bottom, height)
         if (clearance > 0) shell.style.setProperty('--floating-toolbar-status-clearance', `${clearance}px`)
         else shell.style.removeProperty('--floating-toolbar-status-clearance')
+        placeCapsule()
       }
     }
     const observer = new ResizeObserver(place)
     observer.observe(toolbar); observer.observe(canvas)
+    const mutations = typeof MutationObserver === 'function' ? new MutationObserver(place) : null
+    mutations?.observe(toolbar, { childList: true })
     window.addEventListener('resize', place)
     place()
     return () => {
-      observer.disconnect(); window.removeEventListener('resize', place)
+      observer.disconnect(); mutations?.disconnect(); window.removeEventListener('resize', place)
       shell?.style.removeProperty('--floating-toolbar-status-clearance')
     }
   }, [])

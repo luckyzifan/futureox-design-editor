@@ -1563,6 +1563,8 @@ footer button {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  user-select: text;
+  touch-action: auto;
 }
 .comment-popover textarea {
   width: 100%;
@@ -1573,11 +1575,33 @@ footer button {
   border-radius: 6px;
   padding: 6px;
 }
+.comment-draft-pin {
+  position: absolute;
+  z-index: 8;
+  transform: translate(-4px, -26px);
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px #00000033);
+}
 .comment-actions {
   display: flex;
   gap: 6px;
   justify-content: flex-end;
 }
+.comment-popover button {
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font-size: 12px;
+}
+.comment-popover button[type="submit"] {
+  background: #0d99ff;
+  border-color: #0d99ff;
+  color: white;
+}
+.comment-popover button:disabled { opacity: 0.45; }
 .slice-panel {
   flex-direction: column;
   align-items: stretch;
@@ -2117,7 +2141,7 @@ footer button {
 .editor-shell .view-menu-body .number-field, .editor-shell .view-menu-body select { background: var(--workspace-field); color: var(--workspace-text); }
 .zoom-steps { display: flex; gap: 8px; }
 .zoom-steps button { flex: 1; }
-.editor-shell > footer { position: absolute; grid-column: 3; grid-row: 3; bottom: 78px; left: 14px; height: auto; max-width: min(360px, 46%); padding: 2px 8px; background: color-mix(in srgb, var(--workspace-panel) 92%, transparent); border: 0; border-radius: 8px; pointer-events: none; z-index: 6; }
+.editor-shell > footer { position: absolute; grid-column: 3; grid-row: 3; bottom: calc(78px + var(--editor-bottom-chrome, 0px)); left: 14px; height: auto; max-width: min(360px, 46%); padding: 2px 8px; background: color-mix(in srgb, var(--workspace-panel) 92%, transparent); border: 0; border-radius: 8px; pointer-events: none; z-index: 6; }
 .editor-shell > footer > div { display: none; }
 .editor-shell .floating-toolbar { bottom: 12px; }
 .editor-shell > .animation-panel { grid-column: 1 / -1; grid-row: 4; }
@@ -2996,7 +3020,7 @@ html[data-reduced-motion=true] .animation-modal * {
 }
 .editor-shell[data-ui-mode="figma"] > footer {
   pointer-events: auto;
-  bottom: max(78px, var(--floating-toolbar-status-clearance, 78px));
+  bottom: calc(max(78px, var(--floating-toolbar-status-clearance, 78px)) + var(--editor-bottom-chrome, 0px));
 }
 /* Keep the auxiliary navigation out of the toolbelt's measured width. */
 .editor-shell[data-ui-mode="figma"] .figma-view-tools {
