@@ -101,6 +101,7 @@ import {
 } from './model'
 import {
   allParents,
+  lockedInHierarchy,
   worldMatrix,
   multiply,
   inverse,
@@ -2120,28 +2121,27 @@ export class Editor {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
     const sketchProperties = source === 'properties' && interfacePreference.getSnapshot().uiMode === 'sketch'
-    const parents = sketchProperties ? allParents(this.state.doc) : undefined
+    const canChangeLocked = ['切换锁定', '切换可见性', '重命名图层'].includes(label)
     const action = this.interactionActive ? undefined : beginEditorAction(this, CanvasAction.layer, source === 'properties' ? ActionSource.properties : ActionSource.unknown, commandCode)
     try {
+    if (sketchProperties && !canChangeLocked) {
+      const doc = this.state.doc
+      const parents = this.parentMap(doc)
+      if (ids.some(id => lockedInHierarchy(doc, id, parents))) {
+        this.notify(interfacePreference.getSnapshot().locale === 'en'
+          ? 'Unlock selected layers and their parents before editing'
+          : '请先解锁选中的图层及其父级')
+        action?.result(ActionOutcome.blocked, ActionReason.locked)
+        return
+      }
+    }
     const result = this.change(
       label,
       (d) => {
         for (const id of ids) {
           const n = d.nodes[id]
           if (n) {
-            let lockedInHierarchy = n.locked
-            if (!lockedInHierarchy && sketchProperties && parents) {
-              const seen = new Set<string>([id])
-              let ancestor = parents.get(id)
-              while (ancestor && !seen.has(ancestor)) {
-                seen.add(ancestor)
-                const parentNode = d.nodes[ancestor]
-                if (!parentNode) break
-                if (parentNode.locked) { lockedInHierarchy = true; break }
-                ancestor = parents.get(ancestor)
-              }
-            }
-            if (lockedInHierarchy && (source !== 'properties' || sketchProperties) && !['切换锁定', '切换可见性', '重命名图层'].includes(label)) continue
+            if (n.locked && source !== 'properties' && !canChangeLocked) continue
             const drawBrush = n.vectorBrush ? {
               strokeWidth: n.strokes[0]?.width,
               brushWidth: n.vectorBrush.width,

@@ -1,4 +1,5 @@
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
+import { lockedInHierarchy } from './geometry'
 import { FontManagementPanel } from './FontManagementPanel'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -112,20 +113,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   </div>
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
-  const parents = editor.parentMap(editor.state.doc)
-  const sketchLocked = sketch && nodes.every(node => {
-    if (node.locked) return true
-    const seen = new Set<string>([node.id])
-    let ancestor = parents.get(node.id)
-    while (ancestor && !seen.has(ancestor)) {
-      seen.add(ancestor)
-      const parentNode = editor.state.doc.nodes[ancestor]
-      if (!parentNode) break
-      if (parentNode.locked) return true
-      ancestor = parents.get(ancestor)
-    }
-    return false
-  })
+  const sketchLocked = sketch && nodes.some(node => lockedInHierarchy(editor.state.doc, node.id, editor.parentMap()))
   const metricField = (field: SelectionMetric, label: string) => {
     const rotation = field === 'rotation', opacity = field === 'opacity'
     const dimension = field === 'width' || field === 'height'

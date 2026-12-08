@@ -106,6 +106,9 @@ test('#1967 locked Sketch layer and locked-ancestor descendant reject inspector 
   // Unlocking via 切换锁定 is still permitted in Sketch mode.
   editor.updateProperties([direct.id], { locked: false }, '切换锁定')
   expect(editor.state.doc.nodes[direct.id].locked).toBe(false)
+  editor.updateProperties([direct.id, child.id], { width: 180 }, '修改属性')
+  expect(editor.state.doc.nodes[direct.id].width).toBe(100)
+  expect(editor.state.doc.nodes[child.id].width).toBe(100)
 
   // Figma mode preserves layer-tree property-panel editing on locked layers.
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })

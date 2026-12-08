@@ -1,4 +1,5 @@
 import { clearStyleStack, type StyleField } from './style-stack'
+import { lockedInHierarchy } from './geometry'
 import { StylePropertyRow, useSketchStyleOptions } from './StylePropertyRow'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
@@ -800,19 +801,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const hasAutoLayout = n.layout !== undefined && n.layout.mode !== 'none'
   const autoLayoutLabel = tr(hasAutoLayout ? '移除自动布局' : '添加自动布局')
   const parents = editor.parentMap(s.doc)
-  let lockedInHierarchy = n.locked
-  if (!lockedInHierarchy) {
-    const seen = new Set<string>([n.id])
-    let ancestor = parents.get(n.id)
-    while (ancestor && !seen.has(ancestor)) {
-      seen.add(ancestor)
-      const parentNode = s.doc.nodes[ancestor]
-      if (!parentNode) break
-      if (parentNode.locked) { lockedInHierarchy = true; break }
-      ancestor = parents.get(ancestor)
-    }
-  }
-  const sketchLocked = uiMode === 'sketch' && lockedInHierarchy
+  const sketchLocked = uiMode === 'sketch' && lockedInHierarchy(s.doc, n.id, parents)
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
