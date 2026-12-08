@@ -163,19 +163,19 @@ pub fn variable_endpoint_tent(
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
-                line_pixels[at as usize] = if horizontal {
+                let pixel = if horizontal {
                     current.at(rect.x + at, rect.y + line)
                 } else {
                     current.at(rect.x + line, rect.y + at)
                 };
+                line_pixels[at as usize] = Pixel(pixel.0.map(|v| (v * 255.).round_ties_even()));
             }
             let sample = |at: i32| {
                 let at = if clamp_edges { at.clamp(0, len - 1) } else { at };
                 if at < 0 || at >= len {
                     Pixel::default()
                 } else {
-                    let p = line_pixels[at as usize];
-                    Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
+                    line_pixels[at as usize]
                 }
             };
             for at in 0..len {
@@ -540,6 +540,13 @@ fn tent_blur_impl_core(
     let mut line_pixels = vec![Pixel::default(); max_scan];
     let mut sums = vec![[0_f64; 4]; max_scan + 1];
     let mut moments = vec![[0_f64; 4]; max_scan + 1];
+    let sample_value = |p: Pixel| {
+        if integer || portable {
+            Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
+        } else {
+            p
+        }
+    };
     for horizontal in [true, false] {
         let output_profile = if horizontal { None } else { dither_pass2 };
         let rect = current.rect;
@@ -562,32 +569,27 @@ fn tent_blur_impl_core(
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
-                line_pixels[at as usize] = if horizontal {
+                let pixel = if horizontal {
                     current.at(rect.x + at, rect.y + line)
                 } else {
                     current.at(rect.x + line, rect.y + at)
                 };
+                line_pixels[at as usize] = sample_value(pixel);
             }
-            let byte = |p: Pixel| {
-                if integer || portable {
-                    Pixel(p.0.map(|v| (v * 255.).round_ties_even()))
-                } else { p }
-            };
             let sample = |at: i32| {
                 let at = if clamp_edges {
                     at.clamp(0, len - 1)
                 } else {
                     at
                 };
-                let p = if at < 0 || at >= len {
+                if at < 0 || at >= len {
                     Pixel::default()
                 } else {
                     line_pixels[at as usize]
-                };
-                byte(p)
+                }
             };
             let guard = trailing_samples[usize::from(!horizontal)]
-                .and_then(|edge| edge.get(line as usize)).copied().map(byte);
+                .and_then(|edge| edge.get(line as usize)).copied().map(sample_value);
             for at in 0..len {
                 let value = sample(at);
                 let i = at as usize;
