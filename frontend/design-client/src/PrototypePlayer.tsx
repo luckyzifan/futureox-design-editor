@@ -38,6 +38,19 @@ import { animatePrototypeScroll } from './prototype-scroll'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
+import { prototypeFlowsOnPage } from './prototype-flows'
+import {
+  computeStickyScreenTop,
+  DEVICE_FRAME_PRESETS,
+  formatOverlayBackdropCss,
+  PRESENTATION_BACKDROPS,
+  prototypeStickyViews,
+  readOverlayBackdropConfig,
+  readPrototypeDevicePreset,
+  resolveDeviceFrame,
+  type DeviceFramePresetId,
+  type PresentationBackdropId,
+} from './prototype-presentation'
 
 function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
   if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
@@ -80,6 +93,7 @@ export function PrototypePlayer({
   startNode,
   pageId: startPage,
   onClose,
+  onTogglePresent,
   onOpenExternalLink,
 }: {
   document: DesignDocument
@@ -95,6 +109,7 @@ export function PrototypePlayer({
   startNode?: string
   pageId?: string
   onClose: () => void
+  onTogglePresent?: () => void
   onOpenExternalLink?: (link: { url: string; openInNewTab: boolean }) => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
@@ -119,6 +134,9 @@ export function PrototypePlayer({
     return () => window.removeEventListener('keydown', changeMode, true)
   }, [native])
   const [hint, setHint] = useState(0)
+  const [deviceOverride, setDeviceOverride] = useState<DeviceFramePresetId | null>(null)
+  const [stageBackdrop, setStageBackdrop] = useState<PresentationBackdropId>('dark')
+  const [showHotspotHints, setShowHotspotHints] = useState(true)
   useEffect(() => {
     if (!hint) return
     const timer = window.setTimeout(() => setHint(0), 700)
@@ -516,6 +534,19 @@ export function PrototypePlayer({
     [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
+  const stickyViews = useMemo(
+    () => scrollY ? prototypeStickyViews(doc, fixedViews?.main ?? visibleDoc, current, true, sketch) : null,
+    [doc, fixedViews, visibleDoc, current, scrollY, sketch],
+  )
+  const stickyIds = useMemo(() => stickyViews?.ids ?? new Set<string>(), [stickyViews])
+  const authoredDevice = readPrototypeDevicePreset(doc, doc.nodes[current])
+  const devicePresetId = deviceOverride ?? authoredDevice
+  const resolvedDevice = useMemo(
+    () => resolveDeviceFrame(devicePresetId, frame.width, frame.height),
+    [devicePresetId, frame.width, frame.height],
+  )
+  const pageFlows = useMemo(() => (!sketch ? prototypeFlowsOnPage(source, page.id) : []), [sketch, source, page.id])
+  const stageBackdropColor = PRESENTATION_BACKDROPS.find(b => b.id === stageBackdrop)?.color ?? '#141519'
   // Layout in design units. A trigger may live in the scrolling content, a
   // pinned subtree, or a previously positioned overlay on another page.
   const placed: { layer: typeof visibleOverlays[number]; x: number; y: number }[] = []
@@ -538,7 +569,7 @@ export function PrototypePlayer({
     const align = overlayAlignment(override?.settings ?? sketchOverlay(doc, doc.nodes[layer.id])?.settings)
     placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
   }
-  const renderedDoc = fixedViews?.main ?? visibleDoc
+  const renderedDoc = stickyViews?.main ?? fixedViews?.main ?? visibleDoc
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
   }, [videoAsset])
@@ -623,7 +654,7 @@ export function PrototypePlayer({
         if (!event.repeat && !exportingRef.current) onClose()
       }
     }}>
-      <div className="prototype-player" data-sketch-preview={sketch || undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
+      <div className="prototype-player" data-sketch-preview={sketch || undefined} data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined} data-device-frame={resolvedDevice.id} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1} style={!inline && !native ? { background: stageBackdropColor } : undefined}>
         {hideToolbar && <button type="button" className="prototype-restore-toolbar" data-testid="prototype-restore-toolbar"
           aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'} onClick={() => setHideToolbar(false)}><Ellipsis size={17}/></button>}
         <header hidden={hideToolbar}>
@@ -656,7 +687,73 @@ export function PrototypePlayer({
               <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　⇧1</option>
               <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
             </select>
-          </> : <strong>{prototypeTitle(n.name, locale)}</strong>}
+          </> : <>
+            <strong>{prototypeTitle(n.name, locale)}</strong>
+            {pageFlows.length > 1 && (
+              <select
+                aria-label={locale === 'en' ? 'Switch flow' : '切换流程'}
+                data-testid="prototype-flow-switcher"
+                value={pageFlows.some(f => f.startNode === current) ? current : pageFlows[0].startNode}
+                onChange={event => restartFrom(event.currentTarget.value)}
+              >
+                {pageFlows.map(flow => (
+                  <option key={flow.id} value={flow.startNode}>{flow.name}</option>
+                ))}
+              </select>
+            )}
+          </>}
+          {!native && (
+            <select
+              aria-label={locale === 'en' ? 'Device frame' : '设备外框'}
+              data-testid="prototype-device-select"
+              value={devicePresetId}
+              onChange={event => setDeviceOverride(event.currentTarget.value as DeviceFramePresetId)}
+            >
+              <option value="none">{locale === 'en' ? 'No device' : '无外框'}</option>
+              <option value="auto">{locale === 'en' ? 'Auto device' : '自动设备'}</option>
+              {DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => (
+                <option key={preset.id} value={preset.id}>{locale === 'en' ? preset.en : preset.zh}</option>
+              ))}
+            </select>
+          )}
+          {!inline && !native && (
+            <div className="prototype-backdrop-swatches" data-testid="prototype-backdrop-picker" role="group" aria-label={locale === 'en' ? 'Stage background' : '演示舞台背景'}>
+              {PRESENTATION_BACKDROPS.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-label={locale === 'en' ? item.en : item.zh}
+                  title={locale === 'en' ? item.en : item.zh}
+                  aria-pressed={stageBackdrop === item.id}
+                  className="prototype-backdrop-dot"
+                  style={{ background: item.color }}
+                  onClick={() => setStageBackdrop(item.id)}
+                />
+              ))}
+            </div>
+          )}
+          {!sketch && !native && (
+            <button
+              type="button"
+              data-testid="prototype-hints-toggle"
+              aria-pressed={showHotspotHints}
+              title={locale === 'en' ? 'Flash interactive hotspots on click' : '点击空白处闪烁可交互热区'}
+              onClick={() => setShowHotspotHints(prev => !prev)}
+            >
+              {locale === 'en' ? 'Hotspots' : '热区提示'}
+            </button>
+          )}
+          {!sketch && !native && onTogglePresent && (
+            <button
+              type="button"
+              data-testid="prototype-toggle-present"
+              onClick={onTogglePresent}
+            >
+              {inline
+                ? (locale === 'en' ? 'Present' : '独立演示')
+                : (locale === 'en' ? 'Inline' : '迷你预览')}
+            </button>
+          )}
           {nativePreview && <details className="prototype-window-settings">
             <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17}/></summary>
             <div>
@@ -737,8 +834,28 @@ export function PrototypePlayer({
             </button>
           </div>
         )}
+        <div className="prototype-stage-wrap">
+        <div
+          className={`prototype-device-shell${resolvedDevice.id !== 'none' ? ` prototype-device-${resolvedDevice.category}` : ''}`}
+          data-testid="prototype-device-shell"
+          data-device-frame={resolvedDevice.id}
+          style={resolvedDevice.id !== 'none' ? {
+            padding: resolvedDevice.bezelPx,
+            borderRadius: resolvedDevice.outerRadius,
+          } : undefined}
+        >
+          {resolvedDevice.notch === 'browser' && (
+            <div className="prototype-device-browser-bar" aria-hidden="true">
+              <span /><span /><span />
+            </div>
+          )}
         <div data-sketch-hints={native && !hideHints && !!hint || undefined}
-          style={{ position: 'relative', marginTop: hideToolbar ? 'auto' : undefined }}
+          style={{
+            position: 'relative',
+            marginTop: hideToolbar ? 'auto' : undefined,
+            borderRadius: resolvedDevice.screenRadius || undefined,
+            overflow: resolvedDevice.screenRadius ? 'hidden' : undefined,
+          }}
           onClickCapture={sketch ? event => {
             const top = visibleOverlays.at(-1)
             if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
@@ -750,7 +867,11 @@ export function PrototypePlayer({
           } : undefined}
           onClick={native ? event => {
             if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
+          } : !sketch ? event => {
+            if (showHotspotHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
           } : undefined}>
+          {resolvedDevice.notch === 'island' && <div className="prototype-device-island" aria-hidden="true" />}
+          {resolvedDevice.notch === 'camera' && <div className="prototype-device-camera" aria-hidden="true" />}
           <div
             ref={scroll}
             data-testid="prototype-scroll"
@@ -817,7 +938,7 @@ export function PrototypePlayer({
                   )
                 })}
               {entries
-                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
+                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && !stickyIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
                 .map((e) => {
                   return (
                     <button
@@ -842,6 +963,54 @@ export function PrototypePlayer({
                 })}
             </div>
           </div>
+          {stickyViews && stickyViews.layers.map(layer => {
+            const screenTopWorld = computeStickyScreenTop(layer.naturalTop, layer.maxTop, scrollPosition.top / zoom)
+            const stuck = scrollPosition.top / zoom >= layer.naturalTop
+            const yOffset = (screenTopWorld - (frame.y + layer.naturalTop)) * zoom
+            return (
+              <div
+                key={`sticky-${layer.id}`}
+                data-testid="prototype-sticky-layer"
+                data-sticky-node={layer.id}
+                data-sticky-pinned={stuck ? 'true' : 'false'}
+                style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}
+              >
+                <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
+                  <StillFrame
+                    document={layer.document}
+                    pageId={layer.pageId}
+                    width={width}
+                    height={height}
+                    x={-frame.x * zoom - scrollPosition.left}
+                    y={yOffset}
+                    zoom={zoom}
+                  />
+                </div>
+                {entries
+                  .filter(e => layer.descendantIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
+                  .map(e => (
+                    <button
+                      type="button"
+                      key={`sticky-hotspot-${e.id}`}
+                      data-prototype-owner={e.id}
+                      aria-label={doc.nodes[e.id].name || tr('交互区域')}
+                      className="prototype-hotspot"
+                      style={{
+                        position: 'absolute',
+                        left: (e.bounds.x - frame.x) * zoom - scrollPosition.left,
+                        top: (e.bounds.y - layer.bounds.y + screenTopWorld) * zoom,
+                        width: Math.max(1, e.bounds.width * zoom),
+                        height: Math.max(1, e.bounds.height * zoom),
+                        pointerEvents: 'auto',
+                        zIndex: 2,
+                      }}
+                      disabled={blockedOwner(e.id) || (!!state.transitionFrom && progress < 1)}
+                      {...hotspotEvents(e.id)}
+                    />
+                  ))}
+              </div>
+            )
+          })}
           {fixedViews && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={fixedViews.fixed} pageId={page.id} width={width} height={height}
@@ -875,16 +1044,19 @@ export function PrototypePlayer({
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined)
+            const figmaBackdrop = !sketch ? readOverlayBackdropConfig(doc, doc.nodes[id]) : null
             const anchored = placed.find(p => p.layer.index === index)
             const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
             const top = anchored ? anchored.y * zoom : origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
               ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
+            const closeOnOutside = sketch ? overlay?.interaction === 1 : !!figmaBackdrop?.closeOnOutsideClick
             return (
             <div
               key={`${id}-${index}`}
               data-prototype-overlay={id}
-              onClick={overlay?.interaction === 1 ? event => {
+              data-overlay-close-outside={closeOnOutside ? 'true' : 'false'}
+              onClick={closeOnOutside ? event => {
                 if (event.target === event.currentTarget && visibleIndex === visibleOverlays.length - 1)
                   dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
               } : undefined}
@@ -892,8 +1064,13 @@ export function PrototypePlayer({
                 position: 'absolute',
                 inset: 0,
                 overflow: sketch ? 'hidden' : undefined,
-                background: tint.enabled ? tint.color + Math.round(tint.opacity * 255).toString(16).padStart(2, '0')
-                  : position?.background === false ? 'transparent' : '#0005',
+                background: tint.enabled
+                  ? tint.color + Math.round(tint.opacity * 255).toString(16).padStart(2, '0')
+                  : position?.background === false
+                    ? 'transparent'
+                    : figmaBackdrop
+                      ? formatOverlayBackdropCss(figmaBackdrop.color, figmaBackdrop.opacity)
+                      : '#0005',
                 backdropFilter: tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined,
                 pointerEvents: overlay?.interaction === 2 || position?.toggle || position?.sketchHold ? 'none' : 'auto',
                 zIndex: index + (sketch ? 4 : 1),
@@ -907,6 +1084,9 @@ export function PrototypePlayer({
               </div>
             </div>
           )})}
+        </div>
+        {resolvedDevice.hasChin && <div className="prototype-device-chin" aria-hidden="true" />}
+        </div>
         </div>
       </div>
     </div>

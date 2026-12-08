@@ -24,6 +24,18 @@ import { hasSchemaExtras } from './prototype'
 import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
+import {
+  DEVICE_FRAME_PRESETS,
+  readOverlayBackdropConfig,
+  readPrototypeDevicePreset,
+  readPrototypeScrollBehavior,
+  smartAnimateMatchedLayers,
+  writeOverlayBackdropConfig,
+  writePrototypeDevicePreset,
+  writePrototypeScrollBehavior,
+  type DeviceFramePresetId,
+  type PrototypeScrollBehavior,
+} from './prototype-presentation'
 import { jumpToNode } from './canvas-navigation'
 import { ImportOwner, importStep } from './import-ownership'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
@@ -322,19 +334,68 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                 onPreview={startNode => setPreview({ startNode })} />
               {n && (
                 <>
-                  {selection.length === 1 && n.kind === 'frame' && <label className="labeled-select">
-                    {tr('溢出滚动')}
-                    <select aria-label={tr('溢出滚动')} value={n.prototypeOverflow ?? 'none'} disabled={n.locked}
-                      onChange={event => {
-                        const overflow = event.target.value as PrototypeOverflow
-                        editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
-                      }}>
-                      <option value="none">{tr('不滚动')}</option>
-                      <option value="horizontal">{tr('水平滚动')}</option>
-                      <option value="vertical">{tr('垂直滚动')}</option>
-                      <option value="both">{tr('双向滚动')}</option>
-                    </select>
-                  </label>}
+                  {selection.length === 1 && n.kind === 'frame' && (
+                    <>
+                      <label className="labeled-select">
+                        {tr('溢出滚动')}
+                        <select aria-label={tr('溢出滚动')} value={n.prototypeOverflow ?? 'none'} disabled={n.locked}
+                          onChange={event => {
+                            const overflow = event.target.value as PrototypeOverflow
+                            editor.updateProperties([n.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
+                          }}>
+                          <option value="none">{tr('不滚动')}</option>
+                          <option value="horizontal">{tr('水平滚动')}</option>
+                          <option value="vertical">{tr('垂直滚动')}</option>
+                          <option value="both">{tr('双向滚动')}</option>
+                        </select>
+                      </label>
+                      <label className="labeled-select">
+                        {locale === 'en' ? 'Device frame' : '演示设备外框'}
+                        <select
+                          aria-label={locale === 'en' ? 'Device frame' : '演示设备外框'}
+                          value={readPrototypeDevicePreset(doc, n)}
+                          disabled={n.locked}
+                          onChange={event => {
+                            const preset = event.target.value as DeviceFramePresetId
+                            editor.change('设置演示设备外框', draft => {
+                              const frame = draft.nodes[n.id]
+                              if (frame) writePrototypeDevicePreset(draft, frame, preset)
+                            })
+                          }}
+                        >
+                          <option value="none">{locale === 'en' ? 'No device frame' : '无设备外框'}</option>
+                          <option value="auto">{locale === 'en' ? 'Auto-fit frame' : '自动匹配画板尺寸'}</option>
+                          {DEVICE_FRAME_PRESETS.filter(p => p.id !== 'none').map(preset => (
+                            <option key={preset.id} value={preset.id}>
+                              {locale === 'en' ? preset.en : preset.zh}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                  {selection.length === 1 && outerPrototypeFrame(doc, n.id) && outerPrototypeFrame(doc, n.id) !== n.id && (
+                    <label className="labeled-select">
+                      {locale === 'en' ? 'Scroll behavior' : '滚动定位行为'}
+                      <select
+                        aria-label={locale === 'en' ? 'Scroll behavior' : '滚动定位行为'}
+                        data-testid="prototype-scroll-behavior-select"
+                        value={readPrototypeScrollBehavior(doc, n)}
+                        disabled={n.locked}
+                        onChange={event => {
+                          const behavior = event.target.value as PrototypeScrollBehavior
+                          editor.change('设置滚动定位行为', draft => {
+                            const target = draft.nodes[n.id]
+                            if (target) writePrototypeScrollBehavior(draft, target, behavior)
+                          })
+                        }}
+                      >
+                        <option value="scroll">{locale === 'en' ? 'Scroll with parent' : '随内容滚动'}</option>
+                        <option value="fixed">{locale === 'en' ? 'Fixed (stay in place)' : '固定在视口 (Fixed)'}</option>
+                        <option value="sticky">{locale === 'en' ? 'Sticky (stop at top edge)' : '滚动吸顶 (Sticky)'}</option>
+                      </select>
+                    </label>
+                  )}
                   <h3>{interactionsHeading(n.name, locale)}</h3>
                   <button
                     type="button"
@@ -626,6 +687,26 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {['navigate','back'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
                             <option value="">{tr('智能动画')}</option><option value="dissolve">{tr('溶解（透明度）')}</option><option value="none">{locale === 'en' ? 'Instant' : '即时'}</option><option value="slide-left">{tr('从左滑入')}</option><option value="slide-right">{tr('从右滑入')}</option><option value="slide-top">{tr('从上滑入')}</option><option value="slide-bottom">{tr('从下滑入')}</option>
                           </select>}
+                          {a.kind === 'navigate' && !a.transitionStyle && a.target && (() => {
+                            const fromFrame = outerPrototypeFrame(doc, n.id)
+                            const match = smartAnimateMatchedLayers(doc, fromFrame, a.target)
+                            const previewNames = match.matchedNames.slice(0, 6).join(', ')
+                            return (
+                              <div
+                                className="smart-animate-badge"
+                                data-testid="smart-animate-match-badge"
+                                title={match.matchedNames.length ? previewNames : undefined}
+                              >
+                                {match.matchedNames.length > 0
+                                  ? (locale === 'en'
+                                      ? `Smart Animate · ${match.matchedNames.length} matching layers (${previewNames})`
+                                      : `Smart Animate · 已匹配 ${match.matchedNames.length} 个同名图层（${previewNames}）`)
+                                  : (locale === 'en'
+                                      ? 'Smart Animate · No same-named layers matched (dissolve fallback)'
+                                      : 'Smart Animate · 暂未匹配同名图层（将平滑过渡）')}
+                              </div>
+                            )
+                          })()}
                           <input
                             aria-label={tr('过渡毫秒')}
                             type="number"
@@ -748,6 +829,54 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 />
                                 {tr('背景遮罩')}
                               </label>
+                              {a.target && doc.nodes[a.target] && (() => {
+                                const overlayTarget = doc.nodes[a.target]
+                                const backdrop = readOverlayBackdropConfig(doc, overlayTarget)
+                                const updateOverlayBackdrop = (patch: Partial<typeof backdrop>) => {
+                                  editor.change('设置浮层遮罩', draft => {
+                                    const target = draft.nodes[a.target!]
+                                    if (target) writeOverlayBackdropConfig(draft, target, patch)
+                                  })
+                                }
+                                return (
+                                  <div className="overlay-backdrop-controls" data-testid="overlay-backdrop-controls">
+                                    {(a.overlayPosition?.background ?? true) && (
+                                      <div className="overlay-backdrop-row">
+                                        <label>
+                                          {locale === 'en' ? 'Backdrop' : '遮罩色'}
+                                          <input
+                                            type="color"
+                                            aria-label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
+                                            value={backdrop.color}
+                                            onChange={ev => updateOverlayBackdrop({ color: ev.target.value })}
+                                          />
+                                        </label>
+                                        <label>
+                                          {locale === 'en' ? 'Opacity %' : '透明度 %'}
+                                          <input
+                                            type="number"
+                                            min={0}
+                                            max={100}
+                                            step={5}
+                                            aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
+                                            value={Math.round(backdrop.opacity * 100)}
+                                            onChange={ev => updateOverlayBackdrop({ opacity: Number(ev.target.value) / 100 })}
+                                          />
+                                        </label>
+                                      </div>
+                                    )}
+                                    <label className="check-row">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
+                                        checked={backdrop.closeOnOutsideClick}
+                                        onChange={ev => updateOverlayBackdrop({ closeOnOutsideClick: ev.target.checked })}
+                                      />
+                                      {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
+                                    </label>
+                                  </div>
+                                )
+                              })()}
                             </div>
                           )}
                           <details className="action-advanced">
