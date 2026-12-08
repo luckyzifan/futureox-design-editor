@@ -910,14 +910,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     closeShortcutReference(false)
   }, [uiMode])
   useLayoutEffect(() => { setSketchComponents(false) }, [uiMode, s.doc.id])
-  useEffect(() => {
-    if (!showHome) return
-    const timer = window.setTimeout(() => {
-      desktopSession?.releaseRetainedDocumentMemory()
-      releaseResidentComponentBase()
-    }, RETAINED_DOCUMENT_RELEASE_MS)
-    return () => window.clearTimeout(timer)
-  }, [showHome, desktopSession, s.doc.id])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
   const [showCloudWorkspace, setShowCloudWorkspace] = useState(false)
@@ -1030,6 +1022,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [uiMode, showHome, ready, largeDocument, switching, editor])
   const [importing, setImporting] = useState(false)
+  const homeRenderIdle = showHome && ready && !switching && !importing && !workspaceFramePending &&
+    !desktopStatus.busy && !desktopStatus.transitioning && (!openingActivity || openingActivity.phase === 'ready')
+  useEffect(() => {
+    if (!homeRenderIdle) return
+    const timer = window.setTimeout(() => {
+      if (desktopSession?.status.busy || desktopSession?.status.transitioning) return
+      desktopSession?.releaseRetainedDocumentMemory()
+      releaseResidentComponentBase()
+    }, RETAINED_DOCUMENT_RELEASE_MS)
+    return () => window.clearTimeout(timer)
+  }, [homeRenderIdle, desktopSession, s.doc.id])
   const switchGate = useRef<object | null>(null)
   const panelHost = useRef<HTMLDivElement>(null)
   const leftPanel = useRef<HTMLDivElement>(null), rightPanel = useRef<HTMLDivElement>(null)
@@ -2846,7 +2849,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized &&
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
-          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} renderPaused={showHome || sketchComponentsVisible} releaseRetainedSource={showHome} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} renderPaused={homeRenderIdle || sketchComponentsVisible} releaseRetainedSource={homeRenderIdle} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
