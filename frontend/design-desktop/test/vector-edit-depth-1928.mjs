@@ -1,5 +1,4 @@
-// Linux CPU Electron proof for issue #1928.
-// Launch: electron . --desktop-gui-test --core-cpu-only
+// Desktop vector editing proof for issue #1928. Pass --webgpu for GPU presentation.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -12,6 +11,8 @@ const requireClient = createRequire(path.join(desktopDir, '../design-client/pack
 const requireDesktop = createRequire(path.join(desktopDir, 'package.json'))
 const { _electron, expect } = requireClient('@playwright/test')
 const electronBinary = requireDesktop('electron')
+const webgpu = process.argv.includes('--webgpu')
+const primaryKey = process.platform === 'darwin' ? 'Meta' : 'Control'
 
 await assertCurrentDesktopBuild(desktopDir)
 const scratch = await createTestScratch('vector-edit-1928-')
@@ -24,7 +25,7 @@ try {
     !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
   app = await _electron.launch({
     executablePath: electronBinary,
-    args: [desktopDir, '--desktop-gui-test', '--core-cpu-only', '--force-device-scale-factor=1'],
+    args: [desktopDir, '--desktop-gui-test', ...(webgpu ? [] : ['--core-cpu-only']), '--force-device-scale-factor=1'],
     cwd: desktopDir,
     env: { ...env, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' },
     chromiumSandbox: true,
@@ -39,9 +40,9 @@ try {
     versions: { electron: process.versions.electron },
   }))
   assert.ok(host.argv.includes('--desktop-gui-test'))
-  assert.ok(host.argv.includes('--core-cpu-only'))
+  assert.equal(host.argv.includes('--core-cpu-only'), !webgpu)
   assert.equal(host.versions.electron, '44.7.0')
-  console.log(`[PASS] CPU Electron ${host.versions.electron} --desktop-gui-test --core-cpu-only`)
+  console.log(`[PASS] ${webgpu ? 'WebGPU' : 'CPU'} Electron ${host.versions.electron}`)
 
   await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 90_000 })
   await page.getByTestId('home-new-design').click()
@@ -49,8 +50,15 @@ try {
   const canvas = page.getByTestId('canvas')
   await expect(canvas).toBeVisible({ timeout: 90_000 })
   await expect(page.locator('.document-transition')).toHaveCount(0, { timeout: 90_000 })
-  await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-backend', 'cpu', { timeout: 90_000 })
+  await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-backend', webgpu ? 'gpu' : 'cpu', { timeout: 90_000 })
   await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 90_000 })
+  if (webgpu) {
+    const hardware = await page.evaluate(async () => {
+      const adapter = await navigator.gpu?.requestAdapter()
+      return !!adapter && (adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter) === false
+    })
+    assert.ok(hardware, 'A hardware WebGPU adapter is required')
+  }
   assert.deepEqual(pageErrors, [])
 
   const state = () => page.evaluate(() => {
@@ -117,7 +125,7 @@ try {
   }
   const undo = async () => {
     await canvas.focus()
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press(`${primaryKey}+z`)
   }
 
   await drawRect([220, 180], [420, 300])
@@ -205,7 +213,7 @@ try {
 
   await drawRect([300, 220], [460, 360])
   await canvas.focus()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press(`${primaryKey}+a`)
   await expect.poll(async () => (await state()).selection.length).toBe(2)
   await clickMenu(['对象', '布尔组合', '联集所选图层'])
   await expect.poll(async () => (await state()).nodes.some(node => node.booleanOperation === 'union')).toBe(true)
@@ -237,7 +245,7 @@ try {
   await drawRect([520, 180], [600, 320])
   const beforeIds = (await state()).pageChildren
   await canvas.focus()
-  await page.keyboard.press('Control+k')
+  await page.keyboard.press(`${primaryKey}+k`)
   const rotateCommand = page.locator('[data-command="rotate-copies"]')
   await expect(rotateCommand).toBeVisible()
   await rotateCommand.click()
