@@ -432,31 +432,19 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
 fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    if [from, to].iter().any(|path| path.as_os_str().encode_wide().any(|unit| unit == 0)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid file path",
+        ));
     }
-
-    fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
-        let mut wide: Vec<u16> = normalize_long_path(path).as_os_str().encode_wide().collect();
-        if wide.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid file path",
-            ));
-        }
-        wide.push(0);
-        Ok(wide)
-    }
-
-    let from = wide_path(from)?;
-    let to = wide_path(to)?;
-    // Both UTF-16 buffers remain valid through the call. Zero flags preserve
-    // create-if-absent semantics and prohibit cross-volume copying.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    // The Windows implementation uses a same-volume move without overwrite.
+    // Keep the temporary file on error for retries and caller-owned cleanup.
+    let mut staged = tempfile::TempPath::try_from_path(normalize_long_path(from))?;
+    staged.disable_cleanup(true);
+    staged
+        .persist_noclobber(normalize_long_path(to))
+        .map_err(|error| error.error)
 }
 
 /// `\\?\` normalization for absolute local paths on Windows.
