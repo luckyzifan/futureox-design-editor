@@ -549,7 +549,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const hasExplicitAnchor = Boolean(options.zoomAnchor && Number.isFinite(options.zoomAnchor.x) && Number.isFinite(options.zoomAnchor.y))
         const inset = sketchToolbarInset(uiMode)
         const selectionBox = !hasExplicitAnchor ? selectionCameraBox(editor) : undefined
-        const targetBox = !hasExplicitAnchor ? (selectionBox ?? pageCameraBox(editor)) : undefined
+        const targetBox = command === 'zoom-100' && !hasExplicitAnchor ? (selectionBox ?? pageCameraBox(editor)) : undefined
         const anchor = hasExplicitAnchor
           ? options.zoomAnchor!
           : (() => {

@@ -26,7 +26,7 @@ import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, open, realpath, stat } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   APP_URL,
@@ -1125,15 +1125,28 @@ register('open-file-dialog', async (value) => {
   if (info.size > limit) {
     throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
   }
-  const bytes = await readFile(selected)
-  if (bytes.byteLength > limit) {
-    throw Object.assign(new Error('Selected file exceeds the current working-memory allowance'), { code: 'DOCUMENT_TOO_LARGE' })
-  }
-  return {
-    status: 'ok',
-    kind: isImage ? 'image' : 'import',
-    displayName: path.basename(selected),
-    bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+  const file = await open(selected, 'r')
+  const changed = () => Object.assign(new Error('Selected file changed while opening'), { code: 'FILE_CHANGED' })
+  try {
+    const sameFile = current => current.isFile() && current.dev === info.dev && current.ino === info.ino &&
+      current.size === info.size && current.mtimeMs === info.mtimeMs
+    if (!sameFile(await file.stat())) throw changed()
+    const bytes = new Uint8Array(info.size)
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.byteLength - offset, offset)
+      if (!bytesRead) throw changed()
+      offset += bytesRead
+    }
+    if (!sameFile(await file.stat())) throw changed()
+    return {
+      status: 'ok',
+      kind: isImage ? 'image' : 'import',
+      displayName: path.basename(selected),
+      bytes,
+    }
+  } finally {
+    await file.close()
   }
 })
 register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
