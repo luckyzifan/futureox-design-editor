@@ -15,6 +15,7 @@ import {copySourceWindow, linearSrgbWindow, magnifiedImageWindow, sourceImageWin
 import { linearImageDimensionsSupported } from './linear-image-rows'
 import {pngSourceDimensions,sourceBitmapDimensions} from '../image-row-source'
 import { canvasBlurSceneEligible } from './canvas-blur-filter'
+import { packBilinearGaussianUniforms } from './canvas-gaussian-filter'
 import { MAX_GRADIENT_STOPS } from '../../model'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import { FastPathWork } from '../../../../design-desktop/src/render-pass-work.mjs'
@@ -8663,12 +8664,14 @@ export class GpuRenderer {
     const uH = parameters(input.rect, input.rect)
     uH.set([sigma, 0, clampEdge ? 1 : 0, radius], 36)
     uH.set([invTwoSigmaSq, input.texture.scalarCoverage ? 1 : 0, alphaOnly ? 1 : 0, 0], 40)
+    packBilinearGaussianUniforms(uH, sigma, radius, input.rect.w, input.rect.h)
     this.driver.canvasGaussianPass!(horiz.texture, input.texture, uH, scalarOutput)
     this.passPixels += input.rect.w * input.rect.h
     const vert = this.acquire(input.rect, false, scalarOutput, SurfaceAllocationSite.passOutput, 22)
     const uV = parameters(input.rect, horiz.rect)
     uV.set([sigma, 1, clampEdge ? 1 : 0, radius], 36)
     uV.set([invTwoSigmaSq, horiz.texture.scalarCoverage ? 1 : 0, alphaOnly ? 1 : 0, 0], 40)
+    packBilinearGaussianUniforms(uV, sigma, radius, horiz.rect.w, horiz.rect.h)
     this.driver.canvasGaussianPass!(vert.texture, horiz.texture, uV, scalarOutput)
     this.passPixels += input.rect.w * input.rect.h
     this.release(horiz)

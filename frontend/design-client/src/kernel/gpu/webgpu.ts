@@ -24,7 +24,7 @@ import samplingShader from '../../../../../design-studio/crates/design-kernel/sh
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
 import { canvasTextureWgsl } from './canvas-texture-filter'
-import { canvasGaussianWgsl } from './canvas-gaussian-filter'
+import { canvasGaussianBilinearWgsl, canvasGaussianWgsl } from './canvas-gaussian-filter'
 import { unmanagedByteGaussianBox } from './gaussian-region'
 import { canvasSpatialBlurWgsl } from './canvas-spatial-blur'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } from './zoom-focus-mask'
@@ -134,6 +134,10 @@ export class WebGpuDriver implements Driver {
   get canvasTextureReady() { return !!this.canvasTexturePipeline && this.canvasTextureRequested }
   private canvasGaussianRgbaPipeline?: GPURenderPipeline
   private canvasGaussianScalarPipeline?: GPURenderPipeline
+  private canvasGaussianBilinearLayout?: GPUBindGroupLayout
+  private canvasGaussianBilinearSampler?: GPUSampler
+  private canvasGaussianBilinearRgbaPipeline?: GPURenderPipeline
+  private canvasGaussianBilinearScalarPipeline?: GPURenderPipeline
   private canvasGaussianFailed = false
   private canvasGaussianRequested = false
   get canvasGaussianReady() { return !!this.canvasGaussianRgbaPipeline && !!this.canvasGaussianScalarPipeline && this.canvasGaussianRequested }
@@ -1593,6 +1597,50 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           this.assertPipelinePublicationOwner(device)
           this.canvasGaussianRgbaPipeline = rgbaPipe
           this.canvasGaussianScalarPipeline = scalarPipe
+          // Also build hardware bilinear tap-folded Gaussian pipelines when the
+          // working format supports linear filtering (halves texture fetches).
+          const f32Filterable = device.features?.has?.('float32-filterable') === true
+          const rgbaFilterable = this.layerFormat !== 'rgba32float' || f32Filterable
+          if (rgbaFilterable && !this.canvasGaussianBilinearRgbaPipeline) {
+            try {
+              const bLayout = device.createBindGroupLayout({
+                entries: [
+                  { binding: 0, visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 1024, hasDynamicOffset: this.dynamicUniformBindings } },
+                  { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+                  { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+                ],
+              })
+              const bSampler = device.createSampler({
+                addressModeU: 'clamp-to-edge',
+                addressModeV: 'clamp-to-edge',
+                magFilter: 'linear',
+                minFilter: 'linear',
+              })
+              const bModule = device.createShaderModule({ code: canvasGaussianBilinearWgsl, label: 'Canvas bilinear folded gaussian' })
+              const bPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [bLayout] })
+              const bRgba = await device.createRenderPipelineAsync({
+                layout: bPipeLayout,
+                vertex: { module: bModule, entryPoint: 'quad' },
+                fragment: { module: bModule, entryPoint: 'fragmentRgba', targets: [{ format: this.layerFormat }] },
+                primitive: { topology: 'triangle-list' },
+              })
+              const bScalar = f32Filterable
+                ? await device.createRenderPipelineAsync({
+                    layout: bPipeLayout,
+                    vertex: { module: bModule, entryPoint: 'quad' },
+                    fragment: { module: bModule, entryPoint: 'fragmentScalar', targets: [{ format: 'r32float' }] },
+                    primitive: { topology: 'triangle-list' },
+                  })
+                : undefined
+              this.assertPipelinePublicationOwner(device)
+              this.canvasGaussianBilinearLayout = bLayout
+              this.canvasGaussianBilinearSampler = bSampler
+              this.canvasGaussianBilinearRgbaPipeline = bRgba
+              this.canvasGaussianBilinearScalarPipeline = bScalar
+            } catch {
+              // Bilinear folded pipeline is an optional optimization; keep exact textureLoad fallback.
+            }
+          }
         } catch (error) {
           this.canvasGaussianFailed = true
           console.warn('Canvas separable gaussian unavailable; using box filter path', error)
@@ -3972,13 +4020,41 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.closeOver()
     this.invalidateTextureCertificates(target)
     delete target.uniformColor; delete target.transparentZero
-    const bind = this.bind(u, [source])
+    const srcTex = source.resource as GPUTexture
+    const srcFormat = srcTex.format || this.layerFormat
+    const f32Filterable = this.device.features?.has?.('float32-filterable') === true
+    const srcFilterable = (srcFormat !== 'rgba32float' && srcFormat !== 'r32float') || f32Filterable
+    const bilinearPipe =
+      u[43] > 0.5 && srcFilterable && this.canvasGaussianBilinearLayout && this.canvasGaussianBilinearSampler
+        ? (scalarTarget ? this.canvasGaussianBilinearScalarPipeline : this.canvasGaussianBilinearRgbaPipeline)
+        : undefined
     const targetFormat = scalarTarget ? 'r32float' : ((target.resource as GPUTexture).format || this.layerFormat)
     const pass = this.encoder.beginRenderPass({ colorAttachments: [{
       view: this.bindingCache.view(target.resource as GPUTexture),
       loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0],
     }] })
-    this.renderBundles.executeFullscreenQuad(pass, this.device, targetFormat, [pipeline], bind.group, bind.offsets, bind.resources, this.renderBundlesEnabled)
+    if (bilinearPipe) {
+      const uniform = this.uniform(u)
+      this.noteUnsubmittedTexture(srcTex)
+      const offset = this.dynamicUniformBindings ? 0 : uniform.offset
+      const group = this.bindingCache.group(
+        [this.canvasGaussianBilinearLayout!, uniform.buffer, srcTex, this.canvasGaussianBilinearSampler!],
+        offset,
+        () => this.device.createBindGroup({
+          layout: this.canvasGaussianBilinearLayout!,
+          entries: [
+            { binding: 0, resource: { ...uniform, offset } },
+            { binding: 1, resource: this.bindingCache.view(srcTex) },
+            { binding: 2, resource: this.canvasGaussianBilinearSampler! },
+          ],
+        }),
+      )
+      const offsets = this.dynamicUniformBindings ? [uniform.offset] : []
+      this.renderBundles.executeFullscreenQuad(pass, this.device, targetFormat, [bilinearPipe], group, offsets, [srcTex], this.renderBundlesEnabled)
+    } else {
+      const bind = this.bind(u, [source])
+      this.renderBundles.executeFullscreenQuad(pass, this.device, targetFormat, [pipeline], bind.group, bind.offsets, bind.resources, this.renderBundlesEnabled)
+    }
     pass.end()
     this.noteDraw(22, 1, target.width * target.height)
     this.canvasBlurPasses++

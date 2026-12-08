@@ -1197,34 +1197,158 @@ fn apply_optical_plates(
     }).max().unwrap_or(0);
     let _weights = output.reserve_scratch::<f32>(filter_words)?;
     let mut prev_sigma = 0f32;
-    for &level in levels.iter().skip(1) {
-        blur_uniform_plate(
-            original,
-            &mut current,
-            &mut scratch,
-            level,
-            clamp_edges,
-            byte,
-        )?;
-        let lo = if prev_sigma > 0. { prev_sigma } else { level * (0.7 / 1.5) };
+    let num_levels = levels.len().saturating_sub(1);
+    let mut level_lo = vec![0f32; num_levels];
+    {
+        let mut prev = 0f32;
+        for (k, &lvl) in levels.iter().skip(1).enumerate() {
+            level_lo[k] = if prev > 0. { prev } else { lvl * (0.7 / 1.5) };
+            prev = lvl;
+        }
+    }
+    // Single O(w * h) evaluation of the spatial strength field: caches `local`
+    // once for all blend passes (eliminating redundant `field.strength()` calls)
+    // and computes exact per-level tight bounding boxes via O(m) suffix union.
+    let mut strengths = vec![0f32; w * h];
+    let mut tier_box = vec![[w, h, 0usize, 0usize]; num_levels];
+    for y in 0..h {
+        crate::render_cancellation::checkpoint()?;
+        let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
+        let row = y * w;
+        for x in 0..w {
+            let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
+            let local = sigma * field.strength(wx, wy);
+            strengths[row + x] = local;
+            // `level_lo` is strictly increasing: record only the highest tier hit.
+            let hit = level_lo.partition_point(|&lo| lo < local);
+            if hit > 0 {
+                let b = &mut tier_box[hit - 1];
+                b[0] = b[0].min(x);
+                b[1] = b[1].min(y);
+                b[2] = b[2].max(x + 1);
+                b[3] = b[3].max(y + 1);
+            }
+        }
+    }
+    let mut used = tier_box;
+    for k in (0..num_levels.saturating_sub(1)).rev() {
+        let hi = used[k + 1];
+        if hi[2] > hi[0] && hi[3] > hi[1] {
+            let b = &mut used[k];
+            b[0] = b[0].min(hi[0]);
+            b[1] = b[1].min(hi[1]);
+            b[2] = b[2].max(hi[2]);
+            b[3] = b[3].max(hi[3]);
+        }
+    }
+
+    for (k, &level) in levels.iter().skip(1).enumerate() {
+        let [ux0, uy0, ux1, uy1] = used[k];
+        if ux1 <= ux0 || uy1 <= uy0 {
+            prev_sigma = level;
+            continue;
+        }
+        let lo = level_lo[k];
         let interval = if prev_sigma > 0. { (level / lo).log2() } else { level - lo };
-        for y in 0..h {
-            crate::render_cancellation::checkpoint()?;
-            for x in 0..w {
-                let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
-                let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
-                let local = sigma * field.strength(wx, wy);
-                if local > lo {
-                    let index = y * w + x;
-                    if local >= level {
-                        output.pixels[index] = current.pixels[index];
-                    } else {
-                        let t = if prev_sigma > 0. {
-                            ((local / lo).log2() / interval).clamp(0., 1.)
+
+        // Compute exact kernel reach without allocating a filter table.
+        let scaled = level * optical_scale(clamp_edges);
+        let radius = (4. * scaled).round() as usize;
+        let pad = if radius <= 192 {
+            radius
+        } else {
+            let boxes = if clamp_edges { 4usize } else { 3usize };
+            let (r, _) = box_radius(scaled, 4);
+            boxes.saturating_mul(r + 1)
+        };
+        let cx0 = ux0.saturating_sub(pad);
+        let cy0 = uy0.saturating_sub(pad);
+        let cx1 = (ux1 + pad).min(w);
+        let cy1 = (uy1 + pad).min(h);
+        let cw = cx1 - cx0;
+        let ch = cy1 - cy0;
+        let use_crop = cw * ch * 4 < w * h * 3 && cw > 0 && ch > 0;
+
+        let cropped_result = if use_crop {
+            let crop_rect = Rect::new(
+                original.rect.x + cx0 as i32,
+                original.rect.y + cy0 as i32,
+                cw as u32,
+                ch as u32,
+            );
+            if let (Ok(mut crop_src), Ok(mut crop_dst)) =
+                (original.new_like(crop_rect), original.new_like(crop_rect))
+            {
+                for ry in 0..ch {
+                    let src_row = (cy0 + ry) * w + cx0;
+                    crop_src.pixels[ry * cw..(ry + 1) * cw]
+                        .copy_from_slice(&original.pixels[src_row..src_row + cw]);
+                }
+                blur_uniform_plate(
+                    &crop_src,
+                    &mut crop_dst,
+                    &mut scratch,
+                    level,
+                    clamp_edges,
+                    byte,
+                )?;
+                Some((crop_dst, cx0, cy0, cw))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((crop_dst, ox, oy, cw)) = cropped_result {
+            for y in uy0..uy1 {
+                crate::render_cancellation::checkpoint()?;
+                let row = y * w;
+                let cy = (y - oy) * cw;
+                for x in ux0..ux1 {
+                    let index = row + x;
+                    let local = strengths[index];
+                    if local > lo {
+                        let sample = crop_dst.pixels[cy + (x - ox)];
+                        if local >= level {
+                            output.pixels[index] = sample;
                         } else {
-                            ((local - lo) / interval).clamp(0., 1.)
-                        };
-                        output.pixels[index] = Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                            let t = if prev_sigma > 0. {
+                                ((local / lo).log2() / interval).clamp(0., 1.)
+                            } else {
+                                ((local - lo) / interval).clamp(0., 1.)
+                            };
+                            output.pixels[index] = Pixel(lerp4(output.pixels[index].0, sample.0, t));
+                        }
+                    }
+                }
+            }
+        } else {
+            blur_uniform_plate(
+                original,
+                &mut current,
+                &mut scratch,
+                level,
+                clamp_edges,
+                byte,
+            )?;
+            for y in uy0..uy1 {
+                crate::render_cancellation::checkpoint()?;
+                let row = y * w;
+                for x in ux0..ux1 {
+                    let index = row + x;
+                    let local = strengths[index];
+                    if local > lo {
+                        if local >= level {
+                            output.pixels[index] = current.pixels[index];
+                        } else {
+                            let t = if prev_sigma > 0. {
+                                ((local / lo).log2() / interval).clamp(0., 1.)
+                            } else {
+                                ((local - lo) / interval).clamp(0., 1.)
+                            };
+                            output.pixels[index] = Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                        }
                     }
                 }
             }

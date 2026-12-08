@@ -161,3 +161,27 @@ test('production checkpoint remains after tile transfer and restores only a curr
   expect(source.match(/await queue\.yieldToHigherPriority\(0\)/g)).toHaveLength(1)
   expect(source.match(/GPU_PRIORITY_BURST\)/g)).toHaveLength(1)
 })
+
+test('runLatest coalesces stale queued updates for the same key and executes only the newest', async () => {
+  const queue = new RenderWorkQueue()
+  const ran: string[] = []
+  let release!: () => void
+  const active = queue.run(async () => {
+    ran.push('active')
+    await new Promise<void>(resolve => { release = resolve })
+  })
+  const stale1 = queue.runLatest('drag', async () => { ran.push('drag-1') }, 1)
+  const stale2 = queue.runLatest('drag', async () => { ran.push('drag-2') }, 1)
+  const newest = queue.runLatest('drag', async () => { ran.push('drag-3') }, 1)
+  const other = queue.runLatest('refinement', async () => { ran.push('refine-1') }, 0)
+
+  expect(queue.pendingFor('drag')).toBe(1)
+  expect(queue.pendingFor('refinement')).toBe(1)
+  expect(queue.coalescedCount).toBe(2)
+
+  release()
+  const [r1, r2, r3, r4] = await Promise.all([stale1, stale2, newest, other])
+  await active
+  expect([r1, r2, r3, r4]).toEqual([false, false, true, true])
+  expect(ran).toEqual(['active', 'drag-3', 'refine-1'])
+})

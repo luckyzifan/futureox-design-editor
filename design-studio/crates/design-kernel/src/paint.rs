@@ -32,6 +32,12 @@ pub struct Images {
 struct CachedImage {
     base: Arc<Surface>,
     chain: Vec<Arc<Surface>>,
+    /// Memoized opacity across the full decoded base surface (computed once on
+    /// decode with early exit on the first translucent pixel).
+    opaque: bool,
+}
+fn surface_is_opaque(surface: &Surface) -> bool {
+    surface.pixels.iter().all(|p| p.0[3] >= 1.0)
 }
 impl CachedImage {
     fn resident_pixels(&self) -> usize {
@@ -138,6 +144,11 @@ impl Images {
     pub fn image(&mut self, data: &str) -> Result<Arc<Surface>, String> {
         self.image_at(data, 0)
     }
+    /// Memoized O(1) opacity query on the decoded base surface. Avoids
+    /// rescanning millions of pixels during shadow or opaque-occluder checks.
+    pub fn is_image_opaque(&mut self, data: &str) -> Result<bool, String> {
+        Ok(self.base(data)?.opaque)
+    }
     /// Surface for `level`, materializing the chain on demand. Levels beyond
     /// the geometric chain clamp to the last level; requesting a level above
     /// zero while mips are disabled is an explicit error, never a silent
@@ -216,9 +227,11 @@ impl Images {
                 other => other?,
             };
             self.pixels += count;
+            let opaque = surface_is_opaque(&surface);
             self.cache.insert(Arc::from(data), CachedImage {
                 base: Arc::new(surface),
                 chain: Vec::new(),
+                opaque,
             });
         }
         Ok(self.cache.get_mut(data).expect("just inserted"))

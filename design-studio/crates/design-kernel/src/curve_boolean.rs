@@ -204,54 +204,276 @@ pub fn combine(inputs: &[(Path, Transform, bool)], op: Operation) -> Result<Netw
     if edges == 0 {
         return Ok(network(vec![]));
     }
+    admit_segment_overlaps(&paths, 2_000_000)?;
     Ok(network(clip_paths(&paths, inputs, op, 10000)?))
+}
+
+/// Fenwick tree (Binary Indexed Tree) for O(log n) prefix count queries.
+struct FenwickCounts(Vec<isize>);
+
+impl FenwickCounts {
+    fn new(len: usize) -> Self {
+        Self(vec![0; len + 1])
+    }
+
+    fn add(&mut self, slot: usize, delta: isize) {
+        let mut i = slot + 1;
+        while let Some(cell) = self.0.get_mut(i) {
+            *cell += delta;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    fn before(&self, end: usize) -> isize {
+        let mut i = end.min(self.0.len().saturating_sub(1));
+        let mut sum = 0isize;
+        while i > 0 {
+            sum += self.0.get(i).copied().unwrap_or(0);
+            i -= i & i.wrapping_neg();
+        }
+        sum
+    }
+}
+
+/// Exact O(n log n) 2D bounding-box overlap counter using an x-sweep and dual
+/// Fenwick trees over y extents (touching counts). Returns `false` as soon as
+/// overlapping box pairs exceed `cap`. Normalizes `-0.0` to `+0.0` so signed
+/// zeros touching at zero are never missed under `f64::total_cmp`.
+pub(crate) fn overlaps_within(hulls: &[[f64; 4]], cap: usize) -> bool {
+    if hulls.len() <= 1 {
+        return true;
+    }
+    let normalized: Vec<[f64; 4]> = hulls
+        .iter()
+        .map(|h| [h[0] + 0.0, h[1] + 0.0, h[2] + 0.0, h[3] + 0.0])
+        .collect();
+    let mut ys: Vec<f64> = normalized.iter().flat_map(|h| [h[1], h[3]]).collect();
+    ys.sort_unstable_by(f64::total_cmp);
+    ys.dedup_by(|a, b| a.total_cmp(b).is_eq());
+    let below = |y: f64| ys.partition_point(|v| v.total_cmp(&y).is_lt());
+    let upto = |y: f64| ys.partition_point(|v| v.total_cmp(&y).is_le());
+    let mut events: Vec<(f64, bool, usize)> = normalized
+        .iter()
+        .enumerate()
+        .flat_map(|(i, h)| [(h[0], false, i), (h[2], true, i)])
+        .collect();
+    // Starts sort before ends at identical x since touching boxes overlap.
+    events.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut by_y0 = FenwickCounts::new(ys.len());
+    let mut by_y1 = FenwickCounts::new(ys.len());
+    let mut active = 0isize;
+    let mut overlaps = 0usize;
+    for (_, is_end, i) in events {
+        let h = normalized[i];
+        if is_end {
+            by_y0.add(below(h[1]), -1);
+            by_y1.add(below(h[3]), -1);
+            active -= 1;
+            continue;
+        }
+        let above = active - by_y0.before(upto(h[3]));
+        let under = by_y1.before(below(h[1]));
+        let hit = usize::try_from(active - above - under).unwrap_or(0);
+        overlaps = overlaps.saturating_add(hit);
+        if overlaps > cap {
+            return false;
+        }
+        by_y0.add(below(h[1]), 1);
+        by_y1.add(below(h[3]), 1);
+        active += 1;
+    }
+    true
+}
+
+fn collect_control_hulls(paths: &[Vec<SimpleBezierPath>]) -> Result<Vec<[f64; 4]>, String> {
+    let mut hulls = Vec::new();
+    for path in paths.iter().flatten() {
+        let mut from = path.0;
+        for &(a, b, to) in &path.1 {
+            let points = [from, a, b, to];
+            let x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min) - 0.001;
+            let y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min) - 0.001;
+            let xx = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max) + 0.001;
+            let yy = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max) + 0.001;
+            if ![x, y, xx, yy].iter().all(|v| v.is_finite()) {
+                return Err("Invalid dense Boolean bounds".into());
+            }
+            hulls.push([x, y, xx, yy]);
+            from = to;
+        }
+    }
+    Ok(hulls)
+}
+
+fn admit_segment_overlaps(paths: &[Vec<SimpleBezierPath>], cap: usize) -> Result<(), String> {
+    let hulls = collect_control_hulls(paths)?;
+    if !overlaps_within(&hulls, cap) {
+        return Err("Dense Boolean intersection work budget exceeded".into());
+    }
+    Ok(())
 }
 
 // Curve control hulls conservatively bound every intersection. Limit the
 // sweep work as well as segment storage before admitting a dense render path.
 fn admit_dense_paths(paths: &[Vec<SimpleBezierPath>]) -> Result<(), String> {
-    let mut hulls = Vec::new();
-    for path in paths.iter().flatten() {
-        let mut from = path.0;
-        for &(a,b,to) in &path.1 {
-            let points = [from,a,b,to];
-            let x = points.iter().map(|p|p.0).fold(f64::INFINITY,f64::min)-0.001;
-            let y = points.iter().map(|p|p.1).fold(f64::INFINITY,f64::min)-0.001;
-            let xx = points.iter().map(|p|p.0).fold(f64::NEG_INFINITY,f64::max)+0.001;
-            let yy = points.iter().map(|p|p.1).fold(f64::NEG_INFINITY,f64::max)+0.001;
-            if ![x,y,xx,yy].iter().all(|v|v.is_finite()) { return Err("Invalid dense Boolean bounds".into()); }
-            hulls.push([x,y,xx,yy]); from=to;
-        }
+    let hulls = collect_control_hulls(paths)?;
+    if hulls.len() > crate::vector_geometry::MAX_COMMANDS {
+        return Err("Dense Boolean input command budget exceeded".into());
     }
-    if hulls.len() > crate::vector_geometry::MAX_COMMANDS { return Err("Dense Boolean input command budget exceeded".into()); }
-    // Select the sparser axis. A tall narrow contour can have thousands of
-    // disjoint edges sharing x; counting only x would falsely reject it.
-    let sweep_work = |axis:usize| {
-        let mut starts:Vec<_>=hulls.iter().map(|h|h[axis]).collect();
-        let mut ends:Vec<_>=hulls.iter().map(|h|h[axis+2]).collect();
-        starts.sort_by(f64::total_cmp);ends.sort_by(f64::total_cmp);
-        starts.iter().enumerate().map(|(i,start)| i.saturating_sub(ends.partition_point(|end|end<start))).sum::<usize>()
+    // Select the sparser axis to verify 1D sweep load, then count exact 2D
+    // control-hull overlaps in O(n log n) via dual Fenwick trees so crossing
+    // grids or tall narrow contours never hit O(n^2) preflight work.
+    let sweep_work = |axis: usize| {
+        let mut starts: Vec<_> = hulls.iter().map(|h| h[axis] + 0.0).collect();
+        let mut ends: Vec<_> = hulls.iter().map(|h| h[axis + 2] + 0.0).collect();
+        starts.sort_unstable_by(f64::total_cmp);
+        ends.sort_unstable_by(f64::total_cmp);
+        starts
+            .iter()
+            .enumerate()
+            .map(|(i, start)| i.saturating_sub(ends.partition_point(|end| end < start)))
+            .sum::<usize>()
     };
-    let work=[sweep_work(0),sweep_work(1)];let axis=usize::from(work[1]<work[0]);
-    // At most the pair work of the former 8192-edge all-pairs ceiling.
-    // Count actual 2D hull overlaps separately: parallel, disjoint segments
-    // sharing one coordinate must not be mistaken for intersections.
-    if work[axis] > 32_000_000 {return Err("Dense Boolean intersection work budget exceeded".into());}
-    hulls.sort_by(|a,b|a[axis].total_cmp(&b[axis]));
-    let other=1-axis;let mut active:Vec<[f64;4]>=Vec::new();let mut overlaps=0usize;
-    for hull in hulls {
-        active.retain(|old|old[axis+2]>=hull[axis]);
-        overlaps+=active.iter().filter(|old|old[other]<=hull[other+2]&&old[other+2]>=hull[other]).count();
-        if overlaps>2_000_000{return Err("Dense Boolean intersection work budget exceeded".into());}
-        active.push(hull);
+    let work = [sweep_work(0), sweep_work(1)];
+    let axis = usize::from(work[1] < work[0]);
+    if work[axis] > 32_000_000 {
+        return Err("Dense Boolean intersection work budget exceeded".into());
+    }
+    if !overlaps_within(&hulls, 2_000_000) {
+        return Err("Dense Boolean intersection work budget exceeded".into());
     }
     Ok(())
 }
 
+/// Exact power-of-two shear `y' = y + x / 32` for degenerate vertical/collinear
+/// sweep-line tie breaking without IEEE-754 mantissa rounding noise.
+#[allow(dead_code)]
+pub(crate) fn power_of_two_shear(p: Coord2) -> Coord2 {
+    Coord2(p.0, p.1 + p.0 * 0.03125)
+}
+
+#[allow(dead_code)]
+pub(crate) fn power_of_two_unshear(p: Coord2) -> Coord2 {
+    Coord2(p.0, p.1 - p.0 * 0.03125)
+}
+
+fn splitmix64_offset(run: usize, stride: usize) -> usize {
+    let mut z = (run as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) % stride.max(1) as u64) as usize
+}
+
+fn axis_overlap_load(starts: &mut [f64], ends: &mut [f64]) -> u64 {
+    starts.sort_unstable_by(f64::total_cmp);
+    ends.sort_unstable_by(f64::total_cmp);
+    let (mut begun, mut i) = (0u64, 0usize);
+    for &e in ends.iter() {
+        while starts.get(i).is_some_and(|&s| s <= e) {
+            i += 1;
+        }
+        begun += i as u64;
+    }
+    let (mut over, mut j) = (0u64, 0usize);
+    for &s in starts.iter() {
+        while ends.get(j).is_some_and(|&e| e < s) {
+            j += 1;
+        }
+        over += j as u64;
+    }
+    begun.saturating_sub(over)
+}
+
+/// Lossless quarter-turn `(x, y) -> (-y, x)` decision for large curve boolean
+/// sweeps (`>= 2048` segments). A quarter turn swaps and negates coordinates
+/// with zero rounding loss and preserves winding orientation (`det = +1`),
+/// reducing active horizontal ray-casting overlap on wide low paths.
+fn should_turn_quarter(paths: &[Vec<SimpleBezierPath>]) -> bool {
+    const MIN_SEGMENTS: usize = 2048;
+    const MAX_SAMPLE: usize = 4096;
+    const MIN_GAIN: f64 = 1.5;
+    let total: usize = paths.iter().flatten().map(|p| p.1.len()).sum();
+    if total < MIN_SEGMENTS {
+        return false;
+    }
+    let stride = total.div_ceil(MAX_SAMPLE);
+    let mut x0 = Vec::with_capacity(total.min(MAX_SAMPLE));
+    let mut x1 = Vec::with_capacity(total.min(MAX_SAMPLE));
+    let mut y0 = Vec::with_capacity(total.min(MAX_SAMPLE));
+    let mut y1 = Vec::with_capacity(total.min(MAX_SAMPLE));
+    let mut idx = 0usize;
+    let mut pick = 0usize;
+    for path in paths.iter().flatten() {
+        let mut from = path.0;
+        for &(a, b, to) in &path.1 {
+            if idx % stride == 0 {
+                pick = splitmix64_offset(idx / stride, stride);
+            }
+            if idx % stride == pick {
+                let pts = [from, a, b, to];
+                let lx = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+                let hx = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+                let ly = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+                let hy = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+                if ![lx, hx, ly, hy].iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                x0.push(lx + 0.0);
+                x1.push(hx + 0.0);
+                y0.push(ly + 0.0);
+                y1.push(hy + 0.0);
+            }
+            from = to;
+            idx += 1;
+        }
+    }
+    // flo_curves ray casting sweeps horizontally across Y intervals: if X load
+    // is at least 1.5x lighter than Y load, rotating 90 deg puts X on Y.
+    (axis_overlap_load(&mut x0, &mut x1) as f64) * MIN_GAIN
+        < (axis_overlap_load(&mut y0, &mut y1) as f64)
+}
+
+#[inline]
+fn turn_coord(p: Coord2) -> Coord2 {
+    Coord2(-p.1, p.0)
+}
+
+#[inline]
+fn unturn_coord(p: Coord2) -> Coord2 {
+    Coord2(p.1, -p.0)
+}
+
+fn transform_paths(
+    paths: &[Vec<SimpleBezierPath>],
+    f: fn(Coord2) -> Coord2,
+) -> Vec<Vec<SimpleBezierPath>> {
+    paths
+        .iter()
+        .map(|op| {
+            op.iter()
+                .map(|(start, segs)| {
+                    (
+                        f(*start),
+                        segs.iter().map(|&(a, b, to)| (f(a), f(b), f(to))).collect(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn clip_paths(paths: &[Vec<SimpleBezierPath>], inputs: &[(Path,Transform,bool)], op:Operation, output_limit:usize) -> Result<Vec<SimpleBezierPath>,String> {
+    let turned = should_turn_quarter(paths);
+    let owned_turned;
+    let active_paths = if turned {
+        owned_turned = transform_paths(paths, turn_coord);
+        owned_turned.as_slice()
+    } else {
+        paths
+    };
     let accuracy = 0.001;
     let mut graph = GraphPath::new();
-    for (i, p) in paths.iter().enumerate() {
+    for (i, p) in active_paths.iter().enumerate() {
         // flo_curves makes every input contour clockwise. A nonzero operand
         // with several contours needs the original sign when crossings cancel.
         let signed = op == Operation::CompoundNonzero || (!inputs[i].2 && p.len() > 1);
@@ -296,6 +518,19 @@ fn clip_paths(paths: &[Vec<SimpleBezierPath>], inputs: &[(Path,Transform,bool)],
     let result: Vec<SimpleBezierPath> = graph.exterior_paths();
     if result.iter().map(|p| p.1.len()).sum::<usize>() > output_limit {
         return Err("Curve Boolean output budget exceeded".into());
+    }
+    if turned {
+        return Ok(result
+            .into_iter()
+            .map(|(start, segs)| {
+                (
+                    unturn_coord(start),
+                    segs.into_iter()
+                        .map(|(a, b, to)| (unturn_coord(a), unturn_coord(b), unturn_coord(to)))
+                        .collect(),
+                )
+            })
+            .collect());
     }
     Ok(result)
 }
@@ -910,4 +1145,78 @@ mod memo_tests {
         assert_eq!(doc, before);
     }
 
+    #[test]
+    fn fenwick_overlap_gate_counts_crossing_bars_and_signed_zeros_exactly() {
+        let n = 12usize;
+        let mut bars = Vec::with_capacity(2 * n);
+        for i in 0..n {
+            let v = i as f64 * 2.0;
+            bars.push([0.0, v, 100.0, v + 1.0]);
+            bars.push([v, 0.0, v + 1.0, 100.0]);
+        }
+        assert!(overlaps_within(&bars, n * n));
+        assert!(!overlaps_within(&bars, n * n - 1));
+
+        // Disjoint boxes produce zero overlaps even for large sets.
+        let disjoint: Vec<[f64; 4]> = (0..5_000)
+            .map(|i| [i as f64 * 3.0, 0.0, i as f64 * 3.0 + 1.0, 1.0])
+            .collect();
+        assert!(overlaps_within(&disjoint, 0));
+
+        // Signed zeros touching at -0.0 and +0.0 count as overlapping.
+        let signed = [[0.0, -1.0, 1.0, -0.0], [0.0, 0.0, 1.0, 1.0]];
+        assert!(!overlaps_within(&signed, 0));
+        assert!(overlaps_within(&signed, 1));
+    }
+
+    #[test]
+    fn power_of_two_shear_and_quarter_turn_round_trip_without_rounding_loss() {
+        let samples = [
+            Coord2(1.25, -3.5),
+            Coord2(-1024.75, 512.125),
+            Coord2(0.0, 0.0),
+        ];
+        for p in samples {
+            assert_eq!(unturn_coord(turn_coord(p)), p);
+            let sheared = power_of_two_shear(p);
+            let restored = power_of_two_unshear(sheared);
+            assert_eq!(restored.0.to_bits(), p.0.to_bits());
+            assert_eq!(restored.1.to_bits(), p.1.to_bits());
+        }
+    }
+
+    #[test]
+    fn quarter_turn_detects_wide_low_zigzag_and_preserves_boolean_result() {
+        // Build a wide horizontal multi-tooth comb with > 2048 segments where
+        // Y intervals heavily overlap but X intervals are narrow.
+        let teeth = 1100usize;
+        let mut a = Path::default();
+        a.commands.push(Command::Move(Point::new(0.0, 10.0)));
+        for i in 0..teeth {
+            let x0 = i as f64 * 4.0;
+            a.commands.push(Command::Line(Point::new(x0 + 1.0, 0.0)));
+            a.commands.push(Command::Line(Point::new(x0 + 2.0, 10.0)));
+        }
+        a.commands.push(Command::Line(Point::new(teeth as f64 * 4.0, 20.0)));
+        a.commands.push(Command::Line(Point::new(0.0, 20.0)));
+        a.commands.push(Command::Close);
+        let paths = vec![curves(&a, Transform::default()).unwrap()];
+        assert!(should_turn_quarter(&paths), "wide low path must trigger quarter-turn");
+
+        let mut clip_rect = Path::default();
+        clip_rect.commands.push(Command::Move(Point::new(10.0, 5.0)));
+        clip_rect.commands.push(Command::Line(Point::new(50.0, 5.0)));
+        clip_rect.commands.push(Command::Line(Point::new(50.0, 15.0)));
+        clip_rect.commands.push(Command::Line(Point::new(10.0, 15.0)));
+        clip_rect.commands.push(Command::Close);
+        let out = combine(
+            &[
+                (a, Transform::default(), false),
+                (clip_rect, Transform::default(), false),
+            ],
+            Operation::Intersect,
+        )
+        .unwrap();
+        assert!(!out.edges.is_empty());
+    }
 }

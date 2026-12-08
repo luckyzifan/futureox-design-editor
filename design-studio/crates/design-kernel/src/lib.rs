@@ -32,6 +32,7 @@ pub mod dirty_region;
 pub mod drag_profile;
 pub mod editing;
 pub mod effects;
+pub mod shadow_nine_patch;
 pub mod spatial_blur;
 pub mod zoom_blur;
 mod wide_image_gaussian;

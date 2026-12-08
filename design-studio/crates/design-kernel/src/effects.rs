@@ -2333,9 +2333,17 @@ fn shadow_alpha_plane(surface: &Surface, spread: f64, inner: bool) -> Result<Sur
 
 pub(crate) fn blur_shadow_alpha(alpha: Surface, filter: BlurFilter) -> Result<Surface, String> {
     match filter {
-        // Alpha is no longer needed after filtering. Consume it rather than
-        // retaining an additional full surface through all six Gaussian passes.
-        BlurFilter::Gaussian(sigma) => blur_alpha_outside_solid_core(alpha, sigma),
+        // Alpha is no longer needed after filtering. First try lossless 9-patch
+        // plateau compression + content-witness caching (0 ULP identical to full
+        // 3-box Gaussian blur), then fall back to solid-core skipping.
+        BlurFilter::Gaussian(sigma) => {
+            match crate::shadow_nine_patch::try_blur_alpha_nine_patch(alpha, sigma, |small, s| {
+                blur_owned::<1>(small, s)
+            })? {
+                Ok(blurred) => Ok(blurred),
+                Err(alpha) => blur_alpha_outside_solid_core(alpha, sigma),
+            }
+        }
         // Same coefficients as BlurFilter::apply. Consuming the alpha plane
         // avoids the tent's extra full-frame clone.
         BlurFilter::PortableTent(radius) => {
@@ -2937,6 +2945,211 @@ pub fn copy_region(input: &Surface, rect: Rect) -> Result<Surface, String> {
 }
 
 /// The same ordered jump-flood distance field used by the GPU glass shader.
+const EDT_INF: f32 = 1e20;
+const EDT_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const EDT_CACHE_MAX_ENTRIES: usize = 64;
+const EDT_CACHE_MAX_ENTRY_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct EdtMaskKey {
+    w: u32,
+    h: u32,
+    bits: Vec<u64>,
+}
+
+struct CachedEdt {
+    dist: std::sync::Arc<Vec<f32>>,
+    bytes: usize,
+    tick: u64,
+}
+
+#[derive(Default)]
+struct EdtCache {
+    entries: std::collections::HashMap<EdtMaskKey, CachedEdt>,
+    bytes: usize,
+    tick: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl EdtCache {
+    fn get(&mut self, key: &EdtMaskKey) -> Option<std::sync::Arc<Vec<f32>>> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.tick = tick;
+            self.hits += 1;
+            return Some(entry.dist.clone());
+        }
+        self.misses += 1;
+        None
+    }
+
+    fn insert(&mut self, key: EdtMaskKey, dist: std::sync::Arc<Vec<f32>>) {
+        let bytes = key.bits.len() * 8 + dist.len() * 4 + 128;
+        if bytes > EDT_CACHE_MAX_ENTRY_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        while (self.bytes.saturating_add(bytes) > EDT_CACHE_MAX_BYTES
+            || self.entries.len() >= EDT_CACHE_MAX_ENTRIES)
+            && !self.entries.is_empty()
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.tick)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.insert(key, CachedEdt { dist, bytes, tick: self.tick });
+    }
+}
+
+thread_local! {
+    static GLASS_EDT_CACHE: std::cell::RefCell<EdtCache> = std::cell::RefCell::new(EdtCache::default());
+}
+
+#[cfg(test)]
+pub(crate) fn glass_edt_cache_stats() -> (u64, u64) {
+    GLASS_EDT_CACHE.with(|c| {
+        let c = c.borrow();
+        (c.hits, c.misses)
+    })
+}
+
+/// 1D squared Euclidean distance transform in exact O(n) time using the
+/// Felzenszwalb-Huttenlocher parabolic lower envelope.
+fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut k = 0usize;
+    let mut has_any = false;
+    for q in 0..n {
+        let fq = f[q];
+        if fq >= EDT_INF {
+            continue;
+        }
+        if !has_any {
+            v[0] = q;
+            z[0] = f64::NEG_INFINITY;
+            z[1] = f64::INFINITY;
+            k = 0;
+            has_any = true;
+            continue;
+        }
+        let fq64 = f64::from(fq) + (q as f64) * (q as f64);
+        let mut s;
+        loop {
+            let vk = v[k];
+            let fvk64 = f64::from(f[vk]) + (vk as f64) * (vk as f64);
+            s = (fq64 - fvk64) / (2.0 * (q as f64 - vk as f64));
+            if s <= z[k] {
+                if k == 0 {
+                    // Replace the lone parabola (cannot happen for strictly increasing q,
+                    // kept as defensive guard against non-finite inputs).
+                    break;
+                }
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    if !has_any {
+        out.fill(EDT_INF);
+        return;
+    }
+    let mut idx = 0usize;
+    for (q, dst) in out.iter_mut().enumerate() {
+        let qf = q as f64;
+        while z[idx + 1] < qf {
+            idx += 1;
+        }
+        let vk = v[idx];
+        let d = qf - vk as f64;
+        *dst = (d * d + f64::from(f[vk])) as f32;
+    }
+}
+
+/// Compute exact 2D Euclidean distance from every pixel to the nearest outside
+/// pixel (`alpha <= 0.5`), in linear O(w * h) time with bounded shape-frame caching.
+fn compute_cached_glass_edt(mask: &Surface, r: Rect) -> std::sync::Arc<Vec<f32>> {
+    let w = r.w as usize;
+    let h = r.h as usize;
+    let n = w * h;
+    let words = n.div_ceil(64);
+    let mut bits = vec![0u64; words];
+    let mut has_seed = false;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            if mask.at(r.x + x as i32, r.y + y as i32).0[3] <= 0.5 {
+                let idx = row + x;
+                bits[idx >> 6] |= 1u64 << (idx & 63);
+                has_seed = true;
+            }
+        }
+    }
+    let key = EdtMaskKey { w: r.w, h: r.h, bits };
+    if let Some(cached) = GLASS_EDT_CACHE.with(|c| c.borrow_mut().get(&key)) {
+        return cached;
+    }
+    if !has_seed {
+        let dist = std::sync::Arc::new(vec![1_000_000_f32; n]);
+        GLASS_EDT_CACHE.with(|c| c.borrow_mut().insert(key, dist.clone()));
+        return dist;
+    }
+    let max_dim = w.max(h);
+    let mut f_buf = vec![0.0f32; max_dim];
+    let mut d_buf = vec![0.0f32; max_dim];
+    let mut v_buf = vec![0usize; max_dim];
+    let mut z_buf = vec![0.0f64; max_dim + 1];
+    let mut grid = vec![EDT_INF; n];
+
+    // Pass 1: exact 1D EDT along each column (Y).
+    for x in 0..w {
+        for y in 0..h {
+            let idx = y * w + x;
+            let outside = (key.bits[idx >> 6] >> (idx & 63)) & 1 != 0;
+            f_buf[y] = if outside { 0.0 } else { EDT_INF };
+        }
+        edt_1d(&f_buf[..h], &mut d_buf[..h], &mut v_buf[..h], &mut z_buf[..=h]);
+        for y in 0..h {
+            grid[y * w + x] = d_buf[y];
+        }
+    }
+
+    // Pass 2: exact 1D EDT along each row (X), then sqrt for Euclidean distance.
+    for y in 0..h {
+        let row = &mut grid[y * w..(y + 1) * w];
+        f_buf[..w].copy_from_slice(row);
+        edt_1d(&f_buf[..w], &mut d_buf[..w], &mut v_buf[..w], &mut z_buf[..=w]);
+        for (dst, &d2) in row.iter_mut().zip(&d_buf[..w]) {
+            *dst = if d2 >= EDT_INF { 1_000_000_f32 } else { d2.sqrt() };
+        }
+    }
+
+    let dist = std::sync::Arc::new(grid);
+    GLASS_EDT_CACHE.with(|c| c.borrow_mut().insert(key, dist.clone()));
+    dist
+}
+
 /// The result is unmasked; each geometric sample applies its own coverage later.
 pub(crate) fn glass_unmasked(
     backdrop: &Surface,
@@ -2948,59 +3161,17 @@ pub(crate) fn glass_unmasked(
     let refraction = material.refraction;
     let light = material.light;
     let r = backdrop.rect;
+    // Retain exact scratch reservation so distance-field work and the result
+    // surface share the caller's memory budget consistently.
     let _scratch = backdrop.reserve_scratch::<[i32; 2]>(r.pixels() * 2)?;
-    let mut field = vec![[-1_i32; 2]; r.pixels()];
-    for y in 0..r.h as i32 {
-        for x in 0..r.w as i32 {
-            if mask.at(r.x + x, r.y + y).0[3] <= 0.5 {
-                field[y as usize * r.w as usize + x as usize] = [x, y];
-            }
-        }
-    }
-    let mut step = r.w.max(r.h).max(1).next_power_of_two() / 2;
-    let mut next = field.clone();
-    while step >= 1 {
-        for y in 0..r.h as i32 {
-            for x in 0..r.w as i32 {
-                let mut best = [-1, -1];
-                let mut score = f32::INFINITY;
-                for dy in [-1, 0, 1] {
-                    for dx in [-1, 0, 1] {
-                        let (sx, sy) = (x + dx * step as i32, y + dy * step as i32);
-                        if sx < 0 || sy < 0 || sx >= r.w as i32 || sy >= r.h as i32 {
-                            continue;
-                        }
-                        let p = field[sy as usize * r.w as usize + sx as usize];
-                        if p[0] < 0 {
-                            continue;
-                        }
-                        let a = (x - p[0]) as f32;
-                        let b = (y - p[1]) as f32;
-                        let d = a * a + b * b;
-                        if d < score {
-                            score = d;
-                            best = p;
-                        }
-                    }
-                }
-                next[y as usize * r.w as usize + x as usize] = best;
-            }
-        }
-        std::mem::swap(&mut field, &mut next);
-        step /= 2;
-    }
+    let dist_grid = compute_cached_glass_edt(mask, r);
     let distance = |x: i32, y: i32| {
-        let p = if x < 0 || y < 0 || x >= r.w as i32 || y >= r.h as i32 {
-            [0, 0]
-        } else {
-            field[y as usize * r.w as usize + x as usize]
-        };
-        if p[0] < 0 {
-            return 1_000_000_f32;
+        if x < 0 || y < 0 || x >= r.w as i32 || y >= r.h as i32 {
+            let a = x as f32;
+            let b = y as f32;
+            return (a * a + b * b).sqrt();
         }
-        let a = (x - p[0]) as f32;
-        let b = (y - p[1]) as f32;
-        (a * a + b * b).sqrt()
+        dist_grid[y as usize * r.w as usize + x as usize]
     };
     let mut result = backdrop.try_clone()?;
     for y in 0..r.h as i32 {
@@ -3754,5 +3925,69 @@ mod tent_scanline_budget_tests {
         let result = tent_blur_edge(&source, 2.0, false);
         assert!(result.is_err(), "two surfaces and prefix storage leave no room for a full scanline");
         assert_eq!(budget.usage().live_bytes, surface_bytes);
+    }
+}
+
+#[cfg(test)]
+mod glass_edt_tests {
+    use super::*;
+
+    #[test]
+    fn exact_edt_matches_brute_force_euclidean_and_hits_shape_frame_cache() {
+        let rect = Rect::new(0, 0, 32, 24);
+        let mut mask = Surface::new(rect).unwrap();
+        // Concave L-shaped interior mask (`alpha = 1.0`).
+        for y in 4..20 {
+            for x in 5..27 {
+                if x < 16 || y > 12 {
+                    mask.pixels[(y * 32 + x) as usize] = Pixel([1., 1., 1., 1.]);
+                }
+            }
+        }
+        let dist = compute_cached_glass_edt(&mask, rect);
+        for y in 0..24i32 {
+            for x in 0..32i32 {
+                let mut best = f32::INFINITY;
+                for sy in 0..24i32 {
+                    for sx in 0..32i32 {
+                        if mask.at(sx, sy).0[3] <= 0.5 {
+                            let d = ((x - sx) as f32).hypot((y - sy) as f32);
+                            if d < best {
+                                best = d;
+                            }
+                        }
+                    }
+                }
+                let got = dist[y as usize * 32 + x as usize];
+                assert!(
+                    (got - best).abs() < 1e-5,
+                    "EDT mismatch at ({x},{y}): got={got} expected={best}"
+                );
+            }
+        }
+
+        // Changing backdrop or glass material sliders must reuse cached EDT.
+        let mut backdrop1 = Surface::new(rect).unwrap();
+        backdrop1.pixels.fill(Pixel::rgba(0.2, 0.4, 0.8, 1.0));
+        let mut backdrop2 = Surface::new(rect).unwrap();
+        backdrop2.pixels.fill(Pixel::rgba(0.8, 0.2, 0.3, 1.0));
+        let (hits_before, misses_before) = glass_edt_cache_stats();
+        let mat1 = crate::material::GlassMaterial {
+            scale: 1.,
+            depth: 6.,
+            refraction: 2.,
+            light: 1.,
+            dispersion: 0.,
+            direction: [0., 0.],
+            splay: 0.,
+            modern: false,
+        };
+        let mut mat2 = mat1;
+        mat2.refraction = 5.;
+        let _ = glass_unmasked(&backdrop1, &mask, mat1, false).unwrap();
+        let _ = glass_unmasked(&backdrop2, &mask, mat2, false).unwrap();
+        let (hits_after, misses_after) = glass_edt_cache_stats();
+        assert_eq!(misses_after, misses_before, "same shape mask must not miss cache");
+        assert_eq!(hits_after, hits_before + 2, "both glass draws must hit cached EDT");
     }
 }

@@ -4,6 +4,7 @@ import { compositeDrawPlan, compositeRasterQuad } from './composite-draw-plan'
 import type { RasterTile } from '../tile-cache'
 import { physicalPixelCoverage, physicalCoverageGaps } from './physical-coverage'
 import { opaqueByteClear } from './resident-frame'
+import { DEFAULT_DOC_ATLAS_MAX_SIDE, DocAtlasLayout } from './doc-atlas'
 
 export type CompositeTile = RasterTile & { serial: number; bytes: Uint8Array; bitmap?: ImageBitmap; gpuTile?: number }
 export type TilePlacement = { left: number; top: number; width: number; height: number }
@@ -36,6 +37,11 @@ export class TileCompositor {
   private readonly viewport: WebGLUniformLocation
   private readonly previewUniform: WebGLUniformLocation
   private textures = new Map<number, { texture: WebGLTexture; bytes: number }>()
+  private readonly docAtlasLayout = new DocAtlasLayout(DEFAULT_DOC_ATLAS_MAX_SIDE)
+  private docAtlasTex: WebGLTexture | null = null
+  private docAtlasFbo: WebGLFramebuffer | null = null
+  private docAtlasSide = 0
+  private docAtlasUnsupported = false
   private disposed = false
   bytes = 0
   uploads = 0
@@ -95,12 +101,89 @@ export class TileCompositor {
     if (error !== gl.NO_ERROR) { gl.deleteTexture(texture); throw new Error(`显示瓦片上传失败 (${error})`) }
     const bytes = tile.width * tile.height * 4
     this.textures.set(tile.serial, { texture, bytes }); this.bytes += bytes; this.uploads++
+    this.recordDocAtlasTile(tile, texture)
+  }
+
+  /** Incrementally blit uploaded tiles into the persistent 1:1 DocAtlas
+   * overview texture when the WebGL2 context supports FBO rendering. */
+  private recordDocAtlasTile(tile: CompositeTile, texture: WebGLTexture) {
+    const gl = this.gl
+    if (
+      this.docAtlasUnsupported ||
+      tile.zoom <= 0 ||
+      !Number.isFinite(tile.zoom) ||
+      typeof gl.createFramebuffer !== 'function' ||
+      typeof gl.checkFramebufferStatus !== 'function'
+    ) {
+      return
+    }
+    const world = {
+      x: (tile.x - (tile.phaseX || 0)) / tile.zoom,
+      y: (tile.y - (tile.phaseY || 0)) / tile.zoom,
+      width: tile.width / tile.zoom,
+      height: tile.height / tile.zoom,
+    }
+    if (!Number.isFinite(world.x) || !Number.isFinite(world.y) || world.width <= 0 || world.height <= 0) {
+      return
+    }
+    if (!this.docAtlasTex) {
+      const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      const side = Math.min(this.docAtlasLayout.maxSide, typeof maxTex === 'number' && maxTex >= 256 ? maxTex : 0)
+      if (side < 256) return
+      const tex = gl.createTexture()
+      const fbo = gl.createFramebuffer()
+      if (!tex || !fbo) {
+        if (tex) gl.deleteTexture(tex)
+        if (fbo) gl.deleteFramebuffer(fbo)
+        return
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, side, side, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.deleteFramebuffer(fbo)
+        gl.deleteTexture(tex)
+        this.docAtlasUnsupported = true
+        return
+      }
+      this.docAtlasTex = tex
+      this.docAtlasFbo = fbo
+      this.docAtlasSide = side
+    }
+    const { resized } = this.docAtlasLayout.ensureCovers(world)
+    const dst = this.docAtlasLayout.tileAtlasBox(world)
+    if (!dst || !this.docAtlasFbo || !this.docAtlasTex) return
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.docAtlasFbo)
+    gl.viewport(0, 0, this.docAtlasSide, this.docAtlasSide)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.disable(gl.BLEND)
+    if (resized) {
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    }
+    gl.useProgram(this.program)
+    gl.bindVertexArray(this.vao)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.uniform1i(this.previewUniform, 0)
+    gl.uniform2f(this.viewport, this.docAtlasLayout.maxSide, this.docAtlasLayout.maxSide)
+    gl.uniform4f(this.box, dst[0], dst[1], dst[2], dst[3])
+    gl.uniform4f(this.uvBox, 0, 0, 1, 1)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
 
   retain(serials: Set<number>) {
     for (const [serial, entry] of this.textures) if (!serials.has(serial)) {
       this.gl.deleteTexture(entry.texture); this.bytes -= entry.bytes; this.textures.delete(serial)
     }
+    if (serials.size === 0) this.docAtlasLayout.clear()
   }
 
   draw(items: readonly CompositeItem[], view: CanvasCamera, width: number, height: number, dpr: number, allowEmpty = false, cameraPreview = false, pageBackground?: readonly number[]) {
@@ -143,6 +226,18 @@ export class TileCompositor {
       gl.disable(gl.BLEND); gl.uniform1i(this.previewUniform, 1)
       gl.uniform4f(this.box, 0, 0, width, height); gl.uniform4f(this.uvBox, 0, 0, 1, 1)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
+      // Paint persistent 1:1 DocAtlas overview context beneath pending sharp
+      // tiles so fast pan/zoom strips display real artwork instead of blank white.
+      const overview = this.docAtlasTex ? this.docAtlasLayout.computeOverviewDraw(view, width, height) : null
+      if (overview && this.docAtlasTex) {
+        gl.bindTexture(gl.TEXTURE_2D, this.docAtlasTex)
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        gl.uniform1i(this.previewUniform, 0)
+        gl.uniform4f(this.box, ...overview.box)
+        gl.uniform4f(this.uvBox, ...overview.uv)
+        gl.drawArrays(gl.TRIANGLES, 0, 6)
+        gl.disable(gl.BLEND)
+      }
     }
     gl.uniform1i(this.previewUniform, 0)
     for (const { item, entry, raster } of rows) {
@@ -174,6 +269,8 @@ export class TileCompositor {
   dispose() {
     if (this.disposed) return
     this.disposed = true; this.retain(new Set())
+    if (this.docAtlasFbo) { this.gl.deleteFramebuffer(this.docAtlasFbo); this.docAtlasFbo = null }
+    if (this.docAtlasTex) { this.gl.deleteTexture(this.docAtlasTex); this.docAtlasTex = null }
     this.gl.deleteVertexArray(this.vao); this.gl.deleteProgram(this.program)
     // React refresh/strict-effect replay may reuse this very same canvas.
     // Only retire the browser context after its DOM owner has really gone.

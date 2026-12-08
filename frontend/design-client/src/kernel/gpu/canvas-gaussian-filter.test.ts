@@ -1,5 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { canvasGaussianWgsl } from './canvas-gaussian-filter'
+import {
+  canvasGaussianBilinearWgsl,
+  canvasGaussianWgsl,
+  computeBilinearGaussianTaps,
+  packBilinearGaussianUniforms,
+} from './canvas-gaussian-filter'
 import { GpuRenderer } from './renderer'
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
@@ -17,6 +22,56 @@ test('canvasGaussianWgsl exposes RGBA and scalar entry points and avoids reserve
   expect(canvasGaussianWgsl).toContain('@fragment fn fragmentRgba(')
   expect(canvasGaussianWgsl).toContain('@fragment fn fragmentScalar(')
   expect(canvasGaussianWgsl).not.toMatch(/\b(common|meta)\b/)
+  expect(canvasGaussianBilinearWgsl).toContain('@vertex fn quad(')
+  expect(canvasGaussianBilinearWgsl).toContain('@fragment fn fragmentRgba(')
+  expect(canvasGaussianBilinearWgsl).toContain('@fragment fn fragmentScalar(')
+  expect(canvasGaussianBilinearWgsl).toContain('textureSampleLevel(')
+  expect(canvasGaussianBilinearWgsl).not.toMatch(/\b(common|meta)\b/)
+})
+
+test('computeBilinearGaussianTaps halves tap count and matches discrete Gaussian algebraically', () => {
+  for (const [sigma, radius] of [[1.5, 4], [3, 8], [6, 15], [6, 16]] as const) {
+    const folded = computeBilinearGaussianTaps(sigma, radius)
+    expect(folded.pairs.length).toBe(Math.ceil(radius / 2))
+    const weightSum = folded.centerWeight + 2 * folded.pairs.reduce((s, p) => s + p.weight, 0)
+    expect(Math.abs(weightSum - 1)).toBeLessThan(1e-12)
+
+    // Verify linear signal convolution parity against discrete integer-tap Gaussian.
+    const signal = new Float64Array(64)
+    for (let i = 0; i < signal.length; i++) signal[i] = Math.sin(i * 0.37) + 0.5 * Math.cos(i * 0.13)
+    const sampleLinear = (pos: number) => {
+      const i0 = Math.floor(pos)
+      const f = pos - i0
+      return signal[i0] * (1 - f) + signal[i0 + 1] * f
+    }
+    const center = 32
+    // Reference discrete Gaussian
+    const inv2s2 = 1 / (2 * sigma * sigma)
+    let refNum = signal[center]
+    let refDen = 1
+    for (let d = 1; d <= radius; d++) {
+      const w = Math.exp(-d * d * inv2s2)
+      refNum += w * (signal[center + d] + signal[center - d])
+      refDen += 2 * w
+    }
+    const refVal = refNum / refDen
+
+    // Folded hardware bilinear Gaussian
+    let got = signal[center] * folded.centerWeight
+    for (const pair of folded.pairs) {
+      got += pair.weight * (sampleLinear(center + pair.distance) + sampleLinear(center - pair.distance))
+    }
+    expect(Math.abs(got - refVal)).toBeLessThan(1e-12)
+
+    // Verify uniform packing layout matches shader header & pairs.
+    const u = new Float32Array(256)
+    packBilinearGaussianUniforms(u, sigma, radius, 128, 64)
+    expect(u[43]).toBe(1)
+    expect(u[44]).toBeCloseTo(folded.centerWeight, 6)
+    expect(u[45]).toBe(folded.pairs.length)
+    expect(u[46]).toBeCloseTo(1 / 128, 6)
+    expect(u[47]).toBeCloseTo(1 / 64, 6)
+  }
 })
 
 test('canUseCanvasGaussian stays default-off and admits only explicit opt-in SDR WebGPU canvas presentation', () => {

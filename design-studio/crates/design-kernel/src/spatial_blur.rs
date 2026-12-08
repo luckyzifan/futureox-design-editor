@@ -126,6 +126,99 @@ impl MotionKernel {
         }
         let _scratch = input.reserve_scratch::<Tap>(self.taps.len())?;
         let mut out = input.new_like(input.rect)?;
+        let w = input.rect.w as usize;
+        let h = input.rect.h as usize;
+        if w == 0 || h == 0 {
+            return Ok(out);
+        }
+        // Fast zero-bilinear-overhead integer-axis paths (bit-exact with `sample()`
+        // because `fx == 0 && fy == 0` selects `pixels[0]` directly with 0 flops).
+        let is_integer_horizontal = self
+            .taps
+            .iter()
+            .all(|t| t.y == 0 && t.fx == 0. && t.fy == 0.);
+        if is_integer_horizontal {
+            let max_dx = self
+                .taps
+                .iter()
+                .map(|t| t.x.unsigned_abs() as usize)
+                .max()
+                .unwrap_or(0);
+            let interior_lo = max_dx.min(w);
+            let interior_hi = w.saturating_sub(max_dx).max(interior_lo);
+            for y in 0..h {
+                crate::render_cancellation::checkpoint()?;
+                let src_row = &input.pixels[y * w..(y + 1) * w];
+                let dst_row = &mut out.pixels[y * w..(y + 1) * w];
+                for x in 0..interior_lo {
+                    let mut sum = [0_f32; 4];
+                    for tap in &self.taps {
+                        let sx = x as isize + tap.x as isize;
+                        if sx >= 0 && (sx as usize) < w {
+                            let p = src_row[sx as usize].0;
+                            for c in 0..4 {
+                                sum[c] += p[c] * tap.weight;
+                            }
+                        }
+                    }
+                    dst_row[x] = Pixel(sum.map(|v| v / self.total));
+                }
+                for x in interior_lo..interior_hi {
+                    let mut sum = [0_f32; 4];
+                    for tap in &self.taps {
+                        let p = src_row[(x as isize + tap.x as isize) as usize].0;
+                        for c in 0..4 {
+                            sum[c] += p[c] * tap.weight;
+                        }
+                    }
+                    dst_row[x] = Pixel(sum.map(|v| v / self.total));
+                }
+                for x in interior_hi..w {
+                    let mut sum = [0_f32; 4];
+                    for tap in &self.taps {
+                        let sx = x as isize + tap.x as isize;
+                        if sx >= 0 && (sx as usize) < w {
+                            let p = src_row[sx as usize].0;
+                            for c in 0..4 {
+                                sum[c] += p[c] * tap.weight;
+                            }
+                        }
+                    }
+                    dst_row[x] = Pixel(sum.map(|v| v / self.total));
+                }
+            }
+            return Ok(out);
+        }
+
+        let is_integer_vertical = self
+            .taps
+            .iter()
+            .all(|t| t.x == 0 && t.fx == 0. && t.fy == 0.);
+        if is_integer_vertical {
+            for y in 0..h {
+                crate::render_cancellation::checkpoint()?;
+                let dst_row = &mut out.pixels[y * w..(y + 1) * w];
+                // Accumulate row-wise so every tap reads a contiguous scanline.
+                for tap in &self.taps {
+                    let sy = y as isize + tap.y as isize;
+                    if sy < 0 || (sy as usize) >= h {
+                        continue;
+                    }
+                    let src_row = &input.pixels[sy as usize * w..(sy as usize + 1) * w];
+                    let weight = tap.weight;
+                    for (dst, src) in dst_row.iter_mut().zip(src_row) {
+                        for c in 0..4 {
+                            dst.0[c] += src.0[c] * weight;
+                        }
+                    }
+                }
+                for dst in dst_row.iter_mut() {
+                    dst.0 = dst.0.map(|v| v / self.total);
+                }
+            }
+            return Ok(out);
+        }
+
         for y in input.rect.y..input.rect.bottom() {
             crate::render_cancellation::checkpoint()?;
             for x in input.rect.x..input.rect.right() {
@@ -141,6 +234,38 @@ impl MotionKernel {
         }
         Ok(out)
     }
+}
+
+/// Smallest 5-smooth length (`2^a * 3^b * 5^c`) >= `min` for overlap-save FFT
+/// motion blur without power-of-two 4x tile padding blow-up.
+pub fn smooth_fft_len(min: usize) -> usize {
+    let target = min.max(1);
+    let mut best = target.next_power_of_two();
+    let mut p5 = 1usize;
+    while p5 < best {
+        let mut p3 = p5;
+        while p3 < best {
+            let mut v = p3;
+            while v < target {
+                v = match v.checked_mul(2) {
+                    Some(n) => n,
+                    None => break,
+                };
+            }
+            if v >= target && v < best {
+                best = v;
+            }
+            p3 = match p3.checked_mul(3) {
+                Some(n) => n,
+                None => break,
+            };
+        }
+        p5 = match p5.checked_mul(5) {
+            Some(n) => n,
+            None => break,
+        };
+    }
+    best
 }
 
 fn sketch_effect<'a>(doc: &Document, node: &'a Node, matrix: Transform) -> Option<&'a Effect> {
@@ -372,5 +497,61 @@ mod tests {
         assert!(a.at(0, 0).0[1] < 0.);
         assert_eq!(a.at(8, 0), Pixel::default());
         assert!((a.pixels.iter().map(|p| p.0[3]).sum::<f32>() - 1.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fast_integer_axis_motion_blur_matches_general_bilinear_path_exactly() {
+        let mut input = Surface::new(Rect::new(0, 0, 48, 32)).unwrap();
+        for y in 0..32i32 {
+            for x in 0..48i32 {
+                let v = ((x * 7 + y * 13) % 29) as f32 / 29.0;
+                input.pixels[input.rect.index(x, y).unwrap()] = Pixel([v, 1. - v, v * 0.5, 1.0]);
+            }
+        }
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            let k = MotionKernel::new(5.0, angle, Transform::default()).unwrap();
+            let actual = k.apply(&input).unwrap();
+            // Brute-force reference via `sample()`.
+            for y in 0..32i32 {
+                for x in 0..48i32 {
+                    let mut sum = [0_f32; 4];
+                    for tap in &k.taps {
+                        let val = sample(&input, x, y, *tap);
+                        for c in 0..4 {
+                            sum[c] += val.0[c] * tap.weight;
+                        }
+                    }
+                    let expected = sum.map(|v| v / k.total);
+                    let got = actual.at(x, y).0;
+                    for c in 0..4 {
+                        assert_eq!(
+                            got[c].to_bits(),
+                            expected[c].to_bits(),
+                            "angle={angle} ({x},{y}) c={c}: got={} expected={}",
+                            got[c],
+                            expected[c]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_fft_len_avoids_power_of_two_blowup() {
+        assert_eq!(smooth_fft_len(1), 1);
+        assert_eq!(smooth_fft_len(513), 540); // 2^2 * 3^3 * 5 (vs 1024 power-of-two!)
+        assert_eq!(smooth_fft_len(600), 600); // 2^3 * 3 * 5^2
+        for n in [17, 100, 520, 700, 1025, 2000] {
+            let m = smooth_fft_len(n);
+            assert!(m >= n && m <= n.next_power_of_two());
+            let mut rem = m;
+            for p in [2, 3, 5] {
+                while rem % p == 0 {
+                    rem /= p;
+                }
+            }
+            assert_eq!(rem, 1, "{m} must be 5-smooth");
+        }
     }
 }
