@@ -220,7 +220,9 @@ function PaintEditor({
       const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
       onChange({ ...withoutMesh, kind: next, visible: true })
     }
-    setGradientPicker(patch?.keepOpen && isEditableGradient(next) ? { focusOpacity: false } : null)
+    const keepOpen = patch?.keepOpen && isEditableGradient(next)
+    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
+    setGradientPicker(keepOpen ? { focusOpacity: false } : null)
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
   const chooseVideo = channel === 'fill' && figma
