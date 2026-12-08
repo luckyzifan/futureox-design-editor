@@ -151,14 +151,15 @@ pub fn variable_endpoint_tent(
     // pixels share this pass's radius only when the first pass ran along the
     // segment. `|b| > |a|` is a vertical segment.
     let passes = if field.b.abs() > field.a.abs() { [false, true] } else { [true, false] };
+    let max_scan = current.rect.w.max(current.rect.h).max(0) as usize;
+    let mut line_pixels = vec![Pixel::default(); max_scan];
+    let mut sums = vec![[0_f64; 4]; max_scan + 1];
+    let mut moments = vec![[0_f64; 4]; max_scan + 1];
     for horizontal in passes {
         let rect = current.rect;
         let (lines, len) = if horizontal { (rect.h as i32, rect.w as i32) } else { (rect.w as i32, rect.h as i32) };
         let _scanline = current.reserve_scratch::<Pixel>(len.max(0) as usize)?;
         let _scratch = current.reserve_scratch::<[f64; 4]>((len.max(0) as usize + 1) * 2)?;
-        let mut line_pixels = vec![Pixel::default(); len.max(0) as usize];
-        let mut sums = vec![[0_f64; 4]; len.max(0) as usize + 1];
-        let mut moments = sums.clone();
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
@@ -531,6 +532,12 @@ fn tent_blur_impl_core(
     if !linear {
         current.quantize_rgba8();
     }
+    // Scanline scratch is reused across both orientations and every line.
+    // Prefix index 0 stays zero; the fill loop rewrites 1..=len each pass.
+    let max_scan = current.rect.w.max(current.rect.h).max(0) as usize;
+    let mut line_pixels = vec![Pixel::default(); max_scan];
+    let mut sums = vec![[0_f64; 4]; max_scan + 1];
+    let mut moments = vec![[0_f64; 4]; max_scan + 1];
     for horizontal in [true, false] {
         let output_profile = if horizontal { None } else { dither_pass2 };
         let rect = current.rect;
@@ -543,7 +550,6 @@ fn tent_blur_impl_core(
         // previous full-frame destination was the 32 MiB allocation that
         // a radius-64 export could not admit.
         let _scanline = current.reserve_scratch::<Pixel>(len.max(0) as usize)?;
-        let mut line_pixels = vec![Pixel::default(); len.max(0) as usize];
         // Conservative rounding guard: only pixels whose nearest half-byte lies
         // inside this conservative error interval need the exact integer dot
         // product. The common path retains O(1) prefix moments per pixel.
@@ -556,8 +562,6 @@ fn tent_blur_impl_core(
         // f64 prevents cancellation from the first moments on long scanlines.
         // Scratch is O(scanline length); work no longer grows with blur radius.
         let _scratch = current.reserve_scratch::<[f64; 4]>((len as usize + 1) * 2)?;
-        let mut sums = vec![[0_f64; 4]; len as usize + 1];
-        let mut moments = sums.clone();
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
@@ -2053,10 +2057,11 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
     // Authored sigma 2 scales by 2/sqrt(π); ceil(6.770…) is 7, so 15 taps.
     let mut taps = [0_f32; 15];
     assert!(2 * reach + 1 <= taps.len(), "small Gaussian support exceeds its tap buffer");
+    let max_scan = width.max(height) + 2 * reach;
+    let mut line = vec![Pixel::default(); max_scan];
     for horizontal in [true, false] {
         let (lines, len) = if horizontal { (height, width) } else { (width, height) };
         let _scratch = out.reserve_scratch::<Pixel>(len + 2 * reach)?;
-        let mut line = vec![Pixel::default(); len + 2 * reach];
         for scan in 0..lines {
             crate::render_cancellation::checkpoint()?;
             let index = |i| if horizontal { scan * width + i } else { i * width + scan };
