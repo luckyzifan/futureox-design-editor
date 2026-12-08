@@ -586,6 +586,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     const doc = editor.state.doc, map = editor.parentMap()
     if (ids.some(id => isEffectivelyLocked(doc, id, map))) editor.notify(locale === 'en' ? 'Locked layers cannot be reordered' : '图层已锁定，无法调整层级')
   }
+  function layerReorderIds(id: string): readonly string[] {
+    const { doc, selection } = editor.state
+    if (!selection.includes(id)) return [id]
+    if (editor.selectionSplitsLocked()) return selection
+    return isEffectivelyLocked(doc, id, editor.parentMap()) ? [id] : editor.topSelection()
+  }
   function sweepAccepts(id: string, kind: 'locked' | 'visible', value: boolean) {
     const node = editor.state.doc.nodes[id]
     if (!node) return false
@@ -824,10 +830,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onPointerDown={event => {
                   if (event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
                   const selected = editor.state.selection.includes(id)
-                  const pressedLocked = isEffectivelyLocked(editor.state.doc, id, editor.parentMap())
-                  const ids = !pressedLocked && selected ? editor.topSelection() : [id]
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
-                    ids: orderedLayerRoots(editor.state.doc, editor.state.page, ids), revision: editor.state.version,
+                    ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
                     pageSelection: uiMode === 'sketch' ? selected ? [...editor.state.selection] : [id] : undefined }
                   const fromName = uiMode === 'sketch' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
                     (event.target as Element).closest('.layer-name:not(.layer-rename)')
@@ -842,7 +846,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onDragStart={(e) => {
                   if (renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
-                  dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: orderedLayerRoots(editor.state.doc, editor.state.page, editor.topSelection()) }
+                  dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)) }
                   e.dataTransfer.setData('application/x-forma-layer', id)
                   e.dataTransfer.effectAllowed = 'move'
                 }}
