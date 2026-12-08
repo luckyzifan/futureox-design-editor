@@ -41,7 +41,7 @@ pub struct TileEntry {
 /// reveal).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DirtyRects {
-    rects: Vec<(i32, i32, i32, i32)>,
+    rects: Vec<(i64, i64, i64, i64)>,
 }
 
 impl DirtyRects {
@@ -49,7 +49,7 @@ impl DirtyRects {
         self.rects.is_empty()
     }
 
-    pub fn rects(&self) -> &[(i32, i32, i32, i32)] {
+    pub fn rects(&self) -> &[(i64, i64, i64, i64)] {
         &self.rects
     }
 
@@ -58,7 +58,7 @@ impl DirtyRects {
     }
 
     /// Add a device-pixel rectangle, collapsing containment duplicates.
-    pub fn add(&mut self, rect: (i32, i32, i32, i32)) {
+    pub fn add(&mut self, rect: (i64, i64, i64, i64)) {
         if rect.2 <= 0 || rect.3 <= 0 {
             return;
         }
@@ -71,7 +71,7 @@ impl DirtyRects {
 
     /// `subtractDirtyRect:` — retire the intersection with one uploaded
     /// rectangle, splitting what remains into up to four pieces.
-    pub fn subtract(&mut self, hole: (i32, i32, i32, i32)) {
+    pub fn subtract(&mut self, hole: (i64, i64, i64, i64)) {
         if hole.2 <= 0 || hole.3 <= 0 {
             return;
         }
@@ -83,7 +83,7 @@ impl DirtyRects {
     }
 
     /// Bounding union of the damage, for diagnostics.
-    pub fn union_device_rects(&self) -> Option<(i32, i32, i32, i32)> {
+    pub fn union_device_rects(&self) -> Option<(i64, i64, i64, i64)> {
         let first = *self.rects.first()?;
         let mut bounds = first;
         for rect in &self.rects[1..] {
@@ -98,7 +98,7 @@ impl DirtyRects {
     }
 }
 
-fn covers(outer: (i32, i32, i32, i32), inner: (i32, i32, i32, i32)) -> bool {
+fn covers(outer: (i64, i64, i64, i64), inner: (i64, i64, i64, i64)) -> bool {
     outer.0 <= inner.0
         && outer.1 <= inner.1
         && outer.0 + outer.2 >= inner.0 + inner.2
@@ -107,9 +107,9 @@ fn covers(outer: (i32, i32, i32, i32), inner: (i32, i32, i32, i32)) -> bool {
 
 /// Subtract `hole` from `rect`, appending the remainder pieces.
 fn subtract_rect(
-    rect: (i32, i32, i32, i32),
-    hole: (i32, i32, i32, i32),
-    out: &mut Vec<(i32, i32, i32, i32)>,
+    rect: (i64, i64, i64, i64),
+    hole: (i64, i64, i64, i64),
+    out: &mut Vec<(i64, i64, i64, i64)>,
 ) {
     let left = hole.0.max(rect.0);
     let top = hole.1.max(rect.1);
@@ -218,9 +218,9 @@ impl TileMipLevel {
     }
 
     /// Device-pixel rectangle of a tile at this level's scale.
-    fn tile_device_rect(&self, address: [i32; 2]) -> (i32, i32, i32, i32) {
-        let side = crate::tile_stack::TILE_SIZE;
-        (address[0] * side, address[1] * side, side, side)
+    fn tile_device_rect(&self, address: [i32; 2]) -> (i64, i64, i64, i64) {
+        let side = i64::from(crate::tile_stack::TILE_SIZE);
+        (i64::from(address[0]) * side, i64::from(address[1]) * side, side, side)
     }
 
     /// Addresses covering a world viewport at this level's scale
@@ -274,7 +274,7 @@ impl TileMipLevel {
     /// smaller clip.
     pub fn dirty_tile_addresses(&self) -> HashSet<[i32; 2]> {
         let mut addresses = HashSet::new();
-        let side = crate::tile_stack::TILE_SIZE;
+        let side = i64::from(crate::tile_stack::TILE_SIZE);
         for rect in self.dirty.rects() {
             if rect.2 <= 0 || rect.3 <= 0 {
                 continue;
@@ -284,8 +284,10 @@ impl TileMipLevel {
             let x1 = (rect.0 + rect.2 - 1).div_euclid(side);
             let y1 = (rect.1 + rect.3 - 1).div_euclid(side);
             for y in y0..=y1 {
+                let Ok(ty) = i32::try_from(y) else { continue };
                 for x in x0..=x1 {
-                    addresses.insert([x, y]);
+                    let Ok(tx) = i32::try_from(x) else { continue };
+                    addresses.insert([tx, ty]);
                 }
             }
         }
@@ -399,7 +401,7 @@ impl TileMipLevel {
     }
 }
 
-fn intersects(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+fn intersects(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 

@@ -1,5 +1,6 @@
 import { detach } from './components'
 import { cloneValue } from './draft'
+import { detachMissing } from './components'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
@@ -142,9 +143,12 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
     // A selected source can also occur inside another master. Its
     // generated copies remain owned by that other instance; they must
     // drop the obsolete reference before the kernel rebuilds the tree.
-    if (sources.size) for (const n of Object.values(doc.nodes))
-      if (n.instanceOrigin && n.instance && sources.has(n.instance.componentId)) delete n.instance
-    for (const id of sources) clearSymbol(doc,doc.nodes[id])
+    if (sources.size) {
+      for (const n of Object.values(doc.nodes))
+        if (n.instanceOrigin && n.instance && sources.has(n.instance.componentId)) delete n.instance
+      for (const id of sources) clearSymbol(doc,doc.nodes[id])
+      detachMissing(doc, before)
+    }
   },roots)
   if (!sources.size) return apply()
   const {version,page,selection} = editor.state

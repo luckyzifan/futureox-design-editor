@@ -24,19 +24,32 @@ export function kernelModuleReady() { return ready }
 const initialization = new InitializationGate()
 const MAX_WASM_BYTES = 64 * 1024 * 1024
 
+export type PrecompiledKernelWasm = {
+  readonly module: WebAssembly.Module
+  readonly wasmSha256: string
+}
+
 /** Module readiness is independent of fonts, VectorEngine and rendering. */
-export function initializeKernelModule(wasm?: Uint8Array, memoryBytes?: number): Promise<void> {
+export function initializeKernelModule(wasm?: Uint8Array | PrecompiledKernelWasm, memoryBytes?: number): Promise<void> {
   if (memoryBytes !== undefined) pinDocumentCapacity(memoryBytes)
   const capacity = documentCapacity()
   return initialization.run(async (lease) => {
-    if (wasm && wasm.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
-    const bytes = wasm ? new Uint8Array(wasm) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
-    lease.assertCurrent()
-    // A fresh typed array owns an ArrayBuffer even when the caller supplied a
-    // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
-    const [module, wasmSha256] = await Promise.all([
-      WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
-    ])
+    const precompiled = wasm !== undefined && !(wasm instanceof Uint8Array)
+    let module: WebAssembly.Module
+    let wasmSha256: string | undefined
+    if (precompiled) {
+      module = wasm.module
+      wasmSha256 = wasm.wasmSha256
+    } else {
+      if (wasm && wasm.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
+      const bytes = wasm ? new Uint8Array(wasm) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
+      lease.assertCurrent()
+      // A fresh typed array owns an ArrayBuffer even when the caller supplied a
+      // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
+      ;[module, wasmSha256] = await Promise.all([
+        WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
+      ])
+    }
     lease.assertCurrent()
     // Chromium disallows synchronous WebAssembly.Instance on the main thread
     // for modules above 8 MiB, so instantiation must stay asynchronous; the

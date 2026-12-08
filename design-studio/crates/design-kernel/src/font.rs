@@ -1378,22 +1378,11 @@ impl TextStyle {
             || !["auto", "ltr", "rtl"].contains(&self.direction.as_str())
             || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
             || self.features.len() > 16
-            || self.variations.len() > 16
+            || !valid_run_variations(&self.variations)
             || self
                 .features
                 .iter()
-                .any(|f| f.len() > 32 || f.chars().any(|c| !c.is_ascii_graphic()))
-            || self.variations.iter().any(|v| {
-                v.tag.len() != 4
-                    || v.tag.chars().any(|c| !c.is_ascii_alphanumeric())
-                    || v.tag == "wght"
-                    || !v.value.is_finite()
-                    || v.value.abs() > 10_000.
-            })
-            || self
-                .features
-                .iter()
-                .any(|f| rustybuzz::Feature::from_str(f).is_err())
+                .any(|f| f.len() > 32 || f.chars().any(|c| !c.is_ascii_graphic()) || rustybuzz::Feature::from_str(f).is_err())
             || !valid_list(&self.list, self.list_level, false)
         {
             return Err("Invalid text style".into());
@@ -1418,6 +1407,13 @@ pub(crate) fn valid_run_variations(axes: &[TextVariation]) -> bool {
 }
 
 pub fn validate_node(node: &Node) -> Result<(), String> {
+    validate_node_with_color(node, None)
+}
+
+pub(crate) fn validate_node_with_color(
+    node: &Node,
+    color_management: Option<crate::color::ColorSettings>,
+) -> Result<(), String> {
     if let Some(style) = &node.text_style {
         style.validate()?;
     }
@@ -1446,9 +1442,10 @@ pub fn validate_node(node: &Node) -> Result<(), String> {
             || run
                 .color
                 .as_ref()
-                .is_some_and(|c| crate::color::parse(c, Default::default()).is_err())
+                .is_some_and(|c| crate::color::pixel(color_management, c, 1.).is_err())
             || run.link.as_ref().is_some_and(|s| {
                 s.len() > 4096
+                    || s.bytes().any(|b| b < 0x20 || b == 0x7f)
                     || !(s.starts_with("https://")
                         || s.starts_with("http://")
                         || s.starts_with("mailto:"))
@@ -2607,13 +2604,6 @@ impl Fonts {
         installed
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn install_source_candidates(
-        &mut self,
-        candidates: Vec<(String, std::path::PathBuf)>,
-    ) -> usize {
-        self.install_source_candidates_mode(candidates, false)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     fn install_source_candidates_mode(
         &mut self,
         candidates: Vec<(String, std::path::PathBuf)>,
@@ -3236,6 +3226,9 @@ impl Fonts {
             .ok()?;
         face.borrow_face()
             .glyph_hor_advance(ttf_parser::GlyphId(glyph.id))
+    }
+    pub(crate) fn glyph_has_variations(glyph: &Glyph) -> bool {
+        !glyph.vars.is_empty()
     }
     /// Returns true when PDF 1.7 Type0/CIDFont text operators cannot reproduce
     /// this glyph exactly (TTC collections, CFF2 outlines, non-default variable

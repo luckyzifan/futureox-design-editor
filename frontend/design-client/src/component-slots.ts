@@ -5,8 +5,8 @@ import { allParents, worldMatrix, multiply, inverse } from './geometry'
 import { definitionOwner, templateMap } from './components'
 
 const safe = (s: string) => !!s.trim() && s.length <= 128 && !['__proto__', 'prototype', 'constructor'].includes(s) && !/[\x00-\x1f\x7f]/.test(s)
-function unlocked(d: DesignDocument, id: string) {
-  const parents = allParents(d), seen = new Set<string>()
+function unlocked(d: DesignDocument, id: string, parents = allParents(d)) {
+  const seen = new Set<string>()
   for (let at: string | undefined = id; at && d.nodes[at]; at = parents.get(at)) {
     if (seen.has(at)) throw new Error('Cyclic slot ancestry')
     seen.add(at)
@@ -64,15 +64,17 @@ export function assignSlot(d: DesignDocument, instanceId: string, slotId: string
     d.nodes[host.id] = host; owner.children.push(host.id)
   }
   if (!host) throw new Error('Slot host is not materialized')
-  unlocked(d, host.id)
   const parents = allParents(d), previous = spec.slotContents?.[slotId] || []
-  const worlds = new Map([...previous, ...(roots || [])].filter(id => !!d.nodes[id]).map(id => [id, worldMatrix(d, id)]))
-  if (roots && (roots.length > 20000 || new Set(roots).size !== roots.length)) throw new Error('Invalid slot roots')
+  unlocked(d, host.id, parents)
+  const worlds = new Map([...previous, ...(roots || [])].filter(id => !!d.nodes[id]).map(id => [id, worldMatrix(d, id, parents)]))
+  const rootSet = roots ? new Set(roots) : undefined
+  if (roots && (roots.length > 20000 || rootSet!.size !== roots.length)) throw new Error('Invalid slot roots')
+  const previousSet = new Set(previous)
   const allAssigned = slotContentIds(d)
   for (const id of roots || []) {
     const n = d.nodes[id]
-    if (!n || n.instanceOrigin || n.component || n.componentSet || definitionOwner(d, id)) throw new Error('Slot content must be an authored subtree')
-    unlocked(d, id)
+    if (!n || n.instanceOrigin || n.component || n.componentSet || definitionOwner(d, id, parents)) throw new Error('Slot content must be an authored subtree')
+    unlocked(d, id, parents)
     const visited = new Set<string>()
     const inspect = (child: string, depth: number) => {
       if (depth > 64 || visited.has(child)) throw new Error('Cyclic or oversized slot content')
@@ -82,11 +84,11 @@ export function assignSlot(d: DesignDocument, instanceId: string, slotId: string
       node.children.forEach(c => inspect(c, depth + 1))
     }
     inspect(id, 0)
-    if (allAssigned.has(id) && !previous.includes(id)) throw new Error('Content belongs to another slot')
+    if (allAssigned.has(id) && !previousSet.has(id)) throw new Error('Content belongs to another slot')
     let at: string | undefined = host.id
     while (at) { if (at === id) throw new Error('Cyclic slot assignment'); at = parents.get(at) }
     at = parents.get(id)
-    while (at) { if (roots?.includes(at)) throw new Error('Overlapping slot roots'); at = parents.get(at) }
+    while (at) { if (rootSet?.has(at)) throw new Error('Overlapping slot roots'); at = parents.get(at) }
   }
   // Replaced content is retained on the same page, never silently deleted.
   let pageId: string | undefined = instanceId

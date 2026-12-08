@@ -1266,6 +1266,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (style.listSpacing !== undefined && !finite(style.listSpacing, 0, 10000)) ||
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
+        (style.variations !== undefined && !validRangeAxes(style.variations)) ||
+        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
         [style.fontId, ...style.fallbacks].some(
           (id) =>
             typeof id !== 'string' ||
@@ -1295,6 +1297,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
           (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
+          (run.color != null && !color.test(run.color)) ||
+          (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
           (run.lineHeight !== undefined && !finite(run.lineHeight, 0.1, 10)) ||
           (run.fontId !== undefined &&
@@ -1787,15 +1791,31 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     pages.add(p.id)
     if (!scope) p.children.forEach((id) => visit(id, 0))
   }
+  const finalizeSpatial = () => {
+    const version = normalizedSpatialSchemaVersion(d)
+    if (version === d.schemaVersion) return d
+    if (Object.isFrozen(d)) return { ...d, schemaVersion: version }
+    d.schemaVersion = version
+    return d
+  }
   if (scope) {
     if (!pages.has(scope.pageId)) throw new Error('页面数据无效')
     for (const id of scope.ids) if (!d.nodes[id]) throw new Error('文件包含未归属页面的图层')
-    normalizeSpatialSchema(d)
-    return d
+    return finalizeSpatial()
   }
   if (seen.size !== nodes.length) throw new Error('文件包含未归属页面的图层')
-  normalizeSpatialSchema(d)
-  return d
+  return finalizeSpatial()
+}
+
+function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['schemaVersion'] {
+  if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return d.schemaVersion
+  let any = false, shared = false
+  for (const n of Object.values(d.nodes)) {
+    if (!n.spatial) continue
+    any = true
+    if (n.spatial.preserve3d) shared = true
+  }
+  return !any ? 23 : d.schemaVersion === 25 && !shared ? 24 : d.schemaVersion
 }
 
 /** Schema 24 exists for the projected 3D fields and schema 25 only adds the
@@ -1803,14 +1823,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
  * spatial effect drops the band back; later schemas carry unrelated features
  * and keep their declared version. Returns whether the version changed. */
 export function normalizeSpatialSchema(d: DesignDocument): boolean {
-  if (d.schemaVersion !== 24 && d.schemaVersion !== 25) return false
-  let any = false, shared = false
-  for (const n of Object.values(d.nodes)) {
-    if (!n.spatial) continue
-    any = true
-    if (n.spatial.preserve3d) shared = true
-  }
-  const version = !any ? 23 : d.schemaVersion === 25 && !shared ? 24 : d.schemaVersion
+  const version = normalizedSpatialSchemaVersion(d)
   if (version === d.schemaVersion) return false
   d.schemaVersion = version
   return true

@@ -396,15 +396,34 @@ export function siblingIntervalShift(plan: InteractionPlan, document: DesignDocu
  * is rotated or missing and cannot be applied as a screen rectangle. */
 export function siblingIntervalClip(document: DesignDocument, pageId: string, id: string): Bounds | null | undefined {
   const entries = scene(document, pageId)
-  const entry = entries.find(item => item.id === id)
+  const byId = new Map(entries.map(item => [item.id, item]))
+  const entry = byId.get(id)
   if (!entry) return undefined
-  if (entry.parent === pageId) return null
-  const parent = document.nodes[entry.parent]
-  const matrix = entries.find(item => item.id === entry.parent)?.matrix
-  if (!parent || !matrix) return undefined
-  if (!parent.clip) return null
-  if (parent.radii?.some(radius => radius > 0)) return undefined
-  return axisAlignedParent(matrix, parent.width, parent.height) ?? undefined
+  let combined: Bounds | null = null
+  let current = entry.parent
+  while (current && current !== pageId) {
+    const ancestor = document.nodes[current]
+    const ancestorEntry = byId.get(current)
+    if (!ancestor || !ancestorEntry) return undefined
+    if (ancestor.clip) {
+      if (ancestor.radii?.some(radius => radius > 0) || ancestor.cornerStyle || ancestor.cornerStyles?.some(Boolean)) {
+        return undefined
+      }
+      const box = axisAlignedParent(ancestorEntry.matrix, ancestor.width, ancestor.height)
+      if (!box) return undefined
+      if (!combined) {
+        combined = box
+      } else {
+        const x0 = Math.max(combined.x, box.x)
+        const y0 = Math.max(combined.y, box.y)
+        const x1 = Math.min(combined.x + combined.width, box.x + box.width)
+        const y1 = Math.min(combined.y + combined.height, box.y + box.height)
+        combined = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) }
+      }
+    }
+    current = ancestorEntry.parent
+  }
+  return combined
 }
 
 /** Place the moving bitmap just above its new parent's layer, or at the front

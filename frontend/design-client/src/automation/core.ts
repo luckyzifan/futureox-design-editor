@@ -31,6 +31,7 @@ import { allParents, inverse, multiply, worldMatrix, bounds, boxPoints, apply } 
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
 import { canDeletePage, userPages } from '../fig-document'
 import { equalValue } from '../document-patch'
+import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
   type AutomationMethod, type AutomationRequest, type AutomationResponse, type AutomationMutationCompletion } from './types'
 
@@ -146,21 +147,20 @@ function getPage(doc: DesignDocument, id: unknown): Page {
   if (!p) fail('not_found', `Page ${key} does not exist`)
   return p
 }
-function assertUnlocked(doc: DesignDocument, id: string, allowOwnUnlock = false): void {
-  const parents = allParents(doc)
+function assertUnlocked(doc: DesignDocument, id: string, allowOwnUnlock = false, parents = allParents(doc)): void {
   let current: string | undefined = id
   while (current && doc.nodes[current]) {
     if (doc.nodes[current].locked && !(current === id && allowOwnUnlock)) fail('locked_node', `Node ${current} is locked`)
     current = parents.get(current)
   }
 }
-function childList(doc: DesignDocument, parent: string, write = true): string[] {
+function childList(doc: DesignDocument, parent: string, write = true, parents?: Map<string, string>): string[] {
   const page = doc.pages.find(p => p.id === parent)
   if (page) return page.children
   const n = getNode(doc, parent)
   if (!container(n)) fail('invalid_parent', `Node ${parent} cannot contain children`)
   if (write) {
-    assertUnlocked(doc, parent)
+    assertUnlocked(doc, parent, false, parents ?? allParents(doc))
     if (n.instance || n.instanceOrigin) fail('instance_structure', 'Detach the instance before editing its child structure')
   }
   return n.children
@@ -176,20 +176,20 @@ function uniqueId(doc: DesignDocument, requested?: unknown): string {
   if (Object.hasOwn(doc.nodes, id) || doc.pages.some(p => p.id === id)) fail('duplicate_id', `Identifier ${id} already exists`)
   return id
 }
-function roots(doc: DesignDocument, selected: string[]): string[] {
+function roots(doc: DesignDocument, selected: string[], parents = allParents(doc)): string[] {
   selected.forEach(id => getNode(doc, id))
-  const parents = allParents(doc), chosen = new Set(selected)
+  const chosen = new Set(selected)
   return selected.filter(id => { let parent = parents.get(id); while (parent) { if (chosen.has(parent)) return false; parent = parents.get(parent) }; return true })
 }
-function subtree(doc: DesignDocument, selected: string[]): string[] {
+function subtree(doc: DesignDocument, selected: string[], parents?: Map<string, string>): string[] {
   const found: string[] = []
   const visit = (id: string) => { found.push(id); getNode(doc, id).children.forEach(visit) }
-  roots(doc, selected).forEach(visit)
+  roots(doc, selected, parents ?? allParents(doc)).forEach(visit)
   return found
 }
-function patchNode(doc: DesignDocument, n: DesignNode, value: unknown): void {
+function patchNode(doc: DesignDocument, n: DesignNode, value: unknown, parents = allParents(doc)): void {
   const patch = record(value, 'patch')
-  assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false)
+  assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents)
   for (const key of Object.keys(patch)) if (!NODE_FIELDS.has(key)) fail('invalid_params', `Node property ${key} cannot be updated; use a structural or design-system operation`)
   for (const [key, value] of Object.entries(patch)) {
     if (value === null && OPTIONAL_NODE_FIELDS.has(key)) delete (n as unknown as Record<string, unknown>)[key]
@@ -197,42 +197,50 @@ function patchNode(doc: DesignDocument, n: DesignNode, value: unknown): void {
   }
 }
 function removeNodes(doc: DesignDocument, selected: string[]): string[] {
-  const top = roots(doc, selected), removed = subtree(doc, top), parents = allParents(doc)
-  removed.forEach(id => assertUnlocked(doc, id))
+  const parents = allParents(doc), top = roots(doc, selected, parents), removed = subtree(doc, top, parents)
+  removed.forEach(id => assertUnlocked(doc, id, false, parents))
+  const byParent = new Map<string, { list: string[]; ids: Set<string> }>()
   for (const id of top) {
     const parent = parents.get(id)
     if (!parent) fail('invalid_structure', `Node ${id} has no parent`)
-    const list = childList(doc, parent, !releaseSlotRoot(doc, id))
-    list.splice(list.indexOf(id), 1)
+    const list = childList(doc, parent, !releaseSlotRoot(doc, id), parents)
+    const entry = byParent.get(parent)
+    if (entry) entry.ids.add(id)
+    else byParent.set(parent, { list, ids: new Set([id]) })
+  }
+  for (const { list, ids: drop } of byParent.values()) {
+    const kept = list.filter(id => !drop.has(id))
+    list.splice(0, list.length, ...kept)
   }
   for (const id of removed) delete doc.nodes[id]
   return removed
 }
 function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true): string[] {
-  const top = roots(doc, selected), moving = new Set(subtree(doc, top)), parents = allParents(doc)
+  const parents = allParents(doc), top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
   if (moving.has(parent)) fail('cyclic_parent', 'A node cannot be moved into its own subtree')
-  childList(doc, parent)
+  childList(doc, parent, true, parents)
+  const parentWorld = preserveWorld ? worldMatrix(doc, parent, parents) : undefined
   const transforms = new Map<string, Matrix>()
   for (const id of top) {
-    assertUnlocked(doc, id)
+    assertUnlocked(doc, id, false, parents)
     const previous = parents.get(id)
     if (!previous) fail('invalid_structure', `Node ${id} has no parent`)
-    childList(doc, previous)
-    if (preserveWorld) transforms.set(id, reparentedTransform(worldMatrix(doc, parent), worldMatrix(doc, id)))
+    childList(doc, previous, true, parents)
+    if (preserveWorld) transforms.set(id, reparentedTransform(parentWorld!, worldMatrix(doc, id, parents)))
   }
-  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(parent => ({ parent, children: childList(doc, parent) }))
-  const remaining = childList(doc, parent).length - top.filter(id => parents.get(id) === parent).length
+  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents) }))
+  const remaining = childList(doc, parent, true, parents).length - top.filter(id => parents.get(id) === parent).length
   const at = insertionIndex(index, remaining)
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id)! })), lists, parent, at))
   applyTransformPlan(doc, [...transforms].map(([id, transform]) => ({ id, transform })))
   return top
 }
 function copyGraph(doc: DesignDocument, selected: string[]): GraphCopy {
-  const source = structuredClone(doc), top = roots(source, selected)
-  return { document: source, roots: top, nodes: Object.fromEntries(subtree(source, top).map(id => [id, source.nodes[id]])) }
+  const source = structuredClone(doc), parents = allParents(source), top = roots(source, selected, parents)
+  return { document: source, roots: top, nodes: Object.fromEntries(subtree(source, top, parents).map(id => [id, source.nodes[id]])) }
 }
-function summary(doc: DesignDocument, id: string) {
-  const n = getNode(doc, id), parents = allParents(doc), matrix = worldMatrix(doc, id, parents)
+function summary(doc: DesignDocument, id: string, parents = allParents(doc)) {
+  const n = getNode(doc, id), matrix = worldMatrix(doc, id, parents)
   let pageId = id
   while (parents.has(pageId)) pageId = parents.get(pageId)!
   return { id, name: n.name, kind: n.kind, parentId: parents.get(id), pageId, visible: n.visible, locked: n.locked,
@@ -279,7 +287,9 @@ const coreExtensions: AutomationExtension[] = [
       if (!Number.isSafeInteger(offset) || offset > matches.length) fail('invalid_params', 'Query cursor is out of range')
     }
     const limit = p.limit === undefined ? 100 : p.limit as number
-    return { nodes: matches.slice(offset, offset + limit).map(n => summary(doc, n.id)), total: matches.length,
+    const slice = matches.slice(offset, offset + limit)
+    const parents = slice.length ? allParents(doc) : undefined
+    return { nodes: slice.map(n => summary(doc, n.id, parents)), total: matches.length,
       nextCursor: offset + limit < matches.length ? `${ctx.revision ?? 0}:${offset + limit}` : null }
   }),
   operation('selection.get', 'Read the active page and selected node identifiers.', schema(), false, (_doc, _p, ctx) => ({ pageId: ctx.pageId, ids: ctx.selection })),
@@ -326,7 +336,7 @@ const coreExtensions: AutomationExtension[] = [
     ctx.createdIds.push(n.id); return { id: n.id }
   }),
   operation('node.update', 'Set authored properties on explicit nodes; identity and child structure use dedicated operations. Null clears optional properties.', schema({ ids: idsSchema, patch: patchSchema }, ['ids', 'patch']), true,
-    (doc, p) => { const selected = ids(p.ids); selected.forEach(id => patchNode(doc, getNode(doc, id), p.patch)); return { ids: selected } }),
+    (doc, p) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), p.patch, parents)); return { ids: selected } }),
   operation('node.delete', 'Delete explicit node subtrees, respecting locked nodes and ancestors.', schema({ ids: idsSchema }, ['ids']), true,
     (doc, p) => ({ removedIds: removeNodes(doc, ids(p.ids)) })),
   operation('node.move', 'Reparent nodes in one atomic operation. index is the final insertion position after removal; world transforms are preserved by default.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, preserveWorld: { type: 'boolean' } }, ['ids', 'parentId']), true,
@@ -373,11 +383,12 @@ const coreExtensions: AutomationExtension[] = [
     const selected = ids(p.ids), patch: Record<string, unknown> = {}
     for (const key of ['layout', 'sizing', 'constraints', 'layoutGrid']) if (Object.hasOwn(p, key)) patch[key] = p[key]
     if (!Object.keys(patch).length) fail('invalid_params', 'Supply at least one layout property')
+    const parents = allParents(doc)
     for (const id of selected) {
       const n = getNode(doc, id), merged = { ...patch }
       if (patch.layout != null) merged.layout = { ...defaultLayout(), ...n.layout, ...record(patch.layout, 'layout') }
       if (patch.sizing != null) merged.sizing = { ...defaultSizing(), ...n.sizing, ...record(patch.sizing, 'sizing') }
-      patchNode(doc, n, merged)
+      patchNode(doc, n, merged, parents)
     }
     return { ids: selected }
   }),
@@ -385,6 +396,7 @@ const coreExtensions: AutomationExtension[] = [
     text: { type: 'string', maxLength: 100_000 }, fontSize: { type: 'number', minimum: 1, maximum: 4096 }, textStyle: objectSchema, textRuns: { type: 'array', maxItems: 4096 } }, ['ids']), true, (doc, p) => {
     const selected = ids(p.ids)
     if (!['text', 'fontSize', 'textStyle', 'textRuns'].some(key => Object.hasOwn(p, key))) fail('invalid_params', 'Supply at least one text property')
+    const parents = allParents(doc)
     for (const id of selected) {
       const n = getNode(doc, id)
       if (n.kind !== 'text') fail('invalid_kind', `Node ${id} is not text`)
@@ -393,15 +405,15 @@ const coreExtensions: AutomationExtension[] = [
       // Changing characters invalidates old run ranges unless new runs are supplied.
       if (p.text !== undefined && p.textRuns === undefined && p.text !== n.text) patch.textRuns = []
       if (p.textStyle !== undefined) patch.textStyle = { ...defaultTextStyle(), ...n.textStyle, ...record(p.textStyle, 'textStyle') }
-      patchNode(doc, n, patch)
+      patchNode(doc, n, patch, parents)
     }
     return { ids: selected }
   }),
   operation('style.set', 'Set node paint, stroke, effect, opacity, blend and corner properties. This is authored style data, not shared-style publication.', schema({ ids: idsSchema,
     fills: { type: 'array', maxItems: 16 }, strokes: { type: 'array', maxItems: 16 }, effects: { type: 'array', maxItems: 16 }, opacity: { type: 'number', minimum: 0, maximum: 1 }, blend: { type: 'string' }, radii: { type: 'array', minItems: 4, maxItems: 4, items: numberSchema }, smoothing: { type: 'number', minimum: 0, maximum: 1 } }, ['ids']), true,
-    (doc, p) => { const selected = ids(p.ids), { ids: _ids, ...patch } = p; if (!Object.keys(patch).length) fail('invalid_params', 'Supply a style property'); selected.forEach(id => patchNode(doc, getNode(doc, id), patch)); return { ids: selected } }),
+    (doc, p) => { const selected = ids(p.ids), { ids: _ids, ...patch } = p; if (!Object.keys(patch).length) fail('invalid_params', 'Supply a style property'); const parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), patch, parents)); return { ids: selected } }),
   operation('effects.set', 'Replace authored effect stacks on explicit nodes.', schema({ ids: idsSchema, effects: { type: 'array', maxItems: 16 } }, ['ids', 'effects']), true,
-    (doc, p) => { const selected = ids(p.ids); selected.forEach(id => patchNode(doc, getNode(doc, id), { effects: p.effects })); return { ids: selected } }),
+    (doc, p) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), { effects: p.effects }, parents)); return { ids: selected } }),
 ]
 coreExtensions.push(
   operation('selection.scale', 'Proportionally scale explicit active-page roots using the UI scale command, not resize. Factor 0.01–10000; anchor 0–8 is row-major, default center (4).', schema({ ids: idsSchema, factor: { type: 'number', minimum: .01, maximum: 1e4 }, anchor: { type: 'integer', minimum: 0, maximum: 8 } }, ['ids', 'factor']), true, (doc, p, ctx) => {
@@ -487,7 +499,8 @@ function knownIds(doc: DesignDocument): Set<string> {
     ...Object.keys(doc.designSystem?.styles || {}), ...Object.keys(doc.designSystem?.libraries || {}),
     ...(doc.animations || []).map(clip => clip.id), ...(doc.reviews || []).map(review => review.id)])
 }
-const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength
+const utf8 = new TextEncoder()
+const jsonBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).byteLength
 /** Bound actual materialized IDs, not an assumed global node ceiling. Called
  * inside Editor's admission boundary after native resolution, before history.
  * Selection includes both successful navigation and interrupted publication;
@@ -650,12 +663,13 @@ export class DesignAutomationApi {
     }
     return expanded
   }
-  private stage(operations: { method: string; params?: Record<string, unknown> }[], preflight = false) {
+  private stage(operations: { method: string; params?: Record<string, unknown> }[], preflight = false, forcePerStepValidation = false): { before: DesignDocument; candidate: DesignDocument; ctx: AutomationContext; results: { method: string; result: unknown }[] } {
     const before = this.editor.authoredDocument, candidate = structuredClone(before), ctx = this.context()
     ctx.duplicationSingleStep = operations.length === 1
     ctx.duplicationRepeat = this.editor.duplicationRepeat()
     const results: { method: string; result: unknown }[] = []
     let resultBytes = 0
+    let deferredValidation = false
     for (let index = 0; index < operations.length; index++) {
       const item = operations[index]
       // Internal staging fact, never an accepted request field or authority.
@@ -668,22 +682,36 @@ export class DesignAutomationApi {
         checkSchema(params, entry.inputSchema)
         const result = entry.execute(candidate, params, ctx)
         if (result && typeof result === 'object' && 'then' in result) fail('unsupported_async', 'Asynchronous operations must use an explicitly scoped host flow')
-        validateStructure(candidate)
+        if (forcePerStepValidation || operations.length === 1 || !PREFLIGHT_METHODS.has(item.method)) {
+          validateStructure(candidate)
+          deferredValidation = false
+        } else {
+          deferredValidation = true
+        }
         if (result !== undefined) {
           const serialized = JSON.stringify(result)
           JSON.parse(serialized)
-          resultBytes += new TextEncoder().encode(serialized).byteLength
+          resultBytes += utf8.encode(serialized).byteLength
           if (resultBytes > DEFAULT_MAX_BYTES) fail('result_budget', 'Mutation results exceed 8 MiB; split the batch into smaller operations')
         }
         results.push({ method: item.method, result: result ?? null })
       } catch (error) {
+        if (deferredValidation && !forcePerStepValidation) return this.stage(operations, preflight, true)
         if (error instanceof SelectionScaleError) throw new AutomationError(error.code, error.message, { operationIndex: index, method: item.method })
         if (error instanceof SelectionCommandError) throw new AutomationError(error.code, error.message, { operationIndex: index, method: item.method })
         if (error instanceof AutomationError) throw new AutomationError(error.code, error.message, { operationIndex: index, method: item.method, cause: error.details })
         throw new AutomationError('invalid_operation', error instanceof Error ? error.message : String(error), { operationIndex: index, method: item.method })
       }
     }
-    validateStructure(candidate)
+    if (deferredValidation) {
+      try {
+        validateStructure(candidate)
+      } catch {
+        return this.stage(operations, preflight, true)
+      }
+    } else if (operations.length === 0) {
+      validateStructure(candidate)
+    }
     // Native deletion preserves materialized instances whose main disappears.
     // A fresh same-batch empty instance has no resolved appearance to preserve.
     for (const n of Object.values(candidate.nodes)) if (n.instance && !before.nodes[n.id] && !candidate.nodes[n.instance.componentId]?.component)
@@ -696,8 +724,10 @@ export class DesignAutomationApi {
   }
   private preflight(operations: { method: string; params?: Record<string, unknown> }[]) {
     const { before, candidate, ctx, results } = this.stage(operations, true)
-    return { operations: results, ...summarizeChanges(before, candidate),
-      changedIds: Object.keys(candidate.nodes).filter(id => !equalValue(before.nodes[id], candidate.nodes[id])),
+    const changedIds = Object.keys(candidate.nodes).filter(id => !Object.is(before.nodes[id], candidate.nodes[id]) && !equalValue(before.nodes[id], candidate.nodes[id]))
+    const removedOrChangedIds = [...changedIds, ...Object.keys(before.nodes).filter(id => !Object.hasOwn(candidate.nodes, id))]
+    return { operations: results, ...summarizeChanges(before, candidate, removedOrChangedIds),
+      changedIds,
       validation: 'authored-only', derivedResolution: 'deferred', authoritativeCommitValidationRequired: true,
       noAuthoredChange: equalValue(before, candidate), pageId: ctx.pageId, selection: ctx.selection,
       supportedMethods: this.preflightMethods(), receiptConsumed: false }
@@ -739,14 +769,14 @@ export class DesignAutomationApi {
     const publication = this.publishContext(ctx, owner), after = owner.document
     if (publication.applied && committed && ctx.duplicationResult)
       this.editor.rememberDuplication(committedResult, ctx.duplicationResult.roots, ctx.duplicationResult.reference, publication.pageId)
-    const changedIds = [...new Set([...Object.keys(before.nodes), ...Object.keys(after.nodes)])].filter(id => !equalValue(before.nodes[id], after.nodes[id]))
+    const changedIds = [...new Set([...Object.keys(before.nodes), ...Object.keys(after.nodes)])].filter(id => !Object.is(before.nodes[id], after.nodes[id]) && !equalValue(before.nodes[id], after.nodes[id]))
     const previousIds = knownIds(before), currentIds = knownIds(after)
     const createdIds = [...currentIds].filter(id => !previousIds.has(id))
     const completion: AutomationMutationCompletion | undefined = publication.applied ? undefined : {
       ...receiptIdentity(owner), superseded: true, contextApplied: false,
       ...(committed ? { status: 'committed', retry: 'do-not-retry' } as const : { status: 'unchanged', retry: 'read-current-state' } as const),
     }
-    return { identity: receiptIdentity(owner), result: { operations: results, changedIds, createdIds, ...summarizeChanges(before, after), noChange: !committed,
+    return { identity: receiptIdentity(owner), result: { operations: results, changedIds, createdIds, ...summarizeChanges(before, after, changedIds), noChange: !committed,
       pageId: publication.pageId, selection: publication.selection, canUndo: owner.canUndo, canRedo: owner.canRedo,
       ...(completion ? { completion } : {}) } }
   }
@@ -862,7 +892,9 @@ export class DesignAutomationApi {
         result = execution.result; resultIdentity = execution.identity
       }
       else {
-        const snapshot = structuredClone(this.editor.authoredDocument)
+        const snapshot = immutableDocument(this.editor.authoredDocument)
+          ? this.editor.authoredDocument
+          : structuredClone(this.editor.authoredDocument)
         result = this.entry(request.method).execute(snapshot, params, this.context())
         if (result && typeof result === 'object' && 'then' in result) fail('unsupported_async', 'This operation requires an explicitly scoped asynchronous host flow')
       }

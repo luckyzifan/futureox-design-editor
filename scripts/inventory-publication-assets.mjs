@@ -543,55 +543,112 @@ export async function evaluateGrant(grant, draft, root, parsed) {
 export async function inventoryPublicationAssets(root = repo) {
   const fidelityRoot = path.join(root, 'frontend/design-client/public/fidelity')
   const fixtureRoot = path.join(root, 'testing/fixtures')
-  const fidelity = await filesUnder(fidelityRoot, () => true)
-  const fixtures = await filesUnder(fixtureRoot, file => BINARY_EXT.has(path.extname(file).toLowerCase()))
+  const [fidelity, fixtures] = await Promise.all([
+    filesUnder(fidelityRoot, () => true),
+    filesUnder(fixtureRoot, file => BINARY_EXT.has(path.extname(file).toLowerCase())),
+  ])
   const selected = [...fidelity, ...fixtures].sort()
-  const drafts = []
-  for (const full of selected) {
+  const existsCache = new Map()
+  const cachedExists = (file) => {
+    let p = existsCache.get(file)
+    if (!p) {
+      p = exists(file)
+      existsCache.set(file, p)
+    }
+    return p
+  }
+  const textFileCache = new Map()
+  const cachedReadText = (file) => {
+    let p = textFileCache.get(file)
+    if (!p) {
+      p = readFile(file, 'utf8')
+      textFileCache.set(file, p)
+    }
+    return p
+  }
+  const nearestCache = new Map()
+  const cachedNearestWithin = (dir, stop, namesKey, names) => {
+    const key = `${dir}\0${stop}\0${namesKey}`
+    let p = nearestCache.get(key)
+    if (!p) {
+      p = (async () => {
+        let directory = dir
+        const limit = path.resolve(stop)
+        while (directory === limit || directory.startsWith(limit + path.sep)) {
+          for (const name of names) {
+            const candidate = path.join(directory, name)
+            if (await cachedExists(candidate)) return path.relative(root, candidate)
+          }
+          if (directory === limit) break
+          directory = path.dirname(directory)
+        }
+        return null
+      })()
+      nearestCache.set(key, p)
+    }
+    return p
+  }
+  const manifestCache = new Map()
+  const cachedManifest = (dir) => {
+    let p = manifestCache.get(dir)
+    if (!p) {
+      p = (async () => {
+        const manifestPath = path.join(dir, 'manifest.json')
+        if (!(await cachedExists(manifestPath))) return null
+        return JSON.parse(await cachedReadText(manifestPath))
+      })()
+      manifestCache.set(dir, p)
+    }
+    return p
+  }
+  const noticeCache = new Map()
+  const cachedNotice = (sourceNotice) => {
+    let p = noticeCache.get(sourceNotice)
+    if (!p) {
+      p = cachedReadText(path.join(root, sourceNotice)).then(txt => JSON.parse(txt)).catch(() => null)
+      noticeCache.set(sourceNotice, p)
+    }
+    return p
+  }
+  const buildDraft = async (full) => {
     const relative = path.posix.normalize(path.relative(root, full).split(path.sep).join('/'))
     const bytes = await readFile(full)
     const textHead = bytes.subarray(0, 200).toString('utf8')
     const lfs = parseLfs(textHead.startsWith('version https://git-lfs.github.com/spec/v1') ? bytes.toString('utf8') : '')
     const base = path.basename(full)
+    const dir = path.dirname(full)
     const selfProvenance = base.endsWith('.json') && base.toLowerCase().includes('provenance')
     const stop = full.startsWith(fidelityRoot + path.sep) || full === fidelityRoot ? fidelityRoot : fixtureRoot
-    const nearestLicenseFile = await nearestWithin(root, full, stop, LICENSE_NAMES)
-    const licenseBody = nearestLicenseFile ? await readFile(path.join(root, nearestLicenseFile), 'utf8') : null
+    const [nearestLicenseFile, readme, sourceNotice, manifest] = await Promise.all([
+      cachedNearestWithin(dir, stop, 'license', LICENSE_NAMES),
+      cachedNearestWithin(dir, stop, 'readme', ['README.md']),
+      cachedNearestWithin(dir, stop, 'source', ['SOURCE.json']),
+      cachedManifest(dir),
+    ])
+    const [licenseBody, readmeBody, notice] = await Promise.all([
+      nearestLicenseFile ? cachedReadText(path.join(root, nearestLicenseFile)) : null,
+      readme ? cachedReadText(path.join(root, readme)) : null,
+      sourceNotice ? cachedNotice(sourceNotice) : null,
+    ])
     const observedLicense = licenseBody ? identifyLicense(licenseBody) : null
-    const readme = await nearestWithin(root, full, stop, ['README.md'])
-    const readmeBody = readme ? await readFile(path.join(root, readme), 'utf8') : null
-    const sourceNotice = await nearestWithin(root, full, stop, ['SOURCE.json'])
     let noticedSource = null
     let noticedAttribution = null
     let sourceNoticeOmits = false
-    if (sourceNotice) {
-      try {
-        const notice = JSON.parse(await readFile(path.join(root, sourceNotice), 'utf8'))
-        const matched = matchSourceNotice(notice, sourceNotice.split(path.sep).join('/'), relative)
-        if (matched.match) {
-          noticedSource = typeof matched.match.repository === 'string' ? matched.match.repository : null
-          noticedAttribution = sourceNoticeAttribution(notice, matched.match, base)
-        } else if (matched.omitEntry) {
-          sourceNoticeOmits = true
-          noticedAttribution = `SOURCE.json entry ${matched.omitEntry.name} (${matched.omitEntry.repository}) does not list this file`
-        }
-      } catch {
-        noticedSource = null
+    if (sourceNotice && notice) {
+      const matched = matchSourceNotice(notice, sourceNotice.split(path.sep).join('/'), relative)
+      if (matched.match) {
+        noticedSource = typeof matched.match.repository === 'string' ? matched.match.repository : null
+        noticedAttribution = sourceNoticeAttribution(notice, matched.match, base)
+      } else if (matched.omitEntry) {
+        sourceNoticeOmits = true
+        noticedAttribution = `SOURCE.json entry ${matched.omitEntry.name} (${matched.omitEntry.repository}) does not list this file`
       }
     }
-    let manifestEntry = null
-    let manifestLicenseNote = null
-    let manifestSource = null
-    let manifestPurpose = null
-    const manifestPath = path.join(path.dirname(full), 'manifest.json')
-    if (await exists(manifestPath)) {
-      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-      manifestLicenseNote = typeof manifest.licenseNote === 'string' ? manifest.licenseNote : null
-      manifestSource = typeof manifest.source === 'string' ? manifest.source : null
-      manifestPurpose = typeof manifest.purpose === 'string' ? manifest.purpose : null
-      manifestEntry = Array.isArray(manifest.files) ? manifest.files.find(item => item.file === base) ?? null : null
-    }
-    drafts.push({
+    const manifestLicenseNote = manifest && typeof manifest.licenseNote === 'string' ? manifest.licenseNote : null
+    const manifestSource = manifest && typeof manifest.source === 'string' ? manifest.source : null
+    const manifestPurpose = manifest && typeof manifest.purpose === 'string' ? manifest.purpose : null
+    const manifestEntry = manifest && Array.isArray(manifest.files) ? manifest.files.find(item => item.file === base) ?? null : null
+    return {
       path: relative,
       bytes: lfs ? lfs.size : bytes.length,
       checkoutSha256: createHash('sha256').update(bytes).digest('hex'),
@@ -608,7 +665,13 @@ export async function inventoryPublicationAssets(root = repo) {
       manifestLicenseNote,
       manifestSource,
       manifestPurpose,
-    })
+    }
+  }
+  const drafts = []
+  const concurrency = 32
+  for (let i = 0; i < selected.length; i += concurrency) {
+    const batch = await Promise.all(selected.slice(i, i + concurrency).map(buildDraft))
+    drafts.push(...batch)
   }
   const lists = await loadSourceLists(root)
   const bound = bindSourceLists(drafts, lists.entries, lists.dirSource)

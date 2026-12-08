@@ -29,7 +29,7 @@ fn decode(s: &Stop) -> Result<SvgStop, String> {
         rgb = rgb.map(|x| (x * 255.).round() / 255.);
     }
     Ok(SvgStop {
-        offset: s.offset,
+        offset: s.offset + 0.0,
         rgb,
         alpha,
     })
@@ -186,9 +186,8 @@ pub fn stops(paint: &Paint) -> Result<Vec<SvgStop>, String> {
     {
         return Err("Unsupported compatible SVG gradient".into());
     }
-    let originals = paint
-        .stops
-        .iter()
+    let originals = crate::gradient_color::sorted_stops(&paint.stops)
+        .into_iter()
         .map(decode)
         .collect::<Result<Vec<_>, _>>()?;
     let ramp = Ramp::new(paint, None)?.ok_or("Missing SVG interpolation")?;

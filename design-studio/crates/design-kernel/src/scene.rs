@@ -1358,71 +1358,208 @@ impl Network {
     }
 
     pub fn paths(&self) -> Result<(Path, Path), String> {
-        self.paths_and_faces(&mut Vec::new())
+        self.paths_and_faces(None)
     }
     pub fn faces(&self) -> Result<Vec<(Vec<String>, Path)>, String> {
         let mut faces = Vec::new();
-        self.paths_and_faces(&mut faces)?;
+        self.paths_and_faces(Some(&mut faces))?;
         Ok(faces)
     }
-    fn paths_and_faces(
-        &self,
-        faces: &mut Vec<(Vec<String>, Path)>,
-    ) -> Result<(Path, Path), String> {
-        if self.filled_faces.as_ref().is_some_and(|fs| {
-            fs.len() > 10000
-                || fs.iter().any(|f| {
-                    f.len() > 10000 || f.iter().any(|id| !self.edges.iter().any(|e| e.id == *id))
-                })
-        }) {
-            return Err("Invalid vector fill faces".into());
-        }
-        let vertices: HashMap<_, _> = self
+    pub(crate) fn validate_topology(&self) -> Result<(), String> {
+        let n = self.vertices.len();
+        let v_prefix = self
+            .vertices
+            .first()
+            .and_then(|v| (v.id.as_bytes().first() == Some(&b'v')).then_some(b'v'));
+        let v_dense = self
             .vertices
             .iter()
-            .map(|v| (v.id.as_str(), v.point()))
-            .collect();
-        if vertices.len() != self.vertices.len() {
-            return Err("Duplicate vector vertex".into());
-        }
-        let mut incident: HashMap<&str, Vec<(usize, bool)>> = HashMap::new();
-        for (i, e) in self.edges.iter().enumerate() {
-            if !vertices.contains_key(e.from.as_str()) || !vertices.contains_key(e.to.as_str()) {
-                return Err("Missing vector vertex".into());
+            .enumerate()
+            .all(|(idx, v)| parse_dense_wire_id(&v.id, v_prefix) == Some(idx));
+        if v_dense {
+            for e in &self.edges {
+                if parse_dense_wire_id(&e.from, v_prefix).is_none_or(|idx| idx >= n)
+                    || parse_dense_wire_id(&e.to, v_prefix).is_none_or(|idx| idx >= n)
+                {
+                    return Err("Missing vector vertex".into());
+                }
             }
-            incident.entry(&e.from).or_default().push((i, false));
-            incident.entry(&e.to).or_default().push((i, true));
+        } else if n <= 24 {
+            for i in 0..n {
+                let lhs = self.vertices[i].id.as_bytes();
+                for j in 0..i {
+                    if self.vertices[j].id.as_bytes() == lhs {
+                        return Err("Duplicate vector vertex".into());
+                    }
+                }
+            }
+            for e in &self.edges {
+                let fb = e.from.as_bytes();
+                let tb = e.to.as_bytes();
+                let (mut has_f, mut has_t) = (false, false);
+                for v in &self.vertices {
+                    let vb = v.id.as_bytes();
+                    has_f |= vb == fb;
+                    has_t |= vb == tb;
+                    if has_f && has_t {
+                        break;
+                    }
+                }
+                if !has_f || !has_t {
+                    return Err("Missing vector vertex".into());
+                }
+            }
+        } else {
+            let mut vertex_ids = HashSet::with_capacity(n);
+            for v in &self.vertices {
+                if !vertex_ids.insert(v.id.as_str()) {
+                    return Err("Duplicate vector vertex".into());
+                }
+            }
+            for e in &self.edges {
+                if !vertex_ids.contains(e.from.as_str()) || !vertex_ids.contains(e.to.as_str()) {
+                    return Err("Missing vector vertex".into());
+                }
+            }
         }
+        if let Some(fs) = &self.filled_faces {
+            if fs.len() > 10000 {
+                return Err("Invalid vector fill faces".into());
+            }
+            let m = self.edges.len();
+            let e_prefix = self
+                .edges
+                .first()
+                .and_then(|e| (e.id.as_bytes().first() == Some(&b'e')).then_some(b'e'));
+            let e_dense = self
+                .edges
+                .iter()
+                .enumerate()
+                .all(|(idx, e)| parse_dense_wire_id(&e.id, e_prefix) == Some(idx));
+            if e_dense {
+                if fs.iter().any(|f| {
+                    f.len() > 10000
+                        || f.iter()
+                            .any(|id| parse_dense_wire_id(id, e_prefix).is_none_or(|idx| idx >= m))
+                }) {
+                    return Err("Invalid vector fill faces".into());
+                }
+            } else {
+                let edge_ids: HashSet<&str> = self.edges.iter().map(|e| e.id.as_str()).collect();
+                if fs
+                    .iter()
+                    .any(|f| f.len() > 10000 || f.iter().any(|id| !edge_ids.contains(id.as_str())))
+                {
+                    return Err("Invalid vector fill faces".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn paths_and_faces(
+        &self,
+        mut faces: Option<&mut Vec<(Vec<String>, Path)>>,
+    ) -> Result<(Path, Path), String> {
+        let filled_set: Option<HashSet<Vec<&str>>> = if let Some(fs) = &self.filled_faces {
+            if fs.len() > 10000 {
+                return Err("Invalid vector fill faces".into());
+            }
+            let edge_ids: HashSet<&str> = self.edges.iter().map(|e| e.id.as_str()).collect();
+            let mut canonical = HashSet::with_capacity(fs.len());
+            for f in fs {
+                if f.len() > 10000 || f.iter().any(|id| !edge_ids.contains(id.as_str())) {
+                    return Err("Invalid vector fill faces".into());
+                }
+                let mut key: Vec<&str> = f.iter().map(String::as_str).collect();
+                key.sort_unstable();
+                key.dedup();
+                canonical.insert(key);
+            }
+            Some(canonical)
+        } else {
+            None
+        };
+        let n = self.vertices.len();
+        let m = self.edges.len();
+        let v_prefix = self
+            .vertices
+            .first()
+            .and_then(|v| (v.id.as_bytes().first() == Some(&b'v')).then_some(b'v'));
+        let v_dense = self
+            .vertices
+            .iter()
+            .enumerate()
+            .all(|(idx, v)| parse_dense_wire_id(&v.id, v_prefix) == Some(idx));
+
+        let mut incident: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n];
+        let mut edge_uv: Vec<(usize, usize)> = Vec::with_capacity(m);
+        if v_dense {
+            for (i, e) in self.edges.iter().enumerate() {
+                let Some(u) = parse_dense_wire_id(&e.from, v_prefix).filter(|&idx| idx < n) else {
+                    return Err("Missing vector vertex".into());
+                };
+                let Some(v) = parse_dense_wire_id(&e.to, v_prefix).filter(|&idx| idx < n) else {
+                    return Err("Missing vector vertex".into());
+                };
+                edge_uv.push((u, v));
+                incident[u].push((i, false));
+                incident[v].push((i, true));
+            }
+        } else {
+            let mut vertex_index: HashMap<&str, usize> = HashMap::with_capacity(n);
+            for (idx, v) in self.vertices.iter().enumerate() {
+                if vertex_index.insert(v.id.as_str(), idx).is_some() {
+                    return Err("Duplicate vector vertex".into());
+                }
+            }
+            for (i, e) in self.edges.iter().enumerate() {
+                let (Some(&u), Some(&v)) = (
+                    vertex_index.get(e.from.as_str()),
+                    vertex_index.get(e.to.as_str()),
+                ) else {
+                    return Err("Missing vector vertex".into());
+                };
+                edge_uv.push((u, v));
+                incident[u].push((i, false));
+                incident[v].push((i, true));
+            }
+        }
+
         let direction = |index: usize, reverse: bool| {
             let e = &self.edges[index];
+            let (u, v) = edge_uv[index];
             let (a, b, c) = if reverse {
-                (vertices[e.to.as_str()], vertices[e.from.as_str()], e.c2)
+                (self.vertices[v].point(), self.vertices[u].point(), e.c2)
             } else {
-                (vertices[e.from.as_str()], vertices[e.to.as_str()], e.c1)
+                (self.vertices[u].point(), self.vertices[v].point(), e.c1)
             };
             let tangent = c.filter(|p| (*p - a).length() > 1e-10).unwrap_or(b) - a;
             tangent.y.atan2(tangent.x)
         };
-        let mut half_edge_positions = vec![[0; 2]; self.edges.len()];
-        for es in incident.values_mut() {
-            es.sort_by(|a, b| direction(a.0, a.1).total_cmp(&direction(b.0, b.1)));
-            for (position, &(index, reverse)) in es.iter().enumerate() {
-                half_edge_positions[index][usize::from(reverse)] = position;
+        let mut half_edge_positions = vec![[0usize; 2]; m];
+        for es in &mut incident {
+            if es.len() > 1 {
+                es.sort_by(|a, b| direction(a.0, a.1).total_cmp(&direction(b.0, b.1)));
+                for (position, &(index, reverse)) in es.iter().enumerate() {
+                    half_edge_positions[index][usize::from(reverse)] = position;
+                }
             }
         }
         let emit = |path: &mut Path, index: usize, reverse: bool, mov: bool| {
             let e = &self.edges[index];
+            let (u, v) = edge_uv[index];
             let (a, b, c1, c2) = if reverse {
                 (
-                    vertices[e.to.as_str()],
-                    vertices[e.from.as_str()],
+                    self.vertices[v].point(),
+                    self.vertices[u].point(),
                     e.c2,
                     e.c1,
                 )
             } else {
                 (
-                    vertices[e.from.as_str()],
-                    vertices[e.to.as_str()],
+                    self.vertices[u].point(),
+                    self.vertices[v].point(),
                     e.c1,
                     e.c2,
                 )
@@ -1442,93 +1579,110 @@ impl Network {
             });
         };
         let mut fill = Path::default();
-        let mut visited = HashSet::new();
-        for i in 0..self.edges.len() {
+        let mut visited = vec![[false; 2]; m];
+        let mut walked = Vec::new();
+        for i in 0..m {
             for reverse in [false, true] {
-                let first = (i, reverse);
-                if visited.contains(&first) {
+                if visited[i][usize::from(reverse)] {
                     continue;
                 }
+                let first = (i, reverse);
                 let mut current = first;
                 let mut path = Path::default();
-                let mut walked = Vec::new();
+                walked.clear();
                 let mut closed = false;
-                for _ in 0..=self.edges.len() * 2 {
-                    if !visited.insert(current) {
+                for _ in 0..=m * 2 {
+                    let rev_idx = usize::from(current.1);
+                    if visited[current.0][rev_idx] {
                         closed = current == first;
                         break;
                     }
+                    visited[current.0][rev_idx] = true;
                     emit(&mut path, current.0, current.1, walked.is_empty());
                     walked.push(current);
-                    let e = &self.edges[current.0];
-                    let end = if current.1 { &e.from } else { &e.to };
-                    let es = &incident[end.as_str()];
+                    let (u, v) = edge_uv[current.0];
+                    let end = if current.1 { u } else { v };
+                    let es = &incident[end];
                     let at = half_edge_positions[current.0][usize::from(!current.1)];
                     current = es[(at + es.len() - 1) % es.len()];
                 }
                 if closed {
                     path.commands.push(Command::Close);
-                    let cs = path.flatten(Transform::default(), 0.02)?;
-                    let signed = cs.iter().map(|c| area(&c.points)).sum::<f64>();
-                    let degree2 = walked.iter().all(|(i, _)| {
-                        let e = &self.edges[*i];
-                        incident[e.from.as_str()].len() == 2 && incident[e.to.as_str()].len() == 2
+                    let degree2 = walked.iter().all(|&(ei, _)| {
+                        let (u, v) = edge_uv[ei];
+                        incident[u].len() == 2 && incident[v].len() == 2
                     });
                     // Preserve authored orientation for simple rings. Face walks of
                     // branching networks select bounded faces instead.
-                    if if degree2 {
+                    let keep_face = if degree2 {
+                        if cubic_exceeds_default_flatten_precision(&path.commands) {
+                            path.flatten(Transform::default(), 0.02)?;
+                        }
                         walked.iter().min_by_key(|h| h.0).is_some_and(|h| !h.1)
                     } else {
+                        let cs = path.flatten(Transform::default(), 0.02)?;
+                        let signed = cs.iter().map(|c| area(&c.points)).sum::<f64>();
                         signed > 1e-10
-                    } {
-                        let mut key: Vec<_> = walked
-                            .iter()
-                            .map(|(i, _)| self.edges[*i].id.clone())
-                            .collect();
-                        key.sort();
-                        key.dedup();
-                        faces.push((key.clone(), path.clone()));
-                        if self.filled_faces.as_ref().is_none_or(|fs| {
-                            fs.iter().any(|f| {
-                                let mut f = f.clone();
-                                f.sort();
-                                f.dedup();
-                                f == key
-                            })
-                        }) {
+                    };
+                    if keep_face {
+                        if faces.is_none() && filled_set.is_none() {
                             fill.commands.extend(path.commands);
+                        } else {
+                            let mut ref_key: Vec<&str> = walked
+                                .iter()
+                                .map(|(ei, _)| self.edges[*ei].id.as_str())
+                                .collect();
+                            ref_key.sort_unstable();
+                            ref_key.dedup();
+                            let is_filled = filled_set
+                                .as_ref()
+                                .is_none_or(|set| set.contains(&ref_key));
+                            if let Some(out) = faces.as_deref_mut() {
+                                let key: Vec<String> =
+                                    ref_key.into_iter().map(str::to_owned).collect();
+                                if is_filled {
+                                    out.push((key, path.clone()));
+                                    fill.commands.extend(path.commands);
+                                } else {
+                                    out.push((key, path));
+                                }
+                            } else if is_filled {
+                                fill.commands.extend(path.commands);
+                            }
                         }
                     }
                 }
             }
         }
         let mut stroke = Path::default();
-        let mut used = HashSet::new();
-        let mut starts = Vec::new();
+        let mut used = vec![false; m];
+        let mut starts = Vec::with_capacity(m * 2);
         // Preserve authored traversal. Hash-map iteration must never choose dash phase.
-        for (i, e) in self.edges.iter().enumerate() {
-            if incident[e.from.as_str()].len() != 2 {
-                starts.push((e.from.as_str(), (i, false)));
+        for (i, &(u, _)) in edge_uv.iter().enumerate() {
+            if incident[u].len() != 2 {
+                starts.push((u, (i, false)));
             }
         }
-        for (i, e) in self.edges.iter().enumerate() {
-            if incident[e.to.as_str()].len() != 2 {
-                starts.push((e.to.as_str(), (i, true)));
+        for (i, &(_, v)) in edge_uv.iter().enumerate() {
+            if incident[v].len() != 2 {
+                starts.push((v, (i, true)));
             }
         }
-        for (i, e) in self.edges.iter().enumerate() {
-            starts.push((&e.from, (i, false)));
+        for (i, &(u, _)) in edge_uv.iter().enumerate() {
+            starts.push((u, (i, false)));
         }
+        let mut walk = Vec::new();
         for (start, mut h) in starts {
-            if used.contains(&h.0) {
+            if used[h.0] {
                 continue;
             }
-            let mut walk = Vec::new();
+            walk.clear();
             let mut closed = false;
-            while used.insert(h.0) {
+            while !used[h.0] {
+                used[h.0] = true;
                 walk.push(h);
-                let e = &self.edges[h.0];
-                let end = if h.1 { e.from.as_str() } else { e.to.as_str() };
+                let (u, v) = edge_uv[h.0];
+                let end = if h.1 { u } else { v };
                 if end == start {
                     closed = true;
                     break;
@@ -1537,8 +1691,8 @@ impl Network {
                 if es.len() != 2 {
                     break;
                 }
-                if let Some(next) = es.iter().find(|h| !used.contains(&h.0)) {
-                    h = *next;
+                if let Some(&next) = es.iter().find(|cand| !used[cand.0]) {
+                    h = next;
                 } else {
                     break;
                 }
@@ -1549,29 +1703,82 @@ impl Network {
                     h.1 = !h.1;
                 }
             }
-            let mut contour = Path::default();
+            let stroke_start = stroke.commands.len();
             for (i, h) in walk.iter().enumerate() {
                 emit(&mut stroke, h.0, h.1, i == 0);
-                emit(&mut contour, h.0, h.1, i == 0);
             }
             if closed {
                 stroke.commands.push(Command::Close);
-            } else if contour_meets_itself(&contour) {
+            } else if commands_meet_themselves(&stroke.commands[stroke_start..]) {
                 // Sketch stores some filled outlines with isClosed false and a
                 // repeated final anchor. The chain is not a graph cycle, so the
                 // face walk emits no fill, but the outline still encloses ink.
-                contour.commands.push(Command::Close);
-                fill.commands.extend(contour.commands);
+                fill.commands.extend_from_slice(&stroke.commands[stroke_start..]);
+                fill.commands.push(Command::Close);
             }
         }
         Ok((fill, stroke))
     }
 }
 
-fn contour_meets_itself(path: &Path) -> bool {
+#[inline]
+fn parse_dense_wire_id(s: &str, prefix: Option<u8>) -> Option<usize> {
+    let bytes = match prefix {
+        Some(p) => {
+            let (&first, rest) = s.as_bytes().split_first()?;
+            if first != p {
+                return None;
+            }
+            rest
+        }
+        None => s.as_bytes(),
+    };
+    if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') || bytes.len() > 6 {
+        return None;
+    }
+    let mut val = 0usize;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        val = val * 10 + usize::from(b - b'0');
+    }
+    Some(val)
+}
+
+#[inline]
+fn cubic_exceeds_default_flatten_precision(commands: &[Command]) -> bool {
+    let mut has_curve = false;
+    let mut extent = 0.0_f64;
+    for cmd in commands {
+        match *cmd {
+            Command::Move(p) | Command::Line(p) => {
+                extent = extent.max(p.x.abs()).max(p.y.abs());
+            }
+            Command::Quad(a, b) => {
+                has_curve = true;
+                extent = extent.max(a.x.abs()).max(a.y.abs()).max(b.x.abs()).max(b.y.abs());
+            }
+            Command::Cubic(a, b, c) => {
+                has_curve = true;
+                extent = extent
+                    .max(a.x.abs())
+                    .max(a.y.abs())
+                    .max(b.x.abs())
+                    .max(b.y.abs())
+                    .max(c.x.abs())
+                    .max(c.y.abs());
+            }
+            Command::Close | Command::Arc { .. } | Command::SmoothCorner(_) => {}
+        }
+    }
+    has_curve && (!extent.is_finite() || 64.0 * f64::EPSILON * extent >= 0.02)
+}
+
+fn commands_meet_themselves(commands: &[Command]) -> bool {
     let mut start = None;
     let mut end = None;
-    for command in &path.commands {
+    for command in commands {
         match *command {
             Command::Move(point) => {
                 start = Some(point);
@@ -1585,7 +1792,7 @@ fn contour_meets_itself(path: &Path) -> bool {
     }
     // A repeated authored anchor closes the fill. Distinct anchors still
     // describe an open chain, even when their rendered positions are close.
-    path.commands.len() > 2 && start.zip(end).is_some_and(|(start, end)| start == end)
+    commands.len() > 2 && start.zip(end).is_some_and(|(start, end)| start == end)
 }
 
 impl Node {
@@ -2080,7 +2287,7 @@ impl Document {
             if n.sketch_fade.as_ref().is_some_and(|fade| !fade.valid()) {
                 return Err("Invalid Sketch Fade geometry or opacity stops".into());
             }
-            crate::font::validate_node(n)?;
+            crate::font::validate_node_with_color(n, self.color_management)?;
             for font in n
                 .text_style
                 .iter()
@@ -2161,27 +2368,36 @@ impl Document {
                 || !n.opacity.is_finite()
                 || n.opacity < 0.
                 || n.opacity > 1.
+                || n.radii.iter().any(|v| !v.is_finite() || !(0. ..=1e7).contains(v))
+                || !n.smoothing.is_finite()
+                || !(0. ..=1.).contains(&n.smoothing)
+                || !n.inner_radius.is_finite()
+                || !(0. ..=1.).contains(&n.inner_radius)
+                || n.points > 128
+                || (matches!(n.kind.as_str(), "polygon" | "star") && n.points < 3)
                 || n.fills.len() > 16
                 || n.strokes.len() > 16
                 || n.effects.len() > 16
             {
                 return Err("Invalid scene node".into());
             }
-            if let Some(g) = &n.network
-                && (g.vertices.len() > 10000
+            if let Some(g) = &n.network {
+                if g.vertices.len() > 10000
                     || g.edges.len() > 20000
                     || g.vertices
                         .iter()
                         .any(|v| !v.point().finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
                     || g.edges
                         .iter()
-                        .any(|e| [e.c1, e.c2].into_iter().flatten().any(|p| !p.finite())))
-            {
-                return Err(format!(
-                    "Invalid vector network ({} vertices, {} edges; finite coordinates within the admitted range are required)",
-                    g.vertices.len(),
-                    g.edges.len()
-                ));
+                        .any(|e| [e.c1, e.c2].into_iter().flatten().any(|p| !p.finite() || p.x.abs() > 1e7 || p.y.abs() > 1e7))
+                {
+                    return Err(format!(
+                        "Invalid vector network ({} vertices, {} edges; finite coordinates within the admitted range are required)",
+                        g.vertices.len(),
+                        g.edges.len()
+                    ));
+                }
+                g.validate_topology()?;
             }
             for e in &n.effects {
                 if matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur") && self.schema_version<18 {return Err("Spatial sigma filters require schema 18".into());}
@@ -2342,6 +2558,46 @@ impl Document {
     pub(crate) fn validate_scoped_edit(&self, nodes:&std::collections::BTreeSet<String>) -> Result<(),String> {
         self.validate_edit_scope(Some(nodes))
     }
+    /// Fast exact validation for local property edits against an already-admitted
+    /// baseline where `DocumentPatch::is_local_properties(before)` held.
+    pub(crate) fn validate_local_property_edit(
+        &self,
+        before: &Document,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        if self.schema_version < 38
+            || changed.iter().any(|id| {
+                let (Some(old), Some(next)) = (before.nodes.get(id), self.nodes.get(id)) else {
+                    return true;
+                };
+                old.connector != next.connector
+                    || next.guides.len() > old.guides.len()
+                    || (!old.bindings.is_empty() && old.network.is_some() != next.network.is_some())
+            })
+        {
+            return self.validate_scoped_edit(changed);
+        }
+        self.validate_nodes(
+            changed
+                .iter()
+                .filter_map(|id| self.nodes.get(id).map(|node| (id, node))),
+        )?;
+        let (mut any_spatial, mut any_repeat) = (false, false);
+        for n in self.nodes.values() {
+            any_spatial |= n.spatial.is_some();
+            any_repeat |= n.repeat.is_some();
+            if any_spatial && any_repeat {
+                break;
+            }
+        }
+        if any_spatial {
+            crate::spatial::validate_projections(self)?;
+        }
+        if any_repeat {
+            crate::repeat::validate_document(self)?;
+        }
+        Ok(())
+    }
     pub fn requires_schema22(&self) -> bool {
         self.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.reverse_flow))
     }
@@ -2400,40 +2656,41 @@ impl Document {
         }
         crate::reviews::validate(self)?;
         crate::connectors::validate(self)?;
-        let has_gradient = self
-            .nodes
-            .values()
-            .any(|n| n.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()))
-            || self
-                .animations
-                .iter()
-                .flat_map(|c| &c.tracks)
-                .flat_map(|t| &t.keyframes)
-                .any(|k| k.value.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()));
-        let has_gradient = has_gradient
-            || self.nodes.values().any(|n| {
-                n.instance.as_ref().is_some_and(|i| {
-                    i.overrides.values().any(|o| {
-                        o.get("effects")
-                            .and_then(|v| v.as_array())
-                            .is_some_and(|es| {
+        if self.schema_version < 9 {
+            let has_gradient = self
+                .nodes
+                .values()
+                .any(|n| n.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()))
+                || self
+                    .animations
+                    .iter()
+                    .flat_map(|c| &c.tracks)
+                    .flat_map(|t| &t.keyframes)
+                    .any(|k| k.value.effects.iter().any(|e| e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some()))
+                || self.nodes.values().any(|n| {
+                    n.instance.as_ref().is_some_and(|i| {
+                        i.overrides.values().any(|o| {
+                            o.get("effects")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|es| {
+                                    es.iter()
+                                        .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
+                                })
+                        })
+                    })
+                })
+                || self.design_system.as_ref().is_some_and(|d| {
+                    d.styles.values().any(|s| {
+                        s.kind == "effect"
+                            && s.value.as_array().is_some_and(|es| {
                                 es.iter()
                                     .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
                             })
                     })
-                })
-            })
-            || self.design_system.as_ref().is_some_and(|d| {
-                d.styles.values().any(|s| {
-                    s.kind == "effect"
-                        && s.value.as_array().is_some_and(|es| {
-                            es.iter()
-                                .any(|e| ["gradientBlur", "inactiveGradientBlur"].iter().any(|key| e.get(*key).is_some_and(|g| !g.is_null())))
-                        })
-                })
-            });
-        if self.schema_version < 9 && has_gradient {
-            return Err("Gradient blur requires schema 9".into());
+                });
+            if has_gradient {
+                return Err("Gradient blur requires schema 9".into());
+            }
         }
 
         if self.schema_version < 8
@@ -2497,7 +2754,11 @@ impl Document {
                 return Err("Managed documents require fine coverage".into());
             }
         }
+        let mut page_ids = HashSet::with_capacity(self.pages.len());
         for page in &self.pages {
+            if page.id.is_empty() || !page_ids.insert(page.id.as_str()) {
+                return Err("Invalid or duplicate page id".into());
+            }
             crate::color::pixel(self.color_management, &page.background, 1.)?;
         }
         if let Some(ids) = changed {

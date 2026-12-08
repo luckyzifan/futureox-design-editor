@@ -85,17 +85,31 @@ export function createGraphHistoryState(
     // parses native ops, so defaults, atomic rejection and edit scope remain.
     let ops = batch.ops
     let nextFrameBytes = 0
+    let stagedFrame: { frame: Uint8Array; revision: number } | undefined
     if (syncFrames) {
       const frame = measureCpuStage(CpuStage.historyEncode, () => graph.opsFrame(batch.ops, revision + 1, true))
       const decoded = measureCpuStage(CpuStage.historyDecode, () => graph.decodeOpsFrame(frame, true))
       if (decoded.revision !== revision + 1) throw Error('同步协议帧版本不一致')
-      syncFrames.onFrame(frame, decoded.revision)
+      stagedFrame = { frame, revision: decoded.revision }
       ops = decoded.ops
       nextFrameBytes = frame.byteLength
     }
     // Rejection is an editing error, not a reason to silently commit a
     // different operation. GraphApi stages failed batches atomically.
     measureCpuStage(CpuStage.historyApply, () => graph.applyOps(ops, scope))
+    if (stagedFrame && syncFrames) {
+      try {
+        syncFrames.onFrame(stagedFrame.frame, stagedFrame.revision)
+      } catch (error) {
+        if (!scope?.ignoreUndoRedo) {
+          graph.undo()
+        } else {
+          const rollbackJson = augmentedDocumentJson(current, currentPreparedDocumentJson(current))
+          graph.replaceDocument(rollbackJson, { ...scope, ignoreUndoRedo: true })
+        }
+        throw error
+      }
+    }
     mode = 'op-batch'
     frameBytes = nextFrameBytes
   }

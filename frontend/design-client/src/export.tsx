@@ -419,16 +419,18 @@ function targetBoundsWithCache(
   )
 }
 
+export type ExportSceneCache = WeakMap<DesignDocument, Map<string, PageSceneIndex>>
+
 /** Frames retain their authored viewport. Leaf strokes include native expanded
  * endpoints, so thin lines and arrowheads can be exported without cropping them.
  * Selection subtrees are isolated from unselected siblings/ancestor effects. */
-export function targetBounds(doc: DesignDocument, pageId: string, target: ExportTarget): Bounds {
-  return targetBoundsWithCache(doc, pageId, target)
+export function targetBounds(doc: DesignDocument, pageId: string, target: ExportTarget, sessionScenes?: ExportSceneCache): Bounds {
+  return targetBoundsWithCache(doc, pageId, target, sessionScenes)
 }
 
 /** Use the PNG region for both budget checks and rendering. */
-export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png'): Bounds {
-  const bounds = targetBounds(doc, pageId, target)
+export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png', sessionScenes?: ExportSceneCache): Bounds {
+  const bounds = targetBounds(doc, pageId, target, sessionScenes)
   return format === 'png' ? sketchGroupPngBounds(doc, target, bounds) : bounds
 }
 

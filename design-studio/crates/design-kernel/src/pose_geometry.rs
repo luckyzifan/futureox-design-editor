@@ -14,39 +14,16 @@ use crate::{
     scene::Document,
 };
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
-thread_local! {
-    static REUSE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
-    static LINE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
-fn flag(name: &str, slot: &Cell<Option<bool>>) -> bool {
-    if let Some(value) = slot.get() {
-        return value;
-    }
-    std::env::var(name).ok().as_deref() != Some("0")
-}
-
 pub(crate) fn reuse_enabled() -> bool {
-    REUSE_OVERRIDE.with(|slot| flag("FUTUREOX_POSE_GEOMETRY", slot))
+    std::env::var("FUTUREOX_POSE_GEOMETRY").ok().as_deref() != Some("0")
 }
 
 pub(crate) fn line_basis_enabled() -> bool {
-    LINE_OVERRIDE.with(|slot| flag("FUTUREOX_LINE_BASIS", slot))
-}
-
-#[cfg(test)]
-pub(crate) fn set_reuse_enabled(value: Option<bool>) {
-    REUSE_OVERRIDE.with(|slot| slot.set(value));
-}
-
-#[cfg(test)]
-pub(crate) fn set_line_basis_enabled(value: Option<bool>) {
-    LINE_OVERRIDE.with(|slot| slot.set(value));
+    std::env::var("FUTUREOX_LINE_BASIS").ok().as_deref() != Some("0")
 }
 
 const SLOT_LIMIT: usize = 6;

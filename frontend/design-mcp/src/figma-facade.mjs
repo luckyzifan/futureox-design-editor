@@ -243,41 +243,71 @@ function selectSvgAssetNodes(nodes) {
   const childIds = new Map()
   for (const node of list) {
     const parent = typeof node.parentId === 'string' ? node.parentId : ''
-    if (!childIds.has(parent)) childIds.set(parent, [])
-    childIds.get(parent).push(node.id)
-  }
-  const descendantIds = (id, seen = new Set()) => {
-    const out = []
-    for (const child of childIds.get(id) ?? []) {
-      if (seen.has(child)) continue
-      seen.add(child)
-      out.push(child, ...descendantIds(child, seen))
+    let children = childIds.get(parent)
+    if (!children) {
+      children = []
+      childIds.set(parent, children)
     }
-    return out
+    children.push(node.id)
+  }
+  const subtreeStats = new Map()
+  const visiting = new Set()
+  const evaluateSubtree = (id) => {
+    const cached = subtreeStats.get(id)
+    if (cached) return cached
+    if (visiting.has(id)) return { hasDescendant: false, allLeaves: true }
+    visiting.add(id)
+    let hasDescendant = false
+    let allLeaves = true
+    for (const child of childIds.get(id) ?? []) {
+      hasDescendant = true
+      if (!SVG_LEAF_KINDS.has(byId.get(child)?.kind)) allLeaves = false
+      const sub = evaluateSubtree(child)
+      if (!sub.allLeaves) allLeaves = false
+    }
+    visiting.delete(id)
+    const result = { hasDescendant, allLeaves }
+    subtreeStats.set(id, result)
+    return result
   }
   const pure = []
   for (const node of list) {
     if (!SVG_CONTAINER_KINDS.has(node.kind)) continue
-    const below = descendantIds(node.id)
-    if (below.length && below.every(id => SVG_LEAF_KINDS.has(byId.get(id)?.kind))) pure.push(node)
+    const stats = evaluateSubtree(node.id)
+    if (stats.hasDescendant && stats.allLeaves) pure.push(node)
   }
   const pureIds = new Set(pure.map(node => node.id))
-  const insidePure = id => {
+  const insidePureMemo = new Map()
+  const insidePure = (id) => {
+    if (insidePureMemo.has(id)) return insidePureMemo.get(id)
     let current = byId.get(id)
+    const chain = []
     const seen = new Set()
+    let found = false
     while (current && typeof current.parentId === 'string' && !seen.has(current.id)) {
+      if (insidePureMemo.has(current.id)) {
+        found = insidePureMemo.get(current.id)
+        break
+      }
       seen.add(current.id)
-      if (pureIds.has(current.parentId)) return true
+      chain.push(current.id)
+      if (pureIds.has(current.parentId)) {
+        found = true
+        break
+      }
       current = byId.get(current.parentId)
     }
-    return false
+    for (const visitedId of chain) insidePureMemo.set(visitedId, found)
+    return found
   }
   const chosen = pure.filter(node => !insidePure(node.id))
   const covered = new Set()
-  for (const node of chosen) {
-    covered.add(node.id)
-    for (const id of descendantIds(node.id)) covered.add(id)
+  const markCovered = (id) => {
+    if (covered.has(id)) return
+    covered.add(id)
+    for (const child of childIds.get(id) ?? []) markCovered(child)
   }
+  for (const node of chosen) markCovered(node.id)
   for (const node of list) if (!covered.has(node.id) && SVG_LEAF_KINDS.has(node.kind)) chosen.push(node)
   return chosen
 }
@@ -410,16 +440,6 @@ export function validateFigmaOperation(operation) {
     return null
   }
   return 'operation.op must be create, update, delete, select, or move'
-}
-
-function patchFrom(operation) {
-  const patch = {}
-  for (const key of ['name', 'text', 'fontSize', 'opacity', 'visible', 'locked', 'width', 'height', 'fills']) {
-    if (operation[key] !== undefined) patch[key] = operation[key]
-  }
-  if (operation.fill !== undefined) patch.fills = [solidFill(operation.fill).paint]
-  if (operation.transform !== undefined) patch.transform = operation.transform
-  return patch
 }
 
 export class FigmaFacade {
@@ -638,7 +658,7 @@ export class FigmaFacade {
     } else {
       const directPage = pages.pages.find(page => page.id === figmaId)
       if (directPage) {
-        return { ok: true, localId: directPage.id, figmaId: this.speak(directPage.id, pages.pages), kind: 'page', pages: pages.pages, identity: pages.identity }
+        return { ok: true, localId: directPage.id, figmaId: this.speak(directPage.id, pages.map), kind: 'page', pages: pages.pages, identity: pages.identity }
       }
     }
     const key = `${pages.identity.documentId}:${pages.identity.session}:${pages.identity.revision}`
@@ -648,22 +668,24 @@ export class FigmaFacade {
       if (!scanned.ok && scanned.error?.code === 'not_found') scanned = { ok: true, nodes: [] }
       if (!scanned.ok) return scanned
       const figmaToLocal = new Map(pages.map.figmaToLocal)
+      const byLocalId = new Map()
       for (const node of scanned.nodes ?? []) {
         if (typeof node?.id !== 'string') continue
-        const spoken = this.speak(node.id, pages.pages)
+        if (!byLocalId.has(node.id)) byLocalId.set(node.id, node)
+        const spoken = this.speak(node.id, pages.map)
         if (!figmaToLocal.has(spoken)) figmaToLocal.set(spoken, node.id)
       }
-      this.nodeIndex = { key, figmaToLocal, nodes: scanned.nodes ?? [], truncated: scanned.truncated === true }
+      this.nodeIndex = { key, figmaToLocal, byLocalId, nodes: scanned.nodes ?? [], truncated: scanned.truncated === true }
     }
     if (!figmaValid) {
-      const foundNode = this.nodeIndex.nodes.find(node => node?.id === figmaId)
+      const foundNode = this.nodeIndex.byLocalId.get(figmaId)
       if (foundNode) {
-        return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: pages.identity }
+        return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.map), kind: 'node', pages: pages.pages, identity: pages.identity }
       }
       if (!this.methodNames.has('node.find') && this.methodNames.has('node.get')) {
         const direct = await this.call('node.get', { id: figmaId }, context, pages.identity)
         if (direct.ok) {
-          return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.pages), kind: 'node', pages: pages.pages, identity: pages.identity }
+          return { ok: true, localId: figmaId, figmaId: this.speak(figmaId, pages.map), kind: 'node', pages: pages.pages, identity: pages.identity }
         }
       }
       return { ok: true, missing: true, figmaId, pages: pages.pages, identity: pages.identity }
@@ -1271,7 +1293,7 @@ export class FigmaFacade {
   async svgSubtree(target, context, identity) {
     const key = `${identity.documentId}:${identity.session}:${identity.revision}`
     const index = this.nodeIndex
-    if (index?.key === key && index.truncated !== true && Array.isArray(index.nodes) && index.nodes.some(node => node?.id === target.localId))
+    if (index?.key === key && index.truncated !== true && Array.isArray(index.nodes) && index.byLocalId?.has(target.localId))
       return { ok: true, nodes: nodesInSubtree(index.nodes, target.localId), truncated: false }
     const found = await this.collectNodes({ rootId: target.localId }, context, identity)
     if (!found.ok) return found
@@ -1399,29 +1421,6 @@ export class FigmaFacade {
       return failure('use_figma', unavailable ? 'plugin_host_unavailable' : (typeof error?.code === 'string' ? error.code : 'plugin_failed'),
         unavailable ? 'No plugin host is registered. use_figma did not evaluate code.' : (error?.message || 'Plugin code failed'), bound.identity)
     }
-  }
-
-  compile(operation) {
-    if (operation.op === 'create') {
-      const params = { kind: operation.kind }
-      for (const key of ['parentId', 'id', 'index', 'x', 'y', 'width', 'height']) if (operation[key] !== undefined) params[key] = operation[key]
-      const patch = patchFrom(operation)
-      if (Object.keys(patch).length) params.patch = patch
-      return { method: 'node.create', params }
-    }
-    if (operation.op === 'update') {
-      const ids = [operation.nodeId], patch = patchFrom(operation)
-      const xy = {}
-      if (operation.x !== undefined) xy.x = operation.x
-      if (operation.y !== undefined) xy.y = operation.y
-      return [
-        ...(Object.keys(xy).length ? [{ method: 'node.patch', params: { ids, patch: { transform: xy } } }] : []),
-        ...(Object.keys(patch).length ? [{ method: 'node.update', params: { ids, patch } }] : []),
-      ]
-    }
-    if (operation.op === 'delete') return { method: 'node.delete', params: { ids: operation.nodeIds ?? [operation.nodeId] } }
-    if (operation.op === 'select') return { method: 'selection.set', params: { ids: operation.nodeIds, ...(operation.pageId === undefined ? {} : { pageId: operation.pageId }) } }
-    return { method: 'node.move', params: { ids: operation.nodeIds ?? [operation.nodeId], parentId: operation.parentId, ...(operation.index === undefined ? {} : { index: operation.index }) } }
   }
 
   pluginHost() {

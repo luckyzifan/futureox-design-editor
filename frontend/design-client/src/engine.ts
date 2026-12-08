@@ -2177,6 +2177,7 @@ export class Editor {
           d.nodes[id]?.children.forEach(del)
           delete d.nodes[id]
         }
+        const byParent = new Map<string, { list: string[]; drop: Set<string> }>()
         for (const id of ids) {
           let blocked = !d.nodes[id] || d.nodes[id].locked
           let current = parents.get(id)
@@ -2188,8 +2189,16 @@ export class Editor {
           if (blocked) continue
           const p = parents.get(id)
           const list = d.nodes[p || '']?.children || d.pages.find((v) => v.id === p)?.children
-          if (list) list.splice(list.indexOf(id), 1)
+          if (list && p) {
+            const group = byParent.get(p)
+            if (group) group.drop.add(id)
+            else byParent.set(p, { list, drop: new Set([id]) })
+          }
           del(id)
+        }
+        for (const { list, drop } of byParent.values()) {
+          const kept = list.filter((id) => !drop.has(id))
+          list.splice(0, list.length, ...kept)
         }
       },
       selection,
@@ -2282,17 +2291,20 @@ export class Editor {
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change('创建自动布局', doc => {
-        assertOwner(doc); layoutCommandAdmission(doc, ids)
+        assertOwner(doc)
+        const admittedDoc = layoutCommandAdmission(doc, ids)
         const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)!.children
-        const at = Math.min(...roots.map(id => siblings.indexOf(id))), world = multiply(pm, frame.transform)
-        frame.children = [...roots].sort((a, b) => {
-          const x = apply(inverse(world), apply(worldMatrix(doc, a), { x: 0, y: 0 })), y = apply(inverse(world), apply(worldMatrix(doc, b), { x: 0, y: 0 }))
-          return x.x - y.x
-        })
+        const siblingIndex = new Map(siblings.map((id, idx) => [id, idx]))
+        const at = Math.min(...roots.map(id => siblingIndex.get(id) ?? siblings.length)), world = multiply(pm, frame.transform)
+        const invWorld = inverse(world)
+        const worldByRoot = new Map(roots.map(id => [id, worldMatrix(doc, id, admittedDoc.parents)]))
+        const localX = new Map(roots.map(id => [id, apply(invWorld, apply(worldByRoot.get(id)!, { x: 0, y: 0 })).x]))
+        frame.children = [...roots].sort((a, b) => localX.get(a)! - localX.get(b)!)
         for (const id of roots) {
-          doc.nodes[id].transform = multiply(inverse(world), worldMatrix(doc, id))
-          const index = siblings.indexOf(id); if (index >= 0) siblings.splice(index, 1)
+          doc.nodes[id].transform = multiply(invWorld, worldByRoot.get(id)!)
         }
+        const keptSiblings = siblings.filter(id => !chosen.has(id))
+        siblings.splice(0, siblings.length, ...keptSiblings)
         doc.nodes[frame.id] = frame
         const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), frame.id))
         if (!applyInferredFrame(doc, frame.id, inferred) && roots.length >= 2) {
@@ -2874,8 +2886,11 @@ export class Editor {
   }
   exportClipboard(cut = false): string | null {
     if (!this.settleOwnedPropertyPreview('export')) return null
-    if (cut && this.topSelection(true).some(id => !this.topSelection().includes(id)))
-      throw new Error('锁定图层可复制；剪切前请先解锁')
+    if (cut) {
+      const unlockedTop = new Set(this.topSelection())
+      if (this.topSelection(true).some(id => !unlockedTop.has(id)))
+        throw new Error('锁定图层可复制；剪切前请先解锁')
+    }
     this.copy()
     const content = this.clipboard
     if (!content?.roots.length) return null

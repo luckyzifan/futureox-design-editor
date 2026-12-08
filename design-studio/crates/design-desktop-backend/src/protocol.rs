@@ -300,7 +300,7 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
             output(
                 backend
                     .workspace()?
-                    .commit(&request.document, expected, &request.mutation_id)
+                    .commit_owned(request.document, expected, &request.mutation_id)
                     .await?,
             )
         }

@@ -564,8 +564,8 @@ try {
   await clickNativeMenu(['View', 'Fit Canvas'])
   await waitForCanvasSharp(20_000)
 
-  // Select A via Edit > Select All, then Edit > Select > Select Children twice
-  await clickNativeMenu(['Edit', 'Select All'])
+  // Select A via Edit > Select > Select All, then Edit > Select > Select Children twice
+  await clickNativeMenu(['Edit', 'Select', 'Select All'])
   await expect(page.locator('aside.inspector')).toHaveAttribute('data-node-id', ids1652.groupAId, { timeout: 10_000 })
 
   await clickNativeMenu(['Edit', 'Select', 'Select Children'])
@@ -669,12 +669,16 @@ try {
 
   await drawRectOnCanvas(260, 220, 340, 280)
   await drawRectOnCanvas(380, 220, 460, 280)
-  await clickNativeMenu(['Edit', 'Select All'])
+  await clickNativeMenu(['Edit', 'Select', 'Select All'])
   await clickNativeMenu(['Arrange', 'Stack', 'Add Stack Layout'])
   await waitForCanvasSharp(20_000)
 
   const readInspectorKind = () =>
-    page.locator('aside.inspector .panel-tabs > span').first().innerText()
+    page.locator('aside.inspector .panel-tabs').first().evaluate(el => {
+      const sel = el.querySelector('select.sketch-container-type')
+      if (sel) return sel.selectedOptions?.[0]?.textContent?.trim() ?? sel.value
+      return el.querySelector('span')?.textContent?.trim() ?? ''
+    })
   const stackContainerId = await page.locator('aside.inspector').getAttribute('data-node-id')
   assert.ok(stackContainerId, 'Expected Stack container to be selected')
   assert.equal(await readInspectorKind(), 'Frame')

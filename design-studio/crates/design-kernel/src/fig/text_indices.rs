@@ -37,7 +37,7 @@ pub(super) fn native_ids(text: &str, ids: &[u64]) -> Value {
     Value::Array(
         text.chars()
             .map(|ch| {
-                let id = ids[offset];
+                let id = ids.get(offset).copied().unwrap_or(0);
                 offset += ch.len_utf16();
                 Value::from(id)
             })

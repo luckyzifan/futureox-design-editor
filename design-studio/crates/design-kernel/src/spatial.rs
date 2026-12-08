@@ -394,6 +394,7 @@ pub(crate) fn has_spatial(doc: &Document) -> bool {
     doc.schema_version >= 24 && doc.nodes.values().any(|n| n.spatial.is_some())
 }
 
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>, String> {
     projections_with_text(doc, None, false)
 }

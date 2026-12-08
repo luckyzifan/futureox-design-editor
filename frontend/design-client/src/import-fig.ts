@@ -118,6 +118,7 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
   const defs = new Map(schema.definitions.map((d) => [d.name, d]))
   if (defs.size !== schema.definitions.length) throw new Error('FIG schema 类型名称重复')
   const messageFields = new Map<Definition, Map<number, Definition['fields'][number]>>()
+  const enumFields = new Map<Definition, Map<number, string>>()
   const bb = new ByteBuffer(bytes)
   const cursor = bb as unknown as { _index: number }
   if (!Number.isInteger(cursor._index)) throw new Error('FIG 解码游标不可用')
@@ -177,7 +178,12 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
     if (!d) throw new Error(`未知 FIG 类型 ${type}`)
     if (d.kind === 'ENUM') {
       const value = bb.readVarUint()
-      return d.fields.find((f) => f.value === value)?.name ?? value
+      let names = enumFields.get(d)
+      if (!names) {
+        names = new Map(d.fields.map((f) => [f.value, f.name]))
+        enumFields.set(d, names)
+      }
+      return names.get(value) ?? value
     }
     const result: Record<string, any> = Object.create(null)
     const assign = (f: Definition['fields'][number]) => {

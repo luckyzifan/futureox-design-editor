@@ -1,4 +1,4 @@
-import { filename, rasterExportBounds } from './export'
+import { filename, rasterExportBounds, type ExportSceneCache } from './export'
 import { kernelExportPlan } from './kernel/picking'
 import { SKETCH_EPS_REASON, formatLayerExportStem, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, sliceExportTarget, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
@@ -55,14 +55,14 @@ export function allAssetPath(
   return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
 }
 
-function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
+function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean, sessionScenes?: ExportSceneCache): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
     const target = node.kind === 'slice' ? sliceExportTarget(doc, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
-    const bounds = rasterExportBounds(doc, pageId, target, setting.format)
+    const bounds = rasterExportBounds(doc, pageId, target, setting.format, sessionScenes)
     const scale = sketchExportScale(size, bounds)
     if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
     const raster = RASTER.has(setting.format) ? kernelExportPlan(bounds, scale) : undefined
@@ -74,7 +74,7 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   }
 }
 
-function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], selected?: ReadonlySet<string>) {
+function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], sessionScenes: ExportSceneCache, selected?: ReadonlySet<string>) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return
   const visit = (id: string, hidden: boolean) => {
@@ -84,7 +84,7 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
     if (!selected || selected.has(id)) node.exportSettings?.forEach((setting, index) => {
       const size = readSketchExportSize(doc, node, index)
       const absoluteSize = size.unit === 'x' ? undefined : size
-      const classified = classify(doc, pageId, node, setting, size, nextHidden)
+      const classified = classify(doc, pageId, node, setting, size, nextHidden, sessionScenes)
       into.push({
         id: `${pageId}:${node.id}:${index}:${setting.id}`,
         documentId: doc.id,
@@ -114,6 +114,7 @@ export function planAllAssets(doc: DesignDocument, input: {
   const tasks: AllAssetTask[] = []
   const pages = input.scope === 'document' ? doc.pages : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
-  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, selected)
+  const sessionScenes: ExportSceneCache = new WeakMap()
+  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, sessionScenes, selected)
   return { documentId: doc.id, revision: input.revision, scope: input.scope, pageId: input.pageId, tasks }
 }

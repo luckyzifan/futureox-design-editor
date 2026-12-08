@@ -900,6 +900,7 @@ pub fn grid_tracks(doc: &Document, id: &str) -> Result<(Vec<f64>, Vec<f64>), Str
 
 /// A read-only grid projection has the frame and its direct layout boxes.
 /// The authored document and its resource graph are never installed here.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
 pub(crate) fn projected_grid_tracks(
     mut nodes: crate::scene::DocumentNodes,
     id: &str,

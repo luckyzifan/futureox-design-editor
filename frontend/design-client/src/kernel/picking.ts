@@ -17,7 +17,7 @@ import {
   spatial_projections_json,
   spatial_export_document_json,
 } from '../generated/design-kernel/design_kernel'
-import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256 } from './module'
+import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256, type PrecompiledKernelWasm } from './module'
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
 import { admitDocumentSync, admitDocumentJsonSync } from '../document-admission'
 import { InitializationGate, readKernelAsset } from './initialization'
@@ -460,21 +460,22 @@ export function kernelPdfVector(
     ),
   )
 }
-export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Array }) {
+export function initializePicking(resources?: { wasm: Uint8Array | PrecompiledKernelWasm; font: Uint8Array; fontSha256?: string }) {
   return initialization.run(async (lease) => {
     // The packaged NotoSansSC.ttf is 17,772,300 bytes; retain bounded headroom.
     const limit = 32 * 1024 * 1024
     if (resources?.font && resources.font.byteLength > limit) throw new Error('布局字体超过大小限制')
+    const preverifiedFont = typeof resources?.fontSha256 === 'string' && resources.fontSha256.length === 64
     // The font transfer is independent of WASM compilation. Keep both bounded
     // and gate publication exactly as before, without serializing cold startup.
     const fontBytes = await loadKernelResourcePair(
       () => initializeKernelModule(resources?.wasm),
-      async () => resources?.font?.slice() || await readKernelAsset('/fonts/NotoSansSC.ttf', limit, lease.signal),
+      async () => preverifiedFont ? resources!.font : (resources?.font?.slice() || await readKernelAsset('/fonts/NotoSansSC.ttf', limit, lease.signal)),
     )
     lease.assertCurrent()
     // Do not hold an engine while awaiting an uninterruptible digest: a timed
     // out/late hash must not publish or retain a new layout/font environment.
-    const fontSha256 = await kernelResourceSha256(fontBytes)
+    const fontSha256 = preverifiedFont ? resources!.fontSha256 : await kernelResourceSha256(fontBytes)
     lease.assertCurrent()
     const wasmIdentity = kernelModuleResourceIdentity()
     const engine = new VectorEngine()
