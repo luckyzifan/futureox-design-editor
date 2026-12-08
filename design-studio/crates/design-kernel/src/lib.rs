@@ -2184,16 +2184,16 @@ mod wasm {
         }
         pub fn apply_document_patch(&mut self, json: &str) -> Result<(), JsValue> {
             capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-            let patch =
-                serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+            let patch = crate::preparation::parse_document_patch_or_transforms(&self.inner, json)
+                .map_err(|e| JsValue::from_str(&e))?;
             self.inner
                 .apply_document_patch(&patch)
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn apply_document_patch_with_damage(&mut self, json: &str) -> Result<String, JsValue> {
             capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-            let patch =
-                serde_json::from_str(json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+            let patch = crate::preparation::parse_document_patch_or_transforms(&self.inner, json)
+                .map_err(|e| JsValue::from_str(&e))?;
             let damage = self
                 .inner
                 .apply_document_patch_with_damage(&patch)

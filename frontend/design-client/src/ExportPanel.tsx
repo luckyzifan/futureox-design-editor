@@ -5,6 +5,7 @@ import { desktopPet } from './desktop-pet'
 import { validateSvgOptions, svgFileBytes } from './export-options'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useInterfacePreferences } from './interface-preference'
+import { wrapModalTabFocus } from './modal-keyboard'
 import type { Editor } from './engine'
 import { immutableDocument } from './immutable-document'
 import type { DesignDocument } from './model'
@@ -103,9 +104,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               }
       return pdfVectorIssues(s.doc, s.page, target)
     } catch {
-      return []
+      return [locale === 'en' ? 'Vector PDF preflight failed' : '矢量 PDF 预检失败']
     }
-  }, [s.doc, s.page, kind, s.selection, region])
+  }, [s.doc, s.page, kind, s.selection, region, locale])
   useEffect(() => {
     const previous = document.activeElement
     dialog.current?.focus()
@@ -117,23 +118,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         close.current()
       }
       if (event.key === 'Tab') {
-        const controls = [
-          ...(dialog.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]',
-          ) || []),
-        ]
-        const first = controls[0],
-          last = controls.at(-1)
-        if (
-          event.shiftKey &&
-          (document.activeElement === first || document.activeElement === dialog.current)
-        ) {
-          event.preventDefault()
-          last?.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault()
-          first?.focus()
-        }
+        wrapModalTabFocus(event, dialog.current)
       }
     }
     window.addEventListener('keydown', keydown, true)

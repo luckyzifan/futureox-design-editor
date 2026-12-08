@@ -19,6 +19,7 @@ import { canvasRasterPlan } from './canvas-raster-plan'
 import { expandedInteractionCapture } from './interaction-capture-window'
 import { tilePlacementAtView } from './tile-preview'
 import { scene, unionBounds } from '../geometry'
+import { kernelSpatialDocument } from './picking'
 import { buildInteractionDependencyScope } from './interaction-scene-bounds'
 import { rigidInteractionCapture } from './rigid-interaction-capture'
 import { guardedForegroundSafe } from './guarded-foreground'
@@ -72,6 +73,70 @@ type ResidentInteraction = {
   requestedScale?:number
   tiledExact?:boolean
   retainedFallback?:boolean
+  headlessScope?: {
+    staticEffectPad: number
+    stationaryRootBounds?: Bounds
+    canSliceScene: boolean
+    activeTopRoots: ReadonlySet<string>
+    stationarySceneBounds?: Bounds
+  }
+}
+
+function nodeMaxEffectPad(effects: readonly { visible: boolean; radius: number; x?: number; y?: number; spread?: number }[]): number {
+  let maxPad = 0
+  for (let i = 0; i < effects.length; i++) {
+    const e = effects[i]
+    if (!e.visible) continue
+    const pad = e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0)
+    if (pad > maxPad) maxPad = pad
+  }
+  return maxPad
+}
+
+function getHeadlessScope(resident: ResidentInteraction): NonNullable<ResidentInteraction['headlessScope']> {
+  if (resident.headlessScope) return resident.headlessScope
+  const baseDoc = resident.plan.document
+  const selected = new Set(resident.plan.ids)
+  let staticEffectPad = 16
+  for (const node of Object.values(baseDoc.nodes)) {
+    if (selected.has(node.id)) continue
+    const pad = nodeMaxEffectPad(node.effects)
+    if (pad > staticEffectPad) staticEffectPad = pad
+  }
+  let stationaryRootBounds: Bounds | undefined
+  if (resident.rootBounds) {
+    const stationary: Bounds[] = []
+    for (const [id, b] of resident.rootBounds) {
+      if (!selected.has(id)) stationary.push(b)
+    }
+    if (stationary.length > 0) stationaryRootBounds = unionBounds(stationary)
+  }
+  const page = baseDoc.pages.find(p => p.id === resident.plan.pageId)
+  const hasTopLevelMask = !!page?.children.some(id => baseDoc.nodes[id]?.mask)
+  const canSliceScene = !hasTopLevelMask && kernelSpatialDocument(baseDoc) === baseDoc
+  const activeTopRoots = new Set<string>()
+  let stationarySceneBounds: Bounds | undefined
+  if (canSliceScene) {
+    const entries = scene(baseDoc, resident.plan.pageId)
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      if (selected.has(entry.id) || entry.ancestors.some(a => selected.has(a))) {
+        activeTopRoots.add(entry.ancestors[0] ?? entry.id)
+      }
+    }
+    for (const id of selected) {
+      if (page?.children.includes(id)) activeTopRoots.add(id)
+    }
+    const stationaryEntries: Bounds[] = []
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      if (!activeTopRoots.has(entry.ancestors[0] ?? entry.id)) stationaryEntries.push(entry.bounds)
+    }
+    if (stationaryEntries.length > 0) stationarySceneBounds = unionBounds(stationaryEntries)
+  }
+  const computed = { staticEffectPad, stationaryRootBounds, canSliceScene, activeTopRoots, stationarySceneBounds }
+  resident.headlessScope = computed
+  return computed
 }
 type IdleWarmContext = {
   resident: ResidentInteraction; document: DesignDocument; pageId: string; ids: string[]
@@ -1844,13 +1909,40 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           if (resident.foregroundExclusions && foregroundSafe !== resident.foregroundCaptureBounds) {
             resident.captureBounds = undefined; resident.foregroundCaptureBounds = foregroundSafe
           }
-          let bounds = this.viewport ? { x: -this.viewport.view.x / this.viewport.view.zoom,
-            y: -this.viewport.view.y / this.viewport.view.zoom, width: this.viewport.width / this.viewport.view.zoom,
-            height: this.viewport.height / this.viewport.view.zoom } : offsets && roots && resident.plan.ids.every(id => roots.has(id))
-            ? unionBounds([...roots].map(([id, b]) => ({ ...b, x: b.x + (offsets.get(id)?.x || 0), y: b.y + (offsets.get(id)?.y || 0) })))
-            : unionBounds(scene(document, resident.plan.pageId).map(e => e.bounds))
-          const pad = this.viewport ? (coldInnerShadow ? 4 : 16) : Math.max(16, ...Object.values(document.nodes).flatMap(n => n.effects.filter(e => e.visible)
-            .map(e => e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))))
+          let bounds: Bounds
+          let pad: number
+          if (this.viewport) {
+            bounds = {
+              x: -this.viewport.view.x / this.viewport.view.zoom,
+              y: -this.viewport.view.y / this.viewport.view.zoom,
+              width: this.viewport.width / this.viewport.view.zoom,
+              height: this.viewport.height / this.viewport.view.zoom,
+            }
+            pad = coldInnerShadow ? 4 : 16
+          } else {
+            const headless = getHeadlessScope(resident)
+            pad = headless.staticEffectPad
+            for (let i = 0; i < resident.plan.ids.length; i++) {
+              const target = document.nodes[resident.plan.ids[i]]
+              if (target) {
+                const p = nodeMaxEffectPad(target.effects)
+                if (p > pad) pad = p
+              }
+            }
+            if (offsets && roots && resident.plan.ids.every(id => roots.has(id))) {
+              const moved = resident.plan.ids.map(id => {
+                const b = roots.get(id)!
+                const d = offsets.get(id)
+                return { ...b, x: b.x + (d?.x || 0), y: b.y + (d?.y || 0) }
+              })
+              bounds = unionBounds(headless.stationaryRootBounds ? [headless.stationaryRootBounds, ...moved] : moved)
+            } else if (headless.canSliceScene && kernelSpatialDocument(document) === document) {
+              const activeBounds = scene(document, resident.plan.pageId, headless.activeTopRoots).map(e => e.bounds)
+              bounds = unionBounds(headless.stationarySceneBounds ? [headless.stationarySceneBounds, ...activeBounds] : activeBounds)
+            } else {
+              bounds = unionBounds(scene(document, resident.plan.pageId).map(e => e.bounds))
+            }
+          }
           const paddedWidth = Math.ceil((bounds.width + 2 * pad) * resident.scale) + 1
           const paddedHeight = Math.ceil((bounds.height + 2 * pad) * resident.scale) + 1
           // A clipped bitmap can require the ordinary native patch path.

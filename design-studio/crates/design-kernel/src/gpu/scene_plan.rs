@@ -123,9 +123,17 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     }
     let mut parents = BTreeMap::new(); let mut features = 0;
     let mut unknown = BTreeSet::new(); let mut uses = Vec::new();
-    let mut order=nodes.keys().copied().collect::<Vec<_>>();
-    order.sort_unstable_by(|a,b|match (canonical_u32(a),canonical_u32(b)) { (Some(a),Some(b))=>a.cmp(&b), (Some(_),None)=>std::cmp::Ordering::Less,
-        (None,Some(_))=>std::cmp::Ordering::Greater,(None,None)=>a.cmp(b) });
+    let mut keyed_order = nodes
+        .keys()
+        .map(|&id| (canonical_u32(id), id))
+        .collect::<Vec<_>>();
+    keyed_order.sort_unstable_by(|(num_a, a), (num_b, b)| match (num_a, num_b) {
+        (Some(na), Some(nb)) => na.cmp(nb),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.cmp(b),
+    });
+    let order = keyed_order.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
     for &id in &order { let n=&nodes[id];
         for child in n.children { parents.insert(child.clone(), id.to_owned()); }
         features |= u8::from(n.replay);

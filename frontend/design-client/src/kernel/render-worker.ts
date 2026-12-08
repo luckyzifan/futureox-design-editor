@@ -1397,7 +1397,8 @@ const apply=()=>kernel.apply_interaction_transforms(JSON.stringify(renderTransfo
               laneState.deferredInteractionDocument=session.document
               laneState.synchronizedInteractionDocument=undefined
               laneState.compiledScene=undefined
-              const applyPatch = () => kernel.apply_document_patch_with_damage(JSON.stringify(patch))
+              const compactTransforms=Object.fromEntries(ids.map(id=>[id,pose.transforms[id]]))
+              const applyPatch = () => kernel.apply_document_patch_with_damage(JSON.stringify({transforms:compactTransforms}))
               await (preparation ? preparation.withPoseTransport(applyPatch) : applyPatch())
               patchedPose=true
               document=applyDocumentPatch(session.document,patch)
@@ -2162,7 +2163,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         pendingCanvasCommit = {
           id: request.id, source: proof,
           wire: request.transformOnly === true
-            ? JSON.stringify(expandTransformOnlyPatch(proof.document, JSON.parse(request.documentPatch)))
+            ? JSON.stringify({ transforms: (() => { const raw = JSON.parse(request.documentPatch); expandTransformOnlyPatch(proof.document, raw); return raw })() })
             : request.documentPatch,
           baseRevision: request.baseDocumentRevision,
           analyticZoom: analytic ? zoom : undefined,
@@ -2505,7 +2506,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             const patch:DocumentPatch={fields:{},nodes:Object.fromEntries(Object.entries(pose).map(([id,transform])=>[id,{...proof.document.nodes[id],transform}]))}
             const next=applyDocumentPatch(proof.document,patch)
             if(!await kernel.apply_interaction_transforms(JSON.stringify(pose)))
-              await kernel.apply_document_patch_with_damage(JSON.stringify(patch))
+              await kernel.apply_document_patch_with_damage(JSON.stringify({transforms:pose}))
             derivedSource={document:next}
           }
           derived = true
@@ -2676,7 +2677,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const applyPatch = async () => {
           if (prepared?.damage.status === 'rejected') throw prepared.damage.reason
           return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(
-            transformOnly ? JSON.stringify(patch) : request.documentPatch,
+            transformOnly ? JSON.stringify({ transforms: JSON.parse(request.documentPatch) }) : request.documentPatch,
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }

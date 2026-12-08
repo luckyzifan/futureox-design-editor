@@ -48,9 +48,11 @@ export interface LintDesignOptions {
   readonly pageId?: string
   readonly nodeIds?: readonly string[]
   readonly maxFindings?: number
+  readonly maxVisitedNodes?: number
 }
 
 export const MAX_LINT_FINDINGS = 200
+export const MAX_LINT_VISITED_NODES = 4096
 
 interface Rgba {
   readonly r: number
@@ -186,6 +188,7 @@ export function lintDesignDocument(
   options: LintDesignOptions = {},
 ): DesignLintReport {
   const cap = Math.max(1, Math.min(MAX_LINT_FINDINGS, options.maxFindings ?? MAX_LINT_FINDINGS))
+  const visitBudget = Math.max(1, options.maxVisitedNodes ?? MAX_LINT_VISITED_NODES)
   const findings: DesignLintFinding[] = []
   let truncated = false
   let scannedNodes = 0
@@ -210,7 +213,11 @@ export function lintDesignDocument(
   const visited = new Set<string>()
 
   function inspectNode(node: DesignNode, inheritedBg: Rgba, inScope: boolean): void {
-    if (!node || !node.visible || visited.has(node.id)) return
+    if (truncated || !node || !node.visible || visited.has(node.id)) return
+    if (visited.size >= visitBudget) {
+      truncated = true
+      return
+    }
     visited.add(node.id)
 
     const active = inScope || (filterSet ? filterSet.has(node.id) : true)
@@ -353,14 +360,17 @@ export function lintDesignDocument(
     }
 
     for (const childId of node.children || []) {
+      if (truncated) break
       const child = doc.nodes[childId]
       if (child) inspectNode(child, surfaceBg, active)
     }
   }
 
   for (const page of targetPages) {
+    if (truncated) break
     const pageBg = parseCssColor(page.background) ?? DEFAULT_CANVAS_BG
     for (const rootId of page.children || []) {
+      if (truncated) break
       const root = doc.nodes[rootId]
       if (root) inspectNode(root, pageBg, filterSet === null)
     }

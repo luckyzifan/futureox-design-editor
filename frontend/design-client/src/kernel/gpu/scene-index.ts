@@ -16,6 +16,20 @@ export type SceneIndex = {
   sampleIndependentNodes: Set<string>
 }
 const indices = new WeakMap<GpuScene['nodes'], { roots: GpuScene['roots']; index: SceneIndex }>()
+const fallbackParents = new WeakMap<GpuScene['nodes'], Map<string, string>>()
+export function sceneParents(scene: GpuScene): ReadonlyMap<string, string> {
+  const known = indices.get(scene.nodes)
+  if (known?.roots === scene.roots) return known.index.parents
+  let cached = fallbackParents.get(scene.nodes)
+  if (!cached) {
+    cached = new Map<string, string>()
+    for (const candidate of Object.values(scene.nodes)) {
+      for (const childId of candidate.children) cached.set(childId, candidate.id)
+    }
+    fallbackParents.set(scene.nodes, cached)
+  }
+  return cached
+}
 const opaqueGroups=new WeakMap<GpuScene['nodes'],Map<readonly string[],string>>()
 type SolidRun={start:number;end:number;color:string}
 const opaqueRuns=new WeakMap<GpuScene['nodes'],Map<readonly string[],readonly SolidRun[]>>()

@@ -64,7 +64,7 @@ struct KatanaLut3xN<T> {
 
 impl<T: Copy + PointeeSizeExpressible + AsPrimitive<f32>> KatanaLutNx3<T> {
     fn to_pcs_impl(&self, input: &[T]) -> Result<Vec<f32>, CmsError> {
-        if input.len() % self.input_inks != 0 {
+        if !input.len().is_multiple_of(self.input_inks) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
         let norm_value = if T::FINITE {
@@ -92,7 +92,9 @@ impl<T: Copy + PointeeSizeExpressible + AsPrimitive<f32>> KatanaLutNx3<T> {
         let fetcher = interpolate_out_function(layout);
 
         for (dest, src) in dst
-            .chunks_exact_mut(3)
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
             .zip(input.chunks_exact(layout.channels()))
         {
             for ((ink, src_ink), curve) in inks.iter_mut().zip(src).zip(self.linearization.iter()) {
@@ -117,7 +119,7 @@ impl<T: Copy + PointeeSizeExpressible + AsPrimitive<f32>> KatanaInitialStage<f32
     for KatanaLutNx3<T>
 {
     fn to_pcs(&self, input: &[T]) -> Result<Vec<f32>, CmsError> {
-        if input.len() % self.input_inks != 0 {
+        if !input.len().is_multiple_of(self.input_inks) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
 
@@ -131,7 +133,7 @@ where
     f32: AsPrimitive<T>,
 {
     fn to_output(&self, src: &mut [f32], dst: &mut [T]) -> Result<(), CmsError> {
-        if src.len() % 3 != 0 {
+        if !src.len().is_multiple_of(3) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
 
@@ -155,7 +157,7 @@ where
 
         for (dest, src) in dst
             .chunks_exact_mut(self.dst_layout.channels())
-            .zip(src.chunks_exact(3))
+            .zip(src.as_chunks::<3>().0.iter())
         {
             let x = lut_interp_linear_float(src[0], &self.linearization[0]);
             let y = lut_interp_linear_float(src[1], &self.linearization[1]);

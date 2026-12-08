@@ -6,7 +6,7 @@ export function editableOwnsKeyboard(target: EventTarget | null) {
 
 /** Visible, enabled controls. Closed disclosure content and hidden inputs stay out of the cycle. */
 export function modalTabStops(root: ParentNode): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], summary, [tabindex]')].filter(element => {
+  return [...root.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], summary, iframe, [tabindex]')].filter(element => {
     if ('disabled' in element && (element as HTMLButtonElement).disabled) return false
     if (element.getAttribute('aria-hidden') === 'true' || element.closest('[hidden],[inert]')) return false
     if (element.tabIndex < 0) return false
@@ -79,6 +79,19 @@ export function modalOwnsKeyboard(target: EventTarget | null) {
     (typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]'))
 }
 
+export function wrapModalTabFocus(
+  event: Pick<KeyboardEvent, 'shiftKey' | 'preventDefault'>,
+  root: HTMLElement | null,
+) {
+  if (!root) return
+  const controls = modalTabStops(root)
+  const first = controls[0], last = controls.at(-1)
+  const active = document.activeElement
+  if (!first) { event.preventDefault(); root.focus(); return }
+  if (event.shiftKey && (active === first || !controls.includes(active as HTMLElement))) { event.preventDefault(); last?.focus() }
+  else if (!event.shiftKey && (active === last || !controls.includes(active as HTMLElement))) { event.preventDefault(); first.focus() }
+}
+
 /** Preserve native button activation; only Escape and focus wrapping are intercepted. */
 export function modalKeyDown(event: ReactKeyboardEvent<HTMLElement>, close: () => void) {
   event.stopPropagation()
@@ -88,10 +101,5 @@ export function modalKeyDown(event: ReactKeyboardEvent<HTMLElement>, close: () =
     if (!event.repeat) close()
   }
   if (event.key !== 'Tab') return
-  const controls = modalTabStops(event.currentTarget)
-  const first = controls[0], last = controls.at(-1)
-  const active = document.activeElement
-  if (!first) { event.preventDefault(); event.currentTarget.focus(); return }
-  if (event.shiftKey && (active === first || !controls.includes(active as HTMLElement))) { event.preventDefault(); last?.focus() }
-  else if (!event.shiftKey && (active === last || !controls.includes(active as HTMLElement))) { event.preventDefault(); first.focus() }
+  wrapModalTabFocus(event, event.currentTarget)
 }
