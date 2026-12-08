@@ -1654,6 +1654,9 @@ async function buildWindow() {
     title: applicationName,
     show: false,
     backgroundColor: '#e8eaee',
+    // The editor draws its own top bar; keep the native menu reachable with Alt
+    // on Windows instead of a permanent second menu row.
+    autoHideMenuBar: process.platform === 'win32',
     // macOS only. hiddenInset draws the traffic lights in the web content, so
     // they sit in the single editor bar (Figma 38px, Sketch 53px) instead of a
     // system title bar plus a second 48–64px header. Linux and Windows skip

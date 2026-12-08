@@ -59,6 +59,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
+      - name: Install Bun for the repository build
+        shell: pwsh
+        run: |
+          npm install --global bun@1.4.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bun --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the repository Rust toolchain and WASM support
         shell: pwsh
         run: |
