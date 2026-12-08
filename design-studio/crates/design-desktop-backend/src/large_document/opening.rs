@@ -631,7 +631,7 @@ fn selected_snapshot(c:&Catalog, i:usize, parts:&[Part], dir:&Path, owner:&Owner
     let result=(||{
         let store=doc.write(&next,&generation,&warnings,cancel).map_err(issue)?;
         super::check_cancel(cancel).map_err(issue)?;
-        fs::rename(&next,&path).map_err(issue)?;
+        crate::storage::rename_with_retry(&next,&path).map_err(issue)?;
         Ok(canvas_snapshot::snapshot_descriptor(&canvas_snapshot::Snapshot{
             scope:Some(scope),revision:0,path,store,page_id:doc.pages[0].id.clone(),stage_id,
             nodes:doc.nodes.len(),roots:1,bounds:c.bounds,warnings,

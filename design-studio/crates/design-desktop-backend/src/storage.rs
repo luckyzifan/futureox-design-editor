@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -133,6 +133,8 @@ pub(crate) fn normalized_path(path: &Path) -> Result<PathBuf> {
         ));
     }
     let path = parent.join(name);
+    #[cfg(windows)]
+    let path = normalize_long_path(&path);
     checked_metadata(&path)?;
     Ok(path)
 }
@@ -296,10 +298,206 @@ pub(crate) fn sync_directory(parent: &Path) -> std::io::Result<()> {
     {
         File::open(parent)?.sync_all()
     }
-    #[cfg(not(unix))]
+    // Windows directories open for flushing only with FILE_FLAG_BACKUP_SEMANTICS
+    // and write access; a read-only handle fails FlushFileBuffers with access denied.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)?
+            .sync_all()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = parent;
-        Ok(())
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "directory flush is unavailable on this platform",
+        ))
+    }
+}
+
+/// Bound on replacement attempts. Windows antivirus, Search, and Explorer
+/// previews briefly hold a destination open, failing MoveFileEx with a sharing
+/// or access violation even though the same call succeeds moments later.
+const REPLACE_ATTEMPTS: usize = 6;
+
+fn transient_replace_error(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const ERROR_LOCK_VIOLATION: i32 = 33;
+        return matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        ) || error.kind() == io::ErrorKind::PermissionDenied;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn replace_backoff(attempt: usize) {
+    let millis = (1u64 << attempt.min(4)).min(32);
+    std::thread::sleep(std::time::Duration::from_millis(millis));
+}
+
+fn rename_with_retry_inner<R>(
+    temporary: &Path,
+    target: &Path,
+    mut rename: R,
+    mut backoff: impl FnMut(usize),
+) -> std::result::Result<(), (usize, io::Error)>
+where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    let mut attempt = 1;
+    loop {
+        match rename(temporary, target) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < REPLACE_ATTEMPTS && transient_replace_error(&error) => {
+                backoff(attempt);
+                attempt += 1;
+            }
+            Err(error) => return Err((attempt, error)),
+        }
+    }
+}
+
+/// Retry only transient Windows sharing/access rename failures caused by
+/// scanners or indexers; non-transient errors return unchanged immediately.
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with_retry_inner(from, to, |a, b| fs::rename(a, b), replace_backoff)
+        .map_err(|(_, error)| error)
+}
+
+fn replace_file(temporary: &Path, target: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        replace_file_with(temporary, target, |a, b| fs::rename(a, b), replace_backoff)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(temporary, target)
+            .map_err(|error| BackendError::io("Cannot replace file; original retained", error))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn replace_file_with<R>(
+    temporary: &Path,
+    target: &Path,
+    rename: R,
+    backoff: impl FnMut(usize),
+) -> Result<()>
+where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    rename_with_retry_inner(temporary, target, rename, backoff).map_err(|(attempt, error)| {
+        BackendError::io(
+            &format!("Cannot replace file after {attempt} attempt(s); original retained"),
+            error,
+        )
+    })
+}
+
+/// Publish a fully-written temporary file at a destination that must not
+/// already exist. Windows can fall back to a same-directory move without
+/// replace or copy permissions when a hard link is unavailable.
+pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> {
+    match fs::hard_link(temporary, path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_error) => {
+            #[cfg(windows)]
+            {
+                rename_with_retry_inner(temporary, path, move_new_windows, replace_backoff)
+                    .map_err(|(_, error)| error)
+            }
+            #[cfg(not(windows))]
+            {
+                Err(_error)
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    if [from, to].iter().any(|path| path.as_os_str().encode_wide().any(|unit| unit == 0)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid file path",
+        ));
+    }
+    // The Windows implementation uses a same-volume move without overwrite.
+    // Keep the temporary file on error for retries and caller-owned cleanup.
+    let mut staged = tempfile::TempPath::try_from_path(normalize_long_path(from))?;
+    staged.disable_cleanup(true);
+    staged
+        .persist_noclobber(normalize_long_path(to))
+        .map_err(|error| error.error)
+}
+
+/// `\\?\` normalization for absolute local paths on Windows.
+///
+/// Windows resolves paths longer than `MAX_PATH` only through extended-length
+/// prefixes (`\\?\` for drive paths and `\\?\UNC\` for network shares).
+/// Relative, drive-relative, and already-verbatim paths are returned unchanged.
+#[cfg(any(windows, test))]
+pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !path.has_root() || path.components().any(|part| matches!(part, Component::ParentDir)) {
+            return path.to_path_buf();
+        }
+        let mut components = path.components();
+        let prefix = components.next();
+        let append = |normalized: &mut std::ffi::OsString,
+                      components: &mut std::path::Components<'_>| {
+            for component in components {
+                if let Component::Normal(part) = component {
+                    normalized.push(r"\");
+                    normalized.push(part);
+                }
+            }
+        };
+        match prefix {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Verbatim(_) | Prefix::VerbatimUNC(_, _) | Prefix::VerbatimDisk(_) | Prefix::DeviceNS(_) => {
+                    path.to_path_buf()
+                }
+                Prefix::UNC(server, share) => {
+                    let mut normalized = std::ffi::OsString::from(r"\\?\UNC");
+                    normalized.push(r"\");
+                    normalized.push(server);
+                    normalized.push(r"\");
+                    normalized.push(share);
+                    append(&mut normalized, &mut components);
+                    PathBuf::from(normalized)
+                }
+                Prefix::Disk(_) => {
+                    let mut normalized = std::ffi::OsString::from(r"\\?\");
+                    normalized.push(prefix.as_os_str());
+                    append(&mut normalized, &mut components);
+                    PathBuf::from(normalized)
+                }
+            },
+            _ => path.to_path_buf(),
+        }
     }
 }
 
@@ -387,10 +585,9 @@ fn atomic_write_guarded(
     check_expected(path, expected, limit)?;
     authorize()?;
     if expected.is_some() {
-        fs::rename(&temporary.0, path)
-            .map_err(|e| BackendError::io("Cannot replace file; original retained", e))?;
+        replace_file(&temporary.0, path)?;
     } else {
-        fs::hard_link(&temporary.0, path).map_err(|e| {
+        publish_new_file(&temporary.0, path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 BackendError::new(
                     "CONFLICT",
@@ -402,7 +599,6 @@ fn atomic_write_guarded(
         })?;
     }
     // Once committed, do not return a failure that implies the old hash is valid.
-    // Directory fsync is portable on Unix; Windows std has no directory flush.
     if let Err(error) = sync_directory(parent) {
         return Ok(Some(format!(
             "File saved, but directory durability could not be confirmed: {error}"
@@ -414,6 +610,167 @@ fn atomic_write_guarded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_path_normalisation_is_idempotent_and_leaves_relative_paths_alone() {
+        let relative = Path::new("relative").join("file.fd");
+        assert_eq!(
+            normalize_long_path(&relative),
+            relative,
+            "a relative path cannot take the prefix"
+        );
+        let local = std::env::temp_dir().join("futureox-long-path.fd");
+        let normalized = normalize_long_path(&local);
+        assert_eq!(
+            normalize_long_path(&normalized),
+            normalized,
+            "an extended path stays as it is"
+        );
+        #[cfg(windows)]
+        {
+            let text = normalized.to_string_lossy();
+            assert!(text.starts_with(r"\\?\"), "{text}");
+            assert_eq!(
+                normalize_long_path(Path::new(r"\\?\C:\tmp\file.fd")),
+                Path::new(r"\\?\C:\tmp\file.fd")
+            );
+            assert_eq!(
+                normalize_long_path(Path::new(r"\\server\share\dir\file.fd")),
+                Path::new(r"\\?\UNC\server\share\dir\file.fd")
+            );
+            let with_parent = Path::new(r"C:\dir\..\file.fd");
+            assert_eq!(normalize_long_path(with_parent), with_parent);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(normalized, local);
+    }
+
+    #[test]
+    fn replace_refusal_keeps_the_original_and_names_the_attempts() {
+        let root = std::env::temp_dir().join(format!("forma-replace-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let temporary = root.join("temporary");
+        let target = root.join("target.fd");
+        fs::write(&temporary, b"payload").unwrap();
+        fs::write(&target, b"original").unwrap();
+        let mut attempts = 0;
+        let error = replace_file_with(
+            &temporary,
+            &target,
+            |_, _| {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            |_| panic!("a non-transient error is never retried"),
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert!(
+            error.message.contains("after 1 attempt(s)"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"original",
+            "the original is never removed"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replace_retries_a_transient_sharing_violation() {
+        let root = std::env::temp_dir().join(format!("forma-retry-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let temporary = root.join("temporary");
+        let target = root.join("target.fd");
+        fs::write(&temporary, b"payload").unwrap();
+        fs::write(&target, b"original").unwrap();
+        let mut attempts = 0;
+        let mut backoffs = Vec::new();
+        replace_file_with(
+            &temporary,
+            &target,
+            |temporary, target| {
+                attempts += 1;
+                if attempts < 3 {
+                    return Err(io::Error::from_raw_os_error(32));
+                }
+                fs::rename(temporary, target)
+            },
+            |attempt| backoffs.push(attempt),
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert_eq!(backoffs, vec![1, 2]);
+        assert_eq!(fs::read(&target).unwrap(), b"payload");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn publish_new_file_creates_once_and_preserves_a_racing_target() {
+        let root = std::env::temp_dir().join(format!("forma-publish-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let temp = root.join("temp");
+        let destination = root.join("destination.fd");
+        fs::write(&temp, b"payload").unwrap();
+        publish_new_file(&temp, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        let second = root.join("second");
+        fs::write(&second, b"other").unwrap();
+        assert_eq!(
+            publish_new_file(&second, &destination).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_move_publication_leaves_existing_files_and_unused_source_intact() {
+        let root = std::env::temp_dir().join(format!("forma-move-new-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source");
+        let destination = root.join("destination.fd");
+        fs::write(&source, b"complete file").unwrap();
+        fs::write(&destination, b"existing file").unwrap();
+        assert_eq!(
+            move_new_windows(&source, &destination).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"complete file");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing file");
+        fs::remove_file(&destination).unwrap();
+        move_new_windows(&source, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"complete file");
+        assert!(!source.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_with_retry_replaces_a_destination() {
+        let root = std::env::temp_dir().join(format!("forma-rename-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let from = root.join("from");
+        let to = root.join("to");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"old").unwrap();
+        rename_with_retry(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_directory_flushes_a_windows_directory_handle() {
+        let root = std::env::temp_dir().join(format!("forma-dirsync-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        sync_directory(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn write_failure_before_replace_preserves_original_and_removes_temporary() {

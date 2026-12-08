@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { quoteForCmd, resolveCommand, runBuildCommand, spawnPlan } from '../scripts/lib/run-command.mjs'
+import { runBoundedCommand } from '../../../scripts/lib/bounded-command.mjs'
 
 async function toolDirectory(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'fx-run-command-'))
@@ -31,10 +32,27 @@ test('a .cmd-only tool is invoked through cmd.exe with quoted argv, never with r
   const plan = spawnPlan('legacy', ['--out=C:\\a b\\c&d'], { platform: 'win32', env })
   assert.equal(plan.command, 'C:\\Windows\\System32\\cmd.exe')
   assert.deepEqual(plan.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.equal(plan.windowsVerbatimArguments, true)
+  assert.ok(plan.args[3].startsWith('""') && plan.args[3].endsWith('""'))
   assert.ok(plan.args[3].includes('"--out=C:\\a b\\c&d"'))
   assert.throws(() => quoteForCmd('100%done'), /percent signs/)
   assert.throws(() => quoteForCmd('line\nbreak'), /percent signs|newlines/)
   assert.throws(() => spawnPlan('legacy', ['100%'], { platform: 'win32', env }), /percent signs/)
+})
+
+test('a real Windows .cmd shim runs verbatim through runBuildCommand and runBoundedCommand', { skip: process.platform !== 'win32' }, async t => {
+  const { root, shims } = await toolDirectory(t)
+  const dumpScript = path.join(root, 'dump-argv.mjs')
+  const buildOut = path.join(root, 'build-argv.json')
+  const boundedOut = path.join(root, 'bounded-argv.json')
+  await writeFile(dumpScript, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)))\n')
+  await writeFile(path.join(shims, 'legacy.cmd'), `@echo off\r\n"${process.execPath}" "${dumpScript}" %*\r\n`)
+  const env = { ...process.env, PATH: `${shims};${process.env.PATH ?? ''}`, PATHEXT: '.CMD;.EXE' }
+  runBuildCommand('legacy', [buildOut, '--out=C:\\a b\\c&d', 'plain'], root, { env })
+  assert.deepEqual(JSON.parse(await readFile(buildOut, 'utf8')), ['--out=C:\\a b\\c&d', 'plain'])
+  const bounded = await runBoundedCommand('legacy', [boundedOut, '--out=C:\\a b\\c&d', 'plain'], { cwd: root, env, timeoutMs: 10_000 })
+  assert.equal(bounded.status, 0)
+  assert.deepEqual(JSON.parse(await readFile(boundedOut, 'utf8')), ['--out=C:\\a b\\c&d', 'plain'])
 })
 
 test('a missing tool, an empty PATH, and a failing command fail loudly', async t => {

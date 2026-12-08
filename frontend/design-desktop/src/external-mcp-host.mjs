@@ -3,8 +3,10 @@
 // ExtensionsService & AiSdkMcpPlugin (MIT License, Copyright (c) 2026 Cookieboty
 // and contributors).
 import { spawn } from 'node:child_process'
+import { statSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { killProcessTree } from './process-tree.mjs'
 
 const fail = (error, code = error?.code || 'EXTERNAL_MCP') => ({
   status: 'error',
@@ -140,7 +142,86 @@ function redactServer(entry, runtime) {
   }
 }
 
-function createStdioClient(entry, baseEnv = process.env) {
+const BATCH_SCRIPT_RE = /\.(?:cmd|bat)$/i
+// cmd.exe expands %VAR% before the target program sees it, and a nested quote
+// has no portable escape, so such tokens fail closed instead of being mangled.
+const CMD_UNSAFE_RE = /[%"\r\n\0]/
+
+function envValue(env, name) {
+  if (!env || typeof env !== 'object') return ''
+  if (env[name] !== undefined) return String(env[name])
+  const key = Object.keys(env).find(entry => entry.toLowerCase() === name.toLowerCase())
+  return key ? String(env[key]) : ''
+}
+
+// .exe/.com run without cmd.exe and never expand %, so they are tried before
+// the declared PATHEXT order; the empty suffix last still allows an exact name.
+function windowsSuffixes(env) {
+  const declared = envValue(env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD'
+  const extensions = declared.split(';').filter(Boolean).map(value => value.toLowerCase())
+  return [...new Set(['.exe', '.com', ...extensions, ''])]
+}
+
+function findWindowsCommand(command, env, isFile) {
+  const directories = envValue(env, 'PATH')
+    .split(';')
+    .map(value => value.replace(/^"|"$/g, '').trim())
+    .filter(Boolean)
+  for (const suffix of windowsSuffixes(env)) {
+    for (const directory of directories) {
+      const candidate = path.win32.join(directory, command + suffix)
+      try {
+        if (isFile(candidate)) return candidate
+      } catch {
+        /* an unreadable PATH entry cannot satisfy the lookup */
+      }
+    }
+  }
+  return ''
+}
+
+function quoteCmdToken(value) {
+  if (CMD_UNSAFE_RE.test(value)) {
+    throw new Error(`参数 ${JSON.stringify(value).slice(0, 80)} 含 cmd.exe 会展开或拆分的字符（%、引号、换行）`)
+  }
+  return `"${value}"`
+}
+
+/**
+ * The argv to spawn for one external MCP command. CreateProcess cannot start a
+ * .cmd/.bat shim (npm/pnpm/uv/bun install `npx`, `pnpm`, `uvx`, `bunx` as batch
+ * scripts), so those go through ComSpec with windowsVerbatimArguments and a
+ * fully quoted line; everything else is spawned directly as before.
+ */
+export function resolveSpawnSpec(command, args = [], {
+  platform = process.platform,
+  env = process.env,
+  comspec = envValue(env, 'ComSpec') || 'cmd.exe',
+  isFile = file => statSync(file, { throwIfNoEntry: false })?.isFile() === true,
+} = {}) {
+  const tokens = [String(command ?? ''), ...(Array.isArray(args) ? args : []).map(value => String(value))]
+  if (platform !== 'win32') {
+    return { command: tokens[0], args: tokens.slice(1), windowsHide: true, windowsVerbatimArguments: false, viaComSpec: false }
+  }
+  let resolved = tokens[0]
+  if (!/[\\/]/.test(resolved) && !path.win32.extname(resolved)) {
+    resolved = findWindowsCommand(resolved, env, isFile) || resolved
+  }
+  if (!BATCH_SCRIPT_RE.test(resolved)) {
+    return { command: resolved, args: tokens.slice(1), windowsHide: true, windowsVerbatimArguments: false, viaComSpec: false }
+  }
+  let line
+  try {
+    line = [resolved, ...tokens.slice(1)].map(quoteCmdToken).join(' ')
+  } catch (error) {
+    throw Object.assign(new Error(`MCP 服务器命令 ${tokens[0]} 无法通过 cmd.exe 启动：${error.message}`), { code: 'MCP_SPAWN' })
+  }
+  // `/s` strips the outer pair of quotes, leaving the individually quoted argv
+  // for cmd's parser so arguments containing spaces stay one token.
+  return { command: comspec, args: ['/d', '/v:off', '/s', '/c', `"${line}"`], windowsHide: true, windowsVerbatimArguments: true, viaComSpec: true }
+}
+
+function createStdioClient(entry, baseEnv = process.env, platform = process.platform) {
   let proc = null
   let nextId = 1
   let buffer = ''
@@ -182,14 +263,23 @@ function createStdioClient(entry, baseEnv = process.env) {
 
   return {
     async connect() {
-      proc = spawn(entry.command, entry.args || [], {
-        env: { ...baseEnv, ...(entry.env || {}) },
+      const childEnv = { ...baseEnv, ...(entry.env || {}) }
+      const plan = resolveSpawnSpec(entry.command, entry.args || [], {
+        platform, env: childEnv, comspec: envValue(baseEnv, 'ComSpec') || 'cmd.exe',
+      })
+      proc = spawn(plan.command, plan.args, {
+        env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: plan.windowsHide,
+        ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       })
       let stderr = ''
       proc.on('error', err => {
         closed = true
-        rejectAll(new Error(`无法启动 MCP ${entry.name}: ${err.message}`))
+        const detail = platform === 'win32'
+          ? `${entry.name}（${entry.command}）: ${err.message}${stderr ? `: ${stderr}` : ''}`
+          : `${entry.name}: ${err.message}`
+        rejectAll(new Error(`无法启动 MCP ${detail}`))
       })
       proc.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-600) })
       proc.stdout?.on('data', chunk => {
@@ -230,10 +320,20 @@ function createStdioClient(entry, baseEnv = process.env) {
     dispose() {
       closed = true
       rejectAll(new Error('MCP 连接已关闭'))
-      if (proc && proc.exitCode == null && proc.signalCode == null) {
-        try { proc.kill() } catch {}
-      }
+      const target = proc
       proc = null
+      if (target && target.exitCode == null && target.signalCode == null) {
+        // A shim launched through ComSpec makes cmd.exe the direct child only;
+        // the server itself is a grandchild, so terminate the tree on Windows.
+        const killChild = () => {
+          if (target.exitCode == null && target.signalCode == null) {
+            try { target.kill() } catch {}
+          }
+        }
+        if (platform === 'win32' && Number.isInteger(target.pid)) {
+          void killProcessTree(target.pid).then(killChild, killChild)
+        } else killChild()
+      }
     },
   }
 }
@@ -312,7 +412,7 @@ function createHttpClient(entry, fetchImpl = globalThis.fetch) {
   }
 }
 
-export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env } = {}) {
+export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env, platform = process.platform } = {}) {
   const filePath = () => typeof storePath === 'function' ? storePath() : storePath
   /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
   const runtimes = new Map()
@@ -461,7 +561,7 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         disconnectOne(name)
         const client = entry.transport === 'http'
           ? createHttpClient(entry, fetchImpl)
-          : createStdioClient(entry, env)
+          : createStdioClient(entry, env, platform)
         const rt = { entry, client, connected: false, status: 'connecting', error: '', tools: [] }
         runtimes.set(name, rt)
         try {

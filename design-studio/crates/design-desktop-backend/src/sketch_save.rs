@@ -1,7 +1,7 @@
 //! New-file-only native Sketch save-as. The trusted host owns the dialog path.
 //! No overwrite grant, Figma save token, or document-format conversion is used.
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,26 +26,18 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
         Ok(())
     }
 }
-fn sync_directory(parent: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        File::open(parent)?.sync_all()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = parent;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "directory flush is unavailable on this platform",
-        ))
-    }
-}
 pub(crate) fn save_new(
     path: &Path,
     bytes: &[u8],
     cancel: &AtomicBool,
 ) -> Result<SaveOutcome, String> {
-    save_with_hooks(path, bytes, cancel, || Ok(()), sync_directory)
+    save_with_hooks(
+        path,
+        bytes,
+        cancel,
+        || Ok(()),
+        crate::storage::sync_directory,
+    )
 }
 fn save_with_hooks(
     path: &Path,
@@ -118,12 +110,16 @@ fn save_with_hooks(
     drop(file);
     before_publish()?;
     cancelled(cancel)?;
-    // std::fs::rename can overwrite a racing target. A same-directory hard link
-    // is atomic create-if-absent; unsupported filesystems fail without fallback.
-    fs::hard_link(&temp.0, path).map_err(
+    // Publish only after the complete file is durable and the destination is
+    // still free. The Windows move fallback may consume the temporary file.
+    crate::storage::publish_new_file(&temp.0, path).map_err(
         |_| "Sketch destination appeared or atomic publication failed; existing file retained",
     )?;
-    let cleanup = fs::remove_file(&temp.0);
+    let cleanup = match fs::remove_file(&temp.0) {
+        Ok(()) => Ok(()),
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
     let flushed = sync(parent);
     // Publication is the commit point: cancellation after it is not a failed save.
     if cleanup.is_err() || flushed.is_err() {
@@ -171,7 +167,7 @@ mod tests {
         let bytes = native();
         let cancel = AtomicBool::new(false);
         let outcome = save_new(&p, &bytes, &cancel).unwrap();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         assert!(outcome.directory_synced);
         assert_eq!(fs::read(&p).unwrap(), bytes);
         assert!(save_new(&p, &bytes, &cancel).is_err());
@@ -193,7 +189,7 @@ mod tests {
                     fs::write(&race, b"newer user file").unwrap();
                     Ok(())
                 },
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );
@@ -208,7 +204,7 @@ mod tests {
                     cancel.store(true, Ordering::Release);
                     Ok(())
                 },
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );
@@ -220,7 +216,7 @@ mod tests {
                 &bytes,
                 &cancel,
                 || Err("injected before publication failure".into()),
-                sync_directory
+                crate::storage::sync_directory
             )
             .is_err()
         );

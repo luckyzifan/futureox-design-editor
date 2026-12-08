@@ -12,11 +12,11 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 
-const src = new URL('.', import.meta.url).pathname
-const repo = new URL('../../..', import.meta.url).pathname
+const src = fileURLToPath(new URL('.', import.meta.url))
+const repo = fileURLToPath(new URL('../../..', import.meta.url))
 const deps = process.env.TABS_LAYOUT_DEPS || join(src, '..', 'node_modules')
 const reportOnly = process.env.TABS_LAYOUT_REPORT === '1'
 const overlay = process.env.TABS_LAYOUT_OVERLAY || ''
@@ -463,7 +463,15 @@ function serve(dir) {
 }
 
 async function launchChrome() {
-  const binary = [process.env.CHROME_PATH, '/opt/google/chrome/chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(item => item && existsSync(item))
+  const binary = [
+    process.env.CHROME_PATH,
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+    process.env.ProgramFiles && join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/opt/google/chrome/chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+  ].find(item => item && existsSync(item))
   if (!binary) throw new Error('Chrome is required to measure tab layout')
   const dir = await mkdtemp(join(tmpdir(), 'tabs-chrome-'))
   const port = 9400 + Math.floor(Math.random() * 500)

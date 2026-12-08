@@ -116,7 +116,7 @@ agentTest('generated page is compared with a real Fig file and a real Sketch tem
   expect(current.pages.some(page => page.texts.includes('秋日特惠'))).toBe(true)
 
   const repoFigs = [
-    new URL('../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data', import.meta.url).pathname,
+    fileURLToPath(new URL('../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data', import.meta.url)),
   ]
   const present = availableCompareFiles(repoFigs)
   expect(present.some(file => file.path.endsWith('.fig'))).toBe(true)

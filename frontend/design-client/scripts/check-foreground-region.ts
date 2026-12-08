@@ -5,9 +5,10 @@ import { createServer } from 'vite'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const output = await mkdtemp(join(tmpdir(), 'fd-foreground-region-'))
-const server = await createServer({ root: new URL('..', import.meta.url).pathname,
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)),
   server: { host: '127.0.0.1', port: 0, strictPort: true } })
 await server.listen()
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
