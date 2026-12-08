@@ -92,7 +92,7 @@ test('direct workspace navigation aborts owned work while preserving report-gene
 })
 
 test('production imports capture ownership before read/hash/verify and wire cancellation', () => {
-  const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
+  const read = file => readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
   const font = read('./TextStylePanel.tsx'), fontImport = read('./font-file-import.ts'), library = read('./DesignTools.tsx'), app = read('./App.tsx')
   assert.match(font, /const request = imports\.begin\(editor\)/)
   assert.match(fontImport, /importStep\(request, \(\) => file\.arrayBuffer\(\)\)/)
@@ -120,11 +120,11 @@ test('production imports capture ownership before read/hash/verify and wire canc
   const accepted = app.match(/accept={`([^`]*\.sketch[^`]*)\$\{RASTER_FILE_ACCEPT\}`}/)
   assert.ok(accepted, 'design input must advertise Sketch and other import formats')
   for (const format of ['.fd', '.json', '.svg', '.fig', '.sketch', '.pdf']) assert.ok(accepted[1].split(',').includes(format), format)
-  assert.match(input, /switchDocument\(document, undefined, true, request\)/)
+  assert.match(input, /switchDocument\(document, undefined, true, request, showImportedCanvas\)/)
   assert.match(input, /request\.isLatest\(\) && editor\.state\.doc\.id === document\.id/)
   // A prepared document is adopted before its first frame; the home view only
   // leaves while that adoption is still the latest request.
-  assert.match(app, /desktopSession\.replace\(input, adoption\.isCurrent, isPreparedDocument\(input\) \? \(\) => \{\s+if \(adoption\.isLatest\(\) && editor\.state\.doc\.id === input\.id\) setShowHome\(false\)\s+\} : undefined\)/)
+  assert.match(app, /desktopSession\.replace\(input, adoption\.isCurrent, isPreparedDocument\(input\) \? \(\) => \{\s+if \(adoption\.isLatest\(\) && editor\.state\.doc\.id === input\.id\) \{\s+onAdopted\?\.\(\)\s+setShowHome\(false\)\s+\}\s+\} : undefined\)/)
   // A tab close has its own branch; a window close retires the owned import
   // unless a large document or a source copy keeps the editor busy.
   const closeHandler = app.slice(app.indexOf('desktop?.onCloseRequested(({ requestId, intent }) => {'))
@@ -138,14 +138,14 @@ test('production imports capture ownership before read/hash/verify and wire canc
 // Execute the production switch and cleanup callbacks, without importing App/React,
 // WASM, a DOM or renderer. Storage doubles expose only the asynchronous boundaries.
 function switchHarness() {
-  const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-  const header = '  async function switchDocument(\n    input: DesignDocument | PreparedDocument,\n    record?: LocalRecord,\n    preserveCurrent = true,\n    request?: ImportRequest,\n  ) {'
+  const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+  const header = '  async function switchDocument(\n    input: DesignDocument | PreparedDocument,\n    record?: LocalRecord,\n    preserveCurrent = true,\n    request?: ImportRequest,\n    onAdopted?: () => void,\n  ) {'
   const end = '\n  async function trashLocalFile('
   assert.equal(source.split(header).length, 2, 'switchDocument signature changed; review extraction')
   assert.equal(source.split(end).length, 2, 'switchDocument boundary changed; review extraction')
   const start = source.indexOf(header), stop = source.indexOf(end, start)
   assert.ok(stop > start)
-  const callback = source.slice(start, stop).replace(header, 'async function switchDocument(input, record, preserveCurrent = true, request) {')
+  const callback = source.slice(start, stop).replace(header, 'async function switchDocument(input, record, preserveCurrent = true, request, onAdopted) {')
   const lifecycle = source.match(/  useEffect\(\(\) => \{\n    switchLifetime\.current\+\+[\s\S]*?\n  \}, \[fileImports\]\)/g)
   assert.equal(lifecycle?.length, 1, 'import lifecycle callback missing or ambiguous')
   const current = editor(), fileImports = new ImportOwner(), changes = [], notices = [], diagnostics = []

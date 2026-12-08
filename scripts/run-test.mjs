@@ -4,6 +4,7 @@ import { lstat, realpath } from 'node:fs/promises'
 import { constants } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { spawnPlan } from './lib/resolve-tool.mjs'
 import { createTestScratch, detachedTestProcess, stopTestTree } from './lib/test-scratch.mjs'
 
 const usage = 'Usage: node scripts/run-test.mjs [--worktree=<name>=<revision>]... -- <command> [args...]'
@@ -53,9 +54,12 @@ async function run() {
     }
     if (!cancelled) {
       const [command, ...commandArgs] = args.slice(separator + 1)
-      child = spawn(command, commandArgs, {
-        cwd: checkouts[0] ?? caller, env: scratch.environment(),
+      const env = scratch.environment()
+      const plan = spawnPlan(command, commandArgs, { env })
+      child = spawn(plan.command, plan.args, {
+        cwd: checkouts[0] ?? caller, env, shell: false,
         stdio: 'inherit', detached: detachedTestProcess,
+        ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       })
       const [code, signal] = await once(child, 'exit')
       status = code ?? (128 + (constants.signals[signal] ?? 0))

@@ -1,4 +1,4 @@
-import { copyFile, chmod, open, rename, rm } from 'node:fs/promises'
+import { copyFile, chmod, link, open, rename as renameFile, rm } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -37,29 +37,136 @@ export async function peFileArchitecture(file) {
   }
 }
 
-/**
- * Copy a native sidecar into the staged tree.
- *
- * macOS caches executable signatures by vnode. Never overwrite an executable
- * that a running or previously launched process may still reference.
- *
- * When `expectedArch` names an architecture, a PE image must match it before it
- * replaces the destination, so a cross-compiled or stale artifact is refused
- * rather than staged. Non-PE sidecars are copied unexamined.
- */
-export async function installSidecar(source, destination, { expectedArch = process.platform === 'win32' ? process.arch : null } = {}) {
-  if (expectedArch) {
-    const arch = await peFileArchitecture(source)
-    if (arch && arch !== expectedArch) {
-      throw new Error(`${path.basename(source)} is a ${arch} image, expected ${expectedArch}`)
+// A rename that fails while another process still holds the file is transient
+// on Windows: the holder may release it a moment later. Node reports these as
+// EPERM/EACCES/EBUSY and maps the Win32 codes ERROR_SHARING_VIOLATION (32),
+// ERROR_ACCESS_DENIED (5), and ERROR_LOCK_VIOLATION (33) onto them.
+const TRANSIENT_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
+const TRANSIENT_ERRNOS = new Set([5, 32, 33])
+const ATTEMPTS = 3
+const DELAY_MS = 50
+
+export function isTransientRenameError(error) {
+  if (!error) return false
+  if (TRANSIENT_CODES.has(error.code)) return true
+  // Raw Win32 errno values are positive; libuv's negative errnos are already
+  // covered by the codes above and must not be matched loosely (EIO is -5).
+  return Number.isInteger(error.errno) && error.errno > 0 && TRANSIENT_ERRNOS.has(error.errno)
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// Small bounded retry around a single rename. Only the Windows error codes are
+// retried, so a genuine failure still surfaces with its own code.
+export async function renameWithRetry(from, to, { attempts = ATTEMPTS, delay = DELAY_MS, rename: doRename = renameFile, pause = wait } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await doRename(from, to)
+      return
+    } catch (error) {
+      if (attempt >= attempts || !isTransientRenameError(error)) throw error
+      await pause(delay)
     }
   }
-  const temporary = path.join(path.dirname(destination), `.${path.basename(destination)}-${randomUUID()}`)
+}
+
+function structuredError(code, message, { destination, staged, aside, restored }, cause) {
+  const error = new Error(message, { cause })
+  error.code = code
+  error.destination = destination
+  error.staged = staged
+  error.aside = aside
+  if (restored !== undefined) error.restored = restored
+  return error
+}
+
+function besidePath(destination, suffix) {
+  return path.join(path.dirname(destination), `.${path.basename(destination)}.${suffix}-${randomUUID()}`)
+}
+
+// A running or memory-mapped image keeps its directory entry but refuses to be
+// overwritten in place. Windows does allow renaming it aside, so the new image
+// can take the expected name while the old process keeps its own mapping.
+export async function replaceMapped({
+  destination,
+  staged,
+  aside = besidePath(destination, 'old'),
+  rename = (from, to) => renameWithRetry(from, to),
+  remove = (file) => rm(file, { force: true }),
+  warn = (message) => console.warn(message),
+}) {
   try {
-    await copyFile(source, temporary, constants.COPYFILE_EXCL)
-    if (process.platform !== 'win32') await chmod(temporary, 0o755)
-    await rename(temporary, destination)
+    await rename(destination, aside)
+  } catch (cause) {
+    throw structuredError(
+      'SIDECAR_REPLACE_BLOCKED',
+      `Cannot replace ${destination}: the existing file could not be moved aside to ${aside} (${cause?.code ?? cause?.message}). Close the running application and build again.`,
+      { destination, staged, aside },
+      cause,
+    )
+  }
+  try {
+    await rename(staged, destination)
+  } catch (cause) {
+    let restored = false
+    try {
+      // A second build may have published a complete executable meanwhile.
+      // Restore only into a free name; otherwise preserve the backup.
+      await link(aside, destination)
+      restored = true
+      await remove(aside).catch(() => {})
+    } catch {
+      // Keep the moved-aside file: reporting its path beats dropping the only
+      // remaining copy of the previous executable.
+    }
+    throw structuredError(
+      'SIDECAR_REPLACE_FAILED',
+      restored
+        ? `Cannot install ${destination}: the new file could not be moved into place (${cause?.code ?? cause?.message}); the previous file was restored.`
+        : `Cannot install ${destination}: the new file could not be moved into place (${cause?.code ?? cause?.message}); the previous file is kept at ${aside}.`,
+      { destination, staged, aside, restored },
+      cause,
+    )
+  }
+  try {
+    await remove(aside)
+  } catch (error) {
+    // A mapped image stays undeletable until its process exits. The build is
+    // already correct, so this is reported, never fatal.
+    warn(`install-sidecar: the previous ${path.basename(destination)} is still mapped and stays at ${aside} (${error?.code ?? error?.message}); delete it once that process exits.`)
+  }
+  return aside
+}
+
+// macOS caches executable signatures by vnode. Never overwrite an executable
+// that a running or previously launched process may still reference.
+export async function installSidecar(source, destination, { expectedArch = process.platform === 'win32' ? process.arch : null } = {}) {
+  const staged = besidePath(destination, 'staging')
+  try {
+    await copyFile(source, staged, constants.COPYFILE_EXCL)
+    if (expectedArch) {
+      const arch = await peFileArchitecture(staged)
+      if (!arch && path.extname(destination).toLowerCase() === '.exe') {
+        throw new Error(`${path.basename(source)} is not a valid PE image`)
+      }
+      if (arch && arch !== expectedArch) {
+        throw new Error(`${path.basename(source)} is a ${arch} image, expected ${expectedArch}`)
+      }
+    }
+    if (process.platform !== 'win32') {
+      await chmod(staged, 0o755)
+      await renameFile(staged, destination)
+      return
+    }
+    try {
+      await renameWithRetry(staged, destination)
+    } catch (error) {
+      // A mapped executable refuses the overwrite (EPERM). Move it aside and
+      // take its name; anything else is a real failure and is rethrown.
+      if (!isTransientRenameError(error)) throw error
+      await replaceMapped({ destination, staged })
+    }
   } finally {
-    await rm(temporary, { force: true })
+    await rm(staged, { force: true })
   }
 }

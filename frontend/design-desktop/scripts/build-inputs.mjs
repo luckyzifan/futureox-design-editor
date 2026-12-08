@@ -97,7 +97,9 @@ export function buildTarget(args, env = process.env) {
       if (!value || value.startsWith('--')) throw Error('--target requires a Rust target triple')
       values.push(value)
     } else if (arg.startsWith('--target=')) {
-      values.push(arg.slice('--target='.length))
+      const value = arg.slice('--target='.length)
+      if (!value) throw Error('--target requires a Rust target triple')
+      values.push(value)
     }
   }
   const fromEnv = env.CARGO_BUILD_TARGET?.trim() ?? ''

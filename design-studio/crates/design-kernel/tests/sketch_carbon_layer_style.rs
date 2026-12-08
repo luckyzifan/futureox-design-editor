@@ -11,7 +11,19 @@ use std::time::Instant;
 
 const COLOR_PAGE: &str = "FF875D36-F229-455C-9D5F-0EA8BDA58E26";
 const EDITED: &str = "#0000ff";
-const REPORT: &str = "/tmp/carbon-layerstyle-report.json";
+
+/// Per-process, per-run report location. /tmp does not exist on Windows, where
+/// a bare absolute path resolves against the current drive.
+fn report_path() -> std::path::PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "carbon-layerstyle-report-{}-{stamp}.json",
+        std::process::id()
+    ))
+}
 
 fn rss_kib() -> u64 {
     std::fs::read_to_string("/proc/self/status").ok().and_then(|text| {
@@ -25,7 +37,12 @@ fn quantize(channel: f64) -> u8 {
 
 fn write_report(report: &Value) {
     let bytes = serde_json::to_vec_pretty(report).unwrap_or_default();
-    let _ = std::fs::write(REPORT, &bytes);
+    let path = report_path();
+    if let Err(error) = std::fs::write(&path, &bytes) {
+        // The stdout copy below is the primary report; a temp dir that refuses
+        // the write is reported, never fatal.
+        eprintln!("warning: could not write the report to {}: {error}", path.display());
+    }
     println!("{}", String::from_utf8_lossy(&bytes));
 }
 
