@@ -405,22 +405,28 @@ pub(super) fn load(s: &mut Session, request: Request, cancel: &AtomicBool) -> Re
     capacity::check_document_bytes(bytes.len()).map_err(issue)?;
     check_cancel(cancel).map_err(issue)?;
     let path = s.directory.join("canvas-scene.json");
-    // Chunked reads seek into this file, so a partially written file must never
-    // be observable: stage beside it, flush, then replace through the rename retry.
+    // Chunked reads need a complete cache file. Recovery rebuilds this cache
+    // from the source and journal, so materializing it only needs an atomic
+    // rename after the write has finished.
     let temporary = s
         .directory
         .join(format!("canvas-scene-{}.tmp", crate::unique_id()));
-    let staged = (|| -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(issue)?;
+    let staged = (|| -> Result<()> {
         use std::io::Write as _;
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()
-    })()
-    .and_then(|()| crate::storage::rename_with_retry(&temporary, &path));
+        file.write_all(&bytes).map_err(issue)?;
+        drop(file);
+        check_cancel(cancel).map_err(issue)?;
+        crate::storage::rename_with_retry(&temporary, &path).map_err(issue)
+    })();
     if staged.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    staged.map_err(issue)?;
+    staged?;
     let hash = digest(&bytes);
     let key = request.key.unwrap();
     let result = json!({"owner":s.owner,"revision":s.revision,"key":key,"bytes":bytes.len(),"hash":hash,"nodes":document.nodes.len(),"warnings":warnings,"pageRange":range});
