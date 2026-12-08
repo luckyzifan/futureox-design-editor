@@ -146,6 +146,17 @@ import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, imageNaturalSize } from './image-crop'
+import {
+  clearPlaceImageQueue,
+  closeImageCrop,
+  imageCropSnapshot,
+  isPlaceQueueCurrent,
+  placeImageSnapshot,
+  requestImageCrop,
+  subscribeImageCrop,
+  subscribePlaceImage,
+} from './image-editing'
+import { InteractiveCropBar, InteractiveCropSvg, PlaceImageStage } from './ImageCropAndPlaceOverlay'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings, DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
 import { NumberField } from './fields'
@@ -1237,6 +1248,42 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   )
   const [cropRect, setCropRect] = useState<typeof emptyBox | null>(null)
   useEffect(() => setCropRect(null), [state.page, state.doc.id, state.tool])
+  const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
+  const placeImageState = useSyncExternalStore(subscribePlaceImage, placeImageSnapshot)
+  const activeCropNode = cropTarget && cropTarget.session === editor.sessionGeneration &&
+    cropTarget.docId === state.doc.id && cropTarget.pageId === state.page &&
+    state.selection.length === 1 && state.selection[0] === cropTarget.nodeId
+    ? state.doc.nodes[cropTarget.nodeId] : undefined
+  const [interactiveCropBox, setInteractiveCropBox] = useState<Bounds | null>(null)
+  useEffect(() => {
+    if (!activeCropNode || activeCropNode.network || !activeCropNode.fills.some(f => f.kind === 'image' && f.visible && f.image)) {
+      setInteractiveCropBox(null)
+      if (cropTarget) closeImageCrop()
+      return
+    }
+    setInteractiveCropBox({ x: 0, y: 0, width: activeCropNode.width, height: activeCropNode.height })
+  }, [activeCropNode?.id, activeCropNode?.width, activeCropNode?.height])
+  useEffect(() => {
+    if (!activeCropNode || !interactiveCropBox) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeImageCrop()
+      } else if (event.key === 'Enter' && !(event.target as Element)?.closest('input,select,textarea,button')) {
+        event.preventDefault()
+        event.stopPropagation()
+        const box = interactiveCropBox
+        closeImageCrop()
+        if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [activeCropNode, interactiveCropBox])
+  useEffect(() => {
+    if (placeImageState.items.length && !isPlaceQueueCurrent(editor, placeImageState)) clearPlaceImageQueue()
+  }, [editor, placeImageState, state.page, state.doc.id])
   const [rubber, setRubberBox] = useState<typeof emptyBox | null>(null)
   const [marqueePreview, setMarqueePreview] = useState<string[] | null>(null)
   const setRubber = (next: typeof emptyBox | null) => {
@@ -4817,6 +4864,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           finishPen()
           return
         }
+        if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+          const hitId = displayedHit(world(e))
+          if (hitId && requestImageCrop(editor, hitId)) {
+            e.preventDefault()
+            editor.select([hitId])
+            return
+          }
+        }
         const tap = handleTap.current
         handleTap.current = null
         if (tap?.paired && tap.alt === e.altKey && (!e.altKey || (typeof tap.handle === 'number' && tap.handle >= 4)) && uiMode === 'sketch' && e.button === 0 &&
@@ -4948,6 +5003,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           />
         )
       })()}
+      {activeCropNode && interactiveCropBox && (
+        <InteractiveCropBar
+          box={interactiveCropBox}
+          locale={locale}
+          onApply={() => {
+            const box = interactiveCropBox
+            closeImageCrop()
+            if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box)
+          }}
+          onCancel={() => closeImageCrop()}
+        />
+      )}
+      {isPlaceQueueCurrent(editor, placeImageState) && (
+        <PlaceImageStage
+          editor={editor}
+          placeState={placeImageState}
+          view={displayView}
+          size={size}
+          locale={locale}
+          hitNodeAt={point => displayedHit(point) ?? undefined}
+          hostRect={() => host.current?.getBoundingClientRect() ?? null}
+        />
+      )}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-tooltip" role="status" data-testid="color-sample-loupe"
         style={{ left: Math.max(8, Math.min(size.width - 240, colorPick.x + 16)), top: Math.max(8, Math.min(size.height - 78, colorPick.y + 18)) }}>
         <div className="canvas-color-grid" style={{ gridTemplateColumns: `repeat(${colorPick.span}, 1fr)`, gridTemplateRows: `repeat(${colorPick.span}, 1fr)` }}>
@@ -5944,6 +6022,19 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 )
               })}
             </g>
+          )}
+          {activeCropNode && interactiveCropBox && (
+            <InteractiveCropSvg
+              node={activeCropNode}
+              world={worldMatrix(state.doc, activeCropNode.id)}
+              zoom={zoom}
+              box={interactiveCropBox}
+              onChange={setInteractiveCropBox}
+              screenToWorldPoint={(clientX, clientY) => {
+                const r = host.current?.getBoundingClientRect()
+                return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
+              }}
+            />
           )}
           {cropRect && drag.current?.kind === 'crop' && drag.current.node && state.doc.nodes[drag.current.node.id] && (
             <g

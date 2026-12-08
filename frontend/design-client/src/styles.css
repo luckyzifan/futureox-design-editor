@@ -922,6 +922,104 @@ main {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.image-fill-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+  padding: 2px;
+  margin: 6px 0;
+  border-radius: 6px;
+  background: var(--workspace-surface-subtle, #f1f3f5);
+}
+.image-fill-mode-bar button {
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--workspace-muted, #5f6672);
+  font-size: 11px;
+  cursor: pointer;
+}
+.image-fill-mode-bar button[aria-pressed='true'] {
+  background: var(--workspace-surface, #ffffff);
+  color: var(--workspace-text, #1a1d24);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.interactive-crop-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 72px;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(24, 26, 32, 0.92);
+  color: #ffffff;
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  white-space: nowrap;
+}
+.interactive-crop-bar button {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 5px;
+  background: transparent;
+  color: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+}
+.interactive-crop-bar button.crop-apply-btn {
+  border-color: #0d99ff;
+  background: #0d99ff;
+  font-weight: 600;
+}
+.place-image-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 23;
+  cursor: crosshair;
+}
+.place-image-preview-rect {
+  position: absolute;
+  border: 1.5px dashed #0d99ff;
+  background: rgba(13, 153, 255, 0.12);
+  pointer-events: none;
+}
+.place-image-cursor {
+  position: absolute;
+  width: 68px;
+  height: 68px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+.place-image-cursor img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 5px;
+  display: block;
+}
+.place-image-badge {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: #0d99ff;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .stop-row {
   display: flex;
   gap: 5px;
