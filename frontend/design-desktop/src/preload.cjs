@@ -283,6 +283,7 @@ contextBridge.exposeInMainWorld(
     scanCatalogDirectory: (value) => invoke('catalog-scan', value),
     openCatalogFile: (value) => invoke('catalog-open', value),
     openDocument: () => invoke('open'),
+    openFileDialog: () => invoke('open-file-dialog'),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
@@ -359,7 +360,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'export-all-assets', 'export-png', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',

@@ -466,7 +466,7 @@
 .editor-shell[data-ui-mode="figma"].chrome-hide-inspector .canvas-workspace .canvas-panel-toggle.right {
   opacity: 1;
 }
-.editor-shell[data-ui-mode="figma"] .canvas-workspace .kernel-status:not(.error) {
+.editor-shell[data-ui-mode="figma"]:not([data-cpu-only="true"]) .canvas-workspace .kernel-status:not(.error) {
   opacity: 0;
   pointer-events: none;
 }
