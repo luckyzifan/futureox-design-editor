@@ -117,6 +117,12 @@ test('bounded journal coalesces only existing replacements and preserves structu
   expect(snapshots.canFork('interaction', initial)).toBe(false)
   expect(snapshots.canFork('interaction', JSON.stringify({...doc,nodes:{[b.id]:b,[a.id]:a}}))).toBe(true)
   snapshots.loaded('canvas', initial)
+  snapshots.beginPatch('canvas', JSON.stringify({ transforms: { [a.id]: [1, 0, 0, 1, 15, 25] } }))()
+  expect(snapshots.canFork('interaction', JSON.stringify({
+    ...doc,
+    nodes: { ...doc.nodes, [a.id]: { ...a, transform: [1, 0, 0, 1, 15, 25] } },
+  }))).toBe(true)
+  snapshots.loaded('canvas', initial)
   for (let i = 0; i < 257; i++) snapshots.beginPatch('canvas', '{"nodes":{},"fields":{}}')()
   expect(snapshots.canFork('interaction', initial)).toBe(false)
   snapshots.loaded('canvas', initial)

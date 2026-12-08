@@ -22,11 +22,15 @@ jobs:
           node-version: '24'
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
+      - name: Check vendored ICC numeric patch and license coverage
+        run: |
+          python3 design-studio/scripts/check-moxcms-patch.py
+          node scripts/check-license-coverage.mjs >/dev/null
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/opensource-prep.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs
       - name: Run zero-dependency kernel policy and diagnostics contracts
         working-directory: frontend/design-client
-        run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs
+        run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-policy.test.ts src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs
       - name: Run MCP adapter syntax and unit tests
         working-directory: frontend/design-mcp
         run: npm run check && npm test
@@ -139,3 +143,119 @@ jobs:
       - name: Build the production kernel bindings
         working-directory: frontend/design-client
         run: npm exec --yes --package=bun@1.4.0 -- bun run build:kernel
+      - name: Typecheck client sources and run renderer contracts on Windows
+        working-directory: frontend/design-client
+        shell: pwsh
+        run: |
+          npm exec --yes --package=bun@1.4.0 -- bun run typecheck
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm exec --yes --package=bun@1.4.0 -- bun run test:renderer-contracts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  rust-workspace-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build and SQLite prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfreetype-dev sqlite3 unzip
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            design-studio/target
+          key: ${{ runner.os }}-rust-1.99.1-${{ hashFiles('design-studio/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.99.1-
+      - name: Check all workspace targets
+        run: cargo check --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml --workspace --all-targets
+      - name: Run splash-glyph, design-agent, desktop-backend, and non-GPU shader/tile-cache suites
+        run: |
+          cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p splash-glyph
+          cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-agent
+          cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-desktop-backend -- --test-threads=2
+          cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-gpu
+      - name: Run design-kernel unit and integration suites
+        run: |
+          cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib -- --test-threads=2 --skip font::tests::youliao_underline_matches_fig_decoration_rect
+          cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --tests -- --test-threads=2 --skip real_fig_shared_prepare_keeps_per_tile_scene_bytes --skip persistent_worker_pool_beats_cold_thread_scope_dispatch_latency
+
+  client-vitest-and-desktop-posix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install native helper and Bun prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfreetype-dev sqlite3 python3
+          npm install -g bun@1.4.0
+          bun --version
+      - name: Install the pinned Rust toolchain and WASM target
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.99.1
+          rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            design-studio/target
+          key: ${{ runner.os }}-wasm-1.99.1-0.2.130-${{ hashFiles('design-studio/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-wasm-1.99.1-0.2.130-
+      - name: Ensure pinned wasm-bindgen CLI
+        run: |
+          if ! wasm-bindgen --version 2>/dev/null | grep -q '0.2.130'; then
+            cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          fi
+      - name: Install locked frontend dependencies
+        run: |
+          bun install --cwd frontend/design-client --frozen-lockfile
+          bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Build host sidecar helpers and production WASM kernel bindings
+        run: |
+          cargo metadata --locked --format-version 1 --manifest-path design-studio/Cargo.toml >/dev/null
+          cargo build --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-agent -p futureox-design-kernel --bin design-prepare
+          bun run --cwd frontend/design-client build:kernel
+      - name: Run client TypeScript typecheck, Node contracts, and Vitest domain suites
+        run: |
+          bun run --cwd frontend/design-client typecheck
+          bun run --cwd frontend/design-client test:render-contracts
+          bun run --cwd frontend/design-client test:node-entries
+          bun run --cwd frontend/design-client test:renderer-contracts
+          (cd frontend/design-client && node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-policy.test.ts scripts/sketch-native-migrate.test.mjs)
+          ./test-high-zoom.sh
+          ./test-new-features.sh
+          node scripts/run-regression-suite.mjs --stage=client-domain-vitest
+      - name: Run POSIX Electron host suites and native64-vs-WASM preparation parity
+        working-directory: frontend/design-desktop
+        run: |
+          npm run build:host
+          DESIGN_AGENT_BIN="$GITHUB_WORKSPACE/design-studio/target/desktop-dev/futureox-design-agent" npm test
+          DESIGN_PREPARE_BINARY="$GITHUB_WORKSPACE/design-studio/target/desktop-dev/design-prepare" npm run test:preparation
