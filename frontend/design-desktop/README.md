@@ -235,7 +235,10 @@ export, readback or reference path.
 ### Experimental frame slot transport
 
 `CORE_FRAME_TRANSPORT=shm` is an experimental, host-owned opt-in that is off by
-default; unset and every other value keep the current behaviour. It applies only
+default; unset and every other value keep the current behaviour. It is a
+file-backed slot rather than a cross-process `mmap`: the renderer crate forbids
+unsafe code and memmap2's file mappings are unsafe constructors. The win is
+removing the per-frame stdout pipe and JSON base64 hop, not zero-copy pixels. It applies only
 when the bridge also runs the correlated `frb1` protocol
 (`CORE_NATIVE_RENDER_PROTOCOL=frb1`); under `json` it is ignored with one warning.
 
@@ -247,9 +250,9 @@ For each spawn the host creates a `futureox-shm-*` directory under the OS temp
 directory with a preallocated 48 MiB `frame.rgba` and passes `--frame-shm <path>`.
 The renderer only opens that file (read/write, never create or truncate): a
 missing, relative, non-regular or undersized slot is a startup error. A frame
-reply is written to slot offset 0 and flushed before stdout carries a 12-byte
-`FRS1` header (metadata length, pixel length) plus metadata; no pixels cross
-stdout. `loaded`, `stats` and `error` replies keep the `FRB1` wire. The bridge
+reply is written to slot offset 0 before stdout carries a 12-byte `FRS1` header
+(metadata length, pixel length) plus metadata; no pixels cross stdout. The host
+reads through the same OS file cache, so no per-frame fsync is performed. `loaded`, `stats` and `error` replies keep the `FRB1` wire. The bridge
 keeps exactly one request pending, so one serial slot is sufficient, and the
 host removes the directory after the child exits (retrying on Windows).
 

@@ -64,10 +64,11 @@ pub fn emit(out: &mut impl Write, protocol: Protocol, mut reply: Reply, correlat
     header[4..8].copy_from_slice(&(envelope.metadata.len() as u32).to_le_bytes()); header[8..12].copy_from_slice(&(rgba.len() as u32).to_le_bytes());
     out.write_all(&header).and_then(|()| out.write_all(&envelope.metadata)).and_then(|()| out.write_all(rgba)).and_then(|()| out.flush()).map_err(|e| e.to_string())
 }
-/// `emit` plus the opt-in slot: a frame stores its pixels at offset 0, flushes,
-/// and only then writes an FRS1 header (metadata length and pixel length) so
-/// the host reads the slot after the authorising header arrives. Control
-/// replies keep the FRB1 wire. `None` is byte-identical to `emit`.
+/// `emit` plus the opt-in slot: a frame stores its pixels at offset 0 and only
+/// then writes an FRS1 header (metadata length and pixel length) so the host
+/// reads the slot after the authorising header arrives. Visibility comes from
+/// the OS file cache, not an fsync. Control replies keep the FRB1 wire. `None`
+/// is byte-identical to `emit`.
 pub fn emit_with_shm(out: &mut impl Write, protocol: Protocol, mut reply: Reply, correlation: Option<&Correlation>, shm: Option<&mut FrameShm>) -> Result<(), String> {
     let Some(shm) = shm else { return emit(out, protocol, reply, correlation) };
     if protocol != Protocol::Frb1 { return Err("Frame shared memory requires the frb1 protocol".into()); }
@@ -76,7 +77,7 @@ pub fn emit_with_shm(out: &mut impl Write, protocol: Protocol, mut reply: Reply,
     let rgba = reply.rgba.as_deref().unwrap_or_default();
     if envelope.frame {
         // The Electron bridge keeps exactly one request pending, so the single
-        // slot is never concurrent; the flush completes before stdout.
+        // slot is never concurrent; the write completes before stdout.
         shm.write_frame(rgba)?;
     }
     let mut header = [0_u8; 12]; header[..4].copy_from_slice(if envelope.frame { FRS1 } else { FRB1 });

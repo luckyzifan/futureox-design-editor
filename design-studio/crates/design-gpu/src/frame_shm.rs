@@ -1,13 +1,14 @@
 //! Opt-in shared frame slot (FRS1): the Electron host pre-creates one
-//! fixed-size file, the renderer stores raw RGBA at offset 0, flushes, and only
-//! then writes the pixel-free stdout reply. Off by default; the batch path and
-//! the default FRB1 serve path never open a slot.
+//! fixed-size file, the renderer stores raw RGBA at offset 0, and only then
+//! writes the pixel-free stdout reply. Off by default; the batch path and the
+//! default FRB1 serve path never open a slot.
 //!
 //! The slot is a pre-allocated file written with positioned I/O rather than a
 //! `memmap2` mapping: this crate is `#![forbid(unsafe_code)]` and every
-//! file-backed memmap2 constructor is an `unsafe fn`. The observable contract
-//! is unchanged: pixels live at offset 0, and the data reaches the filesystem
-//! (`sync_data`) before the stdout header that authorises the host to read it.
+//! file-backed memmap2 constructor is an `unsafe fn`. The contract is only
+//! cross-process visibility, not crash durability: once `write_all` returns,
+//! the bytes are in the OS file cache and the host's read sees them, so no
+//! `fsync` is paid per frame.
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
@@ -55,9 +56,11 @@ impl FrameShm {
         self.len
     }
 
-    /// Store one already-validated frame at offset 0 and flush it. The caller
-    /// writes the FRS1 header only after this returns, and the bridge keeps one
-    /// request in flight, so a single slot needs no handshake.
+    /// Store one already-validated frame at offset 0. The caller writes the
+    /// FRS1 header only after this returns, and the bridge keeps one request in
+    /// flight, so a single slot needs no handshake. The write ends in the OS
+    /// file cache, which is what the host reads; durability is deliberately not
+    /// requested because an fsync per frame would defeat the transport.
     pub fn write_frame(&mut self, rgba: &[u8]) -> Result<(), String> {
         if rgba.is_empty() || rgba.len() as u64 > self.len {
             return Err("Frame shared memory slot is too small".into());
@@ -65,7 +68,6 @@ impl FrameShm {
         self.file
             .seek(SeekFrom::Start(0))
             .and_then(|_| self.file.write_all(rgba))
-            .and_then(|()| self.file.sync_data())
             .map_err(|error| format!("Frame shared memory write failed: {error}"))
     }
 }
