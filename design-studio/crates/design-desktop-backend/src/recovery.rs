@@ -191,7 +191,7 @@ impl RecoveryStore {
             {
                 continue;
             }
-            if fs::rename(&path, &dest).is_err() {
+            if storage::rename_with_retry(&path, &dest).is_err() {
                 continue;
             }
             // The temporary snapshot was already synced. Make the rename durable

@@ -171,7 +171,7 @@ pub(super) fn write(path: &Path, mut saved: Saved) -> Option<()> {
         f.write_all(&payload).ok()?;
         f.flush().ok()?;
         drop(f);
-        fs::rename(&tmp, path).ok()?;
+        crate::storage::rename_with_retry(&tmp, path).ok()?;
         Some(())
     })();
     if result.is_none() {
