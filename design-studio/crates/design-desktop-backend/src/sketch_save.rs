@@ -110,15 +110,14 @@ fn save_with_hooks(
     drop(file);
     before_publish()?;
     cancelled(cancel)?;
-    // std::fs::rename can overwrite a racing target. A same-directory hard link
-    // is atomic create-if-absent; FAT/exFAT/SMB fall back to a create_new
-    // reservation plus rename so saves still succeed without hard links.
+    // Publish only after the complete file is durable and the destination is
+    // still free. The Windows move fallback may consume the temporary file.
     crate::storage::publish_new_file(&temp.0, path).map_err(
         |_| "Sketch destination appeared or atomic publication failed; existing file retained",
     )?;
     let cleanup = match fs::remove_file(&temp.0) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     };
     let flushed = sync(parent);

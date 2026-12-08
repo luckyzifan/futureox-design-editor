@@ -132,7 +132,9 @@ pub(crate) fn normalized_path(path: &Path) -> Result<PathBuf> {
             "Parent must be a directory",
         ));
     }
-    let path = normalize_long_path(&parent.join(name));
+    let path = parent.join(name);
+    #[cfg(windows)]
+    let path = normalize_long_path(&path);
     checked_metadata(&path)?;
     Ok(path)
 }
@@ -376,9 +378,18 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn replace_file(temporary: &Path, target: &Path) -> Result<()> {
-    replace_file_with(temporary, target, |a, b| fs::rename(a, b), replace_backoff)
+    #[cfg(windows)]
+    {
+        replace_file_with(temporary, target, |a, b| fs::rename(a, b), replace_backoff)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(temporary, target)
+            .map_err(|error| BackendError::io("Cannot replace file; original retained", error))
+    }
 }
 
+#[cfg(any(windows, test))]
 fn replace_file_with<R>(
     temporary: &Path,
     target: &Path,
@@ -397,10 +408,8 @@ where
 }
 
 /// Publish a fully-written temporary file at a destination that must not
-/// already exist. A same-directory hard link is atomic create-if-absent, but
-/// FAT/exFAT/SMB do not support it; on Windows, reserve the name with
-/// create_new and atomically rename over our own empty placeholder. A racing
-/// writer still wins with AlreadyExists and is never overwritten.
+/// already exist. Windows can fall back to a same-directory move without
+/// replace or copy permissions when a hard link is unavailable.
 pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> {
     match fs::hard_link(temporary, path) {
         Ok(()) => Ok(()),
@@ -408,18 +417,8 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
         Err(_error) => {
             #[cfg(windows)]
             {
-                let placeholder = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)?;
-                drop(placeholder);
-                match rename_with_retry(temporary, path) {
-                    Ok(()) => Ok(()),
-                    Err(rename_error) => {
-                        let _ = fs::remove_file(path);
-                        Err(rename_error)
-                    }
-                }
+                rename_with_retry_inner(temporary, path, move_new_windows, replace_backoff)
+                    .map_err(|(_, error)| error)
             }
             #[cfg(not(windows))]
             {
@@ -429,11 +428,43 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
     }
 }
 
+#[cfg(windows)]
+fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+
+    fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = normalize_long_path(path).as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid file path",
+            ));
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+
+    let from = wide_path(from)?;
+    let to = wide_path(to)?;
+    // Both UTF-16 buffers remain valid through the call. Zero flags preserve
+    // create-if-absent semantics and prohibit cross-volume copying.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// `\\?\` normalization for absolute local paths on Windows.
 ///
 /// Windows resolves paths longer than `MAX_PATH` only through extended-length
 /// prefixes (`\\?\` for drive paths and `\\?\UNC\` for network shares).
 /// Relative, drive-relative, and already-verbatim paths are returned unchanged.
+#[cfg(any(windows, test))]
 pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
     #[cfg(not(windows))]
     {
@@ -703,6 +734,28 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&destination).unwrap(), b"payload");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_move_publication_leaves_existing_files_and_unused_source_intact() {
+        let root = std::env::temp_dir().join(format!("forma-move-new-test-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source");
+        let destination = root.join("destination.fd");
+        fs::write(&source, b"complete file").unwrap();
+        fs::write(&destination, b"existing file").unwrap();
+        assert_eq!(
+            move_new_windows(&source, &destination).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"complete file");
+        assert_eq!(fs::read(&destination).unwrap(), b"existing file");
+        fs::remove_file(&destination).unwrap();
+        move_new_windows(&source, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"complete file");
+        assert!(!source.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

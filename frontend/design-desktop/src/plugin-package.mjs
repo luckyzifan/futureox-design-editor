@@ -216,7 +216,7 @@ export function createPluginCatalogWatcher(profile, refresh) {
         try {
           const watcher = watch(folder, { persistent: false }, (event, name) => {
             if (folder !== profile && event === 'rename' && isWatchedFolderSelfRename(folder, name)) {
-              if (watchers.get(folder) === watcher) watchers.delete(folder)
+              if (process.platform !== 'win32' || watchers.get(folder) === watcher) watchers.delete(folder)
               watcher.close()
             }
             const isPluginsDir = name == null || (process.platform === 'win32'
@@ -229,7 +229,7 @@ export function createPluginCatalogWatcher(profile, refresh) {
             if (watchers.get(folder) !== watcher) return
             watchers.delete(folder)
             watcher.close()
-            if (folder !== profile) changed()
+            if (process.platform === 'win32' && folder !== profile) changed()
           })
         } catch { /* The catalog can still refresh when the panel opens. */ }
       }

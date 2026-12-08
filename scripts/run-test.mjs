@@ -9,7 +9,7 @@ import { createTestScratch, detachedTestProcess, stopTestTree } from './lib/test
 const usage = 'Usage: node scripts/run-test.mjs [--worktree=<name>=<revision>]... -- <command> [args...]'
 const git = promisify(execFile)
 const args = process.argv.slice(2)
-const worktreeKey = value => (process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value))
+const worktreeKey = value => (process.platform === 'win32' ? resolve(value).toLowerCase() : value)
 
 async function run() {
   if (args.length === 1 && args[0] === '--help') {
