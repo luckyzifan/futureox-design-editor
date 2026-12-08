@@ -6,10 +6,42 @@ import type { Editor } from './engine'
 import type { DesktopSession } from './desktop-session'
 import { desktopBridge, type LocalPeer, type WorkspaceDocument } from './desktop'
 import { followLabel, localLinkStatus, localWindowTitle, useProfessionalDialogText } from './professional-dialog-messages'
+
+export function sameLocalPeers(a: readonly LocalPeer[], b: readonly LocalPeer[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i], right = b[i]
+    if (
+      left.id !== right.id ||
+      left.name !== right.name ||
+      left.documentId !== right.documentId ||
+      left.pageId !== right.pageId ||
+      left.view[0] !== right.view[0] ||
+      left.view[1] !== right.view[1] ||
+      left.view[2] !== right.view[2] ||
+      (left.cursor === null) !== (right.cursor === null) ||
+      (left.cursor !== null && right.cursor !== null &&
+        (left.cursor[0] !== right.cursor[0] || left.cursor[1] !== right.cursor[1])) ||
+      left.selection.length !== right.selection.length
+    ) {
+      return false
+    }
+    for (let j = 0; j < left.selection.length; j++) {
+      if (left.selection[j] !== right.selection[j]) return false
+    }
+  }
+  return true
+}
+
 export function useLocalWindows(editor: Editor, session: DesktopSession | undefined, ready: boolean) {
   const [peers, setPeers] = useState<LocalPeer[]>([]),
     [error, setError] = useState(''),
     [following, setFollowing] = useState<string | null>(null)
+  const peersRef = useRef(peers)
+  peersRef.current = peers
+  const errorRef = useRef(error)
+  errorRef.current = error
   const followingRef = useRef(following)
   followingRef.current = following
   useEffect(() => {
@@ -73,8 +105,14 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         viewHash = result.viewHash
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
-        setPeers(result.peers)
-        setError('')
+        if (!sameLocalPeers(peersRef.current, result.peers)) {
+          peersRef.current = result.peers
+          setPeers(result.peers)
+        }
+        if (errorRef.current !== '') {
+          errorRef.current = ''
+          setError('')
+        }
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
         if (stopped) return
@@ -91,7 +129,11 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         else if (followingRef.current && !follow) setFollowing(null)
       } catch (e) {
         if (!stopped) {
-          setError(String(e))
+          const nextError = String(e)
+          if (errorRef.current !== nextError) {
+            errorRef.current = nextError
+            setError(nextError)
+          }
           viewHash = ''
         }
       } finally {

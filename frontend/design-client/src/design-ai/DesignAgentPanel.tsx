@@ -51,7 +51,14 @@ import {
   type PermissionMode,
 } from './slash-commands'
 import { lintDesignDocument } from './design-linter'
-import { DEFAULT_CRITIQUE_THRESHOLD, seedCritiqueFromLinter } from './critique-ratchet'
+import {
+  createCritiqueRatchet,
+  DEFAULT_CRITIQUE_THRESHOLD,
+  DEFAULT_MAX_CRITIQUE_ROUNDS,
+  parsePanelistTags,
+  seedCritiqueFromLinter,
+  type CritiqueRatchet,
+} from './critique-ratchet'
 import { formatTokenCount } from './provider-presets'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
@@ -495,14 +502,27 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     if (cmd.name === 'jury') {
+      const resetRequested = parsed.args.trim().toLowerCase() === 'reset'
+      if (
+        resetRequested ||
+        juryRatchetRef.current?.docId !== snapshot.doc.id ||
+        juryRatchetRef.current.ratchet.rounds().length >= DEFAULT_MAX_CRITIQUE_ROUNDS
+      ) {
+        juryRatchetRef.current = {
+          docId: snapshot.doc.id,
+          ratchet: createCritiqueRatchet<{ version: number }>(),
+        }
+      }
       const report = lintDesignDocument(snapshot.doc, {
         pageId: page?.id,
         nodeIds: snapshot.selection.length > 0 ? snapshot.selection : undefined,
       })
       const seeded = seedCritiqueFromLinter(report)
+      const decision = juryRatchetRef.current.ratchet.recordRound(seeded, { version: snapshot.version })
+      const scoreText = (decision.composite ?? report.score).toFixed(1)
       pushSystemCard({
-        title: `Design Jury 基线评分：${report.score.toFixed(1)} / 10（达标线 ${DEFAULT_CRITIQUE_THRESHOLD.toFixed(1)}）`,
-        subtitle: '已按 40% 视觉批判 / 20% 品牌 / 20% 无障碍 / 20% 文案 生成客观初审，后续对话可直接围绕失分项迭代。',
+        title: `Design Jury 第 ${decision.round}/${decision.maxRounds} 轮：${scoreText} / 10（达标线 ${DEFAULT_CRITIQUE_THRESHOLD.toFixed(1)} · ${decision.status.toUpperCase()}）`,
+        subtitle: `${decision.reason}（可输入 /jury 继续记录下一轮评审，或 /jury reset 重置轮次）`,
         items: seeded.entries.map(e => ({
           label: e.role,
           badge: e.score !== null ? `${e.score.toFixed(1)} / 10` : 'N/A',
@@ -906,6 +926,33 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           persistCurrentSession(updated, nextUsage)
           return updated
         })
+        if (result.ok && result.text.includes('<PANELIST')) {
+          const parsedPanelists = parsePanelistTags(result.text)
+          if (parsedPanelists.entries.length > 0) {
+            const currentDocId = editor.state.doc.id
+            if (
+              juryRatchetRef.current?.docId !== currentDocId ||
+              juryRatchetRef.current.ratchet.rounds().length >= DEFAULT_MAX_CRITIQUE_ROUNDS
+            ) {
+              juryRatchetRef.current = {
+                docId: currentDocId,
+                ratchet: createCritiqueRatchet<{ version: number }>(),
+              }
+            }
+            const decision = juryRatchetRef.current.ratchet.recordRound(parsedPanelists, {
+              version: editor.state.version,
+            })
+            pushSystemCard({
+              title: `Design Jury 第 ${decision.round}/${decision.maxRounds} 轮：${decision.composite !== null ? `${decision.composite.toFixed(1)} / 10` : 'DEGRADED'}（${decision.status.toUpperCase()}）`,
+              subtitle: decision.reason,
+              items: parsedPanelists.entries.map(e => ({
+                label: e.role,
+                badge: e.score !== null ? `${e.score.toFixed(1)} / 10` : 'N/A',
+                detail: e.issues.length > 0 ? e.issues.slice(0, 2).join('；') : e.summary,
+              })),
+            })
+          }
+        }
       } catch (failure) {
         if (ticket !== generation.current) return
         const msg = failure instanceof Error ? failure.message : '设计助手失败'
@@ -979,6 +1026,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   }, [busy, pendingQueue, send])
 
   const appliedTarget = useRef<AgentTargetDetail | null>(null)
+  const juryRatchetRef = useRef<{ docId: string; ratchet: CritiqueRatchet<{ version: number }> } | null>(null)
   useEffect(() => {
     if (!initial?.pageId || appliedTarget.current === initial) return
     appliedTarget.current = initial

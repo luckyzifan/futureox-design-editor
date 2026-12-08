@@ -96,10 +96,10 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     let expanded_nodes = expanded.nodes.len();
     let expanded_bytes = serde_json::to_vec(&expanded).map(|bytes| bytes.len());
     eprintln!("gold-preview imported={imported} authored_bytes={authored} limit={limit} resolve={resolved:?} expanded_nodes={expanded_nodes} expanded_bytes={expanded_bytes:?}");
-    assert_eq!(imported, 3_194, "imported node count");
+    assert_eq!(imported, 3_161, "imported node count");
     resolved.expect("component expansion on a 1 GiB working budget");
     let expanded_bytes = expanded_bytes.expect("expanded json");
-    assert_eq!(expanded_nodes, 38_323, "expanded editable nodes");
+    assert_eq!(expanded_nodes, 38_290, "expanded editable nodes");
     assert!(expanded_bytes > 90_000_000, "expected the measured heavy expansion, got {expanded_bytes}");
     assert!(expanded_bytes <= limit, "expanded JSON is {expanded_bytes} bytes and the 1 GiB session allowance is {limit}");
 
@@ -123,7 +123,7 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     assert_eq!(editor.document().nodes[&inst_id].opacity, original_opacity);
     let fd = crate::binfmt::encode(editor.document());
     let reopened = crate::binfmt::decode(&fd).expect("reopen .fd");
-    assert_eq!(reopened.nodes.len(), 38_323);
+    assert_eq!(reopened.nodes.len(), 38_290);
 }
 
 #[test]

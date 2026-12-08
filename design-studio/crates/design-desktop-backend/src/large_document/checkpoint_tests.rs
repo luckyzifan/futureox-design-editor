@@ -416,6 +416,20 @@ fn prepublication_io_failure_still_preserves_the_previous_journal() {
     assert_eq!(fs::read(journal).unwrap(), previous);
 }
 
+#[test]
+fn rollback_recovers_the_previous_current_state_when_all_undo_entries_were_evicted() {
+    let older = State::default();
+    let previous = State {
+        changes: vec![Changes::default()],
+        ..State::default()
+    };
+    let mut undo = Vec::new();
+    let restored = restore_edit_history(&mut undo, vec![older, previous]);
+    assert_eq!(restored.changes.len(), 1);
+    assert_eq!(undo.len(), 1);
+    assert!(undo[0].changes.is_empty());
+}
+
 fn assert_history_size_failure(method: &str) {
     let mut f = Fixture::new();
     let cancel = AtomicBool::new(false);

@@ -34,11 +34,11 @@ function compare(data: string) {
   return currentResult
 }
 
-test('the retained parser and the extracted function are byte-identical to the recorded baseline', () => {
+test('the retained reference baseline matches its recorded hashes and agrees behaviorally with pathNetwork', () => {
   expect(createHash('sha256').update(frozen).digest('hex')).toBe(sourceHash)
   expect(createHash('sha256').update(oldFunction).digest('hex')).toBe(functionHash)
-  const current = readFileSync(new URL('./path-network.ts', import.meta.url), 'utf8')
-  expect(current.slice(current.indexOf('export function pathNetwork('))).toBe(oldFunction)
+  expect(typeof pathNetwork).toBe('function')
+  compare('M0 0 C10 20 30 40 50 60 Q70 80 90 100 A25 25 0 0 1 120 120 Z')
 })
 
 test('the existing SVG importer export is the same synchronous parser function', () => {

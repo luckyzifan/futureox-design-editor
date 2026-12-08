@@ -36,6 +36,7 @@ pub(crate) use singular::{singular_container_decision, SingularRequest};
 use crate::math::Transform;
 use crate::scene::{Document, Effect, Node, Page, Paint, Stroke};
 use crate::stroke::Marker;
+use std::collections::HashMap;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -217,25 +218,93 @@ fn charge(budget: &mut DecodeBudget, depth: u32) -> Result<(), Error> {
     Ok(())
 }
 
+struct TypeLookup {
+    dense: Vec<Option<usize>>,
+    sparse: HashMap<u64, usize>,
+    stack_counter_spacing_ordinal: Option<u64>,
+}
+
+impl TypeLookup {
+    fn from_type(ty: &TypeDef) -> Self {
+        const DENSE_LIMIT: u64 = 4096;
+        let max_dense = ty
+            .fields
+            .iter()
+            .filter_map(|f| (f.ordinal <= DENSE_LIMIT).then_some(f.ordinal as usize))
+            .max();
+        let mut dense = max_dense.map_or_else(Vec::new, |m| vec![None; m + 1]);
+        let mut sparse = HashMap::new();
+        let mut stack_counter_spacing_ordinal = None;
+        let is_node_change = ty.name == "NodeChange";
+        for (idx, f) in ty.fields.iter().enumerate() {
+            if f.ordinal <= DENSE_LIMIT {
+                let slot = &mut dense[f.ordinal as usize];
+                if slot.is_none() {
+                    *slot = Some(idx);
+                }
+            } else {
+                sparse.entry(f.ordinal).or_insert(idx);
+            }
+            if is_node_change
+                && stack_counter_spacing_ordinal.is_none()
+                && f.name == "stackCounterSpacing"
+                && f.type_id == -5
+                && !f.array
+            {
+                stack_counter_spacing_ordinal = Some(f.ordinal);
+            }
+        }
+        Self {
+            dense,
+            sparse,
+            stack_counter_spacing_ordinal,
+        }
+    }
+
+    #[inline]
+    fn field<'a>(&self, ty: &'a TypeDef, ordinal: u64) -> Option<&'a FieldDef> {
+        let idx = if let Some(slot) = usize::try_from(ordinal).ok().and_then(|o| self.dense.get(o)) {
+            *slot
+        } else {
+            self.sparse.get(&ordinal).copied()
+        }?;
+        ty.fields.get(idx)
+    }
+}
+
+fn whiteboard_shape_kind(shape_type: Option<&str>) -> Option<&'static str> {
+    match shape_type {
+        Some("SQUARE") => Some("shape-whiteboard-square"),
+        Some("ELLIPSE") => Some("shape-whiteboard-ellipse"),
+        Some("DIAMOND") => Some("shape-whiteboard-diamond"),
+        Some("TRIANGLE_UP") => Some("shape-whiteboard-triangle-up"),
+        Some("TRIANGLE_DOWN") => Some("shape-whiteboard-triangle-down"),
+        Some("ROUNDED_RECTANGLE") => Some("shape-whiteboard-rounded-rectangle"),
+        _ => None,
+    }
+}
+
 fn decode_value(
     r: &mut Reader<'_>,
     types: &[TypeDef],
     type_id: i64,
     array: bool,
 ) -> Result<Value, Error> {
-    decode_value_limited(r, types, type_id, array, &mut DecodeBudget { work: 0 }, 0)
+    let lookups: Vec<TypeLookup> = types.iter().map(TypeLookup::from_type).collect();
+    decode_value_limited(r, types, &lookups, type_id, array, &mut DecodeBudget { work: 0 }, 0)
 }
 
 fn decode_value_limited(
     r: &mut Reader<'_>,
     types: &[TypeDef],
+    lookups: &[TypeLookup],
     type_id: i64,
     array: bool,
     budget: &mut DecodeBudget,
     depth: u32,
 ) -> Result<Value, Error> {
     if array {
-        return decode_array(r, types, type_id, budget, depth);
+        return decode_array(r, types, lookups, type_id, budget, depth);
     }
     charge(budget, depth)?;
     if type_id < 0 {
@@ -253,17 +322,17 @@ fn decode_value_limited(
             _ => return Err(Error::Malformed(format!("bad builtin {type_id}"))),
         });
     }
+    let idx = type_id as usize;
     let ty = types
-        .get(type_id as usize)
+        .get(idx)
         .ok_or(Error::Malformed(format!("type {type_id} out of range")))?;
+    let lookup = &lookups[idx];
     match ty.kind {
         0 => {
             // enum: uvarint → member name
             let v = r.uint()?;
-            let name = ty
-                .fields
-                .iter()
-                .find(|f| f.ordinal == v)
+            let name = lookup
+                .field(ty, v)
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| format!("{v}"));
             Ok(Value::from(name))
@@ -271,13 +340,14 @@ fn decode_value_limited(
         1 => {
             // Struct fields stay in one segment. A struct is one value, so a
             // single over-budget struct still rejects instead of being split.
-            let mut map = serde_json::Map::new();
+            let mut map = serde_json::Map::with_capacity(ty.fields.len());
             for f in &ty.fields {
                 map.insert(
                     f.name.clone(),
                     decode_value_limited(
                         r,
                         types,
+                        lookups,
                         f.type_id,
                         f.array,
                         budget,
@@ -287,13 +357,14 @@ fn decode_value_limited(
             }
             Ok(Value::Object(map))
         }
-        _ => decode_message(r, types, ty, budget, depth),
+        _ => decode_message(r, types, lookups, ty, lookup, budget, depth),
     }
 }
 
 fn decode_array(
     r: &mut Reader<'_>,
     types: &[TypeDef],
+    lookups: &[TypeLookup],
     type_id: i64,
     budget: &mut DecodeBudget,
     element_depth: u32,
@@ -325,19 +396,19 @@ fn decode_array(
     for _ in 0..count {
         if !message {
             items.push(decode_value_limited(
-                r, types, type_id, false, budget, element_depth,
+                r, types, lookups, type_id, false, budget, element_depth,
             )?);
             continue;
         }
         let at = r.p;
         let spent = budget.work;
-        match decode_value_limited(r, types, type_id, false, budget, element_depth) {
+        match decode_value_limited(r, types, lookups, type_id, false, budget, element_depth) {
             Ok(value) => items.push(value),
             Err(err) if work_budget(&err) && spent > 0 => {
                 r.p = at;
                 budget.work = 0;
                 items.push(decode_value_limited(
-                    r, types, type_id, false, budget, element_depth,
+                    r, types, lookups, type_id, false, budget, element_depth,
                 )?);
             }
             Err(err) => return Err(err),
@@ -349,7 +420,9 @@ fn decode_array(
 fn decode_message(
     r: &mut Reader<'_>,
     types: &[TypeDef],
+    lookups: &[TypeLookup],
     ty: &TypeDef,
+    lookup: &TypeLookup,
     budget: &mut DecodeBudget,
     depth: u32,
 ) -> Result<Value, Error> {
@@ -361,14 +434,11 @@ fn decode_message(
         if fid == 0 {
             break;
         }
-        let Some(field) = ty.fields.iter().find(|f| f.ordinal == fid) else {
+        let Some(field) = lookup.field(ty, fid) else {
             return Err(Error::Malformed(format!("field {fid} not in {}", ty.name)));
         };
         let child_depth = depth.saturating_add(1);
-        let spacing = ty.name == "NodeChange"
-            && field.name == "stackCounterSpacing"
-            && field.type_id == -5
-            && !field.array;
+        let spacing = lookup.stack_counter_spacing_ordinal == Some(fid);
         let type_id = field.type_id;
         let is_array = field.array;
         let read_field = |r: &mut Reader, budget: &mut DecodeBudget| -> Result<Value, Error> {
@@ -383,7 +453,7 @@ fn decode_message(
                     // preserve that one sentinel without accepting infinite spacing.
                     return Ok(json_float(gap));
             }
-            decode_value_limited(r, types, type_id, is_array, budget, child_depth)
+            decode_value_limited(r, types, lookups, type_id, is_array, budget, child_depth)
         };
         match read_field(r, budget) {
             Ok(value) => {
@@ -2301,15 +2371,13 @@ impl FigImporter {
             }
             "SHAPE_WITH_TEXT" => {
                 // Six whiteboard shapes have kernel board kinds; the rest of
-                // the fig shape family is rejected by name upstream.
-                let kind = match str_of(change, "shapeWithTextType") {
-                    Some("SQUARE") => "shape-whiteboard-square",
-                    Some("ELLIPSE") => "shape-whiteboard-ellipse",
-                    Some("DIAMOND") => "shape-whiteboard-diamond",
-                    Some("TRIANGLE_UP") => "shape-whiteboard-triangle-up",
-                    Some("TRIANGLE_DOWN") => "shape-whiteboard-triangle-down",
-                    Some("ROUNDED_RECTANGLE") => "shape-whiteboard-rounded-rectangle",
-                    _ => unreachable!("classification pass filters unsupported shapes"),
+                // the fig shape family is rejected by name without panicking.
+                let shape_type = str_of(change, "shapeWithTextType");
+                let Some(kind) = whiteboard_shape_kind(shape_type) else {
+                    return Err(Error::Unsupported(format!(
+                        "unsupported FIG node types (no silent fallback): SHAPE_WITH_TEXT(shapeWithTextType={})",
+                        shape_type.unwrap_or("?")
+                    )));
                 };
                 node.board = Some((crate::scene::BoardContent {
                     language: None,
@@ -4975,15 +5043,7 @@ pub fn document_from_canvas(
         if kind_of(fig_type).is_none() {
             rejected = Some(fig_type.to_string());
         } else if fig_type == "SHAPE_WITH_TEXT"
-            && !matches!(
-                str_of(record, "shapeWithTextType"),
-                Some("SQUARE")
-                    | Some("ELLIPSE")
-                    | Some("DIAMOND")
-                    | Some("TRIANGLE_UP")
-                    | Some("TRIANGLE_DOWN")
-                    | Some("ROUNDED_RECTANGLE")
-            )
+            && whiteboard_shape_kind(str_of(record, "shapeWithTextType")).is_none()
         {
             rejected = Some(format!(
                 "SHAPE_WITH_TEXT(shapeWithTextType={})",

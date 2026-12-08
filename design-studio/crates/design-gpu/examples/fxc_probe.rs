@@ -58,24 +58,32 @@ fn dump_hlsl(name: &str, source: &str) {
             return;
         }
     };
-    let mut text = String::new();
-    let options = naga::back::hlsl::Options {
-        binding_map: naga::back::hlsl::BindingMap::default(),
-        shader_model: naga::back::hlsl::ShaderModel::V5_1,
-        ..Default::default()
-    };
-    let pipeline_options = naga::back::hlsl::PipelineOptions { entry_point: None };
-    let mut writer = naga::back::hlsl::Writer::new(&mut text, &options, &pipeline_options);
-    match writer.write(&module, &info, None) {
-        Ok(_) => {
-            let _ = std::fs::create_dir_all(&dir);
-            let path = std::path::Path::new(&dir).join(format!("{name}.hlsl"));
-            match std::fs::write(&path, &text) {
-                Ok(()) => println!("[{name}] HLSL dump {} bytes -> {}", text.len(), path.display()),
-                Err(error) => println!("[{name}] HLSL dump write failed: {error}"),
+    #[cfg(target_os = "windows")]
+    {
+        let mut text = String::new();
+        let options = naga::back::hlsl::Options {
+            binding_map: naga::back::hlsl::BindingMap::default(),
+            shader_model: naga::back::hlsl::ShaderModel::V5_1,
+            ..Default::default()
+        };
+        let pipeline_options = naga::back::hlsl::PipelineOptions { entry_point: None };
+        let mut writer = naga::back::hlsl::Writer::new(&mut text, &options, &pipeline_options);
+        match writer.write(&module, &info, None) {
+            Ok(_) => {
+                let _ = std::fs::create_dir_all(&dir);
+                let path = std::path::Path::new(&dir).join(format!("{name}.hlsl"));
+                match std::fs::write(&path, &text) {
+                    Ok(()) => println!("[{name}] HLSL dump {} bytes -> {}", text.len(), path.display()),
+                    Err(error) => println!("[{name}] HLSL dump write failed: {error}"),
+                }
             }
+            Err(error) => println!("[{name}] HLSL dump skipped: {error:?} (override constants are specialized per pipeline)"),
         }
-        Err(error) => println!("[{name}] HLSL dump skipped: {error:?} (override constants are specialized per pipeline)"),
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (&dir, &module, &info);
+        println!("[{name}] HLSL dump skipped on non-Windows host");
     }
 }
 

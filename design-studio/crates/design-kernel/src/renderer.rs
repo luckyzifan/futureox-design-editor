@@ -8497,9 +8497,18 @@ impl Painter<'_> {
         let mut layer = self.allocate(r)?;
         let passthrough = n.passes_backdrop();
         if passthrough {
-            for y in r.y..r.bottom() {
-                for x in r.x..r.right() {
-                    layer.pixels[r.index(x, y).expect("backdrop")] = target.at(x, y);
+            let overlap = r.intersect(target.rect);
+            if !overlap.empty() {
+                let row_len = overlap.w as usize;
+                let dst_stride = r.w as usize;
+                let src_stride = target.rect.w as usize;
+                let dst_x0 = (overlap.x - r.x) as usize;
+                let src_x0 = (overlap.x - target.rect.x) as usize;
+                for y in overlap.y..overlap.bottom() {
+                    let dst_start = (y - r.y) as usize * dst_stride + dst_x0;
+                    let src_start = (y - target.rect.y) as usize * src_stride + src_x0;
+                    layer.pixels[dst_start..dst_start + row_len]
+                        .copy_from_slice(&target.pixels[src_start..src_start + row_len]);
                 }
             }
         }
