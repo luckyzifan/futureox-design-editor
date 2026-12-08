@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
 assert.equal(process.platform, 'darwin', 'The reference shortcuts use the Mac keyboard')
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
 const { _electron, expect: assertions } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
 const expect = assertions.configure({ timeout: 10000 })

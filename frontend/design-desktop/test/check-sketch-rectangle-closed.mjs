@@ -5,11 +5,11 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory } from '../scripts/lib/electron-app-path.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
 const client = createRequire(path.join(desktop, '../design-client/package.json'))
 const { _electron, expect: assertions } = client('@playwright/test')
