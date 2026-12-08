@@ -146,7 +146,7 @@ export class LargeDocumentHost {
     if(result.nextDetailCursor!==undefined){
       const base=result.detailBase,next=result.nextDetailCursor,prior=value.detailCursor??0
       if(!integer(base)||!integer(next)||next!==Math.max(base,prior)+Number(!!result.detail)||
-         next-base>16||typeof result.detailPending!=='boolean')throw Error('Invalid detail preview cursor')
+         next-base>48||typeof result.detailPending!=='boolean')throw Error('Invalid detail preview cursor')
     }
     if(result.detail){
       if(result.images.length||result.items.length)throw Error('Invalid detail preview batch')

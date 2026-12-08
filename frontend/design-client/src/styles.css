@@ -2604,6 +2604,14 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 }
 .editor-shell[data-source-document="true"] .adaptive-layers-shell>.layers-panel { flex:1; min-height:0; }
 
+.source-pages-section { flex:none; border-bottom:1px solid var(--workspace-border); padding-bottom:6px; }
+.source-page-list { display:flex; flex-direction:column; gap:1px; max-height:112px; overflow:auto; padding:2px 8px 0; }
+.source-page-item { display:flex; align-items:center; gap:8px; height:28px; padding:0 8px; border-radius:5px; text-align:left; font-size:12px; color:var(--workspace-text); }
+.source-page-item:hover { background:var(--workspace-hover); }
+.source-page-item[aria-current="page"] { background:var(--workspace-selected); color:var(--workspace-accent); font-weight:500; }
+.source-page-item-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.source-page-item small { flex:none; font-size:10px; color:var(--workspace-muted); font-variant-numeric:tabular-nums; }
+.source-page-item[aria-current="page"] small { color:inherit; opacity:0.8; }
 .source-page-picker{display:flex;align-items:center;gap:8px;padding:5px 12px;color:var(--muted);font-size:12px}
 .source-page-picker select{min-width:0;flex:1;font:inherit;color:inherit;border:1px solid var(--border);border-radius:5px;background:var(--panel);padding:4px}
 /* Desk width is the restored Electron window (minimum 1000, compact overlay at 900).
