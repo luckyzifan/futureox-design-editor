@@ -97,7 +97,7 @@ import {
   type StrokeHandle,
 } from './kernel/picking'
 import { profileTopology } from './stroke-profile'
-import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, Tool } from './engine'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
@@ -156,7 +156,6 @@ import {
   subscribeImageCrop,
   subscribePlaceImage,
 } from './image-editing'
-import { InteractiveCropBar, InteractiveCropSvg, PlaceImageStage } from './ImageCropAndPlaceOverlay'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings, DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
 import { NumberField } from './fields'
@@ -193,6 +192,11 @@ import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
+
+const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
+const InteractiveCropSvg = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropSvg }) => ({ default: InteractiveCropSvg })))
+const PlaceImageStage = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ PlaceImageStage }) => ({ default: PlaceImageStage })))
+
 type TextEditEntry = { id: string; session: number; page: string; token: number }
 type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; session: number; page: string; revision: number }
 type CanvasHandleTap = {
@@ -5050,27 +5054,31 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         )
       })()}
       {activeCropNode && interactiveCropBox && (
-        <InteractiveCropBar
-          box={interactiveCropBox}
-          locale={locale}
-          onApply={() => {
-            const box = interactiveCropBox
-            closeImageCrop()
-            if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box, cropTarget?.paintId)
-          }}
-          onCancel={() => closeImageCrop()}
-        />
+        <Suspense fallback={null}>
+          <InteractiveCropBar
+            box={interactiveCropBox}
+            locale={locale}
+            onApply={() => {
+              const box = interactiveCropBox
+              closeImageCrop()
+              if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box, cropTarget?.paintId)
+            }}
+            onCancel={() => closeImageCrop()}
+          />
+        </Suspense>
       )}
       {isPlaceQueueCurrent(editor, placeImageState) && (
-        <PlaceImageStage
-          editor={editor}
-          placeState={placeImageState}
-          view={displayView}
-          size={size}
-          locale={locale}
-          hitNodeAt={point => displayedHit(point) ?? undefined}
-          hostRect={() => host.current?.getBoundingClientRect() ?? null}
-        />
+        <Suspense fallback={null}>
+          <PlaceImageStage
+            editor={editor}
+            placeState={placeImageState}
+            view={displayView}
+            size={size}
+            locale={locale}
+            hitNodeAt={point => displayedHit(point) ?? undefined}
+            hostRect={() => host.current?.getBoundingClientRect() ?? null}
+          />
+        </Suspense>
       )}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-tooltip" role="status" data-testid="color-sample-loupe"
         style={{ left: Math.max(8, Math.min(size.width - 240, colorPick.x + 16)), top: Math.max(8, Math.min(size.height - 78, colorPick.y + 18)) }}>
@@ -6092,17 +6100,19 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             </g>
           )}
           {activeCropNode && interactiveCropBox && (
-            <InteractiveCropSvg
-              node={activeCropNode}
-              world={worldMatrix(state.doc, activeCropNode.id)}
-              zoom={zoom}
-              box={interactiveCropBox}
-              onChange={setInteractiveCropBox}
-              screenToWorldPoint={(clientX, clientY) => {
-                const r = host.current?.getBoundingClientRect()
-                return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
-              }}
-            />
+            <Suspense fallback={null}>
+              <InteractiveCropSvg
+                node={activeCropNode}
+                world={worldMatrix(state.doc, activeCropNode.id)}
+                zoom={zoom}
+                box={interactiveCropBox}
+                onChange={setInteractiveCropBox}
+                screenToWorldPoint={(clientX, clientY) => {
+                  const r = host.current?.getBoundingClientRect()
+                  return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
+                }}
+              />
+            </Suspense>
           )}
           {cropRect && drag.current?.kind === 'crop' && drag.current.node && state.doc.nodes[drag.current.node.id] && (
             <g

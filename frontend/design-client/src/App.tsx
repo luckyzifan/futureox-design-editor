@@ -32,7 +32,7 @@ import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { appendImageFiles, captureImageImportAnchor, StaleImageImport } from './append-image-files'
-import { enqueuePlaceImages, placeImageSnapshot, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
+import { enqueuePlaceImages, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
 import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
 import { beginEditorAction } from './editor-action-route'
@@ -687,8 +687,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     } finally { setImporting(false); trace.finish() }
   }
   const placeImageInput = useRef<HTMLInputElement>(null)
-  const placeImageState = useSyncExternalStore(subscribePlaceImage, placeImageSnapshot)
-  const lastPlacePickerGen = useRef(placeImageState.pickerGeneration)
+  const placePickerGeneration = useSyncExternalStore(subscribePlaceImage, placeImagePickerGeneration)
+  const lastPlacePickerGen = useRef(placePickerGeneration)
   const placingImageFiles = useRef(false)
   async function queuePlacedImageFiles(files: File[]) {
     if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
@@ -856,11 +856,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
   useEffect(() => {
-    if (placeImageState.pickerGeneration === lastPlacePickerGen.current) return
-    lastPlacePickerGen.current = placeImageState.pickerGeneration
+    if (placePickerGeneration === lastPlacePickerGen.current) return
+    lastPlacePickerGen.current = placePickerGeneration
     if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
     placeImageInput.current?.click()
-  }, [placeImageState.pickerGeneration, ready, showHome, source, editor])
+  }, [placePickerGeneration, ready, showHome, source, editor])
   const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&
     !sketchComponentsVisible && s.selection.length===1
       ? componentSourceId(s.doc,s.selection[0],editor.parentMap(s.doc)) : undefined

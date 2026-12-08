@@ -179,6 +179,10 @@ export function placeImageSnapshot(): PlaceImageState {
   return placeState
 }
 
+export function placeImagePickerGeneration() {
+  return placeState.pickerGeneration
+}
+
 export function requestPlaceImagePicker() {
   placeState = { ...placeState, pickerGeneration: placeState.pickerGeneration + 1 }
   emitPlace()
