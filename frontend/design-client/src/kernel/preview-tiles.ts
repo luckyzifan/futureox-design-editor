@@ -49,6 +49,7 @@ export function prepareWindowRetriable(error: unknown) {
  * A difficult region may conservatively split an easier neighbour as well. */
 export class PreviewAdmission {
   private failed: {width:number;height:number}[] = []
+  constructor(private rememberFailure?: (admission: PreviewAdmission) => void) {}
   shouldSplit(tile: PreviewTile) {
     return Math.max(tile.width,tile.height)>64 && this.failed.some(size=>
       tile.width>=size.width && tile.height>=size.height)
@@ -62,6 +63,9 @@ export class PreviewAdmission {
     if(!this.failed.some(size=>size.width<=tile.width&&size.height<=tile.height))
       this.failed.push({width:tile.width,height:tile.height})
     if(this.failed.length>16)this.failed.shift()
+    const rememberFailure = this.rememberFailure
+    this.rememberFailure = undefined
+    rememberFailure?.(this)
   }
 }
 

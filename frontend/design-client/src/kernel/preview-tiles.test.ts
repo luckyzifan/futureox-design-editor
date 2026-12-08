@@ -21,6 +21,20 @@ const pixels = (tile: PreviewTile, float = false) => {
   return data
 }
 describe('prepare window admission', () => {
+  it('retains a crop only after a recoverable sizing failure', () => {
+    const remember = vi.fn()
+    const admission = new PreviewAdmission(remember)
+    const crop = { x: 0, y: 0, width: 512, height: 512 }
+    expect(admission.shouldSplit(crop)).toBe(false)
+    admission.observe(Error('GPU device lost'), crop)
+    expect(remember).not.toHaveBeenCalled()
+    admission.observe(Error('Sampling coordinate field exceeds 64 MiB'), crop)
+    expect(remember).toHaveBeenCalledWith(admission)
+    expect(admission.shouldSplit(crop)).toBe(true)
+    admission.observe(Error('Parameter field exceeds 64 MiB'), crop)
+    expect(remember).toHaveBeenCalledTimes(1)
+  })
+
   it('retries a wide guard only for aggregate program or path budgets', () => {
     expect(prepareWindowRetriable(Error('Scene path budget exceeded'))).toBe(true)
     expect(prepareWindowRetriable(Error('GPU analytic interval program budget exceeded'))).toBe(true)

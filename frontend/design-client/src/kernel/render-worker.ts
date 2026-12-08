@@ -4789,11 +4789,13 @@ async function renderTiledPreview(
   const admissionKey=JSON.stringify(activeLane) + "/" + JSON.stringify([laneState.documentGeneration,laneState.resourceGeneration,options.pageId,options.view.zoom,
     options.rasterProfile,options.interactiveEffects,backend,managedOutput,canvasDisplayFilters,boundedDisplayLimit,canvasMaterialSource,canvasMath,canvasTentRadius,referenceGpu,
     !!preparedScene?.zoomFocusNode,crop?[crop.x,crop.y,crop.width,crop.height]:null])
-  let admission=regionAdmissions.get(admissionKey)
-  if(!admission){
-    admission=new PreviewAdmission();regionAdmissions.set(admissionKey,admission)
-    if(regionAdmissions.size>64)regionAdmissions.delete(regionAdmissions.keys().next().value!)
-  }
+  // A successful crop has no sizing information to retain. Frequent camera
+  // changes must not evict the learned split for a genuinely oversized crop.
+  const admission = regionAdmissions.get(admissionKey) ?? new PreviewAdmission(failed => {
+    if (abortSignal?.aborted || isCurrent?.() === false || regionAdmissions.has(admissionKey)) return
+    regionAdmissions.set(admissionKey, failed)
+    if (regionAdmissions.size > 64) regionAdmissions.delete(regionAdmissions.keys().next().value!)
+  })
   const start = performance.now(),
     nodes = new Set<string>()
   let compileMs = 0,
