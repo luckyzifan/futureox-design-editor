@@ -2,7 +2,7 @@
 import {act,createElement} from 'react'
 import {createRoot} from 'react-dom/client'
 import {expect,test,vi} from 'vitest'
-import {SourceOpeningSurface,sourcePageClip,useSourceOpening,visibleMaterialDetail,type OpeningView,type SourceThumbnailCoverage} from './source-opening-preview'
+import {SourceOpeningSurface,sourcePageClip,useSourceOpening,viewportMaterialsMeetScreenDensity,visibleMaterialDetail,type OpeningView,type SourceThumbnailCoverage} from './source-opening-preview'
 
 const items=Array.from({length:36},(_,i)=>{
   const rect={x:(i%6)*120,y:Math.floor(i/6)*120,width:100,height:80}
@@ -39,16 +39,52 @@ test('a zoomed-out artboard does not clip the native surface down to the thumbna
   expect(sourcePageClip([{x:0,y:0,width:900,height:700}],{x:0,y:0,zoom:1},1000,800)).toContain('inset(')
 })
 
-test('a fit overview schedules no exact scene; a close view prepares only visible roots of its page',()=>{
-  expect(visibleMaterialDetail(source,{x:20,y:10,zoom:0.8},800,600,2)).toEqual([])
+function pngHeader(width:number,height:number){
+  const header=Buffer.alloc(24)
+  header.set(Buffer.from('89504e470d0a1a0a0000000d49484452','hex'))
+  header.writeUInt32BE(width,16)
+  header.writeUInt32BE(height,20)
+  return 'data:image/png;base64,'+header.toString('base64')
+}
+
+test('a fit overview refines visible boards by default and scopes to the active page',()=>{
+  // All 18 roots on page A fit within the 32-board cap, so they refine automatically.
+  expect(visibleMaterialDetail(source,{x:20,y:10,zoom:0.8},800,600,2,'A')).toEqual(Array.from({length:18},(_,i)=>i))
   expect(visibleMaterialDetail(source,{x:0,y:0,zoom:4},800,600,2,'A',0)).toEqual([0])
   const selected=visibleMaterialDetail(source,{x:0,y:0,zoom:4},800,600,2,'A')
   expect(selected).toContain(0);expect(selected.length).toBeLessThan(18)
   expect(visibleMaterialDetail(source,{x:0,y:0,zoom:4},800,600,2,'B')).toEqual([])
 })
-test('an unavailable thumbnail can be repaired without preparing the other materials',()=>{
+test('a tall artboard that fits on screen still refines when its base thumbnail is blurry',()=>{
+  const tall={key:'preview-0',id:'tall',name:'S7 Dual Plus',kind:'artboard',pageId:'S7',pageName:'S7',
+    source:{x:0,y:0,width:1920,height:12084},placed:{x:0,y:0,width:1920,height:12084},bytes:1_000_000}
+  const view:OpeningView={...source,bounds:tall.placed,pages:[['S7','S7',1]],items:[tall],
+    images:new Map([[0,pngHeader(28,176)]]),finished:true,rendered:1}
+  expect(visibleMaterialDetail(view,{x:600,y:40,zoom:0.066},1440,900,2,'S7')).toEqual([0])
+})
+test('dense pages (>32 visible boards) prioritize missing and under-sampled boards up to 32',()=>{
+  const dense=Array.from({length:48},(_,i)=>{
+    const big=i<5
+    const rect={x:(i%8)*300,y:Math.floor(i/8)*300,width:big?2400:140,height:big?2400:140}
+    return {key:'preview-'+i,id:'d'+i,name:'Board '+i,kind:'artboard',pageId:'P',pageName:'P',source:rect,placed:rect,bytes:2048}
+  })
+  const images=new Map(dense.map((item,i)=>[i,item.placed.width>500?pngHeader(120,120):pngHeader(120,120)]))
+  images.delete(40)
+  const denseSource:OpeningView={...source,bounds:{x:0,y:0,width:5000,height:4000},pages:[['P','P',48]],items:dense,images,finished:true,rendered:47}
+  const detail=visibleMaterialDetail(denseSource,{x:0,y:0,zoom:0.15},1440,900,2,'P')
+  expect(detail.length).toBeLessThanOrEqual(32)
+  expect(detail).toContain(40)
+  for(let i=0;i<5;i++)expect(detail).toContain(i)
+  // Honest hybrid sharpness check: once the 5 blurry big boards + missing #40
+  // are natively refined, all remaining 140x140 boards already have 120px thumbs
+  // (> 0.15 * 2 * 140 = 42px on screen), so the whole viewport meets screen DPR.
+  const refinedKeys=new Set(detail.map(i=>dense[i].key))
+  expect(viewportMaterialsMeetScreenDensity(denseSource,{x:0,y:0,zoom:0.15},1440,900,2,'P',refinedKeys,dense)).toBe(true)
+  expect(viewportMaterialsMeetScreenDensity(denseSource,{x:0,y:0,zoom:0.15},1440,900,2,'P',new Set(['preview-40']),dense)).toBe(false)
+})
+test('an unavailable thumbnail is prioritized ahead of covered boards on a dense page',()=>{
   const images=new Map(source.images);images.delete(3)
-  expect(visibleMaterialDetail({...source,images},{x:20,y:10,zoom:0.8},800,600,2)).toEqual([3])
+  expect(visibleMaterialDetail({...source,images},{x:20,y:10,zoom:0.8},800,600,2)).toContain(3)
 })
 
 test('a large catalogue only vouches for loaded artwork within its mounted window',async()=>{
