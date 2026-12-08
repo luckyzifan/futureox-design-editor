@@ -667,6 +667,7 @@ export type ExportSession = {
     format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic',
     pageRegion?: Bounds,
     figmaTarget?: FigmaPngTarget,
+    pngDepth?: 8 | 16,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
 }
@@ -761,6 +762,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     format = 'png',
     pageRegion,
     figmaTarget,
+    pngDepth,
   ) => {
     if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
@@ -831,6 +833,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
             scale,
             ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
+            ...(isPng && pngDepth ? { bitDepth: pngDepth } : {}),
           },
           transparent: true,
           grid: false,
@@ -1019,10 +1022,11 @@ export async function exportRasterBatch(
   format: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' = 'png',
   pageRegion?: Bounds,
   figmaTarget?: FigmaPngTarget,
+  pngDepth?: 8 | 16,
 ) {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget)
+    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget, pngDepth)
   } finally {
     session.dispose()
   }

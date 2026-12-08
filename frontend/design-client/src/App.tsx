@@ -1494,7 +1494,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         event.stopPropagation()
         return
       }
-      if ((!editable || componentSearchFocused) && onMac && event.ctrlKey && !event.metaKey && !event.altKey &&
+      // Sketch ⌃1 / ⌃2. On Linux Control is also the primary modifier, so this
+      // chord wins over zoom-to-fit / zoom-to-selection. Shift+1 / Shift+2 still zoom.
+      if ((!editable || componentSearchFocused) && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {
           event.preventDefault()

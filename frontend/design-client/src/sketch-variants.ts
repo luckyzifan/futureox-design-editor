@@ -101,8 +101,15 @@ export function nextSketchVariantValue(value: string, taken: Set<string>) {
   return next
 }
 
+function componentMember(doc: DesignDocument, id: string | undefined) {
+  const node = id ? doc.nodes[id] : undefined
+  return node?.component && !node.instanceOrigin ? node : undefined
+}
+
 /** Insertion and replacement show one item per set. Keep the source id as
- * the insertion target so existing instances remain linked to their variant. */
+ * the insertion target so existing instances remain linked to their variant.
+ * A set whose first child is a label or other non-component still names a
+ * real variant, otherwise the whole family disappears from the asset view. */
 export function sketchComponentEntries(doc: DesignDocument, current?: string) {
   const parents = allParents(doc)
   const firsts = new Map<string, string>()
@@ -112,11 +119,58 @@ export function sketchComponentEntries(doc: DesignDocument, current?: string) {
     if (!family?.componentSet) return [{ id: node.id, name: node.name }]
     let source = firsts.get(family.id)
     if (!source) {
-      source = current && variantOwner(doc, current, parents)?.id === family.id ? current : variantMembers(doc, family)[0]
-      firsts.set(family.id, source)
+      const members = variantMembers(doc, family)
+      const currentMember = componentMember(doc, current) && variantOwner(doc, current!, parents)?.id === family.id ? current : undefined
+      source = currentMember || members.find(id => componentMember(doc, id)) || members[0]
+      if (source) firsts.set(family.id, source)
     }
-    return node.id === source ? [{ id: node.id, name: family.name }] : []
+    return source && node.id === source ? [{ id: node.id, name: family.name }] : []
   })
+}
+
+/** Local symbols for the components view. The representative stays one card
+ * per set. Every other variant is listed too, so a set is not empty when its
+ * first child is not itself a component. Library pages and foreign masters
+ * stay out of the local list; a user-page master is local even if a library
+ * map happens to mention its id. */
+export function sketchSymbolItems(doc: DesignDocument) {
+  const system = doc.designSystem
+  const libraryPages = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.pageId ? [library.pageId] : []))
+  const libraryRoots = new Set(Object.values(system?.libraries ?? {}).flatMap(library => library.componentIds))
+  const parents = allParents(doc)
+  const pageOf = (id: string) => {
+    let current = id
+    const seen = new Set<string>()
+    while (parents.has(current) && !seen.has(current)) {
+      seen.add(current)
+      current = parents.get(current)!
+    }
+    return doc.pages.find(page => page.children.includes(current))?.id
+  }
+  const foreign = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node) return true
+    if (libraryRoots.has(id)) return true
+    const metadata = system?.sketchContainers?.nodeMetadata as Record<string, { bindings?: Record<string, unknown> }> | undefined
+    const marker = node.bindings?.sketchForeignLibraryID ?? metadata?.[id]?.bindings?.sketchForeignLibraryID
+    if (typeof marker === 'string' && marker) return true
+    const page = pageOf(id)
+    return !!page && libraryPages.has(page)
+  }
+  const primary = sketchComponentEntries(doc).flatMap(item => {
+    const node = doc.nodes[item.id]
+    if (!node?.component || node.instanceOrigin || foreign(item.id)) return []
+    return [{ id: item.id, name: item.name, detail: Object.values(node.component.variants).join(' / ') }]
+  })
+  const shown = new Set(primary.map(item => item.id))
+  const extras = Object.values(doc.nodes).flatMap(node => {
+    if (!node.component || node.instanceOrigin || shown.has(node.id) || foreign(node.id)) return []
+    const family = variantOwner(doc, node.id, parents)
+    const values = Object.values(node.component.variants).filter(Boolean).join(' / ')
+    const name = family?.componentSet ? `${family.name}/${values || node.name}` : node.name
+    return [{ id: node.id, name, detail: values }]
+  })
+  return [...primary, ...extras]
 }
 
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {

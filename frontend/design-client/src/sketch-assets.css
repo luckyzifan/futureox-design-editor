@@ -51,7 +51,20 @@
     select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
   }
   .asset-size:focus-within { outline: 2px solid var(--workspace-accent); }
-  .layer-search { position: absolute; z-index: 1; bottom: 8px; left: 8px; width: calc(var(--asset-left) - 16px); margin: 0; }
+  .layer-search { position: absolute; z-index: 1; bottom: 8px; left: 8px; width: calc(var(--asset-left) - 16px); margin: 0; border: 1px solid var(--workspace-border); background: var(--workspace-field); }
+  /* One focus ring on the field. The global input outline sat inside that
+     border and put the magnifying glass between two blue lines. */
+  .layer-search:focus-within { border-color: var(--workspace-accent); outline: none; }
+  .layer-search input.sketch-component-search,
+  .layer-search input.sketch-component-search:hover,
+  .layer-search input.sketch-component-search:focus,
+  .layer-search input.sketch-component-search:focus-visible {
+    border: 0;
+    outline: none;
+    outline-offset: 0;
+    box-shadow: none;
+    background: transparent;
+  }
   .sketch-color-variable-form {
     position: absolute; z-index: 34; top: 0; left: calc(var(--asset-left) + 8px);
     background: var(--workspace-panel); padding: 12px; display: grid; gap: 6px;
