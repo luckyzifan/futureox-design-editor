@@ -130,13 +130,13 @@ test('Dev Mode toggles delivery status, lists it, saves, reopens, and undoes it'
   expect(readyList()?.textContent).toContain('Frame 1')
   expect(readyList()?.textContent).toContain('待开发')
 
-  const css = document.querySelectorAll('button')
-  const generate = [...css].find(button => button.textContent === '生成 CSS')!
-  await act(async () => { generate.click() })
-  const generated = document.querySelector('pre')!.textContent!
+  const generated = document.querySelector('[data-testid="dev-code"]')!.textContent!
   expect(generated).toContain('392px')
   expect(generated).toContain('gap:24px')
+  expect(document.querySelector('[data-testid="dev-box-model"]')?.getAttribute('data-gap')).toBe('24')
   expect([...document.querySelectorAll('button')].some(button => button.textContent === '复制 CSS')).toBe(true)
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="dev-syntax-swiftui"]')!.click() })
+  expect(document.querySelector('[data-testid="dev-code"]')!.textContent).toContain('.frame(width:')
 
   const reopened = new Editor(validateDocument(decodeDocumentBinary(encodeDocumentBinary(current.state.doc))) as DesignDocument)
   try {

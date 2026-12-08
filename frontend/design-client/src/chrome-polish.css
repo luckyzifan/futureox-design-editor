@@ -745,6 +745,36 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   padding: 8px;
   font-size: 11px;
 }
+.dev-box-model {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 8px;
+  border: 1px dashed #9ad7b2;
+  border-radius: 8px;
+  background: #f3faf6;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.dev-box-middle { display: flex; align-items: center; gap: 8px; }
+.dev-box-content {
+  min-width: 72px;
+  padding: 8px 10px;
+  border: 1px solid #14ae5c;
+  border-radius: 4px;
+  background: #fff;
+  text-align: center;
+}
+.dev-code-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.dev-code-tabs button[aria-pressed="true"] {
+  border-color: #14ae5c;
+  color: #0c8f4d;
+  background: #e7f6ee;
+}
+.dev-inspector [data-testid="dev-tokens"] ul,
+.dev-inspector [data-testid="dev-export"] ul { margin: 0 0 8px; padding-left: 16px; }
+.dev-inspector [data-testid="dev-tokens"] li { display: flex; flex-wrap: wrap; gap: 6px; }
 .prototype-inline {
   position: fixed;
   z-index: 92;

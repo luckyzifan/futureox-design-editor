@@ -145,6 +145,7 @@ import {
   LibraryBig,
   Palette,
   Search,
+  StickyNote,
   SlidersHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -1967,7 +1968,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     agent: <DesignAgentDock editor={editor} desktop={desktop} onImport={(file, mode) => void importDesignFile(file, mode)} />,
   }
   const inspectorContent = source && !source.showLayers ? <SourcePageInspector source={source} editor={editor} />
-    : figmaDev ? <DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} />
+    : figmaDev && s.tool !== 'comments' && s.tool !== 'annotate' ? <DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} />
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')} />
@@ -1982,7 +1983,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const designToolbar = (
           <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
             {figmaDev ? <>
-              <div className="tool-group"><FigmaDevModeToggle editor={editor} disabled={toolbarDisabled} /></div>
+              <div className="tool-group dev-mode-tools" data-testid="dev-mode-tools" role="toolbar"
+                aria-label={english ? 'Dev Mode tools' : '开发模式工具'}>
+                {([
+                  ['select', english ? 'Select' : '选择', toolGlyph.select],
+                  ['measure', english ? 'Measure' : '测量', toolGlyph.measure],
+                  ['annotate', english ? 'Annotate' : '标注', StickyNote],
+                  ['comments', english ? 'Comment' : '评论', toolGlyph.comments],
+                ] as const).map(([id, label, Icon]) => <button key={id} type="button" aria-label={label}
+                  aria-pressed={s.tool === id} data-testid={`dev-tool-${id}`} disabled={toolbarDisabled}
+                  onClick={() => chooseTool(id)}><Icon size={17} aria-hidden="true" /></button>)}
+                <FigmaDevModeToggle editor={editor} disabled={toolbarDisabled} />
+              </div>
               {figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools">{figmaZoom}</div>}
             </> : <>
             {ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
@@ -2157,6 +2169,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-density={adaptivePanels.density}
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-ui-mode={uiMode}
+      data-dev-mode={figmaDev ? 'on' : 'off'}
       data-document-chooser={documentChooserActive || undefined}
       className={`app-shell editor-shell ${showHome ? 'home-route-active' : ''} ${hideLeftChrome ? 'chrome-hide-layers' : ''} ${hideRightChrome ? 'chrome-hide-inspector' : ''} ${agentDockOpen ? 'design-agent-open' : ''} ${uiMinimized ? 'chrome-minimized' : ''} ${figmaChromeHidden ? 'chrome-hidden' : ''}`}
       data-history-backend={editor.historyBackend} data-history-operation={editor.historyOperationMode} data-history-frame-bytes={editor.historyFrameBytes}
