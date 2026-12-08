@@ -20,41 +20,46 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     const toolbar = host.current, canvas = toolbar?.closest('.canvas-workspace')
     if (!toolbar || !canvas) return
     const shell = toolbar.closest<HTMLElement>('.editor-shell')
-    const placeCapsule = () => {
-      const capsule = toolbar.querySelector<HTMLElement>(':scope > .figma-view-tools')
-      if (!capsule || shell?.getAttribute('data-ui-mode') !== 'figma') return
-      const canvasBox = canvas.getBoundingClientRect()
-      const toolBox = toolbar.getBoundingClientRect()
-      const capsuleBox = capsule.getBoundingClientRect()
-      const offset = figmaViewCapsuleOffset(canvasBox, toolBox, capsuleBox)
-      if (!offset) {
-        capsule.style.removeProperty('right')
-        capsule.style.removeProperty('bottom')
-        return
-      }
-      const right = `${offset.right}px`
-      const bottom = `${offset.bottom}px`
-      if (capsule.style.right !== right) capsule.style.right = right
-      if (capsule.style.bottom !== bottom) capsule.style.bottom = bottom
-    }
+    if (!shell) return
+    let capsule: HTMLElement | null = null
     const place = () => {
       // This `left` value is the visual center and only matches a bottom toolbar
       // shifted with translateX(-50%). This effect runs on the canvas toolbar.
-      if (!shell) return
-      const box = canvas.getBoundingClientRect(), half = toolbar.getBoundingClientRect().width / 2
-      toolbar.style.left = `${Math.max(half + 8, Math.min(window.innerWidth / 2 - box.left, box.width - half - 8))}px`
-      if (shell?.getAttribute('data-ui-mode') === 'figma') {
-        const bottom = Number.parseFloat(window.getComputedStyle(toolbar).bottom)
-        const height = toolbar.getBoundingClientRect().height
-        const clearance = figmaStatusClearance(bottom, height)
-        if (clearance > 0) shell.style.setProperty('--floating-toolbar-status-clearance', `${clearance}px`)
-        else shell.style.removeProperty('--floating-toolbar-status-clearance')
-        placeCapsule()
+      const canvasBox = canvas.getBoundingClientRect()
+      const toolBox = toolbar.getBoundingClientRect()
+      const half = toolBox.width / 2
+      const left = `${Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))}px`
+      const figma = shell.dataset.uiMode === 'figma'
+      const clearance = figma
+        ? figmaStatusClearance(Number.parseFloat(window.getComputedStyle(toolbar).bottom), toolBox.height)
+        : 0
+      const moved = toolbar.style.left !== left
+      if (moved) toolbar.style.left = left
+      if (figma && capsule) {
+        const offset = figmaViewCapsuleOffset(canvasBox, moved ? toolbar.getBoundingClientRect() : toolBox, capsule.getBoundingClientRect())
+        const right = offset ? `${offset.right}px` : ''
+        const bottom = offset ? `${offset.bottom}px` : ''
+        if (capsule.style.right !== right) capsule.style.right = right
+        if (capsule.style.bottom !== bottom) capsule.style.bottom = bottom
+      }
+      const clearanceProperty = '--floating-toolbar-status-clearance'
+      const statusOffset = clearance > 0 ? `${clearance}px` : ''
+      if (shell.style.getPropertyValue(clearanceProperty) !== statusOffset) {
+        if (statusOffset) shell.style.setProperty(clearanceProperty, statusOffset)
+        else shell.style.removeProperty(clearanceProperty)
       }
     }
     const observer = new ResizeObserver(place)
     observer.observe(toolbar); observer.observe(canvas)
-    const mutations = typeof MutationObserver === 'function' ? new MutationObserver(place) : null
+    const observeCapsule = () => {
+      const next = toolbar.querySelector<HTMLElement>(':scope > .figma-view-tools')
+      if (next === capsule) return
+      if (capsule) observer.unobserve(capsule)
+      capsule = next
+      if (capsule) observer.observe(capsule)
+    }
+    observeCapsule()
+    const mutations = typeof MutationObserver === 'function' ? new MutationObserver(observeCapsule) : null
     mutations?.observe(toolbar, { childList: true })
     window.addEventListener('resize', place)
     place()
