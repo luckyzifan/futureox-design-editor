@@ -21,6 +21,20 @@ const pixels = (tile: PreviewTile, float = false) => {
   return data
 }
 describe('prepare window admission', () => {
+  it('retains a crop only after a recoverable sizing failure', () => {
+    const remember = vi.fn()
+    const admission = new PreviewAdmission(remember)
+    const crop = { x: 0, y: 0, width: 512, height: 512 }
+    expect(admission.shouldSplit(crop)).toBe(false)
+    admission.observe(Error('GPU device lost'), crop)
+    expect(remember).not.toHaveBeenCalled()
+    admission.observe(Error('Sampling coordinate field exceeds 64 MiB'), crop)
+    expect(remember).toHaveBeenCalledWith(admission)
+    expect(admission.shouldSplit(crop)).toBe(true)
+    admission.observe(Error('Parameter field exceeds 64 MiB'), crop)
+    expect(remember).toHaveBeenCalledTimes(1)
+  })
+
   it('retries a wide guard only for aggregate program or path budgets', () => {
     expect(prepareWindowRetriable(Error('Scene path budget exceeded'))).toBe(true)
     expect(prepareWindowRetriable(Error('GPU analytic interval program budget exceeded'))).toBe(true)
@@ -219,4 +233,22 @@ it('128 MiB preparation response budget splits spatially down to 64px and fails 
   const mixed = vi.fn(async () => { throw Error('Preparation response exceeds 128 MiB; device lost') })
   await expect(renderPreviewTiles(256, 128, mixed, 256)).rejects.toThrow('device lost')
   expect(mixed).toHaveBeenCalledOnce()
+})
+
+it('64 MiB sampling/parameter field budget splits spatially into exact subtiles and fails closed on device loss', async () => {
+  for (const message of ['Sampling coordinate field exceeds 64 MiB', 'Parameter field exceeds 64 MiB']) {
+    const admission = new PreviewAdmission()
+    let failed = 0
+    const result = await renderPreviewTiles(256, 128, async tile => {
+      if (tile.width > 64) { failed++; throw Error(message) }
+      return pixels(tile, true)
+    }, 256, admission)
+    expect(failed).toBeGreaterThan(0)
+    expect(result.pixels).toEqual(pixels({ x: 0, y: 0, width: 256, height: 128 }, true))
+    expect(admission.shouldSplit({ x: 0, y: 0, width: 256, height: 128 })).toBe(true)
+
+    const mixed = vi.fn(async () => { throw Error(`${message}; device lost`) })
+    await expect(renderPreviewTiles(256, 128, mixed, 256)).rejects.toThrow('device lost')
+    expect(mixed).toHaveBeenCalledOnce()
+  }
 })
