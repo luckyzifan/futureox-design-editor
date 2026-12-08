@@ -4520,8 +4520,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               )
               return
             } catch (tileError) {
-              if (String(tileError).includes('PREVIEW_CANCELLED')) throw tileError
-              throw renderErrorWithBudget(tileError, `PREVIEW_BUDGET: ${String(tileError)}`)
+              if (!isRecoverablePreviewBudget(tileError)) throw tileError
+              throw renderErrorWithBudget(tileError, 'PREVIEW_BUDGET: Regional interaction tile exceeds GPU working memory')
             }
           }
           if (preservedPreview && (renderOptions.captureViewport || _retainInteractionGraph ||
