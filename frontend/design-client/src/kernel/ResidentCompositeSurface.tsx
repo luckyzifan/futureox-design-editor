@@ -29,6 +29,9 @@ import { canDeferActiveZoomComposite, canProjectCoalescedZoom, keepReversibleZoo
 const activeAffineGesture = (interaction?: InteractionProps) =>
   !!interaction?.active && !!interaction.gestureKind && interaction.gestureKind !== 'move'
 
+const pageBackground = (source: DesignDocument, pageId: string) =>
+  source.pages.find(page => page.id === pageId)?.background
+
 export type ProjectedPageOverview = {
   client: KernelClient
   document: DesignDocument
@@ -140,7 +143,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     )) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
-    projection.update(backing.actual, live, p.width, p.height, true, p.overview)
+    projection.update(backing.actual, live, p.width, p.height, true, p.overview, false,
+      pageBackground(p.sourceDocument, p.pageId))
   }
   const projectLivePanRef = useRef(projectLivePan)
   projectLivePanRef.current = projectLivePan
@@ -192,7 +196,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
     if(!allowed&&!newBacking)return
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview)
+    const background = pageBackground(p.sourceDocument, p.pageId)
+    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,background)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -206,7 +211,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         (coalescedSameZoomPan(followed, p.view) ||
           canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
             !!p.overview && projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview))))
-      projection.update(backing.actual, followed, p.width, p.height, true, p.overview)
+      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, background)
     return { ...projected, allowed, view: shown }
   }
   repaint.current = () => {
