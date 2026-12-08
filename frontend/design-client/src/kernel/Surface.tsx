@@ -107,6 +107,8 @@ export type SurfaceProps = {
   checkerboard?: boolean
   grid: boolean
   pixelPreview?: 0 | 1 | 2
+  /** Hide non-error canvas loading placeholder and status badge while an outer opening overlay owns progress. */
+  suppressLoadingPlaceholder?: boolean
 }
 export function ReferenceSurface(
   props: SurfaceProps & {
@@ -599,7 +601,7 @@ export function ReferenceSurface(
           )
         }),
       )}
-      {!props.paused && <div
+      {!props.paused && (!props.suppressLoadingPlaceholder || error) && <div
         className={`kernel-status ${error ? 'error' : ''}`}
         role="status"
         title={presentKernelStatus(detail, locale)}
@@ -795,7 +797,7 @@ export function KernelSurface(props: SurfaceProps) {
           onPresentation={onReferencePresentation}
         />
       })}
-      {!visualFrame && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
+      {!visualFrame && (!props.suppressLoadingPlaceholder || renderFailed) && <div className="kernel-first-frame" role="status" aria-live="polite" aria-atomic="true"
         style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
           pointerEvents: 'none', fontSize: 12, color: renderFailed ? '#bd3b54' : '#777c8e' }}>
         {tr(renderFailed ? '画布暂未绘制完成' : '正在绘制画布…')}

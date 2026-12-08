@@ -65,3 +65,19 @@ test('background viewport refinement does not reopen the file loading card',()=>
  expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
  expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
 })
+
+test('active document opening overlay suppresses the floating source status card while preserving errors',()=>{
+ const source={error:'',notice:'正在绘制完整画板 1 / 20…',busy:true,warnings:[],openingOverlayActive:true,nativeCanvas:{status:{phase:'refining',done:1,total:20}}} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
+})
+
+test('routine internal Sketch compatibility diagnostics do not pop up a floating compatibility card',()=>{
+ const source={error:'',notice:'',busy:false,warnings:[
+  'Sketch: operand boolean flags remain source metadata',
+  'Sketch: zero-sized layers use a minimum selection box',
+ ]} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).toBe('')
+ const withActionable={...source,warnings:[...source.warnings,'Sketch extended RGB fills']} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={withActionable}/>)).toContain('source-compatibility-card')
+})

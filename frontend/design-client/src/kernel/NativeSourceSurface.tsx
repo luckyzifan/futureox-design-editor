@@ -34,7 +34,7 @@ import {createRenderDiagnostics,PREFIX} from '../../../design-desktop/src/render
 import {CameraReprojection,atomicPresentationContext,consumePresentationBitmap} from './camera-reprojection'
 
 export type NativeSourceStatus={phase:'loading'|'refining'|'ready'|'limited'|'error';done:number;total:number;error?:string;sharp?:boolean;view?:CanvasCamera}
-type Props={hover?:import('../source-hover-detail').SourceHoverHub;overviewBoxes?:readonly OverviewMaterial[];contentFrames?:readonly {x:number;y:number;width:number;height:number}[];hidden?:boolean;parked?:boolean;panGestureActive?:boolean;underlay?:import('../source-opening-preview').SourceThumbnailCoverage;clipPath?:string;source?:SourceCanvasSnapshot;warm?:boolean;wheelView?:CanvasCamera;view:CanvasCamera;width:number;height:number;
+type Props={hover?:import('../source-hover-detail').SourceHoverHub;overviewBoxes?:readonly OverviewMaterial[];contentFrames?:readonly {x:number;y:number;width:number;height:number}[];hidden?:boolean;parked?:boolean;panGestureActive?:boolean;underlay?:import('../source-opening-preview').SourceThumbnailCoverage;clipPath?:string;source?:SourceCanvasSnapshot;warm?:boolean;wheelView?:CanvasCamera;view:CanvasCamera;width:number;height:number;suppressStatusBadge?:boolean;
   onStatus?:(status:NativeSourceStatus)=>void;onPresented?:(frame:ResidentAcknowledgement,complete:boolean,regions?:readonly OverviewMaterial[])=>void}
 type Placement=RasterTile & {gpuTile:number}
 type Tile=TileResult&{serial:number;used:number;lastSubmission:number;placement?:Placement}
@@ -60,7 +60,7 @@ export function NativeSourceSurface(props:Props){
   priorityWindow.current=crop
   const outer=useRef<HTMLDivElement>(null)
   const handoff=useMemo(()=>new SourceOverviewHandoff(),[])
-  const host=useRef<HTMLDivElement>(null),latest=useRef(props),wake=useRef<()=>void>(()=>{})
+  const host=useRef<HTMLDivElement>(null),latest=useRef(props),wake=useRef<()=>void>(()=>{}),syncBadge=useRef<()=>void>(()=>{})
   const mounted=useRef(false),parked=useRef<{client:KernelClient;owner:string}|undefined>(undefined)
   const warming=useRef<KernelClient|undefined>(undefined)
   const outsideScope=!!props.source?.materialKeys&&props.overviewBoxes?.some(b=>b.materialKey)&&!materialRegions(props.overviewBoxes,props,dpr).length
@@ -202,8 +202,16 @@ export function NativeSourceSurface(props:Props){
       return client.pickSource(source.token,{documentId:source.owner.documentId,stageId:source.stageId,rootId:item.id,point,zoom,deep})
     }
     if(hover){hover.pick=pick;hover.refresh?.()}
+    let lastPhase:NativeSourceStatus['phase']='loading'
+    const updateBadgeVisibility=()=>{
+      const p=latest.current
+      const quietOverview=!!p.overviewBoxes&&(!!backing||!!p.underlay?.current?.(p.view,p.width,p.height,'any'))
+      badge.style.opacity=(p.suppressStatusBadge||quietOverview)&&lastPhase!=='error'&&lastPhase!=='limited'?'0':''
+    }
+    syncBadge.current=updateBadgeVisibility
     const emit=(status:NativeSourceStatus)=>{
       if(!alive)return
+      lastPhase=status.phase
       const requested=latest.current.view.zoom*(backing?.dpr||density.current||1)
       const farTiles=backingTiles.some(tile=>!previewCameraScaleWithinLimit(tile.zoom,requested))
       const holed=!!backing?.preview||(backing?.previewGaps?.length??0)>0
@@ -215,9 +223,7 @@ export function NativeSourceSurface(props:Props){
       const signature=`${status.phase}/${status.done}/${status.total}/${status.error??''}/${Number(farTiles)}/${Number(holed)}/${Number(sharp)}/${live.x}/${live.y}/${live.zoom}`,now=performance.now()
       // A single visible decoded board is enough to keep routine status quiet.
       // Reprojection and final receipts separately require full coverage.
-      const p=latest.current
-      badge.style.opacity=p.overviewBoxes&&status.phase!=='error'&&status.phase!=='limited'&&
-        (backing||p.underlay?.current?.(p.view,p.width,p.height,'any'))?'0':''
+      updateBadgeVisibility()
       if(signature===lastStatus)return
       // Same-camera refine chatter can wait. A zoom or pan must not keep the
       // previous camera's refining 3/4 on the badge after the view has moved.
@@ -282,6 +288,7 @@ export function NativeSourceSurface(props:Props){
               project()
               element.dataset.sourcePreview='overview'
               badge.textContent='源文件预览 · 正在精修'
+              updateBadgeVisibility()
             } else if (projection.history.seed(source,source.bounds,bitmap,result.scale)) {
               seededOverview=true
               project(); schedulePaint()
@@ -1170,7 +1177,7 @@ export function NativeSourceSurface(props:Props){
       }catch(error){if(alive)fail(error)}
     })()
     return()=>{
-      alive=false;wake.current=()=>{}
+      alive=false;wake.current=()=>{};syncBadge.current=()=>{}
       if(underlayCovers)Object.assign(surface.style,SOURCE_PASTEBOARD)
       if(hover&&hover.pick===pick){delete hover.pick;hover.refresh?.()}
       const settled=mounted.current&&!!bitmapContext&&!!source.materialKeys&&initialized&&!failed&&
@@ -1195,6 +1202,7 @@ export function NativeSourceSurface(props:Props){
     }
   },[props.source?.token??props.warm,props.width>0&&props.height>0,!!props.overviewBoxes,!!props.source?.viewportSubset])
   useLayoutEffect(()=>{props.hover?.refresh?.()},[props.hover,props.hidden,park,props.source?.token,props.panGestureActive])
+  useLayoutEffect(()=>{syncBadge.current()},[props.suppressStatusBadge])
   useLayoutEffect(()=>wake.current(),[props.view.x,props.view.y,props.view.zoom,props.width,props.height,props.panGestureActive,park,crop?.x,crop?.y,crop?.width,crop?.height,dpr])
   useLayoutEffect(()=>{handoff.project(props.source,props.overviewBoxes,props.view,props.width,props.height,dpr)},[props.source,props.overviewBoxes,props.view,props.width,props.height,dpr,handoff])
   return <div ref={outer} className="native-source-surface" style={{position:'absolute',inset:0,zIndex:1,pointerEvents:'none',overflow:'hidden',visibility:props.hidden||outsideScope?'hidden':undefined,clipPath:props.clipPath,...SOURCE_PASTEBOARD}}>

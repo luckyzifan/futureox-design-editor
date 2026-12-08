@@ -9,6 +9,22 @@ export function isStaleOverrideWarning(message: string): boolean {
   return MISSING_SWAP.test(message) || STALE_OVERRIDE_DETAIL.test(message) || STALE_OVERRIDE_SUMMARY.test(message)
 }
 
+const ROUTINE_COMPATIBILITY_WARNINGS = [
+  'Sketch: operand boolean flags remain source metadata',
+  'Sketch: zero-sized layers use a minimum selection box',
+]
+
+/** Keep notices about visual changes, editing limits and export settings visible. */
+export function isActionableImportWarning(message: string): boolean {
+  const trimmed = message.trim()
+  if (!trimmed) return false
+  return !ROUTINE_COMPATIBILITY_WARNINGS.some(prefix => trimmed.startsWith(prefix))
+}
+
+export function actionableImportWarnings(warnings: readonly string[]): string[] {
+  return warnings.filter(isActionableImportWarning)
+}
+
 export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN'): string {
   if (message.startsWith('Sketch: Some OpenType settings could not be applied.')) return locale==='en' ? message
     : '部分 OpenType 特性无法应用。文字、区段和字体保持不变时，导出 .sketch 可保留原始开关。'
