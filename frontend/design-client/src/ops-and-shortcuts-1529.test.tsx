@@ -697,11 +697,12 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     await pressKey(canvasEl(), '™', { code: 'Digit2', metaKey: true, altKey: true })
     expect(shell().classList.contains('chrome-hide-inspector')).toBe(false)
 
-    // ⇧⌘2 switches Sketch right panel to Prototype tab; ⇧⌘1 switches back to Design tab.
+    // ⇧⌘2 opens the Sketch prototype popup; ⇧⌘1 returns to design editing.
     await pressKey(canvasEl(), '@', { code: 'Digit2', metaKey: true, shiftKey: true })
-    expect(document.querySelector('.properties-workspace [role="tab"][aria-selected="true"]')?.textContent).toMatch(/原型|Prototype/)
+    expect(document.querySelector('.sketch-prototype-popup')).not.toBeNull()
     await pressKey(canvasEl(), '!', { code: 'Digit1', metaKey: true, shiftKey: true })
-    expect(document.querySelector('.properties-workspace [role="tab"][aria-selected="true"]')?.textContent).toMatch(/设计|Design/)
+    expect(document.querySelector('.sketch-prototype-popup')).toBeNull()
+    expect(document.querySelector('[data-workspace-host="sketch-inspector"] [data-property-section="fill"]')).not.toBeNull()
 
     // C opens Sketch Components view; pressing C on non-input (or Ctrl+1) returns to canvas.
     await pressKey(canvasEl(), 'c', { code: 'KeyC' })
