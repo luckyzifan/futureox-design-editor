@@ -376,7 +376,7 @@ contextBridge.exposeInMainWorld(
           'sketch-focus-layers', 'sketch-find-layer', 'sketch-reveal-layer', 'toggle-left-sidebar', 'toggle-right-inspector',
           'sketch-stack-horizontal', 'sketch-stack-vertical', 'sketch-stack-main-start', 'sketch-stack-main-center', 'sketch-stack-main-end',
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
-          'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',
+          'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-pixel-preview', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
           'close-path', 'join-paths', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',

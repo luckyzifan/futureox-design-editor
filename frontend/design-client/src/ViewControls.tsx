@@ -36,6 +36,7 @@ export function ViewControls({
   const topFrameKey = shortcutLabel('zoom-top-level-frame', { ...shortcut, uiMode })
   const layoutGuidesKey = shortcutLabel('toggle-layout-guides', shortcut)
   const pixelGridKey = shortcutLabel('toggle-pixel-grid', shortcut)
+  const pixelPreviewKey = shortcutLabel('toggle-pixel-preview', shortcut)
   const pixelSnapKey = shortcutLabel('toggle-pixel-snapping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
   const liveZoom = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView().zoom, () => editor.state.view.zoom)
@@ -183,7 +184,7 @@ export function ViewControls({
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
           <small>{text.viewNavigationHelp}</small>
           {sketch ? <label>
-            {text.pixelPreview}
+            {text.pixelPreview}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
             <select
               aria-label={text.pixelPreview}
               value={s.pixelPreview}

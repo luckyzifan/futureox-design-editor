@@ -427,6 +427,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setUiMinimized(value => !value)
     return true
   }, [editor, setUiMinimized])
+  const toggleFigmaChrome = useCallback(() => {
+    if (hasPendingEdits(editor) || editor.interactionActive) return false
+    setUiHidden(value => !value)
+    return true
+  }, [editor])
   useEffect(() => {
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
@@ -1915,10 +1920,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               })
             }
           />
+  const figmaHideCombo = germanFigmaKeyboard ? 'Mod+.' : 'Mod+\\'
+  const chromeUsesHidden = uiMode === 'figma'
+  const chromeCollapsed = chromeUsesHidden ? uiHidden : uiMinimized
+  const toggleShownChrome = chromeUsesHidden ? toggleFigmaChrome : toggleUi
   const uiCollapseButton = <button type="button" className="ui-collapse-toggle"
-            aria-label={uiMinimized ? menuText.expandUi : menuText.collapseUi}
-            title={`${menuText.collapseUi} / ${menuText.expandUi} (${formatShortcutCombo(uiMode === 'sketch' ? 'Mod+.' : germanFigmaKeyboard ? 'Mod+Shift+^' : 'Mod+Shift+\\', shortcutContext.platform)})`}
-            aria-pressed={uiMinimized} onClick={toggleUi}>
+            aria-label={chromeCollapsed ? menuText.expandUi : menuText.collapseUi}
+            title={`${menuText.collapseUi} / ${menuText.expandUi} (${formatShortcutCombo(chromeUsesHidden ? figmaHideCombo : 'Mod+.', shortcutContext.platform)})`}
+            aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
             {uiMinimized ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
   const canPreviewPrototype = uiMode === 'figma' && prototypePlaybackReady(s.doc, s.page)
@@ -2691,7 +2700,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
+            editTextRef={editText} onToggleUi={uiMode === 'figma' ? toggleFigmaChrome : toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
