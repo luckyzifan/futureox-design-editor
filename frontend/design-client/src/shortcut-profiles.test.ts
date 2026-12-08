@@ -624,3 +624,55 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut({ ...optionA, key: 'Dead' }, figma)).toBeNull()
   expect(resolveShortcut(key("'", { code: 'Quote', shiftKey: true }), figma)?.command).toBe('toggle-pixel-grid')
 })
+
+test('Figma and Sketch rulers and text alignment chords execute cleanly without cross-profile collisions', async () => {
+  const doc = blank('Alignment & Rulers')
+  const t = node('text', 0, 0, 120, 32)
+  t.text = 'Hello Parity'
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([t.id])
+
+  const figmaMac: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true }
+  const figmaWin: ShortcutContext = { profile: 'figma-like', platform: 'windows', uiMode: 'figma', desktop: false }
+  const sketchMac: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
+  const sketchWin: ShortcutContext = { profile: 'sketch-like', platform: 'windows', uiMode: 'sketch', desktop: false }
+
+  // Rulers: Figma Shift+R on every OS; Sketch Ctrl+R on macOS only (preserves browser Ctrl+R on Win/Linux)
+  expect(resolveShortcut(key('R', { code: 'KeyR', shiftKey: true }), figmaMac)?.command).toBe('toggle-rulers')
+  expect(resolveShortcut(key('R', { code: 'KeyR', shiftKey: true }), figmaWin)?.command).toBe('toggle-rulers')
+  expect(resolveShortcut(key('r', { code: 'KeyR', ctrlKey: true }), sketchMac)?.command).toBe('toggle-rulers')
+  expect(resolveShortcut(key('r', { code: 'KeyR', ctrlKey: true }), sketchWin)).toBeNull()
+  expect(resolveShortcut(key('R', { code: 'KeyR', shiftKey: true }), sketchMac)).toBeNull()
+
+  const beforeRulers = editor.state.doc
+  expect(editor.state.rulers).toBeFalsy()
+  await dispatchEditorShortcut(editor, key('R', { code: 'KeyR', shiftKey: true }), figmaMac)
+  expect(editor.state.rulers).toBe(true)
+  expect(editor.state.doc).toBe(beforeRulers)
+  expect(editor.canUndo).toBe(false)
+  await dispatchEditorShortcut(editor, key('r', { code: 'KeyR', ctrlKey: true }), sketchMac)
+  expect(editor.state.rulers).toBe(false)
+
+  // Figma text alignment: Mod+Alt+L / T / R / J (including macOS Option symbols ¬ † ® ∆)
+  expect(resolveShortcut(key('¬', { code: 'KeyL', metaKey: true, altKey: true }), figmaMac)?.command).toBe('text-align-left')
+  expect(resolveShortcut(key('†', { code: 'KeyT', metaKey: true, altKey: true }), figmaMac)?.command).toBe('text-align-center')
+  expect(resolveShortcut(key('®', { code: 'KeyR', metaKey: true, altKey: true }), figmaMac)?.command).toBe('text-align-right')
+  expect(resolveShortcut(key('∆', { code: 'KeyJ', metaKey: true, altKey: true }), figmaMac)?.command).toBe('text-align-justify')
+  // Sketch preserves Mod+Alt+L for remove-auto-layout and binds macOS Mod+Shift+{ / | / }
+  expect(resolveShortcut(key('l', { code: 'KeyL', metaKey: true, altKey: true }), sketchMac)?.command).toBe('remove-auto-layout')
+  expect(resolveShortcut(key('{', { code: 'BracketLeft', metaKey: true, shiftKey: true }), sketchMac)?.command).toBe('text-align-left')
+  expect(resolveShortcut(key('|', { code: 'Backslash', metaKey: true, shiftKey: true }), sketchMac)?.command).toBe('text-align-center')
+  expect(resolveShortcut(key('}', { code: 'BracketRight', metaKey: true, shiftKey: true }), sketchMac)?.command).toBe('text-align-right')
+
+  await dispatchEditorShortcut(editor, key('∆', { code: 'KeyJ', metaKey: true, altKey: true }), figmaMac)
+  expect(editor.state.doc.nodes[t.id].textStyle?.align).toBe('justify')
+  await dispatchEditorShortcut(editor, key('†', { code: 'KeyT', metaKey: true, altKey: true }), figmaMac)
+  expect(editor.state.doc.nodes[t.id].textStyle?.align).toBe('center')
+  await dispatchEditorShortcut(editor, key('}', { code: 'BracketRight', metaKey: true, shiftKey: true }), sketchMac)
+  expect(editor.state.doc.nodes[t.id].textStyle?.align).toBe('end')
+  await dispatchEditorShortcut(editor, key('{', { code: 'BracketLeft', metaKey: true, shiftKey: true }), sketchMac)
+  expect(editor.state.doc.nodes[t.id].textStyle?.align).toBe('start')
+})

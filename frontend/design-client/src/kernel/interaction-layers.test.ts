@@ -278,3 +278,30 @@ test('clipped parents with rounded corners decline rectangular sibling-interval 
   expect(planInteractionLayers(doc, doc.pages[0].id, [mid.id])?.layers.some(layer => layer.interval && layer.moving === mid.id)).toBe(true)
   expect(siblingIntervalClip(doc, doc.pages[0].id, mid.id)).toEqual({ x: 10, y: 20, width: 200, height: 150 })
 })
+
+test('sibling-interval splitting scales beyond 16 page roots by grouping stationary boards and admits pass-through groups', () => {
+  const doc = blank()
+  const roots: string[] = []
+  for (let i = 0; i < 20; i++) {
+    const board = node('frame', i * 120, 0, 100, 100)
+    doc.nodes[board.id] = board
+    roots.push(board.id)
+  }
+  const host = doc.nodes[roots[10]]
+  host.clip = true
+  const back = node('rectangle', 5, 5, 30, 30)
+  const mid = node('rectangle', 25, 25, 30, 30)
+  const front = node('rectangle', 45, 45, 30, 30)
+  host.children = [back.id, mid.id, front.id]
+  for (const child of [back, mid, front]) doc.nodes[child.id] = child
+  doc.pages[0].children = roots
+
+  const plan = planInteractionLayers(doc, doc.pages[0].id, [mid.id])!
+  expect(plan).not.toBeNull()
+  // Grouped stationary before (10 roots) + below + moving + above + grouped stationary after (9 roots) = 5 layers
+  expect(plan.layers).toHaveLength(5)
+  expect(plan.layers[0].roots).toHaveLength(10)
+  expect(plan.layers[2].moving).toBe(mid.id)
+  expect(plan.layers[2].clip).toEqual({ x: 10 * 120, y: 0, width: 100, height: 100 })
+  expect(plan.layers[4].roots).toHaveLength(9)
+})

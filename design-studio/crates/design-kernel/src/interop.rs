@@ -5722,6 +5722,26 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     if doc.nodes.values().any(|node| node.effects.iter().any(|effect| effect.gradient_blur.is_some())) {
         version = version.max(9);
     }
+    if doc.nodes.values().any(|n| {
+        n.vector_brush.is_some()
+            || n.dynamic_stroke.is_some()
+            || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
+            || n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())
+            || n.text_style
+                .as_ref()
+                .is_some_and(|s| s.text_case != crate::font::TextCase::Original)
+            || n.text_runs.iter().any(|r| r.text_case.is_some())
+            || n.repeat.is_some()
+    }) {
+        version = version.max(15);
+    }
+    if doc.nodes.values().any(|n| {
+        n.boolean_operation
+            .is_some_and(|op| op.compound_rule().is_some())
+            || n.vector_geometry.is_some()
+    }) {
+        version = version.max(16);
+    }
     if doc.requires_schema17() { version=version.max(17); }
     if doc.requires_schema18() { version=version.max(18); }
     if doc.requires_schema20() { version=version.max(20); }
@@ -5730,6 +5750,18 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     if doc.requires_schema22() { version=version.max(22); }
     if doc.nodes.values().any(|n| n.graphic) { version=version.max(23); }
     if doc.nodes.values().any(|n| n.sketch_layer_style_overridden) { version=version.max(26); }
+    if doc.nodes.values().any(|n| n.text_runs.iter().any(|run| run.italic)) {
+        version = version.max(27);
+    }
+    if doc.nodes.values().any(|n| {
+        n.network.as_ref().is_some_and(|net| net.curve_modes.is_some())
+            || n.vector_geometry
+                .as_ref()
+                .and_then(|g| g.corner_source.as_ref())
+                .is_some_and(|s| s.network.curve_modes.is_some())
+    }) {
+        version = version.max(28);
+    }
     if doc.nodes.values().any(|n| n.sizing.as_ref().is_some_and(crate::layout::Sizing::has_relative_sizing)) {
         version = version.max(29);
     }
@@ -5748,7 +5780,15 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) || doc.requires_schema37() {
         version = version.max(37);
     }
-    if doc.requires_schema38() || doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|l| l.align_content.is_some()))
+    if doc.requires_schema38()
+        || doc.nodes.values().any(|n| {
+            n.layout.as_deref().is_some_and(|l| {
+                l.align_content.is_some() || l.has_grid_tracks()
+            }) || n
+                .sizing
+                .as_ref()
+                .is_some_and(crate::layout::Sizing::has_grid_placement)
+        })
         || doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
             .flat_map(|e| &e.actions).any(|a| a.kind == "set-visibility"))
     {
@@ -6537,15 +6577,15 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     let mut stale_by_instance: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut stale_notices: Vec<StaleOverrideNotice> = Vec::new();
     let mut stale_swaps = BTreeSet::new();
-    // Only a standalone symbol library with all real instances resolved
-    // can treat a missing UUID replacement as a historical local swap.
-    // Declared dependencies and partial library reads must still block.
-    let standalone = library_context.is_empty()
+    // Only a document with no declared/unresolved external libraries can treat
+    // a missing UUID replacement on a local symbol slot as a historical local
+    // swap. Declared dependencies, partial library reads, and foreign masters
+    // must still block.
+    let no_declared_libraries = library_context.is_empty()
         && document.design_system.as_ref().is_none_or(|system|
             ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", foreign_sets::UNRESOLVED, "sketchCheckedLibraries"]
                 .iter().all(|key| system.sketch_containers.get(*key)
-                    .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))))
-        && !document.nodes.values().any(|node| node.bindings.contains_key("sketchForeignLibraryID"));
+                    .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))));
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
@@ -6674,10 +6714,21 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                             push_override(&mut overrides, key, "visible".into(), json!(false))?;
                             continue;
                         }
-                        if standalone && symbol.len() == 36 && sketch_id(symbol) == symbol
+                        let local_master = document
+                            .nodes
+                            .get(&instance.component_id)
+                            .is_some_and(|n| n.component.is_some() && !n.bindings.contains_key("sketchForeignLibraryID"));
+                        let local_target_master = target_node.instance.as_ref().is_some_and(|i| {
+                            document.nodes.get(&i.component_id).is_some_and(|n| {
+                                n.component.is_some() && !n.bindings.contains_key("sketchForeignLibraryID")
+                            })
+                        });
+                        if no_declared_libraries
+                            && local_master
+                            && local_target_master
+                            && symbol.len() == 36
+                            && sketch_id(symbol) == symbol
                             && !symbols.contains_key(&symbol.to_ascii_uppercase())
-                            && target_node.instance.as_ref().is_some_and(|i|
-                                document.nodes.get(&i.component_id).is_some_and(|n| n.component.is_some()))
                         {
                             stale_by_instance.entry(node.id.clone()).or_default().push(json!({
                                 "_class":"overrideValue","overrideName":raw_override_name,

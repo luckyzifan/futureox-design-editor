@@ -673,6 +673,7 @@ struct FigExporter<'a> {
     var_guids: HashMap<String, (u32, u32)>,
     style_parts: HashMap<String, StyleParts>,
     prop_guids: HashMap<(String, String), (u32, u32)>,
+    slot_guids: HashMap<(String, String), (u32, u32)>,
     grid_track_guids: HashMap<(String, bool, usize), (u32, u32)>,
     used_guids: HashSet<(u32, u32)>,
     next_local_by_session: HashMap<u32, u32>,
@@ -694,6 +695,7 @@ impl<'a> FigExporter<'a> {
             var_guids: HashMap::new(),
             style_parts: HashMap::new(),
             prop_guids: HashMap::new(),
+            slot_guids: HashMap::new(),
             grid_track_guids: HashMap::new(),
             used_guids: HashSet::from([(0, 0)]),
             next_local_by_session: HashMap::new(),
@@ -777,6 +779,10 @@ impl<'a> FigExporter<'a> {
                 for prop_id in comp.properties.keys() {
                     let gid = exp.alloc_guid(7);
                     exp.prop_guids.insert((cid.clone(), prop_id.clone()), gid);
+                }
+                for slot_id in comp.slots.keys() {
+                    let gid = exp.alloc_guid(7);
+                    exp.slot_guids.insert((cid.clone(), slot_id.clone()), gid);
                 }
             }
             if let Some(l) = &doc.nodes[cid].layout
@@ -964,8 +970,8 @@ impl<'a> FigExporter<'a> {
         Ok(Value::Object(m))
     }
 
-    fn encode_effect(&self, e: &Effect) -> Result<Value, Error> {
-        if e.gradient_blur.is_some() || e.inactive_gradient_blur.is_some() {
+    fn encode_effect(&self, e: &Effect, node_size: Option<[f64; 2]>) -> Result<Value, Error> {
+        if e.inactive_gradient_blur.is_some() {
             return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
         }
         let mut m = Map::new();
@@ -975,6 +981,34 @@ impl<'a> FigExporter<'a> {
         let mut color = parse_color_rgba(self.doc, &e.color)?;
         color[3] *= e.opacity;
         m.insert("color".into(), color_json(color));
+        if let Some(gb) = &e.gradient_blur {
+            let Some([w, h]) = node_size.filter(|[w, h]| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.) else {
+                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            };
+            if e.kind != "background-blur" || gb.sketch.is_some() {
+                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            }
+            let scale = e.radius.max(0.);
+            let start_radius = gb.start_count * scale;
+            let end_radius = gb.end_count * scale;
+            let sx = gb.start[0] / w;
+            let sy = gb.start[1] / h;
+            let ex = gb.end[0] / w;
+            let ey = gb.end[1] / h;
+            if ![start_radius, end_radius, sx, sy, ex, ey].into_iter().all(f64::is_finite)
+                || start_radius < 0.
+                || end_radius < 0.
+            {
+                return Err(Error::Unsupported("FIG export cannot preserve this progressive blur".into()));
+            }
+            m.insert("type".into(), json!("BACKGROUND_BLUR"));
+            m.insert("blurOpType".into(), json!("PROGRESSIVE"));
+            m.insert("startRadius".into(), json!(start_radius));
+            m.insert("radius".into(), json!(end_radius));
+            m.insert("startOffset".into(), json!({ "x": sx, "y": sy }));
+            m.insert("endOffset".into(), json!({ "x": ex, "y": ey }));
+            return Ok(Value::Object(m));
+        }
         match e.kind.as_str() {
             "shadow" | "inner-shadow" => {
                 m.insert(
@@ -1422,7 +1456,7 @@ impl<'a> FigExporter<'a> {
                 );
                 let encoded = effects
                     .iter()
-                    .map(|effect| self.encode_effect(effect))
+                    .map(|effect| self.encode_effect(effect, None))
                     .collect::<Result<Vec<_>, _>>()?;
                 node.insert("effects".into(), Value::Array(encoded));
                 let blob_idx = ensure_rect_blob(&mut self.blobs);
@@ -1952,7 +1986,7 @@ impl<'a> FigExporter<'a> {
                 || st.width != first.width || st.align != first.align
                 || st.cap != first.cap || st.join != first.join || st.miter_limit != first.miter_limit
                 || st.end_marker != first.end_marker || st.dash != first.dash || st.dash_offset != 0.
-                || st.center_dashes || !st.width_profile.is_empty() || !st.start_marker.is_none()
+                || st.center_dashes || st.width_profile != first.width_profile || !st.start_marker.is_none()
                 || matches!(st.end_marker, crate::stroke::Marker::Bar))
             {
                 return Err(Error::Unsupported(format!("FIG export cannot preserve stroke geometry on layer {}", n.id)));
@@ -1985,11 +2019,43 @@ impl<'a> FigExporter<'a> {
                 m.insert("borderBottomWeight".into(), json!(weights[2]));
                 m.insert("borderLeftWeight".into(), json!(weights[3]));
             }
+            if !first.width_profile.is_empty() {
+                let pts: Vec<Value> = first
+                    .width_profile
+                    .iter()
+                    .map(|pt| {
+                        json!({
+                            "position": pt.position,
+                            "ascent": pt.left * 0.5,
+                            "descent": pt.right * 0.5,
+                            "segmentId": 0,
+                        })
+                    })
+                    .collect();
+                m.insert("variableWidthPoints".into(), Value::Array(pts));
+            }
+        }
+        if let Some(ds) = &n.dynamic_stroke {
+            m.insert(
+                "dynamicStrokeSettings".into(),
+                json!({
+                    "frequency": ds.frequency,
+                    "wiggle": ds.wiggle,
+                    "smoothen": ds.smoothen,
+                }),
+            );
+            if let Some(seed) = ds.seed {
+                m.insert("strokeSeed".into(), json!(seed as u64));
+            }
         }
 
         // Effects
         if !n.effects.is_empty() {
-            let effects: Vec<Value> = n.effects.iter().map(|e| self.encode_effect(e)).collect::<Result<_, _>>()?;
+            let effects: Vec<Value> = n
+                .effects
+                .iter()
+                .map(|e| self.encode_effect(e, Some([n.width, n.height])))
+                .collect::<Result<_, _>>()?;
             if !effects.is_empty() {
                 m.insert("effects".into(), Value::Array(effects));
             }
@@ -2136,7 +2202,7 @@ impl<'a> FigExporter<'a> {
             enclosing_component
         };
         if let Some(comp) = &n.component
-            && !comp.properties.is_empty()
+            && (!comp.properties.is_empty() || !comp.slots.is_empty())
         {
             let mut defs = Vec::new();
             for (prop_id, prop) in &comp.properties {
@@ -2164,6 +2230,14 @@ impl<'a> FigExporter<'a> {
                     "name": prop.name,
                     "type": ptype,
                     "initialValue": init,
+                }));
+            }
+            for (slot_id, slot) in &comp.slots {
+                let s_gid = self.slot_guids[&(node_id.to_string(), slot_id.clone())];
+                defs.push(json!({
+                    "id": guid_json(s_gid),
+                    "name": slot.name,
+                    "type": "SLOT",
                 }));
             }
             m.insert("componentPropDefs".into(), Value::Array(defs));
@@ -2196,6 +2270,16 @@ impl<'a> FigExporter<'a> {
                     }));
                 }
             }
+            for (slot_id, slot) in &comp.slots {
+                if (slot.target_key == target_key || slot.target_key == node_id)
+                    && let Some(&s_gid) = self.slot_guids.get(&(comp_root_id.to_string(), slot_id.clone()))
+                {
+                    refs.push(json!({
+                        "defID": guid_json(s_gid),
+                        "componentPropNodeField": "SLOT_CONTENT_ID",
+                    }));
+                }
+            }
             if !refs.is_empty() {
                 m.insert("componentPropRefs".into(), Value::Array(refs));
             }
@@ -2205,6 +2289,12 @@ impl<'a> FigExporter<'a> {
         if let Some(inst) = &n.instance
             && let Some(&sym_gid) = self.node_guids.get(&inst.component_id)
         {
+            if !inst.slot_contents.is_empty() {
+                return Err(Error::Unsupported(format!(
+                    "FIG export cannot preserve populated slot contents on instance `{}`",
+                    n.id
+                )));
+            }
             // Official Figma draws instance text from symbolOverrides. A
             // component text property that was never copied onto the child
             // stays on componentPropAssignments and comes back as the master
@@ -3291,7 +3381,29 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
-fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: bool, spatial_3d: bool) -> Vec<TypeDef> {
+#[derive(Clone, Copy, Default)]
+struct ExportSchemaFeatures {
+    extended_text: bool,
+    open_type: bool,
+    internal_pages: bool,
+    spatial_3d: bool,
+    progressive_blur: bool,
+    dynamic_stroke: bool,
+    variable_width: bool,
+    slots: bool,
+}
+
+fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
+    let ExportSchemaFeatures {
+        extended_text,
+        open_type,
+        internal_pages,
+        spatial_3d,
+        progressive_blur,
+        dynamic_stroke,
+        variable_width,
+        slots,
+    } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
         ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
@@ -4019,6 +4131,52 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
             ("transformOrigin", "TransformOrigin", false),
         ]);
     }
+    if progressive_blur {
+        raw.push(("BlurOpType", 0, vec![("NORMAL", "", false), ("PROGRESSIVE", "", false)]));
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "Effect").expect("Effect schema");
+        fields.extend([
+            ("blurOpType", "BlurOpType", false),
+            ("startOffset", "Vector", false),
+            ("endOffset", "Vector", false),
+            ("startRadius", "float", false),
+        ]);
+    }
+    if dynamic_stroke {
+        raw.push((
+            "DynamicStrokeSettings",
+            2,
+            vec![
+                ("frequency", "float", false),
+                ("wiggle", "float", false),
+                ("smoothen", "float", false),
+            ],
+        ));
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.extend([
+            ("dynamicStrokeSettings", "DynamicStrokeSettings", false),
+            ("strokeSeed", "uint64", false),
+        ]);
+    }
+    if variable_width {
+        raw.push((
+            "VariableWidthPoint",
+            2,
+            vec![
+                ("position", "float", false),
+                ("ascent", "float", false),
+                ("descent", "float", false),
+                ("segmentId", "int", false),
+            ],
+        ));
+        let (_, _, fields) = raw.iter_mut().find(|t| t.0 == "NodeChange").expect("NodeChange schema");
+        fields.push(("variableWidthPoints", "VariableWidthPoint", true));
+    }
+    if slots {
+        let (_, _, ptypes) = raw.iter_mut().find(|t| t.0 == "ComponentPropType").expect("ComponentPropType schema");
+        ptypes.push(("SLOT", "", false));
+        let (_, _, pfields) = raw.iter_mut().find(|t| t.0 == "ComponentPropNodeField").expect("ComponentPropNodeField schema");
+        pfields.push(("SLOT_CONTENT_ID", "", false));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -4088,10 +4246,15 @@ fn build_export_schema(extended_text: bool, open_type: bool, internal_pages: boo
                         ("NodeChange", "codeSyntax") => 358,
                         ("NodeChange", "isCollectionExtendable") => 385,
                         ("NodeChange", "userFacingVersion") => 399,
+                        ("NodeChange", "variableWidthPoints") => 447,
+                        ("NodeChange", "dynamicStrokeSettings") => 448,
+                        ("NodeChange", "strokeSeed") => 482,
                         ("NodeChange", "textWrapStyle") => 594,
                         ("NodeChange", "scene3d") => 600,
                         ("NodeChange", "transform3d") => 601,
                         ("NodeChange", "transformOrigin") => 602,
+                        ("ComponentPropType", "SLOT") => 7,
+                        ("ComponentPropNodeField", "SLOT_CONTENT_ID") => 4,
                         ("Paint", "imageScaleMode") => 10,
                         ("Paint", "rotation") => 11,
                         ("Paint", "scale") => 12,
@@ -4390,7 +4553,38 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
             }));
     let spatial_3d = node_changes.iter().any(|n|
         n.get("scene3d").is_some() || n.get("transform3d").is_some() || n.get("transformOrigin").is_some());
-    let types = build_export_schema(extended_text, open_type, has_internal_page, spatial_3d);
+    let progressive_blur = node_changes.iter().any(|n| {
+        n.get("effects")
+            .and_then(Value::as_array)
+            .is_some_and(|effects| effects.iter().any(|e| e.get("blurOpType").is_some()))
+    });
+    let dynamic_stroke = node_changes
+        .iter()
+        .any(|n| n.get("dynamicStrokeSettings").is_some() || n.get("strokeSeed").is_some());
+    let variable_width = node_changes
+        .iter()
+        .any(|n| n.get("variableWidthPoints").is_some());
+    let slots = node_changes.iter().any(|n| {
+        n.get("componentPropDefs")
+            .and_then(Value::as_array)
+            .is_some_and(|defs| defs.iter().any(|d| d.get("type").and_then(Value::as_str) == Some("SLOT")))
+            || n.get("componentPropRefs")
+                .and_then(Value::as_array)
+                .is_some_and(|refs| {
+                    refs.iter()
+                        .any(|r| r.get("componentPropNodeField").and_then(Value::as_str) == Some("SLOT_CONTENT_ID"))
+                })
+    });
+    let types = build_export_schema(ExportSchemaFeatures {
+        extended_text,
+        open_type,
+        internal_pages: has_internal_page,
+        spatial_3d,
+        progressive_blur,
+        dynamic_stroke,
+        variable_width,
+        slots,
+    });
     let schema_bytes = encode_schema(&types);
     let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
     let msg_bytes = encode_export_message(&types, node_changes, &exporter.blobs)?;
@@ -4501,11 +4695,20 @@ fn page_frame_set(doc: &Document, page: &crate::scene::Page) -> HashSet<String> 
 
 #[cfg(test)]
 mod schema_ordinals {
-    use super::build_export_schema;
+    use super::{ExportSchemaFeatures, build_export_schema};
     use std::collections::HashSet;
 
     fn ordinal(type_name: &str, field: &str) -> u64 {
-        let types = build_export_schema(true, true, true, false);
+        let types = build_export_schema(ExportSchemaFeatures {
+            extended_text: true,
+            open_type: true,
+            internal_pages: true,
+            spatial_3d: false,
+            progressive_blur: true,
+            dynamic_stroke: true,
+            variable_width: true,
+            slots: true,
+        });
         types
             .iter()
             .find(|ty| ty.name == type_name)
@@ -4568,7 +4771,22 @@ mod schema_ordinals {
         assert_eq!(ordinal("VariableScope", "STROKE"), 9);
         assert_eq!(ordinal("VariableScope", "COLOR_OPACITY"), 23);
 
-        for ty in build_export_schema(true, true, true, true) {
+        assert_eq!(ordinal("NodeChange", "variableWidthPoints"), 447);
+        assert_eq!(ordinal("NodeChange", "dynamicStrokeSettings"), 448);
+        assert_eq!(ordinal("NodeChange", "strokeSeed"), 482);
+        assert_eq!(ordinal("ComponentPropType", "SLOT"), 7);
+        assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
+
+        for ty in build_export_schema(ExportSchemaFeatures {
+            extended_text: true,
+            open_type: true,
+            internal_pages: true,
+            spatial_3d: true,
+            progressive_blur: true,
+            dynamic_stroke: true,
+            variable_width: true,
+            slots: true,
+        }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();
             for field in &ty.fields {

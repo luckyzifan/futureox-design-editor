@@ -93,7 +93,10 @@ vi.mock('./client', async original => {
 })
 
 vi.mock('./module', () => ({ initializeKernelModule: async () => {} }))
-vi.mock('./canvas-effect-sampling', () => ({ pageHasFilteredContent: () => navHarness.filtered }))
+vi.mock('./canvas-effect-sampling', () => ({
+  pageHasFilteredContent: () => navHarness.filtered,
+  pageHasTileLatticeEffects: () => navHarness.filtered,
+}))
 vi.mock('./use-navigation-zoom', async original => {
   const actual = await original<any>()
   return {

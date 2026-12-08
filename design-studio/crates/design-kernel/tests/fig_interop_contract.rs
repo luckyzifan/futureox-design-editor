@@ -1343,3 +1343,166 @@ fn bake_brush_stroke_preserves_clipped_frames_and_nonzero_style_ids() {
     assert_eq!(outline.fills[0].color, "color(srgb 1 0 0.5 / 1)", "styleID != 0 resolved from styleOverrideTable");
     assert_eq!(outline.transform.0, [1., 0., 0., 1., 20., 10.]);
 }
+
+#[test]
+fn fig_export_round_trips_progressive_blur_dynamic_stroke_variable_width_and_slots() {
+    use futureox_design_kernel::components::{Component, Instance, Slot};
+    use futureox_design_kernel::facet::sample_node;
+    use futureox_design_kernel::scene::{Document, Effect, GradientBlurParameters, Stroke};
+    use futureox_design_kernel::stroke::WidthPoint;
+    use futureox_design_kernel::vector_brush::DynamicStroke;
+
+    let mut doc: Document = serde_json::from_value(json!({
+        "id": "fig-modern-export",
+        "name": "Modern FIG Parity",
+        "schemaVersion": 38,
+        "pages": [{ "id": "p1", "name": "Page 1", "background": "#ffffff", "children": ["card", "draw", "comp"] }],
+        "nodes": {},
+        "fonts": {}
+    }))
+    .unwrap();
+
+    // 1. Progressive background blur
+    let mut card = sample_node("card", "rectangle");
+    card.name = "GlassCard".into();
+    card.width = 200.;
+    card.height = 100.;
+    let mut blur: Effect = serde_json::from_value(json!({
+        "kind": "background-blur",
+        "radius": 1.0,
+        "visible": true,
+        "opacity": 1.0,
+        "color": "#000000"
+    }))
+    .unwrap();
+    blur.gradient_blur = Some(GradientBlurParameters {
+        start: [20., 50.],
+        end: [180., 50.],
+        start_count: 2.,
+        end_count: 18.,
+        smooth: true,
+        sketch: None,
+    });
+    card.effects = vec![blur];
+
+    // 2. Figma Draw dynamic stroke + variable width points
+    let mut draw = sample_node("draw", "line");
+    draw.name = "WiggleStroke".into();
+    draw.width = 160.;
+    draw.height = 1.;
+    let mut stroke: Stroke = serde_json::from_value(json!({
+        "paint": { "kind": "solid", "color": "#112233", "opacity": 1.0, "visible": true, "angle": 0.0, "stops": [], "fit": "cover" },
+        "width": 8.0,
+        "visible": true,
+        "align": "center",
+        "cap": "butt",
+        "join": "miter",
+        "miterLimit": 4.0,
+        "dash": ""
+    }))
+    .unwrap();
+    stroke.width_profile = vec![
+        WidthPoint { position: 0., left: 0.4, right: 0.4 },
+        WidthPoint { position: 0.5, left: 2.0, right: 1.6 },
+        WidthPoint { position: 1., left: 0.6, right: 0.6 },
+    ];
+    draw.strokes = vec![stroke];
+    draw.dynamic_stroke = Some(Box::new(DynamicStroke {
+        frequency: 1.75,
+        wiggle: 0.65,
+        smoothen: 0.4,
+        seed: Some(1337),
+    }));
+
+    // 3. Figma 2026 Component Slot
+    let mut slot_host = sample_node("slot-host", "frame");
+    slot_host.name = "BodySlot".into();
+    slot_host.width = 120.;
+    slot_host.height = 40.;
+    slot_host.component_key = Some("slot-host".into());
+    let mut comp = sample_node("comp", "frame");
+    comp.name = "SlotCard".into();
+    comp.width = 160.;
+    comp.height = 80.;
+    comp.children = vec!["slot-host".into()];
+    comp.component = Some(
+        Component {
+            slots: BTreeMap::from([(
+                "slot-body".into(),
+                Slot {
+                    name: "Body".into(),
+                    target_key: "slot-host".into(),
+                },
+            )]),
+            ..Default::default()
+        }
+        .into(),
+    );
+
+    doc.nodes.insert("card".into(), card);
+    doc.nodes.insert("draw".into(), draw);
+    doc.nodes.insert("slot-host".into(), slot_host);
+    doc.nodes.insert("comp".into(), comp);
+    doc.validate().unwrap();
+
+    let exported = fig::export_fig(&doc).expect("modern FIG export succeeds");
+    let reopened = fig::import_fig_native(&exported).expect("reopened FIG imports cleanly");
+    reopened.validate().unwrap();
+
+    let re_card = reopened.nodes.values().find(|n| n.name == "GlassCard").expect("GlassCard");
+    let gb = re_card.effects[0].gradient_blur.as_ref().expect("progressive blur round-trips");
+    assert!((gb.start[0] - 20.).abs() < 1e-3 && (gb.start[1] - 50.).abs() < 1e-3, "{gb:?}");
+    assert!((gb.end[0] - 180.).abs() < 1e-3 && (gb.end[1] - 50.).abs() < 1e-3, "{gb:?}");
+    assert!((gb.start_count - 2.).abs() < 1e-3 && (gb.end_count - 18.).abs() < 1e-3, "{gb:?}");
+
+    let re_draw = reopened.nodes.values().find(|n| n.name == "WiggleStroke").expect("WiggleStroke");
+    let ds = re_draw.dynamic_stroke.as_deref().expect("dynamicStroke round-trips");
+    assert!((ds.frequency - 1.75).abs() < 1e-4);
+    assert!((ds.wiggle - 0.65).abs() < 1e-4);
+    assert!((ds.smoothen - 0.4).abs() < 1e-4);
+    assert_eq!(ds.seed, Some(1337));
+    assert_eq!(re_draw.strokes[0].width_profile.len(), 3);
+    assert!((re_draw.strokes[0].width_profile[1].left - 2.0).abs() < 1e-3);
+    assert!((re_draw.strokes[0].width_profile[1].right - 1.6).abs() < 1e-3);
+
+    let re_comp = reopened.nodes.values().find(|n| n.name == "SlotCard").expect("SlotCard");
+    let re_slots = &re_comp.component.as_ref().expect("component").slots;
+    assert_eq!(re_slots.len(), 1, "component slot round-trips: {re_slots:?}");
+    assert_eq!(re_slots.values().next().unwrap().name, "Body");
+
+    // Negative controls: fail closed on non-background progressive blur and populated instance slot_contents
+    let mut bad_blur = doc.clone();
+    bad_blur.nodes.get_mut("card").unwrap().effects[0].kind = "blur".into();
+    assert!(fig::export_fig(&bad_blur).is_err());
+
+    let mut bad_slot_inst = doc.clone();
+    let mut payload = sample_node("payload", "rectangle");
+    payload.width = 20.;
+    payload.height = 20.;
+    let mut inst_host = sample_node("inst-slot-host", "frame");
+    inst_host.instance_origin = Some(
+        serde_json::from_value(json!({
+            "owner": "inst1",
+            "source": "slot-host",
+            "key": "slot-host"
+        }))
+        .unwrap(),
+    );
+    inst_host.children = vec!["payload".into()];
+    let mut inst = sample_node("inst1", "frame");
+    inst.children = vec!["inst-slot-host".into()];
+    inst.instance = Some(
+        Instance {
+            component_id: "comp".into(),
+            overrides: BTreeMap::new(),
+            property_values: BTreeMap::new(),
+            slot_contents: BTreeMap::from([("slot-body".into(), vec!["payload".into()])]),
+        }
+        .into(),
+    );
+    bad_slot_inst.nodes.insert("payload".into(), payload);
+    bad_slot_inst.nodes.insert("inst-slot-host".into(), inst_host);
+    bad_slot_inst.nodes.insert("inst1".into(), inst);
+    bad_slot_inst.pages[0].children.push("inst1".into());
+    assert!(fig::export_fig(&bad_slot_inst).is_err());
+}

@@ -810,3 +810,76 @@ fn missing_local_replacement_is_dormant_until_an_explicit_swap() {
     let reopened = interop::import_sketch_report(&bytes).unwrap();
     assert!(!reopened.warnings.iter().any(|w| w.contains(GONE)));
 }
+
+#[test]
+fn legacy_wfp_fixtures_and_foreign_master_boundary_admit_or_block_honestly() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testing/fixtures/sketch-public-20261105/ui-design-kit");
+    for (file, min_pages) in [
+        ("[Legacy] WFP UI Kit.sketch", 1usize),
+        ("WFP Logos.sketch", 1usize),
+    ] {
+        let bytes = std::fs::read(dir.join(file)).expect("WFP legacy fixture present");
+        let report = interop::import_sketch_report(&bytes)
+            .unwrap_or_else(|e| panic!("{file} should admit cleanly: {e}"));
+        assert!(report.document.pages.len() >= min_pages);
+        assert!(
+            report.document.schema_version >= 27,
+            "{file} with italic runs must declare schema >= 27"
+        );
+        report.document.validate().unwrap();
+        let exported = interop::export_sketch(&report.document).unwrap();
+        let reopened = interop::import_sketch_report(&exported).unwrap();
+        reopened.document.validate().unwrap();
+    }
+
+    // Legacy WFP Template has unrelated embedded foreignSymbols (no external library list)
+    // and one local instance referencing a historically deleted local symbol UUID.
+    let template_bytes = std::fs::read(dir.join("[Legacy] WFP Template.sketch")).unwrap();
+    let template = interop::import_sketch_report(&template_bytes)
+        .expect("[Legacy] WFP Template.sketch admits with dormant local swap warning");
+    assert_eq!(template.document.pages.len(), 35);
+    assert!(
+        template
+            .warnings
+            .iter()
+            .any(|w| w.contains("FC2D6E01-1C54-4DA9-9412-AB233963BBDC")),
+        "expected dormant swap warning, got {:?}",
+        template.warnings
+    );
+    template.document.validate().unwrap();
+    let exported = interop::export_sketch(&template.document).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap();
+    reopened.document.validate().unwrap();
+
+    // Negative control: a foreign symbol master's missing swap MUST remain blocked even
+    // when perDocumentLibraries is absent.
+    const SLOT: &str = "B9FF9E56-4458-48F7-96F6-5F9EF1931EE7";
+    const GONE: &str = "334AB8D7-4536-479D-A3F4-64376E65BC45";
+    let mut old = layer("Old", "symbolMaster");
+    old["symbolID"] = json!("Old");
+    let mut slot = layer(SLOT, "symbolInstance");
+    slot["symbolID"] = json!("Old");
+    let mut foreign_card = layer("ForeignCard", "symbolMaster");
+    foreign_card["symbolID"] = json!("ForeignCard");
+    foreign_card["layers"] = json!([slot]);
+    let mut placed = layer("Placed", "symbolInstance");
+    placed["symbolID"] = json!("ForeignCard");
+    placed["overrideValues"] = json!([{"overrideName": format!("{SLOT}_symbolID"), "value": GONE}]);
+    let doc = document_with(vec![(
+        "foreignSymbols",
+        json!([{
+            "_class": "MSImmutableForeignSymbol",
+            "do_objectID": "FS-1",
+            "libraryID": "LIB-EXT",
+            "sourceLibraryName": "External",
+            "originalMaster": foreign_card,
+            "symbolMaster": foreign_card,
+        }]),
+    )]);
+    let err = interop::import_sketch_report(&archive(doc, vec![old, placed]))
+        .err()
+        .expect("foreign master missing swap must remain fail-closed")
+        .to_string();
+    assert!(err.contains(GONE), "{err}");
+}

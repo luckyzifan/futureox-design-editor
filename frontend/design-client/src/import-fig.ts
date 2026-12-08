@@ -911,6 +911,121 @@ function figMixedVectorRegions(
   return children
 }
 
+function importFigDynamicStroke(layer: DesignNode, record: any, receipts: FigReceipts) {
+  let settings: any
+  if (record.dynamicStrokeSettings && typeof record.dynamicStrokeSettings === 'object') {
+    settings = record.dynamicStrokeSettings
+  } else if (record.complexStrokeProperties !== undefined) {
+    const complex = record.complexStrokeProperties
+    const entry = Array.isArray(complex)
+      ? complex.find((item: any) => !item?.type || item.type === 'DYNAMIC') ?? complex[0]
+      : complex
+    if (entry && typeof entry === 'object') {
+      if (!entry.type || entry.type === 'DYNAMIC') settings = entry.dynamicStrokeSettings ?? entry
+      else figNote(receipts, layer.id, `complexStrokeProperties.type=${String(entry.type)}`)
+    }
+  }
+  if (!settings || typeof settings !== 'object') return
+  const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0
+  const frequency = Math.max(0, Math.min(100, num(settings.frequency)))
+  const wiggle = Math.max(0, Math.min(100, num(settings.wiggle)))
+  const smoothen = Math.max(0, Math.min(1, num(settings.smoothen)))
+  let seed: number | undefined
+  if (typeof record.strokeSeed === 'bigint' && record.strokeSeed >= 0n) {
+    seed = Number((record.strokeSeed ^ (record.strokeSeed >> 32n)) & 0xffffffffn) >>> 0
+  } else if (typeof record.strokeSeed === 'string' && /^\d+$/.test(record.strokeSeed)) {
+    const big = BigInt(record.strokeSeed)
+    seed = Number((big ^ (big >> 32n)) & 0xffffffffn) >>> 0
+  } else if (typeof record.strokeSeed === 'number' && Number.isFinite(record.strokeSeed) && record.strokeSeed >= 0) {
+    const big = BigInt(Math.trunc(record.strokeSeed))
+    seed = Number((big ^ (big >> 32n)) & 0xffffffffn) >>> 0
+  }
+  if (layer.kind === 'text' || layer.kind === 'slice' || layer.booleanOperation) {
+    figNote(receipts, layer.id, 'dynamicStrokeSettings requires a non-boolean vector or shape')
+    return
+  }
+  layer.dynamicStroke = seed !== undefined
+    ? { frequency, wiggle, smoothen, seed }
+    : { frequency, wiggle, smoothen }
+}
+
+function figNodeStrokePathClosed(layer: DesignNode): boolean {
+  if (layer.kind === 'rectangle' || layer.kind === 'frame' || layer.kind === 'ellipse' ||
+      layer.kind === 'polygon' || layer.kind === 'star' || layer.kind === 'section') return true
+  if (layer.vectorGeometry) {
+    const cmds = layer.vectorGeometry.stroke ?? layer.vectorGeometry.fill
+    return Array.isArray(cmds) && cmds.some(item => item === 'close')
+  }
+  if (layer.network && layer.network.edges.length > 0) {
+    const deg = new Map<string, number>()
+    for (const e of layer.network.edges) {
+      deg.set(e.from, (deg.get(e.from) ?? 0) + 1)
+      deg.set(e.to, (deg.get(e.to) ?? 0) + 1)
+    }
+    return deg.size > 0 && [...deg.values()].every(d => d === 2)
+  }
+  return false
+}
+
+function importFigVariableWidthPoints(layer: DesignNode, record: any, receipts: FigReceipts) {
+  const entries = record.variableWidthPoints
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 512) return
+  if (!layer.strokes.length || layer.kind === 'text') return
+  if (layer.network) {
+    const deg = new Map<string, number>()
+    for (const e of layer.network.edges) {
+      const df = (deg.get(e.from) ?? 0) + 1
+      const dt = (deg.get(e.to) ?? 0) + 1
+      if (df > 2 || dt > 2) {
+        figNote(receipts, layer.id, 'variableWidthPoints requires an unbranched stroke path')
+        return
+      }
+      deg.set(e.from, df)
+      deg.set(e.to, dt)
+    }
+  }
+  const segCount = layer.network
+    ? Math.max(1, layer.network.edges.length)
+    : (layer.kind === 'ellipse' ? 4 : 1)
+  const multiSeg = segCount > 1 && entries.some((e: any) => typeof e?.segmentId === 'number' && e.segmentId > 0)
+  const rawPoints: Array<{ position: number; left: number; right: number }> = []
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue
+    const rawPos = entry.position
+    if (typeof rawPos !== 'number' || !Number.isFinite(rawPos)) continue
+    const seg = typeof entry.segmentId === 'number' && Number.isFinite(entry.segmentId) ? Math.max(0, Math.trunc(entry.segmentId)) : 0
+    const clampedPos = Math.max(0, Math.min(1, rawPos))
+    const position = multiSeg
+      ? Math.max(0, Math.min(1, (Math.min(seg, segCount - 1) + clampedPos) / segCount))
+      : clampedPos
+    const ascent = typeof entry.ascent === 'number' && Number.isFinite(entry.ascent) ? entry.ascent : 0.5
+    const descent = typeof entry.descent === 'number' && Number.isFinite(entry.descent) ? entry.descent : 0.5
+    rawPoints.push({
+      position,
+      left: Math.max(0, Math.min(4, ascent * 2)),
+      right: Math.max(0, Math.min(4, descent * 2)),
+    })
+  }
+  if (!rawPoints.length) return
+  rawPoints.sort((a, b) => a.position - b.position)
+  const points: Array<{ position: number; left: number; right: number }> = []
+  for (const pt of rawPoints) {
+    if (!points.length || Math.abs(pt.position - points[points.length - 1].position) >= 1e-5) points.push(pt)
+  }
+  if (points.length === 1 && points[0].position > 1e-4 && points[0].position < 1 - 1e-4) {
+    points.unshift({ position: 0, left: 1, right: 1 })
+    points.push({ position: 1, left: 1, right: 1 })
+  } else if (points.length >= 2 && points[0].position === 0 && points[points.length - 1].position === 1 &&
+      (Math.abs(points[0].left - points[points.length - 1].left) > 1e-9 ||
+       Math.abs(points[0].right - points[points.length - 1].right) > 1e-9) &&
+      figNodeStrokePathClosed(layer)) {
+    points[points.length - 1] = { position: 1, left: points[0].left, right: points[0].right }
+  }
+  for (const s of layer.strokes) {
+    s.widthProfile = points.map(p => ({ ...p }))
+  }
+}
+
 /** Rust admits the two ends. A missing layer box keeps the uniform radius and names the limit. */
 export function mapFigBlurEffect(
   effectRecord: object,
@@ -1645,6 +1760,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         receipts.set(n.id, source)
       }
     }
+    importFigDynamicStroke(n, r, receipts)
+    importFigVariableWidthPoints(n, r, receipts)
     importLayout(n, r, records.get(guid(r.parentIndex?.guid)), reverseZ, (message) => {
       figNote(receipts, n.id, message)
       if (message === 'stackCounterAlignItems=BASELINE')
@@ -2027,7 +2144,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasVectorGeometry) doc.schemaVersion = 16
   else if (hasFilledFaces) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasTextCase) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
-  if (nodeList.some(n => n.repeat !== undefined)) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.repeat !== undefined || n.dynamicStroke !== undefined ||
+      (n.component?.slots !== undefined && Object.keys(n.component.slots).length > 0)))
+    doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasRunSpacing) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasStrokeMarkers(doc) || hasLayerExports(doc)) doc.schemaVersion = Math.max(8, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLayoutGridOrOverflow) doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
