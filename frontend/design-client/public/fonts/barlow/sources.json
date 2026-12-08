@@ -1,0 +1,95 @@
+{
+  "family": "Barlow",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/OFL.txt",
+      "bytes": 4377,
+      "sha1": "d0dbf6e88cdad08b4270220f0c92fbd7c9fc1c6b",
+      "sha256": "186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f"
+    },
+    {
+      "file": "Barlow-Regular.ttf",
+      "upstreamFile": "Barlow-Regular.ttf",
+      "style": "Regular",
+      "postscript": "Barlow-Regular",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-Regular.ttf",
+      "bytes": 104068,
+      "sha1": "d9301d2a82b5e2a4db2951afb351edf3b1f3f112",
+      "sha256": "95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea"
+    },
+    {
+      "file": "Barlow-Medium.ttf",
+      "upstreamFile": "Barlow-Medium.ttf",
+      "style": "Medium",
+      "postscript": "Barlow-Medium",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-Medium.ttf",
+      "bytes": 103536,
+      "sha1": "b92efed6cae54e68aae2b30c93a7d1c2f3609395",
+      "sha256": "f8906f762cb73dca441da034bc363b2d8e2e68bc10d5c05e58717646c20cc4b4"
+    },
+    {
+      "file": "Barlow-SemiBold.ttf",
+      "upstreamFile": "Barlow-SemiBold.ttf",
+      "style": "SemiBold",
+      "postscript": "Barlow-SemiBold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-SemiBold.ttf",
+      "bytes": 108348,
+      "sha1": "861d74254dc79fe4fc6d5e08183bdf3efc3b2572",
+      "sha256": "86577cb32f8abe3673db53ca0f4221e6856751a4f6730c867e00f720f8bb1fc5"
+    },
+    {
+      "file": "Barlow-Bold.ttf",
+      "upstreamFile": "Barlow-Bold.ttf",
+      "style": "Bold",
+      "postscript": "Barlow-Bold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-Bold.ttf",
+      "bytes": 108220,
+      "sha1": "c1694b01b285276fd14230bfd00c6704d50a49d2",
+      "sha256": "84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9"
+    },
+    {
+      "file": "Barlow-Italic.ttf",
+      "upstreamFile": "Barlow-Italic.ttf",
+      "style": "Italic",
+      "postscript": "Barlow-Italic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-Italic.ttf",
+      "bytes": 109624,
+      "sha1": "2281624f6aa5d2fb04c477893577f188f965237e",
+      "sha256": "70cf45c354af39e55082fd506e748cc6a0a1812949875f99ded3f76bf691e4ca"
+    },
+    {
+      "file": "Barlow-MediumItalic.ttf",
+      "upstreamFile": "Barlow-MediumItalic.ttf",
+      "style": "Medium Italic",
+      "postscript": "Barlow-MediumItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-MediumItalic.ttf",
+      "bytes": 109184,
+      "sha1": "2d2552d1e9ad68948410628ed3eeb885e62ff4c2",
+      "sha256": "dbf6d2df1348c4a91874a15bbe7b3f3d893d491bd2ae73370795afe157c993b9"
+    },
+    {
+      "file": "Barlow-SemiBoldItalic.ttf",
+      "upstreamFile": "Barlow-SemiBoldItalic.ttf",
+      "style": "SemiBold Italic",
+      "postscript": "Barlow-SemiBoldItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-SemiBoldItalic.ttf",
+      "bytes": 111820,
+      "sha1": "093b13c82647f382dc61b575c85ca5f2523515eb",
+      "sha256": "277b45fc0b9f066bf77e88e5d147baae8d1ad7441cedee1dc305fc3dc6e84ce7"
+    },
+    {
+      "file": "Barlow-BoldItalic.ttf",
+      "upstreamFile": "Barlow-BoldItalic.ttf",
+      "style": "Bold Italic",
+      "postscript": "Barlow-BoldItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/barlow/Barlow-BoldItalic.ttf",
+      "bytes": 111996,
+      "sha1": "7737de534037ee3e5a8809f650e7efbf5be1a0ba",
+      "sha256": "079dcee4a53544177f3b16354b27b40b521e22861a40084ab4d052f0289ed9e8"
+    }
+  ]
+}

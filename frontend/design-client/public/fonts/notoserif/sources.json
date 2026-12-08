@@ -1,0 +1,40 @@
+{
+  "family": "Noto Serif",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notoserif",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notoserif/OFL.txt",
+      "bytes": 4396,
+      "sha1": "af866b5e74511e0227cb84a1d9da497f13f582f7",
+      "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+    },
+    {
+      "file": "NotoSerif-Variable.ttf",
+      "upstreamFile": "NotoSerif[wdth,wght].ttf",
+      "style": "Regular",
+      "postscript": "NotoSerif-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          400,
+          900
+        ],
+        [
+          "wdth",
+          62.5,
+          100,
+          100
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/notoserif/NotoSerif%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 1887192,
+      "sha1": "35f023a37f126313403845ac2a8a733baac79f8c",
+      "sha256": "4d8e6761424656867019081a1a01336f3cb086982682698714054fc33f782713"
+    }
+  ]
+}
