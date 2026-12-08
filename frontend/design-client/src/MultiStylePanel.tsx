@@ -10,6 +10,7 @@ import { MixedNumberField } from './MixedNumberField'
 import { DraftInput } from './DraftInput'
 import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { validColor } from './color'
+import { normalizePaintHex } from './color-field'
 import { clearWholeTextRunColor } from './text'
 import { styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
 import {
@@ -95,6 +96,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
       </div>}
       {fillRow ? <MultiFillRow title={title} displayTitle={displayTitle} kind={slot.kind}
+        managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedColor === 'string' ? sharedColor : undefined}
         gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
         opacity={commonValue(opacityValues)} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
@@ -236,10 +238,11 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
   </section>
 }
 
-function MultiFillRow({ title, displayTitle, kind, color, gradient, opacity, opacityLabel, colorLabel, visible, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
+function MultiFillRow({ title, displayTitle, kind, managed, color, gradient, opacity, opacityLabel, colorLabel, visible, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
   title: string
   displayTitle: string
   kind: string
+  managed: boolean
   color?: string
   gradient?: string
   opacity: number | undefined
@@ -265,12 +268,13 @@ function MultiFillRow({ title, displayTitle, kind, color, gradient, opacity, opa
         onClick={() => setOpen(value => !value)} />}
     {gradientKind ? <span className="paint-gradient-name">{tr(paintNames[kind] || kind)}</span>
       : <DraftInput className="multi-fill-hex" aria-label={colorLabel} value={shown} placeholder={tr('混合')} spellCheck={false}
-        normalize={value => value.trim().replace(/^#/, '')} validate={value => !value || validColor(value.startsWith('#') ? value : `#${value}`)}
-        onCommit={value => { const hex = value.startsWith('#') ? value : `#${value}`; if (validColor(hex)) onColor(hex) }} />}
+        normalize={value => value.trim().replace(/^#(?=[\da-f]{6}$)/i, '')}
+        validate={value => !value || validColor(normalizePaintHex(value), managed)}
+        onCommit={value => { if (value) onColor(normalizePaintHex(value)) }} />}
     <MixedNumberField label={opacityLabel} historyLabel={opacityLabel} unit="percent" diagnosticFamily={2} value={opacity} min={0} max={100} onChange={onOpacity} />
     <button type="button" aria-label={hideLabel} onClick={onVisible}>{tr(visible ? '隐藏' : '显示')}</button>
     <button type="button" aria-label={removeLabel} onClick={onRemove}>{tr('删除')}</button>
-    {open && !gradientKind && <InlineColorDialog trigger={swatch} color={color && validColor(color) ? color : '#d9d9d9'}
+    {open && !gradientKind && <InlineColorDialog trigger={swatch} color={color && validColor(color, managed) ? color : '#d9d9d9'}
       onCommit={next => { setOpen(false); onColor(next) }} onCancel={() => setOpen(false)} onSample={() => setOpen(false)} />}
   </div>
 }

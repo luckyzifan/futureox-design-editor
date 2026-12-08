@@ -200,15 +200,11 @@ function PaintEditor({
     const base = { ...latestPaint.current }
     if (typeof patch?.color === 'string') base.color = patch.color
     if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
-    const wasSolid = latestPaint.current.kind === 'solid'
     if (next === 'none') onChange({ ...base, visible: false })
     else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
     else {
       const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
-      const seeded = wasSolid && isEditableGradient(next)
-        ? { ...withoutMesh, color: base.color, stops: [{ offset: 0, color: base.color }, { offset: 1, color: '#ffffff' }] }
-        : withoutMesh
-      onChange({ ...seeded, kind: next, visible: true })
+      onChange({ ...withoutMesh, kind: next, visible: true })
     }
     setGradientPicker(patch?.keepOpen && isEditableGradient(next) ? { focusOpacity: false } : null)
   }

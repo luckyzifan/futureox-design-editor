@@ -264,7 +264,7 @@ export function InlineColorDialog({ trigger, color, onCommit, onCancel, onSample
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onSample, onKind, onVideo, isVideo, onBindVariable, onCreateStyle, leading, hideActions = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onUndo, onSample, onKind, onVideo, isVideo, onBindVariable, onCreateStyle, leading, hideActions = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
@@ -272,6 +272,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   onComposition: (composing: boolean) => void
   onCommit: () => boolean
   onCancel: () => void
+  onUndo?: () => void
   onSample: () => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
@@ -402,7 +403,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
           if (namingStyle) { setStyleName(null); styleTrigger.current?.focus({ preventScroll: true }) }
           return
         }
-        event.preventDefault(); event.stopPropagation(); onCancel(); return
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.key !== 'Escape' && onUndo) onUndo()
+        else onCancel()
+        return
       }
       if (event.key === 'Enter' && !(event.target as Element).closest('button,select')) {
         event.preventDefault(); event.stopPropagation(); onCommit(); return
@@ -593,6 +598,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     onComposition={() => {}}
     onCommit={() => { onClose(); return true }}
     onCancel={onClose}
+    onUndo={editor ? () => { setDraft({}); editor.undo() } : undefined}
     onSample={() => {
       if (!editor) return
       const index = selected

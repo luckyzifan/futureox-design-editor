@@ -82,7 +82,7 @@ test('switching to a linear gradient keeps the popover open and replaces the sol
   const fill = editor.state.doc.nodes[rect.id].fills[0]
   expect(fill.kind).toBe('linear')
   expect(fill.stops[0].color.toLowerCase()).toBe('#d9d9d9')
-  expect(fill.stops[1].color.toLowerCase()).toBe('#ffffff')
+  expect(fill.stops).toEqual(rect.fills[0].stops)
   expect(container.querySelector('.paint-gradient-name')!.textContent).toBe('线性渐变')
   expect(container.querySelector('.paint-inline-color')).toBeNull()
   expect(container.querySelector('.paint-color-row')!.textContent).not.toContain('D9D9D9')
@@ -93,6 +93,8 @@ test('switching to a linear gradient keeps the popover open and replaces the sol
   await act(async () => button('翻转渐变')!.click())
   expect(editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.color)).toEqual([...before].reverse())
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  await act(async () => dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true })))
+  expect(editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.color)).toEqual(before)
   editor.dispose()
 })
 
