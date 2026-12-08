@@ -7,6 +7,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { electronAppDirectory } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import {
+  acceptanceChord, commandModifier, invokeNativeSketchTool, nativeSketchToolInvocation, nativeSketchToolReport,
+} from './lib/acceptance-host.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -15,7 +18,7 @@ const requireClient = createRequire(path.join(desktop, '../design-client/package
 const { _electron, expect } = requireClient('@playwright/test')
 const { unzipSync, strFromU8 } = requireClient('fflate')
 const fixture = process.argv[2] || fileURLToPath(new URL('../../../testing/fixtures/regression/sketch-text-layout-flow/library-v1.sketch', import.meta.url))
-const sketchtool = process.env.SKETCHTOOL || '/Applications/Sketch.app/Contents/MacOS/sketchtool'
+const sketchtool = nativeSketchToolInvocation()
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 function pagesOf(archive) {
   const entries = unzipSync(archive)
@@ -47,6 +50,7 @@ assert.ok(target?.name, 'The test requires a named root layer on the first page'
 const renamed = 'Sketch round-trip ' + target.name
 const scratch = await createTestScratch('sketch-file-workflow-')
 let app
+let failure
 try {
   const profile = path.join(scratch.root, 'profile'), output = path.join(scratch.root, 'edited.sketch')
   await mkdir(profile, { mode: 0o700 })
@@ -85,20 +89,25 @@ try {
   }, { timeout: 90000 }).toBe(true)
   const written = await readFile(output), savedPages = pagesOf(written)
   assert.equal(savedPages.length, originalPages.length)
-  // The native reader exits nonzero on an invalid archive. Its otherwise
-  // unused patch can include all of the document's embedded font data.
-  execFileSync(sketchtool, ['diff', output, output], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 60000 })
+  // macOS sketchtool diff exits nonzero for an invalid archive. The unused
+  // patch can include the document's embedded font data. Other hosts skip the
+  // call and record nativeSketchTool as not-run after the Electron checks.
+  await invokeNativeSketchTool(sketchtool, executable => {
+    execFileSync(executable, ['diff', output, output], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 60000 })
+  })
   if (legacyFlows) {
     const links = hotspotLinks(originalPages)
     assert.equal(links.length, 2)
     assert.ok(links.some(link => link.target === 'back' && link.animation === 0 && link.seconds === 0.3))
     assert.deepEqual(hotspotLinks(savedPages), links, 'Electron download')
-    const reopened = path.join(scratch.root, 'reopened.sketch')
-    execFileSync(sketchtool, ['migrate', output, '--output=' + reopened], { timeout: 60000 })
-    assert.deepEqual(hotspotLinks(pagesOf(await readFile(reopened))), links, 'Native Mac reopen')
+    await invokeNativeSketchTool(sketchtool, async executable => {
+      const reopened = path.join(scratch.root, 'reopened.sketch')
+      execFileSync(executable, ['migrate', output, '--output=' + reopened], { timeout: 60000 })
+      assert.deepEqual(hotspotLinks(pagesOf(await readFile(reopened))), links, 'Native Mac reopen')
+    })
     const home = originalPages[0].layers.find(l => l.name === 'home').do_objectID
     await tree.getByRole('treeitem', { name: 'home', exact: true }).click()
-    const [preview] = await Promise.all([app.waitForEvent('window'), page.getByTestId('canvas').press('Meta+p')])
+    const [preview] = await Promise.all([app.waitForEvent('window'), page.getByTestId('canvas').press(acceptanceChord('p'))])
     const frame = preview.getByRole('combobox', { name: /预览画框|Preview frame/ })
     await expect(frame).toHaveValue(home, { timeout: 60000 })
     const player = preview.locator('.prototype-player')
@@ -130,7 +139,10 @@ try {
   }
   assert.equal(hash(await readFile(fixture)), hash(original))
   console.log(JSON.stringify({ status: 'passed', fixture: path.basename(fixture), inputSha256: hash(original),
-    outputSha256: hash(written), pages: savedPages.length, editedLayer: target.name }))
+    outputSha256: hash(written), pages: savedPages.length, editedLayer: target.name,
+    shortcutModifier: commandModifier(), ...nativeSketchToolReport(sketchtool) }))
+} catch (error) {
+  failure = error
 } finally {
-  await closeTestElectron(scratch, app)
+  await closeTestElectron(scratch, app, undefined, { priorError: failure })
 }
