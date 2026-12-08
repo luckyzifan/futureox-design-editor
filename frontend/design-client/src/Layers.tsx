@@ -1,5 +1,6 @@
 import { dispatchEditorCommand } from './editor-commands'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { allowSketchLayerRename, dormantVariantSet } from './sketch-variants'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
@@ -584,6 +585,29 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     for (const id of s.selection) for (let parent = parents.get(id); parent && s.doc.nodes[parent]; parent = parents.get(parent)) next.set(parent, true)
     setDisclosure(old => ({ ...old, [uiMode]: next }))
   }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+          event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
+          editor.state.busy || editor.interactionActive) return
+      // Figma 126 collapses the layer tree with Option+L.
+      // Sketch's published 2026 shortcut list does not assign Collapse All Groups.
+      // Control+Command+C is the long-standing chord for that menu title and
+      // does not collide with the published list (⌃C is the eyedropper).
+      const figmaCollapse = uiMode === 'figma' && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === 'KeyL'
+      const sketchCollapse = uiMode === 'sketch' && event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey && event.code === 'KeyC'
+      if (!figmaCollapse && !sketchCollapse) return
+      event.preventDefault()
+      event.stopPropagation()
+      collapseAllLayers()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [editor, uiMode, s.doc, s.page, s.selection])
+  const collapseShortcut = uiMode === 'sketch'
+    ? (shortcutPlatform() === 'mac' ? formatShortcutCombo('Ctrl+Mod+C', 'mac') : '')
+    : formatShortcutCombo('Alt+L', shortcutPlatform())
+  const collapseTitle = collapseShortcut ? `${text.collapseAllLayers} (${collapseShortcut})` : text.collapseAllLayers
   const relatedLabel = locale === 'en' ? 'Show only selected and related layers' : '仅显示所选内容及相关图层'
   const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
@@ -596,7 +620,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
       {uiMode === 'sketch' && <div className="sketch-layers-heading">
         <span>{locale === 'en' ? 'Layers' : '图层'}</span>
-        <button type="button" title={text.collapseAllLayers} aria-label={text.collapseAllLayers}
+        <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
           onClick={collapseAllLayers}><ChevronsDownUp size={14}/></button>
         {sections.length > 0 && <label className="sketch-section-jump" title={locale === 'en' ? 'Go to Section…' : '转到分区…'}>
           <List size={15} aria-hidden />
@@ -632,7 +656,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
             if (findOpen) closeLayerFind()
             else requestLayerFind(searchToggle.current)
           }}><Search size={14} /></button>}
-        {tab === 'layers' && <button type="button" title={text.collapseAllLayers} aria-label={text.collapseAllLayers}
+        {tab === 'layers' && <button type="button" title={collapseTitle} aria-label={text.collapseAllLayers}
           onClick={collapseAllLayers}><ChevronDown size={13} /></button>}
       </div>}
       <div id={`${tabId}-assets-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'assets'}

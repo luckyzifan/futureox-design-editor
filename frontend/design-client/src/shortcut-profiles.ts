@@ -48,7 +48,8 @@ const common: ShortcutBinding[] = [
 ]
 const figmaBindings: ShortcutBinding[] = [
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
-  { command: 'toggle-outlines', combo: 'Mod+Shift+O' },
+  // Mac desktop Figma 126: Shift+O and Command+Y show outlines.
+  // Shift+Command+O is Outline Stroke, not a third outlines chord.
   { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
@@ -158,6 +159,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'edit-selection', combo: 'Mod+Enter' },
       { command: 'outline-stroke', combo: 'Mod+Alt+O' },
     )
+    // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
+    bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
     if (platform === 'mac') bindings.push(
       { command: 'toggle-pixel-grid', combo: 'Ctrl+X' },
       { command: 'toggle-grid', combo: 'Ctrl+G' },
@@ -194,7 +197,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // edit, and the eraser inside vector edit. The outlines view and
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
-      { command: 'outline-stroke', combo: 'Mod+Alt+O' },
+      // Mac desktop Figma 126 Outline Stroke is Shift+Command+O.
+      // Command+Option+O stays Sketch's Convert to Outlines.
+      { command: 'outline-stroke', combo: 'Mod+Shift+O' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:
       // Control+Shift+? opens the shortcuts panel.
@@ -243,12 +248,24 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     }
   }
   if (desktop) bindings.push({ command: 'ungroup', combo: 'Mod+Backspace' }, { command: 'ungroup', combo: 'Mod+Delete' })
-  if (desktop) bindings.unshift({ command: 'rename', combo: 'Mod+R' }, { command: 'paste-to-replace', combo: 'Mod+Shift+R' })
+  if (desktop) {
+    // Figma 126 Paste to Replace is Shift+Option+Command+V.
+    // Sketch keeps Shift+Command+R so it does not take Paste as Rich Text.
+    const figmaReplace = profile === 'figma-like' && uiMode !== 'sketch'
+    bindings.unshift(
+      { command: 'rename', combo: 'Mod+R' },
+      figmaReplace
+        ? { command: 'paste-to-replace', combo: 'Shift+Alt+Mod+V', physicalCode: 'KeyV' }
+        : { command: 'paste-to-replace', combo: 'Mod+Shift+R' },
+    )
+  }
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
+  // Command+E is the chord menus and the shortcut panel advertise.
+  // Option+Shift+F remains a Mac alias and must not outrank that label.
+  if (uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
   if (profile === 'figma-like' && platform === 'mac')
     bindings.push({ command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' })
-  if (uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
   for (const [command, combo] of tools) if (combo) bindings.push({ command: command as EditorCommand, combo })
   bindings.push({ command: 'set-tool-frame', combo: 'A' })
   if (profile === 'sketch-like' && uiMode !== 'figma') bindings.push({ command: 'set-tool-hotspot', combo: 'W' })
@@ -375,7 +392,7 @@ export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
   if (combo === 'Mod+K') return combo
   if (['Q','W','H','M','N','O','S','T'].includes(key) ||
       ['Mod+P','Mod+Shift+J','Mod+Alt+F','Mod+Alt+Shift+F','Mod+Alt+R',
-       'Mod+Ctrl+G','Mod+Ctrl+L','Mod+Ctrl+F','Mod+Shift+C'].includes(combo)) return
+       'Mod+Ctrl+G','Mod+Ctrl+L','Mod+Ctrl+F','Mod+Ctrl+C','Mod+Shift+C'].includes(combo)) return
   const bindings = shortcutBindings({ profile:'sketch-like', platform:'mac', desktop:true, uiMode:'sketch' })
   const physical = { metaKey:true, ctrlKey:event.ctrlKey, altKey:event.altKey, shiftKey:event.shiftKey,
     key, code:event.code, repeat:false, isComposing:false, defaultPrevented:false }
