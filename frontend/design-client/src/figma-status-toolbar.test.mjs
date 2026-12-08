@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { figmaStatusClearance } from './figma-toolbar-layout.ts'
+import { editorBottomChrome, figmaStatusClearance, figmaViewCapsuleOffset } from './figma-toolbar-layout.ts'
 
 const root = new URL('.', import.meta.url)
 const styles = await readFile(new URL('./styles.css', root), 'utf8')
@@ -32,10 +32,37 @@ test('status clearance follows the rendered pill and does not invent a pill size
   assert.ok(footer)
   assert.match(footer, /pointer-events:\s*auto/)
   assert.match(footer, /max\(78px, var\(--floating-toolbar-status-clearance, 78px\)\)/)
+  assert.match(footer, /var\(--editor-bottom-chrome, 0px\)/)
+  const shellFooter = styles.match(/\.editor-shell > footer \{[^}]+\}/)?.[0]
+  assert.match(shellFooter, /var\(--editor-bottom-chrome, 0px\)/)
   assert.match(chromeSource, /figmaStatusClearance\(bottom, height\)/)
   const sketch = styles.match(/\.editor-shell\[data-ui-mode="sketch"\] \.floating-toolbar \{\s*position:[^}]+\}/)?.[0]
   assert.match(sketch, /position: relative/)
   assert.match(sketch, /flex-wrap: nowrap/)
+})
+
+test('status toast adds the animation band, and the zoom capsule keeps a gap from the tool pill', () => {
+  assert.equal(editorBottomChrome(0), 0)
+  assert.equal(editorBottomChrome(0.4), 0)
+  assert.equal(editorBottomChrome(120.2), 121)
+  assert.equal(editorBottomChrome(Number.NaN), 0)
+  const canvas = { left: 200, top: 40, right: 1100, bottom: 740, width: 900, height: 700 }
+  const toolbar = { left: 400, top: 680, right: 900, bottom: 728, width: 500, height: 48 }
+  const capsule = { width: 140, height: 36 }
+  const corner = figmaViewCapsuleOffset(canvas, toolbar, capsule)
+  assert.ok(corner)
+  const capsuleRight = (toolbar.right - canvas.left) - corner.right
+  const capsuleBottom = (toolbar.bottom - canvas.top) - corner.bottom
+  assert.equal(capsuleRight, canvas.width - 16)
+  assert.equal(capsuleBottom, canvas.height - 16)
+  const gap = (capsuleRight - capsule.width) - (toolbar.right - canvas.left)
+  assert.ok(gap >= 16, `capsule met the pill: ${gap}`)
+  const wideToolbar = { left: 300, top: 680, right: 1060, bottom: 728, width: 760, height: 48 }
+  const lifted = figmaViewCapsuleOffset(canvas, wideToolbar, capsule)
+  assert.ok(lifted)
+  const liftedBottom = (wideToolbar.bottom - canvas.top) - lifted.bottom
+  assert.ok((wideToolbar.top - canvas.top) - liftedBottom >= 16, JSON.stringify(lifted))
+  assert.equal(figmaViewCapsuleOffset(canvas, toolbar, { width: 0, height: 36 }), null)
 })
 
 test('Figma 「设计已打开」 stays clear of the tool pill at 1440, 1180, 1000, and 900', { timeout: 40_000 }, async () => {

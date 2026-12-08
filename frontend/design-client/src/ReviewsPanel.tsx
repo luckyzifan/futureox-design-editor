@@ -1,14 +1,47 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { uid, type LocalReview, type Point } from './model'
 import { apply, inverse, worldMatrix } from './geometry'
+import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import { commitPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 export function reviewPoint(editor: Editor, review: LocalReview): Point {
   return review.nodeId && editor.state.doc.nodes[review.nodeId]
     ? apply(worldMatrix(editor.state.doc, review.nodeId), review.position)
     : review.position
+}
+
+function saveLocalReview(editor: Editor, text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.length > 10000) return false
+  const state = editor.state
+  const draft = state.commentDraft
+  const current = state.doc.reviews?.find((review) => review.id === state.commentSelection)
+  const message = { id: uid(), author: '本机用户', text: trimmed, createdAt: Date.now() }
+  if (draft) {
+    const id = uid()
+    editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
+      const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
+      const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
+      ;(doc.reviews ??= []).push({
+        id,
+        pageId: state.page,
+        nodeId,
+        position,
+        kind: draft.kind,
+        resolved: false,
+        messages: [message],
+      })
+    })
+    editor.set({ commentDraft: undefined, commentSelection: id })
+    return true
+  }
+  if (!current) return false
+  editor.change('回复本地评论', (doc) => {
+    doc.reviews!.find((review) => review.id === current.id)!.messages.push(message)
+  })
+  return true
 }
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { tr } = useProfessionalDialogText()
@@ -52,28 +85,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     submitting.current = true
     const ready = commitPendingEdits(editor)
     submitting.current = false
-    if (!ready) return
-    const message = { id: uid(), author: '本机用户', text: text.trim(), createdAt: Date.now() }
-    if (draft) {
-      const id = uid()
-      editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
-        const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
-        const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
-        ;(doc.reviews ??= []).push({
-          id,
-          pageId: s.page,
-          nodeId,
-          position,
-          kind: draft.kind,
-          resolved: false,
-          messages: [message],
-        })
-      })
-      editor.set({ commentDraft: undefined, commentSelection: id })
-    } else if (current)
-      editor.change('回复本地评论', (doc) => {
-        doc.reviews!.find((r) => r.id === current.id)!.messages.push(message)
-      })
+    if (!ready || !saveLocalReview(editor, text)) return
     dirty.current = ''
     setText('')
     pendingEditsChanged(editor)
@@ -158,7 +170,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           </button>
         </section>
       )}
-      {(draft || current) && (
+      {current && !draft && (
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -205,5 +217,139 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
         </form>
       )}
     </aside>
+  )
+}
+
+const COMMENT_POPOVER_WIDTH = 232
+const COMMENT_POPOVER_HEIGHT = 132
+
+/** In-place comment pin and composer. The inspector keeps the thread list. */
+export function CommentDraftComposer({ editor, draft, view, viewport }: {
+  editor: Editor
+  draft: { position: Point; nodeId?: string; kind: 'comment' | 'annotation' }
+  view: CanvasCamera
+  viewport: { width: number; height: number }
+}) {
+  const { tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const [text, setText] = useState('')
+  const dirty = useRef(''),
+    submitting = useRef(false),
+    composing = useRef(false),
+    input = useRef<HTMLTextAreaElement>(null)
+  dirty.current = text
+  useEffect(() => setText(''), [draft, editor.sessionGeneration])
+  useEffect(
+    () =>
+      registerPendingEdit(editor, {
+        dirty: () => !!dirty.current || composing.current,
+        commit: () => {
+          if (submitting.current && !composing.current) return true
+          input.current?.focus()
+          editor.notify('请先保存或取消评论草稿')
+          return false
+        },
+      }),
+    [editor],
+  )
+  if (viewport.width <= 0 || viewport.height <= 0) return null
+  const screen = worldToScreen(view, draft.position)
+  const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - COMMENT_POPOVER_WIDTH - 8)))
+  const top = Math.max(8, Math.min(screen.y - 12, Math.max(8, viewport.height - COMMENT_POPOVER_HEIGHT - 76)))
+  const popoverStyle: CSSProperties = { left, top }
+  function submit() {
+    if (!text.trim() || text.length > 10000 || composing.current) return
+    submitting.current = true
+    const ready = commitPendingEdits(editor)
+    submitting.current = false
+    if (!ready || !saveLocalReview(editor, text)) return
+    dirty.current = ''
+    setText('')
+    pendingEditsChanged(editor)
+  }
+  return (
+    <>
+      <svg
+        className="comment-draft-pin"
+        data-testid="comment-draft-pin"
+        width="28"
+        height="28"
+        viewBox="0 0 28 28"
+        aria-hidden="true"
+        style={{ left: screen.x, top: screen.y }}
+      >
+        <path
+          d="M7 5.2h13.2a2 2 0 0 1 2 2v7.4a2 2 0 0 1-2 2H12.4L8.2 21.2v-4.6H7a2 2 0 0 1-2-2V7.2a2 2 0 0 1 2-2z"
+          fill={draft.kind === 'annotation' ? '#c46fe6' : '#0d99ff'}
+          stroke="white"
+          strokeWidth="1.6"
+        />
+      </svg>
+      <form
+        className="comment-popover"
+        data-testid="comment-draft-popover"
+        style={popoverStyle}
+        onPointerDownCapture={(event) => event.stopPropagation()}
+        onWheel={(event) => event.stopPropagation()}
+        onSubmit={(event) => {
+          event.preventDefault()
+          submit()
+        }}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+          if (uiMode === 'sketch' && event.target === input.current && event.key === 'Enter' && event.metaKey &&
+              !event.shiftKey && !event.altKey && !event.ctrlKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            event.preventDefault()
+            if (!event.repeat) submit()
+            return
+          }
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          if (event.repeat) return
+          dirty.current = ''
+          setText('')
+          editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
+          pendingEditsChanged(editor)
+        }}
+      >
+        <textarea
+          ref={input}
+          onCompositionStart={() => {
+            composing.current = true
+            pendingEditsChanged(editor)
+          }}
+          onCompositionEnd={() => {
+            composing.current = false
+            pendingEditsChanged(editor)
+          }}
+          aria-label={tr('评论正文')}
+          placeholder={tr('添加评论…')}
+          maxLength={10000}
+          value={text}
+          autoFocus
+          onChange={(event) => {
+            dirty.current = event.target.value
+            setText(event.target.value)
+            pendingEditsChanged(editor)
+          }}
+        />
+        <div className="comment-actions">
+          <button type="submit" disabled={!text.trim()}>
+            {tr(draft.kind === 'annotation' ? '保存标注' : '保存评论')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              dirty.current = ''
+              setText('')
+              editor.set({ commentDraft: undefined })
+              pendingEditsChanged(editor)
+            }}
+          >
+            {tr('取消')}
+          </button>
+        </div>
+      </form>
+    </>
   )
 }
