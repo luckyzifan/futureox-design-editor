@@ -1,5 +1,4 @@
 import type { DesktopBridge, DesktopFont, DesktopFontData } from '../desktop'
-import { catalogEntryFor, matchFontStyle, recognizedFontStyle, resolveListedFace, unshippedAbeezeeFace } from '../font-catalog'
 import type { DesignDocument } from '../model'
 
 export type HostFontSource = (
@@ -174,11 +173,10 @@ export async function resolveHostFontPayload(
 }
 
 type FontBridge = NonNullable<DesktopBridge['fonts']>
-type FamilyBucket = { regular?: DesktopFont; fallback?: DesktopFont; faces: DesktopFont[] }
 type IndexedCatalog = {
   byPostscript: Map<string, DesktopFont>
   byFull: Map<string, DesktopFont>
-  byFamily: Map<string, FamilyBucket>
+  byFamily: Map<string, { regular?: DesktopFont; fallback?: DesktopFont }>
   latinFallback?: DesktopFont
   cjkFallback?: DesktopFont
 }
@@ -190,7 +188,7 @@ function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
   if (cached) return cached
   const byPostscript = new Map<string, DesktopFont>()
   const byFull = new Map<string, DesktopFont>()
-  const byFamily = new Map<string, FamilyBucket>()
+  const byFamily = new Map<string, { regular?: DesktopFont; fallback?: DesktopFont }>()
   let sfnsFallback: DesktopFont | undefined
   let helveticaFallback: DesktopFont | undefined
   let cjkFallback: DesktopFont | undefined
@@ -205,10 +203,9 @@ function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
     if (family) {
       let bucket = byFamily.get(family)
       if (!bucket) {
-        bucket = { faces: [] }
+        bucket = {}
         byFamily.set(family, bucket)
       }
-      bucket.faces.push(font)
       const isRegular = style === 'regular' || style === 'book' || style === 'normal'
       if (isRegular && !bucket.regular) bucket.regular = font
       else if (!isRegular && !bucket.fallback) bucket.fallback = font
@@ -228,49 +225,6 @@ function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
   }
   indexedCatalogCache.set(catalog, cached)
   return cached
-}
-
-function resolveAliasedHostFont(rawName: string, indexed: IndexedCatalog): DesktopFont | undefined {
-  const catalogMatch = catalogEntryFor(rawName)
-  if (catalogMatch) {
-    const candidates: DesktopFont[] = []
-    const seen = new Set<string>()
-    for (const label of [catalogMatch.entry.family, ...catalogMatch.entry.aliases]) {
-      const bucket = indexed.byFamily.get(compactHostFontName(label))
-      if (!bucket) continue
-      for (const face of bucket.faces) {
-        if (seen.has(face.id)) continue
-        seen.add(face.id)
-        candidates.push(face)
-      }
-    }
-    if (candidates.length) {
-      const exact = resolveListedFace(rawName, candidates)
-      if (exact) return exact
-      if (unshippedAbeezeeFace(rawName)) return undefined
-      const nearest = matchFontStyle(rawName, candidates)
-      if (nearest) return nearest.face
-      const canonicalBucket = indexed.byFamily.get(compactHostFontName(catalogMatch.entry.family))
-      return canonicalBucket?.regular ?? canonicalBucket?.fallback ?? candidates[0]
-    }
-  }
-  const dash = rawName.lastIndexOf('-')
-  const space = rawName.lastIndexOf(' ')
-  const splitAt = Math.max(dash, space)
-  if (splitAt > 0) {
-    const baseFamily = rawName.slice(0, splitAt).trim()
-    const styleTail = rawName.slice(splitAt + 1).trim()
-    if (baseFamily && styleTail && recognizedFontStyle(styleTail)) {
-      const bucket = indexed.byFamily.get(compactHostFontName(baseFamily))
-      if (bucket?.faces.length) {
-        return resolveListedFace(rawName, bucket.faces)
-          ?? (unshippedAbeezeeFace(rawName) ? undefined : matchFontStyle(rawName, bucket.faces)?.face)
-          ?? bucket.regular
-          ?? bucket.fallback
-      }
-    }
-  }
-  return undefined
 }
 
 function listDesktopFontsOnce(bridge: FontBridge): Promise<readonly DesktopFont[]> {
@@ -338,8 +292,7 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
         indexed.byPostscript.get(wanted) ??
         indexed.byFull.get(wanted) ??
         familyBucket?.regular ??
-        familyBucket?.fallback ??
-        resolveAliasedHostFont(rawName, indexed)
+        familyBucket?.fallback
       if (bestFont) {
         if (selectedIds.length < MAX_HOST_FONTS && !seenIds.has(bestFont.id)) {
           seenIds.add(bestFont.id)
