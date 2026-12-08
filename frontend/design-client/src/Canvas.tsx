@@ -202,6 +202,7 @@ import { PrototypeFlowBadges, PrototypeWire } from './PrototypeWire'
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
+import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
@@ -6591,7 +6592,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         </>}
       {selectionFeedback.message && <div role="status" data-testid="canvas-selection-reason"
         style={{position:'absolute',left:12,top:12,zIndex:4,pointerEvents:'none',padding:'5px 8px',borderRadius:4,background:'#ffffffeb',color:'#616675',fontSize:11}}>
-        {selectionFeedback.message}
+        {presentChrome(selectionFeedback.message, locale)}
       </div>}
       <div className="canvas-caption">
         <span className="status-dot" />

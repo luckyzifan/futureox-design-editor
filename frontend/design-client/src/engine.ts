@@ -2555,7 +2555,9 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const p = {
       id: uid(),
-      name: `页面 ${this.state.doc.pages.length + 1}`,
+      name: interfacePreference.getSnapshot().locale === 'en'
+        ? `Page ${this.state.doc.pages.length + 1}`
+        : `页面 ${this.state.doc.pages.length + 1}`,
       children: [],
       background: '#eeeff3',
     }

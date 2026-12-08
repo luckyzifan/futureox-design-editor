@@ -127,8 +127,9 @@ function assertFixed(data) {
     assert.ok(shot.closed.actions.includes('close:qa-a'))
     assert.deepEqual(shot.closed.names, ['QA Document B'])
     assert.equal(shot.created.centerHit, true)
-    assert.deepEqual(shot.created.names, ['QA Document B', '未命名设计'])
-    assert.match(shot.created.actions.at(-1), /^new:未命名设计:[0-9a-f-]{36}$/)
+    const defaultNewName = shot.locale === 'en' ? 'Untitled' : '未命名设计'
+    assert.deepEqual(shot.created.names, ['QA Document B', defaultNewName])
+    assert.match(shot.created.actions.at(-1), new RegExp(`^new:${defaultNewName}:[0-9a-f-]{36}$`))
     for (const button of shot.created.buttons.filter(button => !button.disabled)) assert.equal(button.centerHit, true, button.label)
   }
 }
