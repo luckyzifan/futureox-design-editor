@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import type { Editor, Tool } from './engine'
 import { type Point, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
 import { apply, inverse, worldMatrix, allParents, scene, pointInContours } from './geometry'
-import { editableNetwork, editableScissorsNetwork, materializeEditableNetwork } from './editable-network'
+import { editableNetwork, materializeEditableNetwork } from './editable-network'
 import {
   vector_tool_json,
   vector_fill_region_json,
@@ -38,10 +38,9 @@ export function vectorTool(
   action: 'nearest' | 'bend' | 'cut',
   point: Point,
   extra: Record<string, unknown> = {},
-  network = editableNetwork(node),
 ) {
   return JSON.parse(
-    vector_tool_json(JSON.stringify({ network, action, point, ...extra })),
+    vector_tool_json(JSON.stringify({ network: editableNetwork(node), action, point, ...extra })),
   ) as { network: NonNullable<DesignNode['network']>; edge: string; parameter: number; distance: number }
 }
 export {pickSelectionColor as sampleScreenColor} from './canvas-color-picker'
@@ -275,9 +274,8 @@ export function useUtilityTools(
           editor.notify('请在可编辑矢量线段上操作')
           return true
         }
-        const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), p)
-        const scissorsNetwork = tool === 'cut' ? editableScissorsNetwork(n) : undefined
-        const pick = vectorTool(n, 'nearest', local, {}, scissorsNetwork)
+        const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), p),
+          pick = vectorTool(n, 'nearest', local)
         if (tool !== 'offset-path' && pick.distance > 8 / displayZoom) {
           action.block(ActionReason.noTarget)
           editor.notify('请靠近路径线段')
@@ -288,7 +286,7 @@ export function useUtilityTools(
             edge: pick.edge,
             parameter: pick.parameter,
             nonce: uid(),
-          }, scissorsNetwork)
+          })
           editor.select([n.id])
           editor.update(
             [n.id],

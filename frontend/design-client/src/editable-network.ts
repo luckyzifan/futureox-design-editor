@@ -62,16 +62,6 @@ export function editablePointNetwork(source: DesignNode, sketch = false): Networ
   return corners ? cornerAnchorNetwork(corners) : editableNetwork(source, sketch)
 }
 
-/** The scissors hit the visible outline, including authored rectangle radii. */
-export function editableScissorsNetwork(source: DesignNode): Network {
-  if (source.kind === 'rectangle' && !source.network && !source.vectorGeometry && source.radii.some(radius => radius > 0)) {
-    const paths = kernelSvgPaths(source)
-    if (!paths) throw new Error('矢量内核尚未就绪')
-    return pathNetwork(paths.stroke)
-  }
-  return editableNetwork(source)
-}
-
 /** Call only after a real geometry edit, within the editor's single gesture
  * transaction. Enter/Esc, selection and a motionless pointer must not call it. */
 export function materializeEditableNetwork(source: DesignNode, edited: Network): DesignNode {
