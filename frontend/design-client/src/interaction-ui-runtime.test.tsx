@@ -10,6 +10,7 @@ import { blank, node } from './model'
 import { DesktopSession, type DesktopStatus } from './desktop-session'
 import type { DesktopBridge, DesktopFile, DesktopResult } from './desktop'
 import { Inspector } from './Inspector'
+import { interfacePreference } from './interface-preference'
 import { Layers } from './Layers'
 import { PendingEditContext } from './pending-edit-context'
 import * as units from './property-units'
@@ -156,8 +157,9 @@ test('cancel and selection changes publish the correct current text and coordina
   act(() => f.editor.select([f.text.id])); expect(mount.querySelector('.text-style-panel')).not.toBeNull()
   act(() => f.editor.update([f.text.id], { text: 'Updated selection', fontSize: 28 }, 'Text update'))
   expect(mount.querySelector('[aria-label="字号"]')?.getAttribute('aria-valuenow')).toBe('28')
-  expect(mount.querySelector('textarea')?.value).toBe('Updated selection')
-  act(() => f.editor.undo()); expect(mount.querySelector('textarea')?.value).toBe('Live text')
+  expect(mount.querySelector('textarea')).toBeNull()
+  expect(f.editor.state.doc.nodes[f.text.id].text).toBe('Updated selection')
+  act(() => f.editor.undo()); expect(f.editor.state.doc.nodes[f.text.id].text).toBe('Live text')
 })
 
 test('preview samples keep Layers and Inspector frozen until release publishes the final sample', async () => {
@@ -202,6 +204,7 @@ test('save busy/error/cancellation and clean transitions remain observable', asy
 })
 
 test('real textarea typing and IME survive camera updates, then blur/save/undo use the latest text', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   const f = fixture(4)
   await f.session.start(); expect(await f.session.save()).toBe(true)
   await act(async () => root.render(<f.PanelShell />))

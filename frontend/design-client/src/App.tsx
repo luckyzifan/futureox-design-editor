@@ -101,6 +101,7 @@ import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { VariablesWorkspace } from './VariablesWorkspace'
 import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
+import { bindExportSelectedRequest } from './export-request'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
@@ -474,6 +475,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if(source)source.prepareExport(()=>setShowExport(true))
     else setShowExport(true)
   }
+  useEffect(() => bindExportSelectedRequest(() => openExportPanel('selection-presets')), [editor, source])
   async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 310)
     try {
@@ -2132,14 +2134,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   setShowCommands(false)
                   requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
                 }}>{locale === 'en' ? 'Quick insert' : '快速插入组件'} <kbd>Shift+I</kbd></button>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
-                  setShowCommands(false)
-                  if (commitPendingEdits(editor)) setShowSketchData(true)
-                }}>{menuText.sketchData}</button>
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
-                  setShowCommands(false)
-                  handleRefreshSketchData()
-                }}>{menuText.sketchDataRefresh}</button>
               </ToolPopover>
               <button type="button" className="command-search-trigger" aria-label={commandSearchLabels.label} aria-haspopup="dialog" aria-expanded={commandSearchOpen}
                 title={`${commandSearchLabels.label} (${shortcutLabels('open-command-search', shortcutContext)})`}
@@ -2554,11 +2548,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             >
               {menuText.openSample}
             </button>
-            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
+            {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
               if (!commitPendingEdits(editor)) return
               setMenu(false)
               setShowSketchData(true)
-            }}>{menuText.sketchData}</button>
+            }}>{menuText.sketchData}</button>}
             <button type="button" disabled={!ready || exportAsset !== null}
               title={menuText.exportFigTitle}
               onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
@@ -2732,9 +2726,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          {uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized &&
-            <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
-              preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
@@ -2769,7 +2760,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               actions={figmaInspectorDocked && <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</>}>
               {inspectorContent}
             </FigmaPropertiesWorkspace>
-          : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} titles={panelText}>
+          : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} titles={panelText}
+              tab={sketchPropertiesTab} onTab={switchSketchProperties}
+              prototype={!sketchDocumentInspector && activeProperties === 'prototype' && !showHome && !source && !uiMinimized
+                ? <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
+                    preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />
+                : null}>
               {inspectorContent}
             </SketchPropertiesWorkspace>}
         {variablesVisible && <VariablesWorkspace editor={editor} floating={!variablesExpanded}

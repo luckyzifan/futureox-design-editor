@@ -2648,7 +2648,7 @@ test('Figma Shift+Quote toggles the pixel grid and Sketch uses Control+X instead
     return event.defaultPrevented
   }
   const row = [...document.querySelectorAll('.view-menu label')].find(label => label.textContent?.includes('像素网格'))!
-  expect(row.querySelector('kbd')?.textContent).toBe('⌃ X')
+  expect(row.querySelector('kbd')?.textContent).toBe('⌃X')
   expect(row.querySelector('input')?.checked).toBe(true)
   expect(await grid()).toBe(true)
   expect(current.state.pixelGrid).toBe(false)
@@ -2897,7 +2897,8 @@ test('Sketch preview opens the selected frame, supports viewport shortcuts and r
   const before = editor!.authoredDocument
   await key('i', { code: 'KeyI' })
   expect(document.querySelector('.sketch-prototype-popup')).not.toBeNull()
-  expect(document.querySelector('.properties-content .inspector')).not.toBeNull()
+  expect(document.querySelector('#prototype-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+  expect(document.querySelector('.properties-content .inspector')).toBeNull()
   await key('Escape')
   expect(document.querySelector('.sketch-prototype-popup')).toBeNull()
   expect(editor!.state.selection).toEqual([second.id])
