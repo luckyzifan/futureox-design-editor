@@ -128,6 +128,7 @@ test('#1946: FIG import retains SVG options and reports choices beyond current o
 
 test('#1946: explicit raster overlap crops the composed page and text bounds stay the authored size', () => {
   const doc = blank()
+  doc.schemaVersion = 10
   const text = node('text', 20, 30, 120, 80)
   text.text = 'Title'
   text.exportSettings = [{ id: uid(), format: 'png', scale: 1, suffix: '' }]

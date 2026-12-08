@@ -292,7 +292,7 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
         const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
         const stem = formatLayerExportStem(layer.name, naming, affixMode)
-        const baseStem = stem.includes('/') ? stem.split('/').filter(Boolean).map(seg => filename(seg)).join('_') : filename(stem)
+        const baseStem = filename(stem)
         const name=baseStem+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
         if(save && !saveAll){
           download(name,asset.blob)

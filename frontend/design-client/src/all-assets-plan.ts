@@ -54,11 +54,13 @@ export function allAssetPath(
   mode: ExportAffixMode = 'suffix',
 ): string {
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
-  const stem = formatLayerExportStem(nodeName, setting, mode)
-  const sanitized = stem.includes('/')
-    ? stem.split('/').filter(Boolean).map(segment => filename(segment)).join('/')
-    : filename(stem)
-  return `${sanitized}.${extension}`
+  const separator = mode === 'prefix' ? setting.suffix.lastIndexOf('/') : -1
+  if (separator !== -1) {
+    const directory = setting.suffix.slice(0, separator).split('/').map(segment => filename(segment)).join('/')
+    const basename = filename(setting.suffix.slice(separator + 1) + nodeName)
+    return `${directory}/${basename}.${extension}`
+  }
+  return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
 }
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
