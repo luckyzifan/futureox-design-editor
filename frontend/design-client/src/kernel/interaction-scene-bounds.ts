@@ -286,20 +286,9 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   if (finalForeground) scope.dependencyPadding = 0
   if (noBackdrop || finalForeground || guardedForeground) for (const id of selection) {
     const entry = byId.get(id), selected = document.nodes[id]
-    if (!entry || !entry.ancestors.length || selected.mask || entry.ancestors.some(ancId => {
-      const n = document.nodes[ancId]
-      if (n.mask || n.effects.some(e => e.visible)) return true
-      return n.children.some(childId => {
-        const child = document.nodes[childId]
-        if (!child?.mask) return false
-        // A stationary shape mask with no children or visible effects only
-        // multiplies pixels pointwise; dragging a sibling cannot propagate
-        // damage outside that sibling's own bounds when no backdrop reads exist.
-        if (noBackdrop && childId !== id && !selection.includes(childId) &&
-            child.maskType === 'shape' && !child.children.length &&
-            !child.effects.some(e => e.visible)) return false
-        return true
-      })
+    if (!entry || !entry.ancestors.length || selected.mask || entry.ancestors.some(id => {
+      const n = document.nodes[id]
+      return n.mask || n.effects.some(e => e.visible) || n.children.some(id => document.nodes[id]?.mask)
     })) continue
     const affectedEntries = entries.filter(e => e.id === id || e.ancestors.includes(id))
     // Without descendant filters, source support is geometry plus the original
