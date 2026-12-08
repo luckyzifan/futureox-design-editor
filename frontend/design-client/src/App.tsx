@@ -580,8 +580,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const importMode = useRef<'open' | 'append'>('open')
   async function importDesignFile(f: File, mode: 'open' | 'append' = 'open') {
     if(source){if(mode==='open')await source.openFile(f);else editor.notify('当前源画板尚不支持追加保存；已有内容已保留。');return}
+    const fileSessionBusy = desktopSession?.status.busy ?? desktopStatus.busy
     if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&f.size>64*1024**2){
-      if(!ready||switching||desktopStatus.busy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
+      if(!ready||switching||fileSessionBusy||!commitPendingEdits(editor)||editor.interactionActive){editor.notify('请结束当前操作后打开文件');return}
       setLargeDocument({ file: f, openingToken: beginOpening('import') });return
     }
     const trace = beginEditorAction(editor, CanvasAction.import, ActionSource.menu, 312)
@@ -589,7 +590,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     trace.result(ActionOutcome.cancelled, ActionReason.unobserved)
     let trackImport = false
     try {
-    if(!ready || switching || desktopStatus.busy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return}
+    if(!ready || switching || fileSessionBusy || editor.interactionActive){trace.result(ActionOutcome.blocked, ActionReason.busy);editor.notify('请结束当前操作后打开文件', { key: 'openBlockedActiveOperation' });return}
     trackImport = true
     setImporting(true)
     const request = fileImports.begin(editor)
@@ -1189,18 +1190,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
   }, [editor, desktopSession, saver])
   useEffect(() => {
-    if (!ready || !desktopSession) return
-    let active = true
-    void desktopSession.openPending(async payload => {
-      if (active) await handlePendingImport(payload)
-    }).then(opened => {
-      if (active && opened) resumeEditor()
-    }).catch(error => {
-      if (active) editor.notify(String(error))
-    })
-    return () => { active = false }
-  }, [ready, desktopSession])
-  useEffect(() => {
     if (!ready || desktopSession || source) return
     const editing = () => hasPendingEdits(editor) || editor.interactionActive || editor.state.busy
     let wasEditing = editing()
@@ -1392,10 +1381,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { detach(); preferences.dispose() }
   }, [ready, desktop, editor, desktopSession, largeDocument])
   useEffect(() => {
-    if (ready && desktop?.rendererReady) void desktop.rendererReady().then(result => {
-      if (result.status === 'error' || result.status === 'conflict') editor.notify(result.message)
-    }).catch(error => editor.notify(String(error)))
-  }, [ready, desktop, editor])
+    if (!ready || !desktop?.rendererReady) return
+    let active = true
+    void desktop.rendererReady().then(async result => {
+      if (!active) return
+      if (result.status === 'error' || result.status === 'conflict') {
+        editor.notify(result.message)
+        return
+      }
+      if (result.status === 'ok' && desktopSession) {
+        const opened = await desktopSession.openPending(async payload => {
+          if (active) await handlePendingImport(payload)
+        })
+        if (active && opened) resumeEditor()
+      }
+    }).catch(error => { if (active) editor.notify(String(error)) })
+    return () => { active = false }
+  }, [ready, desktop, editor, desktopSession])
   const openSettings = useCallback(() => {
     if ((!ready && !showHome) || switching || (desktopStatus.transitioning && ready) || editor.interactionActive || modalOwnsKeyboard(document.activeElement)) return
     if (!commitPendingEdits(editor)) return
