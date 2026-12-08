@@ -87,7 +87,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
-    replaceLayerFindText(editor, targets, query, replacement, matchCase, wholeWords)
+    replaceLayerFindText(editor, targets, query, replacement, matchCase, wholeWords, which)
   }
   function toggleType(type: LayerFindType) {
     setTypes(current => {

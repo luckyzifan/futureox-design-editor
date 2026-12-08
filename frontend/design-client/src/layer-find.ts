@@ -185,27 +185,30 @@ function ancestorLocked(doc: DesignDocument, id: string, parents: ReadonlyMap<st
 }
 
 /**
- * Replace every match in the given text layers with one undoable edit.
+ * Replace the first selected occurrence or every match in one undoable edit.
  * Locked layers are skipped. A grapheme-unsafe edit rejects the whole change.
  * Returns how many layers changed.
  */
-export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean): number {
+export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {
   const needle = query.trim()
   if (!needle || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return 0
   if (replacement.length > 100000) return 0
   const parents = editor.parentMap()
-  const ids = [...new Set(targets.map(target => target.id))].filter(id => {
-    const node = editor.state.doc.nodes[id]
-    return !!node && node.kind === 'text' && !ancestorLocked(editor.state.doc, id, parents) &&
-      layerFindTextSpans(node.text, needle, matchCase, wholeWords).length > 0
-  })
-  if (!ids.length) return 0
   const before = editor.state.doc
-  const result = editor.change(ids.length === 1 ? '替换文字' : '全部替换文字', draft => {
-    for (const id of ids) {
-      const node = draft.nodes[id]
-      if (!node || node.kind !== 'text') continue
+  const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
+  for (const id of new Set(targets.map(target => target.id))) {
+    const node = before.nodes[id]
+    if (node?.kind === 'text' && !ancestorLocked(before, id, parents)) {
       const spans = layerFindTextSpans(node.text, needle, matchCase, wholeWords)
+      if (!spans.length) continue
+      replacements.set(id, mode === 'one' ? spans.slice(0, 1) : spans)
+      if (mode === 'one') break
+    }
+  }
+  if (!replacements.size) return 0
+  const result = editor.change(mode === 'one' ? '替换文字' : '全部替换文字', draft => {
+    for (const [id, spans] of replacements) {
+      const node = draft.nodes[id]
       for (let index = spans.length - 1; index >= 0; index--) {
         const [start, end] = spans[index]
         replaceTextRange(node, start, end, replacement)
@@ -213,7 +216,7 @@ export function replaceLayerFindText(editor: Editor, targets: readonly { id: str
     }
   })
   if (result?.status !== 'committed') return 0
-  return ids.filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length
+  return [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length
 }
 
 /** Next is direction 1, previous is -1. No current hit starts at the corresponding end. */
