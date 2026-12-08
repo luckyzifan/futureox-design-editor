@@ -18,6 +18,7 @@ import type { DesignDocument } from '../model'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
+import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
@@ -91,19 +92,28 @@ const wasmHostFontSource = () =>
 /** HDR presentation is opt-in configuration, default off. Managed documents
  * retain linear computation for color correctness; this bit controls float
  * display payloads/presenters and optional unmanaged float composition. SDR
- * byte display payloads are the production default. Precedence: the build-time env forces
- * the bit for gated checks (check-hdr-memory spawns VITE_DESIGN_HDR=1); an
- * explicit localStorage key lets a host toggle without rebuilding. The value
- * is pinned once per page load into the frozen render policy. */
+ * byte display payloads are the production default.
+ *
+ * Precedence, documented in `host-display-policy.ts`: the immutable desktop
+ * preload bit (`renderPolicy.hdrDisplay`, host launch configuration) is
+ * authoritative when present; only hosts that report no bit keep the explicit
+ * dev override chain (build-time VITE_DESIGN_HDR=1 for owned checks, then the
+ * `forma.render.hdr` localStorage toggle). The value is pinned once per page
+ * load into the frozen render policy. */
 function hdrCompositingSetting(): boolean {
-  if (import.meta.env.VITE_DESIGN_HDR === '1') return true
-  if (import.meta.env.VITE_DESIGN_HDR === '0') return false
+  return hostHdrCompositingSetting({
+    hostRenderPolicy: desktopHost?.renderPolicy,
+    buildFlag: import.meta.env.VITE_DESIGN_HDR,
+    storedFlag: storedRenderFlag('forma.render.hdr'),
+  })
+}
+function storedRenderFlag(key: string): string | null {
   try {
-    return localStorage.getItem('forma.render.hdr') === '1'
+    return localStorage.getItem(key)
   } catch {
-    /* Storage is optional; SDR stays the default. */
+    /* Storage is optional; the documented default stays in effect. */
+    return null
   }
-  return false
 }
 /** Image mip-chain sampling is opt-in configuration, default off. Level
  * selection changes minified image bytes, so it ships behind the same
