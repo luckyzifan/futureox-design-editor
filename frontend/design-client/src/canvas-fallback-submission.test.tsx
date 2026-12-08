@@ -297,3 +297,32 @@ test('creating a nested rectangle inside an overlapping stack projects creation-
   await act(async () => pointer('pointerup', 235, 95))
   expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
 })
+
+test('shape creation suppresses pre-threshold click ghost during drag and retires heldCreation after presentation', async () => {
+  await render([])
+  await act(async () => editor.set({ tool: 'rectangle' }))
+  presentationControl.hold = true
+  await act(async () => pointer('pointerdown', 200, 200))
+  await act(async () => {
+    pointer('pointermove', 201, 201)
+    const queued = [...frames.values()]; frames.clear(); queued.forEach(fn => fn(performance.now()))
+  })
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+  await act(async () => {
+    pointer('pointermove', 280, 260)
+    const queued = [...frames.values()]; frames.clear(); queued.forEach(fn => fn(performance.now()))
+  })
+  expect(mount.querySelector('[data-testid="creation-fill"]')).not.toBeNull()
+  await act(async () => pointer('pointerup', 280, 260))
+  expect(mount.querySelector('[data-testid="creation-fill"]')).not.toBeNull()
+  presentationControl.hold = false
+  await act(async () => presentationControl.present())
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+  const createdId = editor.state.selection[0]
+  presentationControl.hold = true
+  await act(async () => editor.update([createdId], draft => { draft.fills = [paint('#ff2233')]; draft.transform = [1, 0, 0, 1, 340, 310] }, '修改颜色与位置'))
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+  presentationControl.hold = false
+  await act(async () => presentationControl.present())
+  expect(mount.querySelector('[data-testid="creation-fill"]')).toBeNull()
+})
