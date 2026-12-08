@@ -1,11 +1,9 @@
-// CPU Electron window for issue 1910. Not a GPU or packaged-macOS claim.
+// Electron window checks for issue 1910, with explicit hardware WebGPU coverage.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -15,25 +13,33 @@ const requireDesktop = createRequire(path.join(desktopDir, 'package.json'))
 const { _electron, expect } = requireClient('@playwright/test')
 const electronBinary = requireDesktop('electron')
 
-const runRoot = await realpath(await mkdtemp(path.join(tmpdir(), `issue-1910-${randomUUID().slice(0, 8)}-`)))
-await mkdir(runRoot, { recursive: true })
+const useWebGpu = process.argv.includes('--webgpu')
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(key)))
 await assertCurrentDesktopBuild(desktopDir)
 
-const pageErrors = []
-const app = await _electron.launch({
-  executablePath: electronBinary,
-  args: [desktopDir, '--desktop-gui-test', '--core-cpu-only', '--force-device-scale-factor=1'],
-  cwd: desktopDir,
-  env: { ...cleanEnv, TMPDIR: runRoot, FUTUREOX_TEST_RUN_DIR: runRoot },
-  chromiumSandbox: true,
-  timeout: 60_000,
-})
-
+const scratch = await createTestScratch('issue-1910-')
+let app
 try {
+  const args = [desktopDir, '--desktop-gui-test', '--force-device-scale-factor=1']
+  if (!useWebGpu) args.push('--core-cpu-only')
+  app = await _electron.launch({
+    executablePath: electronBinary,
+    args,
+    cwd: desktopDir,
+    env: { ...cleanEnv, TMPDIR: scratch.root, FUTUREOX_TEST_RUN_DIR: scratch.root },
+    chromiumSandbox: true,
+    timeout: 60_000,
+  })
   const page = await app.firstWindow({ timeout: 30_000 })
-  page.on('pageerror', error => pageErrors.push(String(error)))
-  await page.setViewportSize({ width: 1440, height: 940 })
+  let pageError = false
+  page.on('pageerror', () => { pageError = true })
+  assert.ok(await app.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0]
+    window.setContentSize(1440, 940)
+    window.showInactive()
+    window.webContents.setBackgroundThrottling(false)
+    return window.isVisible()
+  }))
   await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready', 'true', { timeout: 30_000 })
   const home = page.locator('.local-home')
   if (await home.isVisible().catch(() => false)) {
@@ -127,12 +133,26 @@ try {
   await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'sketch')
   await layer.click({ button: 'right' })
   const sketchMenu = page.getByRole('menu').first()
-  await expect(sketchMenu.getByRole('menuitem', { name: '删除' })).toBeVisible()
-  await page.keyboard.press('Escape')
-  assert.deepEqual(pageErrors, [])
+  const layerId = await layer.getAttribute('data-testid')
+  assert.ok(layerId)
+  const selectedLayer = page.getByTestId(layerId)
+  await sketchMenu.getByRole('menuitem', { name: '删除' }).click()
+  await expect(selectedLayer).toHaveCount(0)
+  await canvas.focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
+  await expect(selectedLayer).toBeVisible()
+  assert.equal(pageError, false)
   const cpu = await page.evaluate(() => window.coreDesktop?.renderPolicy?.cpuOnly === true)
-  assert.equal(cpu, true)
-  console.log('issue 1910 cpu electron window: layer delete menu, find ring, floating variables')
+  assert.equal(cpu, !useWebGpu)
+  if (useWebGpu) {
+    const hardware = await page.evaluate(async () => {
+      const adapter = await navigator.gpu?.requestAdapter()
+      return adapter && (adapter.info.isFallbackAdapter ?? adapter.isFallbackAdapter) === false
+    })
+    assert.equal(hardware, true)
+    await expect(page.locator('.kernel-presentation[data-presentation-ready="true"][data-presentation-backend="gpu"]').first()).toBeVisible()
+  }
+  console.log(`issue 1910 ${useWebGpu ? 'WebGPU' : 'CPU'} Electron window: delete and undo, find and replace, floating variables`)
 } finally {
-  await app.close()
+  await closeTestElectron(scratch, app, app?.process(), { closeTimeoutMs: 2500 })
 }
