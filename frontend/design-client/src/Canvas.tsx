@@ -66,6 +66,7 @@ import {createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type 
 import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
+import { CommentDraftComposer } from './ReviewsPanel'
 import { shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
@@ -5143,6 +5144,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           />
         </Suspense>
       )}
+      {state.commentDraft && <CommentDraftComposer editor={editor} draft={state.commentDraft} view={displayView} viewport={size} />}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-tooltip" role="status" data-testid="color-sample-loupe"
         style={{ left: Math.max(8, Math.min(size.width - 240, colorPick.x + 16)), top: Math.max(8, Math.min(size.height - 78, colorPick.y + 18)) }}>
         <div className="canvas-color-grid" style={{ gridTemplateColumns: `repeat(${colorPick.span}, 1fr)`, gridTemplateRows: `repeat(${colorPick.span}, 1fr)` }}>
