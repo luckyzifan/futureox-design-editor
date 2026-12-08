@@ -10,11 +10,12 @@ import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
-import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
+import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, type DesignDocument, type Bounds, type Paint } from './model'
+import { maskChild, container, type DesignDocument, type DesignNode, type Bounds, type Paint } from './model'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { readLayerExportOptions, sliceExportTarget, supportsLayerRasterRegion } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -353,6 +354,12 @@ function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache
   return value
 }
 
+function checkedExportRegion(box: Bounds): Bounds {
+  if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0 ||
+      Math.max(Math.abs(box.x), Math.abs(box.y), box.width, box.height) > 1e9) throw new Error('导出边界无效')
+  return { ...box }
+}
+
 function targetBoundsWithCache(
   doc: DesignDocument,
   pageId: string,
@@ -361,12 +368,7 @@ function targetBoundsWithCache(
 ): Bounds {
   doc = unwrapExportSource(doc)
   if (target.kind === 'page') return exportBounds(doc, pageId, target.padding ?? 40)
-  if (target.kind === 'slice') {
-    const b = target.bounds
-    if (![b.x, b.y, b.width, b.height].every(Number.isFinite) || b.width <= 0 || b.height <= 0 ||
-      Math.max(Math.abs(b.x), Math.abs(b.y), b.width, b.height) > 1e9) throw new Error('切片边界无效')
-    return { ...b }
-  }
+  if (target.kind === 'slice') return checkedExportRegion(target.bounds)
   const ids = new Set(target.nodeIds)
   if (!ids.size || ids.size > 1000) throw new Error('请选择当前页面的 1–1000 个可见图层')
   let index: PageSceneIndex | undefined
@@ -399,6 +401,7 @@ function targetBoundsWithCache(
     for (const id of ids) {
       if (!bySourceId.get(id)?.length) throw new Error('请选择当前页面的 1–1000 个可见图层')
     }
+    if (target.bounds) return checkedExportRegion(target.bounds)
     const matched = ids.size === 1
       ? bySourceId.get(target.nodeIds[0])!
       : [...ids].flatMap((id) => bySourceId.get(id)!)
@@ -412,6 +415,7 @@ function targetBoundsWithCache(
   const entries = scene(spatialDoc, pageId).filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
   if (new Set(entries.map((e) => repeatSourceId(spatialDoc, e.id))).size !== ids.size)
     throw new Error('请选择当前页面的 1–1000 个可见图层')
+  if (target.bounds) return checkedExportRegion(target.bounds)
   return unionBounds(
     entries
       .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
@@ -429,7 +433,25 @@ export function targetBounds(doc: DesignDocument, pageId: string, target: Export
 /** Use the PNG region for both budget checks and rendering. */
 export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png'): Bounds {
   const bounds = targetBounds(doc, pageId, target)
-  return format === 'png' ? sketchGroupPngBounds(doc, target, bounds) : bounds
+  return format === 'png' && !(target.kind === 'selection' && target.bounds) ? sketchGroupPngBounds(doc, target, bounds) : bounds
+}
+
+/** Keep the selection isolated unless the raster preset opts into a page crop. */
+export function layerExportTarget(doc: DesignDocument, pageId: string, layer: DesignNode, index: number): ExportTarget {
+  if (layer.kind === 'slice') return sliceExportTarget(doc, layer.id)
+  const target = { kind: 'selection' as const, nodeIds: [layer.id] }
+  const setting = layer.exportSettings?.[index]
+  if (!setting || !supportsLayerRasterRegion(setting.format)) return target
+  const options = readLayerExportOptions(doc, layer, index)
+  if (options.contentsOnly && !options.useAbsoluteBounds) return target
+  const layout = resolveExportLayout(doc)
+  const laidOut = layout.nodes[layer.id]
+  const resolved = options.useAbsoluteBounds && laidOut
+    ? { ...target, bounds: pointBounds(boxPoints({ x: 0, y: 0, width: laidOut.width, height: laidOut.height })
+      .map(point => apply(worldMatrix(layout, layer.id), point))) }
+    : target
+  return options.contentsOnly ? resolved
+    : { kind: 'slice', bounds: rasterExportBounds(layout, pageId, resolved, setting.format) }
 }
 
 function targetName(doc: DesignDocument, target: ExportTarget) {
@@ -685,7 +707,8 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
     const t = target.transform ? target.transform.join(',') : ''
     return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}`
   }
-  return `sel:${pageId}:${target.nodeIds.join('\0')}`
+  const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
+  return `sel:${pageId}:${target.nodeIds.join('\0')}${region}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
@@ -803,7 +826,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ? cachedProjectSlice(materialView.document, pageId, resolvedTarget)
         : exportDoc
       const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
-      const box = pageRegion ? rawBounds : (isPng ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
+      const explicitSelectionBounds = resolvedTarget.kind === 'selection' && resolvedTarget.bounds
+      const box = !pageRegion && isPng && !explicitSelectionBounds
+        ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds
       resolved = { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box }
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
     }

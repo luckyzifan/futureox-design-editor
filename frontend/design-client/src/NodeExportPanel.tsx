@@ -25,8 +25,7 @@ import {
   removeSketchExportFormatIndex,
   setSketchExportAffixMode,
   setSketchFrameFillIncludedInExport,
-  sketchGroupPngBounds,
-  sliceExportTarget,
+  supportsLayerRasterRegion,
   subtreeNeedsExplicitColorEncoding,
   type ExportAffixMode,
   type SketchExportPresetId,
@@ -145,15 +144,17 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     let active = true
     void (async () => {
       try {
-        const { exportImage, targetBounds } = await import('./export')
-        const target = node.kind === 'slice' ? sliceExportTarget(editor.state.doc, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
-        const box = targetBounds(editor.state.doc, editor.state.page, target)
+        const { exportImage, layerExportTarget, rasterExportBounds } = await import('./export')
+        const target = layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
+        const box = rasterExportBounds(editor.state.doc, editor.state.page, target, setting.format)
         const scale = sketchExportScale(size, box)
         const outW = Math.max(1, Math.round(box.width * scale))
         const outH = Math.max(1, Math.round(box.height * scale))
         const previewScale = Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height)))
         const previewFormat = setting.format === 'svg' ? 'svg' : 'png'
-        const colorOutput = layerExportColorOutput(editor.state.doc, node.id, selected)
+        const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
+        const encoding = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
+        const colorOutput = layerExportColorOutput(editor.state.doc, node.id, encoding)
         const asset = await exportImage(editor.state.doc, editor.state.page, previewFormat, Math.max(0.05, previewScale), colorOutput, controller.signal, target)
         if (!active || controller.signal.aborted) return
         revokeLive()
@@ -228,7 +229,6 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   async function generate(save = false, saveAll = false) {
     if(busy || !commitExportEdits(editor))return
     const request=owner.current.begin(editor,'layer-export');if(!request)return
-    const target=node.kind==='slice' ? sliceExportTarget(request.document,node.id) : {kind:'selection' as const,nodeIds:[node.id]}
     const settings=request.document.nodes[node.id].exportSettings || []
     if(!settings.length || save && !saveAll && settings.length !== 1){owner.current.cancel(request);return}
     setBusy(true);setMessage('正在生成导出预览…');release();setPreviews([])
@@ -236,25 +236,25 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       // Ordinary sRGB uses the same explicit clip encoding as the top bar.
       // Wide-gamut, HDR and negative channels stay blocked until that choice
       // is made; the working space is not an implicit uint16 conversion.
-      const {exportImage,compatibleSketchSvg,targetBounds,filename}=await import('./export')
-      const bounds=targetBounds(request.document,request.page,target)
-      const pngBounds=sketchGroupPngBounds(request.document,target,bounds)
+      const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds,filename}=await import('./export')
+      const layer = request.document.nodes[node.id]
       const batch = settings.map((setting, i) => {
-        const box = setting.format === 'png' ? pngBounds : bounds
-        const size = readSketchExportSize(request.document, request.document.nodes[node.id], i)
+        const target = layerExportTarget(request.document, request.page, layer, i)
+        const box = rasterExportBounds(request.document, request.page, target, setting.format)
+        const size = readSketchExportSize(request.document, layer, i)
         if (setting.format === 'eps') throw new Error(SKETCH_EPS_REASON)
         if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
         const scale = sketchExportScale(size, box)
         const pixels = setting.format === 'svg' || setting.format === 'pdf-vector'
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
-        return { setting, size, scale, pixels }
+        return { setting, target, box, size, scale, pixels }
       })
       let remaining = 64_000_000 - batch.reduce((total, item) => total + item.pixels, 0)
       if (remaining < 0) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
       const deliveredDownloads: { name: string; blob: Blob }[] = []
-      for (const [settingIndex, {setting, size, scale, pixels}] of batch.entries()) {
+      for (const [settingIndex, {setting, target, box, size, scale, pixels}] of batch.entries()) {
         const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
         const layer = source.nodes[node.id]
@@ -263,11 +263,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
           ? 'display-p3' : rowOpts.colorProfile === 'SRGB' ? 'srgb' : selected
         const colorOutput = layerExportColorOutput(source, node.id, rowEncoding)
         let document = source
-        if (format === 'png' && selectedSampling === 'figma' && !source.colorManagement) {
+        if (format === 'png' && target.kind === 'selection' && selectedSampling === 'figma' && !source.colorManagement) {
           if (layer.vectorGeometry?.cornerSource) document = { ...source, rasterProfile: 'figma' }
           else if (supportsFigmaRoundedPng(source, layer, figmaMode)) {
-            const width = Math.ceil(pngBounds.width * scale)
-            const height = Math.ceil(pngBounds.height * scale)
+            const width = Math.ceil(box.width * scale)
+            const height = Math.ceil(box.height * scale)
             // Larger exports retain the document's sampler and its full size range.
             if (scale <= 64 && width <= 8192 && height <= 8192 && width * height <= 8_388_608)
               document = { ...source, rasterProfile: 'figmaSoftware' }
@@ -478,16 +478,16 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             })
           }
           return <div className="node-export-options-popover" role="group" aria-label={indexed('导出选项面板', 'Export options panel', i)}>
-            <label className="check-row">
+            {node.kind !== 'slice' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
               <input type="checkbox" checked={rowOptions.contentsOnly} disabled={busy}
                 onChange={e => patchRow({ contentsOnly: e.currentTarget.checked })} />
               {en ? 'Ignore overlapping layers' : '忽略重叠图层'}
-            </label>
-            <label className="check-row">
+            </label>}
+            {node.kind === 'text' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
               <input type="checkbox" checked={rowOptions.useAbsoluteBounds} disabled={busy}
                 onChange={e => patchRow({ useAbsoluteBounds: e.currentTarget.checked })} />
               {en ? 'Include bounding box' : '包含边界框'}
-            </label>
+            </label>}
             <label className="node-export-encoding">
               {en ? 'Color profile' : '色彩配置'}
               <select aria-label={indexed('色彩配置', 'Color profile', i)} value={rowOptions.colorProfile} disabled={busy}
@@ -507,11 +507,6 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
                 <input type="checkbox" checked={rowOptions.svgOutlineText} disabled={busy}
                   onChange={e => patchRow({ svgOutlineText: e.currentTarget.checked })} />
                 {en ? 'Outline text' : '文字转轮廓'}
-              </label>
-              <label className="check-row">
-                <input type="checkbox" checked={rowOptions.svgSimplifyStroke} disabled={busy}
-                  onChange={e => patchRow({ svgSimplifyStroke: e.currentTarget.checked })} />
-                {en ? 'Simplify stroke' : '简化描边'}
               </label>
             </>}
             {supportsNativePng && setting.format === 'png' && (

@@ -176,7 +176,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     setSavingDir(true)
     try {
       const completed = await execute(checked, null)
-      if (!completed?.counts.delivered) return
+      if (!completed?.complete) return
       const entries = completed.items
         .filter(item => item.status === 'delivered' && item.bytes)
         .map(item => ({ path: item.task.path, bytes: item.bytes! }))

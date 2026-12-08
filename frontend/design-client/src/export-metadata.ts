@@ -12,7 +12,7 @@ export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
 export type ExportTarget = (
   | { kind: 'page'; padding?: number }
-  | { kind: 'selection'; nodeIds: string[] }
+  | { kind: 'selection'; nodeIds: string[]; bounds?: Bounds }
   | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
 ) & { fitTrimmed?: FitTrimmed }
 
@@ -158,6 +158,11 @@ export function setSketchExportAffixMode(doc: DesignDocument, node: DesignNode, 
 }
 
 export type LayerExportColorProfile = 'DOCUMENT' | 'SRGB' | 'DISPLAY_P3'
+
+export function supportsLayerRasterRegion(format: string) {
+  return format === 'png' || format === 'jpeg' || format === 'jpg'
+}
+
 export type LayerExportFormatOptions = {
   contentsOnly: boolean
   useAbsoluteBounds: boolean
@@ -191,7 +196,7 @@ export function setLayerExportOptions(
   doc: DesignDocument,
   node: DesignNode,
   index: number,
-  patch: Partial<LayerExportFormatOptions>,
+  patch: Partial<Omit<LayerExportFormatOptions, 'svgSimplifyStroke'>>,
 ) {
   const entries = parseSketchExportFormatEntries(doc, node)
   let entry = entries.find(item => item.index === index)
@@ -218,10 +223,6 @@ export function setLayerExportOptions(
   if (patch.svgOutlineText !== undefined) {
     if (patch.svgOutlineText) delete entry.fields.svgOutlineText
     else entry.fields.svgOutlineText = false
-  }
-  if (patch.svgSimplifyStroke !== undefined) {
-    if (patch.svgSimplifyStroke) delete entry.fields.svgSimplifyStroke
-    else entry.fields.svgSimplifyStroke = false
   }
   if (patch.jpegQuality !== undefined && Number.isFinite(patch.jpegQuality)) {
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AllAssetsExport } from './AllAssetsExport'
 import { planAllAssets } from './all-assets-plan'
 import { Editor } from './engine'
+import { layerExportTarget } from './export'
 import {
   applySketchExportPreset,
   readLayerExportOptions,
@@ -69,13 +70,10 @@ test('#1946: Figma NodeExportPanel renders per-row options popover, single Expor
   await act(async () => trigger.click())
   const popover = document.querySelector('[aria-label="导出选项面板 1"]')!
   expect(popover).not.toBeNull()
-  expect(popover.textContent).toContain('忽略重叠图层')
-  expect(popover.textContent).toContain('包含边界框')
+  expect(popover.textContent).toContain('色彩配置')
   expect(popover.textContent).toContain('包含 "id" 属性')
   expect(popover.textContent).toContain('文字转轮廓')
-  expect(popover.textContent).toContain('简化描边')
-
-  const includeIdCheckbox = [...popover.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][2]
+  const includeIdCheckbox = popover.querySelector<HTMLInputElement>('input[type="checkbox"]')!
   await act(async () => includeIdCheckbox.click())
   expect(readLayerExportOptions(editor.state.doc, editor.state.doc.nodes[rect.id], 0).svgIncludeId).toBe(true)
 })
@@ -105,7 +103,7 @@ test('#1946: Sketch NodeExportPanel exposes JPG quality slider and Android mdpi/
   expect(plan.tasks[0].height).toBe(60)
 })
 
-test('#1946: FIG import retains per-row Figma export options without marking supported options incomplete', () => {
+test('#1946: FIG import retains SVG options and reports choices beyond current output support', () => {
   const imported = figExportSettings([{
     imageType: 'SVG',
     constraint: { type: 'SCALE', value: 2 },
@@ -117,7 +115,7 @@ test('#1946: FIG import retains per-row Figma export options without marking sup
     svgOutlineText: false,
     svgSimplifyStroke: false,
   }], true)
-  expect(imported.incomplete).toBe(false)
+  expect(imported.incomplete).toBe(true)
   expect(imported.retainedFields?.[0].fields).toMatchObject({
     useAbsoluteBounds: true,
     contentsOnly: false,
@@ -126,6 +124,21 @@ test('#1946: FIG import retains per-row Figma export options without marking sup
     svgOutlineText: false,
     svgSimplifyStroke: false,
   })
+})
+
+test('#1946: explicit raster overlap crops the composed page and text bounds stay the authored size', () => {
+  const doc = blank()
+  const text = node('text', 20, 30, 120, 80)
+  text.text = 'Title'
+  text.exportSettings = [{ id: uid(), format: 'png', scale: 1, suffix: '' }]
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [text.id]
+  expect(layerExportTarget(doc, doc.pages[0].id, text, 0)).toEqual({ kind: 'selection', nodeIds: [text.id] })
+  setLayerExportOptions(doc, text, 0, { useAbsoluteBounds: true })
+  const bounds = { x: 20, y: 30, width: 120, height: 80 }
+  expect(layerExportTarget(doc, doc.pages[0].id, text, 0)).toEqual({ kind: 'selection', nodeIds: [text.id], bounds })
+  setLayerExportOptions(doc, text, 0, { contentsOnly: false })
+  expect(layerExportTarget(doc, doc.pages[0].id, text, 0)).toEqual({ kind: 'slice', bounds })
 })
 
 test('#1946: AllAssetsExport shows checkerboard thumbnails, pixel dimensions, layer focus, and desktop folder export', async () => {
