@@ -123,13 +123,46 @@ more slowly than the integrated adapter (155 s against 74–102 s on a cold
 program cache), which delays the first GPU-backed frame further. Measure both
 on the target hardware before setting it.
 
+### Windows architecture support
+
+The Windows product is verified on x64 only:
+
+- **win32-x64** — supported, built and accepted on hardware.
+- **win32-arm64** — the build chain is available but no arm64 machine has
+  accepted it. `node scripts/build.mjs --release --target aarch64-pc-windows-msvc`
+  (or `CARGO_BUILD_TARGET`) passes the triple to cargo, stages
+  `target/aarch64-pc-windows-msvc/release/`, and records the target in
+  `build-manifest.json`; the package, release record, and installer then name
+  `win32-arm64`. Staged Windows binaries are PE-checked against the target
+  architecture, so a stale x64 binary cannot be labelled arm64.
+- **i686 (32-bit Windows)** — unsupported. `design-kernel` fails at compile time
+  with `compile_error!`, and no release, installer, or inventory records an x86
+  Windows artifact.
+
+Motion video export needs the vendored FFmpeg, which exists only for win32-x64,
+so an arm64 or x86 sidecar has no video export; the build prints that and
+continues.
+
 ### Windows first-frame cold-start budget
 
-Windows compiles the canvas's WebGPU programs through Tint → HLSL → DXC and the
-display driver. On a cold program cache the first program took 74–155 s in the
-measured runs, and four programs of the first frame did not finish within
-eight minutes. The canvas worker is silent while it waits, so the ordinary
-30-second preview bound reset it and handed the surface to the exact CPU canvas.
+Two different render paths compile shaders on Windows, and they do not share a
+compiler:
+
+- The **Rust native render loop** (`design-render`, wgpu/DX12) defaults to
+  **FXC**. The host can select another compiler with
+  `FUTUREOX_DX12_COMPILER`: `fxc` (default), `static-dxc` or `static` (only
+  honoured when the crate is built with the `static-dxc` cargo feature,
+  otherwise the value falls back to FXC), `dxc` (loads `dxcompiler.dll` beside
+  the process), `dxc:<path>` (a named `dxcompiler.dll`), and `auto`.
+- The **browser canvas** (WebGPU in Chromium) never uses this switch: Chromium's
+  Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
+  DX compiler and the display driver.
+
+The budget below is measured on the browser canvas path. On a cold program cache
+the first program took 74–155 s in the measured runs, and four programs of the
+first frame did not finish within eight minutes. The canvas worker is silent
+while it waits, so the ordinary 30-second preview bound reset it and handed the
+surface to the exact CPU canvas.
 The result was a correct picture after a long blank wait, never a wrong one.
 
 On Windows the host therefore forwards a launch budget of 8000 ms. A preview whose
@@ -310,6 +343,19 @@ node scripts/windows-sign.mjs --root=release/local/futureox-design-win32-x64 --r
 # 5. Update feed metadata; the emitted configuration is disabled by default.
 node scripts/windows-update-feed.mjs --zip=release/current/futureox-design-0.1.0-windows-x64.zip --out-dir=release/current --version=0.1.0
 ```
+
+makensis writes the setup executable after step 4, so it is not covered by that
+signature. Sign it separately with the same configuration; `--file` verifies the
+result with `signtool verify /pa` and reports the digest it verified:
+
+```powershell
+node scripts/windows-sign.mjs --file=release/current/installer/futureox-design-setup-0.1.0-x64.exe --require-signed
+```
+
+The release workflow does exactly this after compiling the installer, and only
+when a certificate is configured. The inventoried steps report the architecture:
+`windows-installer.mjs --arch=arm64` names the installer for an arm64 tree, and
+`release-windows-current.mjs --arch=arm64` writes `win32-arm64`.
 
 The installer writes per-user data only (`$LOCALAPPDATA\Programs\Futureox Design`)
 and registers `com.futureox.design` plus an uninstall entry under HKCU. It

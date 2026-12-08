@@ -1,7 +1,41 @@
-import { copyFile, chmod, link, rename as renameFile, rm } from 'node:fs/promises'
+import { copyFile, chmod, link, open, rename as renameFile, rm } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+
+// COFF machine types of the Windows images this product ships.
+export const PE_MACHINES = { 0x8664: 'x64', 0xaa64: 'arm64', 0x14c: 'x86' }
+
+// A PE header lives in the first sectors of the image; e_lfanew is 0x80 or 0xF8
+// for every toolchain we build with, so one bounded read covers it.
+const PE_HEADER_BYTES = 4096
+
+/**
+ * The architecture recorded in a PE/COFF header, or null when the bytes are not
+ * a PE image at all (a shell or JavaScript sidecar has no header to check).
+ * A file that starts with "MZ" but is not a complete PE fails closed.
+ */
+export function peMachineArchitecture(header) {
+  if (header.length < 64 || header.readUInt16LE(0) !== 0x5a4d) return null
+  const offset = header.readUInt32LE(60)
+  if (offset < 64 || offset + 6 > header.length) throw new Error('Truncated or unsupported PE header')
+  if (header.readUInt32LE(offset) !== 0x4550) throw new Error('Missing PE signature')
+  const machine = header.readUInt16LE(offset + 4)
+  const arch = PE_MACHINES[machine]
+  if (!arch) throw new Error(`Unsupported PE machine 0x${machine.toString(16)}`)
+  return arch
+}
+
+export async function peFileArchitecture(file) {
+  const buffer = Buffer.alloc(PE_HEADER_BYTES)
+  const handle = await open(file, 'r')
+  try {
+    const { bytesRead } = await handle.read(buffer, 0, PE_HEADER_BYTES, 0)
+    return peMachineArchitecture(buffer.subarray(0, bytesRead))
+  } finally {
+    await handle.close()
+  }
+}
 
 // A rename that fails while another process still holds the file is transient
 // on Windows: the holder may release it a moment later. Node reports these as
@@ -106,10 +140,19 @@ export async function replaceMapped({
 
 // macOS caches executable signatures by vnode. Never overwrite an executable
 // that a running or previously launched process may still reference.
-export async function installSidecar(source, destination) {
+export async function installSidecar(source, destination, { expectedArch = process.platform === 'win32' ? process.arch : null } = {}) {
   const staged = besidePath(destination, 'staging')
   try {
     await copyFile(source, staged, constants.COPYFILE_EXCL)
+    if (expectedArch) {
+      const arch = await peFileArchitecture(staged)
+      if (!arch && path.extname(destination).toLowerCase() === '.exe') {
+        throw new Error(`${path.basename(source)} is not a valid PE image`)
+      }
+      if (arch && arch !== expectedArch) {
+        throw new Error(`${path.basename(source)} is a ${arch} image, expected ${expectedArch}`)
+      }
+    }
     if (process.platform !== 'win32') {
       await chmod(staged, 0o755)
       await renameFile(staged, destination)
