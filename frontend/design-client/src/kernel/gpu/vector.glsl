@@ -279,6 +279,8 @@ float distanceField(vec2 p){vec2 q=decodePoint(at(sourceB,p,u[2]));return q.x<0.
 // BEGIN GENERATED MATERIAL MATH
 uint materialSelect(uint a,uint b,bool s){return s?b:a;}
 int materialSelect(int a,int b,bool s){return s?b:a;}
+float materialSelect(float a,float b,bool s){return s?b:a;}
+vec4 materialSelect(vec4 a,vec4 b,bvec4 s){return vec4(s.x?b.x:a.x,s.y?b.y:a.y,s.z?b.z:a.z,s.w?b.w:a.w);}
 // Independently derived bounded RGBA8 sampling arithmetic. Inputs must satisfy
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
@@ -857,10 +859,10 @@ vec4 analyticGlass(vec2 p){
     float phase=addRN(t,addRN(0.5,-mulRN(float(channel),0.5)));
     if(BYTE_SURFACE){
      vec4 ray=opticalRay(p,field.xy,addRN(1.,mulRN(phase,dispersion)));
-     value=materialSelect(value,vec4(ray[channel]),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.w);
+     value=materialSelect(value,vec4(ray[channel]),bvec4(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.w);
     }else{
      vec2 ray=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
-     value=materialSelect(value,vec4(ray.x),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.y);
+     value=materialSelect(value,vec4(ray.x),bvec4(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.y);
     }
    }
    }
@@ -920,7 +922,7 @@ vec4 materialGlass(vec2 p){
     float phase=addRN(tt,addRN(0.5,-mulRN(float(ch),0.5)));
     float s=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     vec4 ray=materialSample(p,vec2(mulRN(nx,s),mulRN(ny,s)));
-    val=materialSelect(val,vec4(ray[ch]),vec4<bool>(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
+    val=materialSelect(val,vec4(ray[ch]),bvec4(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4(weight)));
    weights=addRN(weights,weight);
