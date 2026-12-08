@@ -20,9 +20,9 @@ import { publishedDocumentJson } from './document-json.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
 import path from 'node:path'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -919,6 +919,16 @@ register('workspace-restore', async (value) => {
   workspaceIdentity(r.id); workspaceIdentity(r.mutationId); workspaceRevision(r.revision); workspaceRevision(r.expectedRevision)
   return workspacePublic(await backend.request('workspace.restore', r))
 })
+register('workspace-reveal', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  const root = workspaceRoots.current
+  if (!root?.storagePath) throw Object.assign(new Error('Workspace is unavailable'), { code: 'WORKSPACE_UNAVAILABLE' })
+  const library = workspaceRoots.config(root).workspaceDb
+  const target = existsSync(library) ? library : root.storagePath
+  try { shell.showItemInFolder(target) }
+  catch { throw Object.assign(new Error('Could not reveal the workspace'), { code: 'WORKSPACE_REVEAL_FAILED' }) }
+  return { status: 'ok' }
+}, false)
 register('fonts-list', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   // Reuse the first bounded enumeration across document/window changes. Reads

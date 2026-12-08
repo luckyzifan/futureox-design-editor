@@ -91,6 +91,8 @@ export interface WorkspaceBridge {
   trash(request: { id: string; expectedRevision: number; mutationId: string; deleted?: boolean }): Promise<DesktopResult<WorkspaceDocument>>
   revisions(request: { id: string; beforeRevision?: number }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>
+  /** Shows the local workspace library in the system file manager. The host chooses the path; callers cannot supply one. */
+  reveal?(): Promise<DesktopResult>
 }
 export type DesktopClipboard = { forma?: string; text?: string; svg?: string; image?: string }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
