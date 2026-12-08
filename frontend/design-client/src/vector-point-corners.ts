@@ -67,12 +67,16 @@ export function setEditablePointCorner(node: DesignNode, corner: PointCorner, ra
 /** Point editing exposes the retained sharp anchors, in rendered local units. */
 export function cornerAnchorNetwork(source: VectorCornerSource): Network {
   const [sx, sy] = source.scale
-  const network = structuredClone(source.network)
-  for (const vertex of network.vertices) {
-    vertex.x *= sx
-    vertex.y *= sy
+  const { vertices, edges, fillRule, curveModes, filledFaces } = source.network
+  // This also runs inside an editor draft. Copy the authored fields without
+  // passing the draft proxy to structuredClone.
+  return {
+    vertices: vertices.map(vertex => ({ ...vertex, x: vertex.x * sx, y: vertex.y * sy })),
+    edges: edges.map(edge => ({ ...edge })),
+    fillRule,
+    ...(curveModes ? { curveModes: { ...curveModes } } : {}),
+    ...(filledFaces ? { filledFaces: filledFaces.map(face => [...face]) } : {}),
   }
-  return network
 }
 
 /** Keep the corner parameters when an anchor edit keeps the authored contour. */
