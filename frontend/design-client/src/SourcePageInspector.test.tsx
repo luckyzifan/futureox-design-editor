@@ -38,9 +38,10 @@ test('a source overview inspector is a page, canvas and picture sheet', async ()
   const draw = (next: SourceWorkspace) => act(async () => { root!.render(<SourcePageInspector source={next} editor={editor!} />) })
   await draw(current)
   expect(document.querySelector('.source-picture-state')?.getAttribute('data-sharp')).toBe('true')
-  for (const changed of [{ ...status, phase: 'refining' }, { ...status, sharp: false }, { ...status, view: { ...status.view, zoom: status.view.zoom * 2 } }]) {
+  for (const changed of [{ ...status, phase: 'refining' as const }, { ...status, sharp: false }, { ...status, view: { ...status.view, zoom: status.view.zoom * 2 } }]) {
     await draw({ ...current, nativeCanvas: { status: changed } } as unknown as SourceWorkspace)
     expect(document.querySelector('.source-picture-state')?.getAttribute('data-sharp')).toBe('false')
+    if (changed.phase === 'refining') expect(document.querySelector('.source-picture-state')?.textContent).toBe('正在精修…')
   }
   await draw(current)
   await act(async () => { editor!.set({ view: { ...status.view, x: status.view.x + 20 } }) })

@@ -94,7 +94,7 @@ export function NativeSourceSurface(props:Props){
     let overview: ReturnType<typeof navigationOverview>
     let stripOverview: ReturnType<typeof panStripOverview>
     element.className='kernel-compositor native-source-content'
-    element.setAttribute('aria-label','全源画板')
+    element.setAttribute('aria-label','画布')
     Object.assign(element.style,{position:'absolute',inset:'0',pointerEvents:'none'})
     host.current!.append(element)
     const bitmapContext=renderExecutionPolicy.cpuOnly ? null : atomicPresentationContext(element)
@@ -142,7 +142,7 @@ export function NativeSourceSurface(props:Props){
         p.underlay?.current?.(p.view,p.width,p.height,'all',retainedWorldScale)
       return projection.update(backing,p.view,p.width,p.height,!!bitmapContext,source.bounds,covers&&!finerNativeBacking)
     }
-    badge.className='kernel-status';badge.setAttribute('role','status');badge.setAttribute('aria-label','完整画板显示状态')
+    badge.className='kernel-status';badge.setAttribute('role','status');badge.setAttribute('aria-label','画布显示状态')
     Object.assign(badge.style,{position:'absolute',right:'14px',top:'var(--kernel-status-top, 12px)',fontSize:'11px',color:'#7b8190',zIndex:'5'})
     outer.current!.append(badge)
     const prefix=crypto.randomUUID(),cache=new Map<string,Tile>(),retired=new Map<number,number>()

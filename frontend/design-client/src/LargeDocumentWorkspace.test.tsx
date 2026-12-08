@@ -56,7 +56,9 @@ test('native-capable Sketch entry lists every material in one canvas before any 
  expect(scene).toHaveBeenCalledOnce();expect(binding.source!.nativeCanvas).toBeUndefined()
  await act(async()=>binding.editor!.updateProperties([layer.id],n=>{n.width=180}))
  expect(binding.editor!.authoredDocument.nodes[layer.id].width).toBe(180)
- expect(document.body.textContent).toContain('返回完整画板')
+ expect(document.body.textContent).not.toContain('返回完整画板')
+ expect(document.body.textContent).not.toContain('精修完整画板')
+ expect(document.querySelector('[data-source-page-id="p"]')?.getAttribute('aria-current')).toBe('page')
 })
 test('page uses shared main canvas, sends changed nodes and exports through the source owner',async()=>{
  const doc=blank('Page'),layer=node('rectangle',0,0,140,140);doc.nodes[layer.id]=layer;doc.pages[0].children=[layer.id]
@@ -375,26 +377,31 @@ test('derived capacity rejection narrows whole-root ranges and keeps complete fo
  expect(document.querySelector('[role="alert"]')).toBeNull()
 })
 
-test('an admitted thumbnail catalogue avoids a full scene and only refines the requested material',async()=>{
+test('an admitted thumbnail catalogue avoids an all-pages conversion and automatically refines the active page',async()=>{
  const owner={documentId:'source-a',sessionEpoch:1}
  const status={owner,revision:0,name:'sample.sketch',format:'sketch',dirty:false,undoCount:0,redoCount:0,indexedObjects:8,expandedBytes:100,maxExpandedBytes:100000}
  const bounds={x:0,y:0,width:500,height:200},rect={x:0,y:0,width:100,height:100}
  const items=['first','second','third'].map((name,i)=>({id:name,name,kind:'artboard',pageId:i<2?'first':'third',pageName:i<2?'first':'third',source:rect,placed:{...rect,x:i*250},key:'1:'+i,bytes:1024}))
  let finish!:(value:unknown)=>void
- const canvasSnapshot=vi.fn(async(request:{materialKeys?:string[]})=>({status:'ok',owner,revision:0,token:'detail',materialKeys:request.materialKeys,bytes:123,nodes:3,roots:request.materialKeys?.length||3,pageId:'p',stageId:'s',bounds,warnings:[],rasterProfile:'figma',colorManaged:true}))
+ const canvasSnapshot=vi.fn(async(request:{materialKeys?:string[]})=>({status:'ok',owner,revision:0,token:`detail-${request.materialKeys?.join(',')??'all'}`,materialKeys:request.materialKeys,bytes:123,nodes:3,roots:request.materialKeys?.length||3,pageId:'p',stageId:'s',bounds,warnings:[],rasterProfile:'figma',colorManaged:true}))
  const bridge={cancel:vi.fn(async()=>({status:'ok'})),open:()=>new Promise(resolve=>{finish=resolve}),openingView:async()=>({status:'ok',phase:'available',owner,bounds,revision:0,total:3,
   items:items.map((item,i)=>({...item,key:'preview-'+i})),pages:[['first','first',2],['third','third',1]],offset:0,nextOffset:3,cursor:3,images:[{index:0,png:'a'},{index:1,png:'b'},{index:2,png:'c'}],moreImages:false,finished:true,rendered:0,cacheHit:true}),
   canvasLayout:async()=>({status:'ok',items,total:3,hasMore:false}),canvasSnapshot} as unknown as LargeDocumentBridge
  await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={s=><div ref={s.canvas}>{workbench(s)}</div>} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
- expect(document.querySelectorAll('.source-page-entry')).toHaveLength(3)
+ // Opens directly on Page 1 (Figma-style single canvas) with no full-canvas jump/refine buttons.
+ expect(document.querySelectorAll('.source-page-entry')).toHaveLength(2)
  expect(document.querySelector('.source-row-copy .source-row-name')!.textContent).toBe('first')
  expect(document.querySelector('.source-row-copy .source-row-page')!.textContent).toBe('first')
+ expect(document.body.textContent).not.toContain('精修完整画板')
+ expect(document.body.textContent).not.toContain('精修当前页')
+ expect(document.body.textContent).not.toContain('返回完整画板')
  await act(async()=>finish({status:'ok',...status}))
- expect(canvasSnapshot).not.toHaveBeenCalled();expect(binding.source!.nativeCanvas).toBeUndefined()
+ // Automatically refines Page 1 via bounded materialKeys (never an unbudgeted full-document snapshot).
+ expect(canvasSnapshot).toHaveBeenCalledTimes(1)
+ expect(canvasSnapshot.mock.calls[0][0].materialKeys).toEqual(['1:0','1:1'])
+ expect(binding.source!.nativeCanvas!.snapshot.roots).toBe(2)
  await act(async()=>binding.source!.onDetail!([1]))
- expect(canvasSnapshot).toHaveBeenCalledTimes(1);expect(canvasSnapshot.mock.calls[0][0].materialKeys).toEqual(['1:1'])
- expect(binding.source!.nativeCanvas!.snapshot.roots).toBe(1)
- await act(async()=>binding.source!.onDetail!([1]));expect(canvasSnapshot).toHaveBeenCalledTimes(1)
+ expect(canvasSnapshot).toHaveBeenCalledTimes(1)
  const parked=binding.source!.nativeCanvas!.snapshot
  await act(async()=>binding.source!.onDetail!([]))
  expect(binding.source!.nativeCanvas!.snapshot).toBe(parked)
@@ -404,7 +411,11 @@ test('an admitted thumbnail catalogue avoids a full scene and only refines the r
  expect(binding.source!.nativeCanvas!.snapshot).toBe(parked)
  expect(binding.source!.parkNative).toBe(false)
  expect(canvasSnapshot).toHaveBeenCalledTimes(1)
- expect(document.querySelectorAll('.source-page-entry')).toHaveLength(3)
+ // Switching to Page 2 automatically refines Page 2's artboard.
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-page-id="third"]')!.click())
+ expect(document.querySelectorAll('.source-page-entry')).toHaveLength(1)
+ expect(canvasSnapshot.mock.calls.at(-1)?.[0].materialKeys).toEqual(['1:2'])
+ expect(binding.source!.nativeCanvas!.snapshot.roots).toBe(1)
  // The old [0] request was cancelled when [2] appeared. Its late rejection
  // must not blacklist a new [0] demand after the camera reverses.
  let rejectPending!:()=>void
@@ -415,22 +426,18 @@ test('an admitted thumbnail catalogue avoids a full scene and only refines the r
  const beforeBlank=vi.mocked(bridge.cancel).mock.calls.length
  await act(async()=>binding.source!.onDetail!([]))
  expect(bridge.cancel).toHaveBeenCalledTimes(beforeBlank+1)
- expect(binding.source!.nativeCanvas!.snapshot).toBe(parked)
  await act(async()=>binding.source!.onDetail!([2]))
  await act(async()=>binding.source!.onDetail!([0]))
  await act(async()=>rejectPending())
  expect(binding.source!.nativeCanvas!.snapshot.materialKeys).toEqual(['1:0'])
  expect(canvasSnapshot.mock.calls.filter(([req])=>req.materialKeys?.join(',')==='1:0')).toHaveLength(2)
- const picker=document.querySelector('select[aria-label="素材页面"]') as HTMLSelectElement
- await act(async()=>{picker.value='first';picker.dispatchEvent(new Event('change',{bubbles:true}))})
- await act(async()=>button('精修当前页').click())
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-page-id="first"]')!.click())
  expect(canvasSnapshot.mock.calls.at(-1)?.[0].materialKeys).toEqual(['1:0','1:1'])
  expect(binding.source!.nativeCanvas!.snapshot.roots).toBe(2)
- const afterPage=canvasSnapshot.mock.calls.length
- await act(async()=>binding.source!.onDetail!([2]))
- expect(canvasSnapshot).toHaveBeenCalledTimes(afterPage)
- expect(binding.source!.nativeCanvas!.snapshot.roots).toBe(2)
-
+ // Clicking an artboard in the sidebar after admission must not lock
+ // focusedMaterial and starve visible neighbouring boards in the viewport.
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-material-id="first"]')!.click())
+ expect(binding.source!.focusedMaterial).toBeUndefined()
 })
 
 test('opening a visible Sketch thumbnail before the source is bound enters its original layers once ready',async()=>{
@@ -463,29 +470,26 @@ test('opening a visible Sketch thumbnail before the source is bound enters its o
  expect(bridge.canvasSnapshot).not.toHaveBeenCalled()
 })
 
-test('a failed open rebinds the host document so refine can show a native frame',async()=>{
+test('a failed open rebinds the host document so dismissing the error automatically shows a native frame',async()=>{
  const owner={documentId:'3ab8effd-5db9-4ec9-80b9-ee76a9cb89d2',sessionEpoch:1}
  const status={owner,revision:0,name:'topology-verified-20261027.sketch',format:'sketch' as const,expandedBytes:100,maxExpandedBytes:1e12,indexedObjects:124000,dirty:false,undoCount:0,redoCount:0}
  const bounds={x:0,y:0,width:140,height:140}
  const item={id:'m',name:'140x140pt 30个（黑色）',kind:'artboard',pageId:'p',pageName:'浅色',source:bounds,placed:bounds,key:'1:1',bytes:100}
  const hostStatus=vi.fn(async()=>({status:'ok' as const,...status}))
  const canvasLayout=vi.fn(async()=>({status:'ok' as const,items:[item],total:1,hasMore:false,boundsAreLayoutHints:true as const,bounds}))
- const canvasSnapshot=vi.fn(async()=>({status:'ok' as const,owner,revision:0,token:'sharp',bytes:10,nodes:2,roots:1,pageId:'p',stageId:'s',bounds,warnings:[],rasterProfile:'figma' as const,colorManaged:true}))
+ const canvasSnapshot=vi.fn(async(request:{materialKeys?:string[]})=>({status:'ok' as const,owner,revision:0,token:'sharp',materialKeys:request.materialKeys,bytes:10,nodes:2,roots:1,pageId:'p',stageId:'s',bounds,warnings:[],rasterProfile:'figma' as const,colorManaged:true}))
  const bridge={open:vi.fn(async()=>{throw new Error('原生文件响应缺少设计内容')}),status:hostStatus,canvasLayout,canvasSnapshot,children:async()=>({status:'ok',items:[],total:0,hasMore:false}),openingView:async()=>({status:'ok',phase:'available',owner,revision:0,bounds,total:1,items:[{...item,key:'preview-0'}],pages:[['p','浅色',1]],offset:0,nextOffset:1,cursor:0,images:[],moreImages:false,finished:true,rendered:0,cacheHit:true})} as unknown as LargeDocumentBridge
  await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={s=><div ref={s.canvas}>{workbench(s)}</div>} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
  await act(async()=>{await hostStatus.mock.results[0]?.value})
  expect(hostStatus).toHaveBeenCalled()
  expect(binding.source!.error).toContain('原生文件响应缺少设计内容')
  expect(binding.source!.notice).not.toContain('正在准备这个素材的原始图层')
- const refine=[...document.querySelectorAll('button')].find(button=>button.textContent==='精修完整画板')
- expect(refine).toBeTruthy()
- expect((refine as HTMLButtonElement).disabled).toBe(false)
+ expect([...document.querySelectorAll('button')].find(button=>button.textContent==='精修完整画板')).toBeUndefined()
  await act(async()=>binding.source!.dismissError?.())
  expect(binding.source!.error).toBe('')
  expect(binding.source!.notice).not.toContain('正在准备这个素材的原始图层')
- expect((refine as HTMLButtonElement).disabled).toBe(false)
- await act(async()=>{(refine as HTMLButtonElement).click()})
  expect(binding.source!.nativeCanvas?.snapshot.token).toBe('sharp')
+ await act(async()=>binding.source!.onSourcePresented?.(binding.editor!.effectiveView()))
  await act(async()=>binding.source!.nativeCanvas!.onStatus({phase:'ready',done:1,total:1}))
  expect(binding.source!.hideNative).toBe(false)
  expect(document.querySelector('.source-row-name')!.textContent).toBe('140x140pt 30个（黑色）')
@@ -505,7 +509,7 @@ test('a conversion-window reject stays distinct from directory, preview and a sm
  const doc=blank('Material'),layer=node('rectangle',0,0,40,40)
  doc.nodes[layer.id]=layer;doc.pages[0].children=[layer.id]
  let finish!:(value:unknown)=>void
- const canvasSnapshot=vi.fn(async(request:{materialKeys?:string[]})=>request.materialKeys
+ const canvasSnapshot=vi.fn(async(request:{materialKeys?:string[]})=>request.materialKeys&&!request.materialKeys.includes('1:0')
   ?{status:'ok' as const,owner,revision:0,token:`detail-${request.materialKeys.join(',')}`,materialKeys:request.materialKeys,bytes:10,nodes:1,roots:request.materialKeys.length,pageId:'p1',stageId:'s',bounds,warnings:[],rasterProfile:'figma' as const,colorManaged:true}
   :{status:'error' as const,message:windowError})
  const scene=vi.fn(async(request:{key:string})=>request.key==='1:0'
@@ -517,7 +521,7 @@ test('a conversion-window reject stays distinct from directory, preview and a sm
   canvasLayout:async()=>({status:'ok' as const,items:catalogue,total:3,hasMore:false,boundsAreLayoutHints:true as const,bounds}),canvasSnapshot,scene,
   children:async()=>({status:'ok' as const,items:[],total:0,hasMore:false})} as unknown as LargeDocumentBridge
  await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={s=>{binding.source=s;return <div ref={s.canvas}>{s.navigation}<SourceDocumentStatus source={s}/></div>}} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
- expect(document.querySelectorAll('.source-page-entry')).toHaveLength(3)
+ expect(document.querySelectorAll('.source-page-entry')).toHaveLength(2)
  expect(binding.source!.stageReport).toMatchObject({
   directory:{status:'ready',detail:'目录：2 页 / 3 个素材'},
   preview:{status:'ready',detail:'预览：3/3 张缩略图'},
@@ -525,19 +529,16 @@ test('a conversion-window reject stays distinct from directory, preview and a sm
   edit:{status:'idle'},
  })
  expect(canvasSnapshot).not.toHaveBeenCalled()
+ // Automatic refine of Page 1 hits the 64 MiB window on `wide` (`1:0`) and fails closed cleanly.
  await act(async()=>finish({status:'ok',...status}))
- expect(canvasSnapshot).not.toHaveBeenCalled()
- expect(binding.source!.stageReport!.refine.status).toBe('idle')
- const fullRefines=()=>canvasSnapshot.mock.calls.filter(([request])=>!request.materialKeys).length
- await act(async()=>button('精修完整画板').click())
- expect(fullRefines()).toBe(1)
+ expect(canvasSnapshot).toHaveBeenCalledTimes(1)
  expect(binding.source!.busy).toBe(false)
  expect(binding.source!.error).toBe(windowError)
  expect(binding.source!.failureStage).toBe('refine')
  expect(binding.source!.stageReport).toMatchObject({
   directory:{status:'ready',detail:'目录：2 页 / 3 个素材'},
   preview:{status:'ready',detail:'预览：3/3 张缩略图'},
-  refine:{status:'rejected',detail:'完整精修：超过固定转换窗口，尚未完成'},
+  refine:{status:'rejected',detail:'画布精修：超过固定转换窗口，尚未完成'},
   edit:{status:'idle',detail:'编辑尚未开始'},
  })
  const card=document.querySelector('[data-failure-stage="refine"]')!
@@ -548,15 +549,9 @@ test('a conversion-window reject stays distinct from directory, preview and a sm
  expect(card.querySelector('[data-stage="preview"]')!.getAttribute('data-status')).toBe('ready')
  expect(card.querySelector('[data-stage="refine"]')!.getAttribute('data-status')).toBe('rejected')
  expect(card.querySelector('[data-stage="edit"]')!.getAttribute('data-status')).toBe('idle')
- const refine=button('精修完整画板')
- expect(refine.disabled).toBe(false)
- await act(async()=>refine.click())
- expect(fullRefines()).toBe(2)
- expect(binding.source!.busy).toBe(false)
- expect(binding.source!.stageReport!.refine.status).toBe('rejected')
- const picker=document.querySelector('select[aria-label="素材页面"]') as HTMLSelectElement
+ const firstPageButton=document.querySelector('button[data-source-page-picker]') as HTMLButtonElement
  await act(async()=>(card.querySelector('.source-window-action') as HTMLButtonElement).click())
- expect(document.activeElement).toBe(picker)
+ expect(document.activeElement).toBe(firstPageButton)
  await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-material-id="small"]')!.dispatchEvent(new MouseEvent('dblclick',{bubbles:true})))
  expect(scene.mock.calls.map(([request])=>request.key)).toContain('1:1')
  expect(binding.source!.error).toBe('')
@@ -575,20 +570,17 @@ test('a conversion-window reject stays distinct from directory, preview and a sm
  expect(binding.source!.stageReport).toMatchObject({
   directory:{status:'ready',detail:'目录：2 页 / 3 个素材'},
   preview:{status:'ready',detail:'预览：3/3 张缩略图'},
-  refine:{status:'rejected',detail:'完整精修：超过固定转换窗口，尚未完成'},
+  refine:{status:'rejected',detail:'画布精修：超过固定转换窗口，尚未完成'},
   edit:{status:'rejected',detail:'编辑：超过固定转换窗口，尚未完成'},
  })
  expect(document.querySelector('[data-failure-stage="edit"] [role="alert"]')!.textContent).not.toContain('可释放其他应用的内存后重试')
  expect((document.querySelector('[data-source-material-id="small"]') as HTMLButtonElement).disabled).toBe(false)
- expect(button('返回完整画板').disabled).toBe(false)
- const retried=fullRefines()
- await act(async()=>button('返回完整画板').click())
+ expect(document.body.textContent).not.toContain('返回完整画板')
+ // Switching to Page 2 in the unified Pages list exits edit cleanly and refines `swatch` (`1:2`).
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-page-id="p2"]')!.click())
  expect(binding.source!.busy).toBe(false)
- expect(binding.source!.stageReport!.refine.status).toBe('rejected')
- await act(async()=>button('精修完整画板').click())
- expect(fullRefines()).toBe(retried+1)
- expect(binding.source!.busy).toBe(false)
- expect(binding.source!.failureStage).toBe('refine')
+ expect(binding.source!.stageReport!.refine.status).toBe('ready')
+ expect(binding.source!.nativeCanvas?.snapshot.materialKeys).toEqual(['1:2'])
  expect(binding.source!.stageReport!.edit.status).not.toBe('ready')
 })
 
@@ -657,7 +649,7 @@ test('editing one artboard preserves opening thumbnails for unmodified artboards
  await act(async()=>finish({status:'ok',...status}))
  await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-material-id="board-a"]')!.dispatchEvent(new MouseEvent('dblclick',{bubbles:true})))
  await act(async()=>{binding.source!.editor.updateProperties([shape.id],{opacity:0.5},'改透明度')})
- await act(async()=>button('返回完整画板').click())
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-page-id="p1"]')!.click())
  expect(sceneCommit).toHaveBeenCalledTimes(1)
  expect(canvasSnapshot.mock.calls.filter(([req])=>!req.materialKeys)).toHaveLength(0)
  expect(binding.source!.openingPreview).toBeDefined()
