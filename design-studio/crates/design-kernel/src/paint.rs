@@ -1417,13 +1417,20 @@ pub fn image_byte_sampling_field_placed(
     }
     Ok(values)
 }
+enum GradientShape {
+    LinearPlane,
+    Linear { sin: f64, cos: f64, norm: f64 },
+    Angular(f64),
+    Diamond { sin: f64, cos: f64 },
+    Radial,
+}
+
 pub(crate) struct GradientCoordinates {
-    kind: String,
+    shape: GradientShape,
     inverse: Transform,
     projection: Option<crate::spatial::PaintProjection>,
     w: f64,
     h: f64,
-    angle: f64,
     paint_inverse: Option<Transform>,
     fixed_gradient: Option<crate::fixed_gradient::FixedGradient>,
     offsets: Vec<f64>,
@@ -1434,13 +1441,27 @@ impl GradientCoordinates {
         let inverse = matrix.inverse_composed(bounds)?;
         let mut offsets: Vec<f64> = paint.stops.iter().map(|s| s.offset).collect();
         offsets.sort_by(f64::total_cmp);
+        // The shape and its trigonometric coefficients are immutable across
+        // the field. Cache those scalars, leaving each sample's operation order intact.
+        let shape = match paint.kind.as_str() {
+            "linear" if paint.transform.is_some() => GradientShape::LinearPlane,
+            "linear" => {
+                let (sin, cos) = paint.angle.to_radians().sin_cos();
+                GradientShape::Linear { sin, cos, norm: (cos.abs() + sin.abs()).max(1e-12) }
+            }
+            "angular" => GradientShape::Angular(paint.angle.to_radians()),
+            "diamond" => {
+                let (sin, cos) = paint.angle.to_radians().sin_cos();
+                GradientShape::Diamond { sin, cos }
+            }
+            _ => GradientShape::Radial,
+        };
         Ok(Self {
-            kind: paint.kind.clone(),
+            shape,
             inverse,
             projection: active_paint_projection(),
             w: size[0],
             h: size[1],
-            angle: paint.angle.to_radians(),
             paint_inverse: paint.transform.map(|m| m.inverse()).transpose()?,
             fixed_gradient: if active_paint_projection().is_some() {
                 None
@@ -1468,13 +1489,15 @@ impl GradientCoordinates {
         if !local.finite() {
             return None;
         }
-        let uv = Point::new(local.x / self.w, local.y / self.h);
-        let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
         let t = self
             .fixed_gradient
             .as_ref()
             .map_or_else(
-                || self.gradient_t(uv.x, uv.y),
+                || {
+                    let uv = Point::new(local.x / self.w, local.y / self.h);
+                    let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
+                    self.gradient_t(uv.x, uv.y)
+                },
                 |g| f64::from(g.parameter(device)),
             )
             .clamp(0., 1.);
@@ -1496,24 +1519,17 @@ impl GradientCoordinates {
         }
     }
     fn gradient_t(&self, u: f64, v: f64) -> f64 {
-        if self.kind == "linear" {
-            let (s, c) = self.angle.sin_cos();
-            if self.paint_inverse.is_some() {
-                u
-            } else {
-                ((u - 0.5) * c + (v - 0.5) * s) / (c.abs() + s.abs()).max(1e-12) + 0.5
-            }
-        } else if self.kind == "angular" {
-            ((v - 0.5).atan2(u - 0.5) - self.angle).rem_euclid(std::f64::consts::TAU)
-                / std::f64::consts::TAU
-        } else if self.kind == "diamond" {
-            let (s, c) = self.angle.sin_cos();
-            (c * (u - 0.5) + s * (v - 0.5))
+        match self.shape {
+            GradientShape::LinearPlane => u,
+            GradientShape::Linear { sin, cos, norm } =>
+                ((u - 0.5) * cos + (v - 0.5) * sin) / norm + 0.5,
+            GradientShape::Angular(angle) =>
+                ((v - 0.5).atan2(u - 0.5) - angle).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU,
+            GradientShape::Diamond { sin, cos } => (cos * (u - 0.5) + sin * (v - 0.5))
                 .abs()
-                .max((-s * (u - 0.5) + c * (v - 0.5)).abs())
-                * 2.
-        } else {
-            ((u - 0.5) * 2.).hypot((v - 0.5) * 2.)
+                .max((-sin * (u - 0.5) + cos * (v - 0.5)).abs())
+                * 2.,
+            GradientShape::Radial => ((u - 0.5) * 2.).hypot((v - 0.5) * 2.),
         }
     }
 }
