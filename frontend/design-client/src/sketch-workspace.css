@@ -641,3 +641,7 @@
     transform: translateY(-50%); pointer-events: none;
   }
 }
+
+.editor-shell[data-ui-mode=sketch] .properties-workspace .inspector .selection-spacing-fields.field-grid {
+  grid-template-columns: minmax(0, 1fr);
+}

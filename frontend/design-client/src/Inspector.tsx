@@ -27,7 +27,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
-import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
+import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -164,6 +164,13 @@ function VideoFillPreview({ video, image }: { video: string; image: string | und
   </details>
 }
 
+/** Arc sweep of a full ellipse is 360°, not the wrapped rotation angle 0°. */
+function formatArcDegrees(degrees: number) {
+  if (!Number.isFinite(degrees)) return '0.00'
+  const rounded = Math.round(degrees * 100) / 100
+  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(2)
+}
+
 function stillPaint(paint: Paint): Paint {
   if (!paint.video) return paint
   const { video: _video, ...rest } = paint
@@ -201,14 +208,21 @@ function PaintEditor({
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
   useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
   const hex = paintReadout(p.color)
-  const changeKind = (next: Paint['kind'] | 'none', patch?: { color: string; opacity: number }) => {
-    const base = { ...latestPaint.current, ...patch }
+  const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
+  const gradientTrigger = useRef<HTMLButtonElement>(null)
+  const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
+    const base = { ...latestPaint.current }
+    if (typeof patch?.color === 'string') base.color = patch.color
+    if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
     if (next === 'none') onChange({ ...base, visible: false })
     else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
     else {
       const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
       onChange({ ...withoutMesh, kind: next, visible: true })
     }
+    const keepOpen = patch?.keepOpen && isEditableGradient(next)
+    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
+    setGradientPicker(keepOpen ? { focusOpacity: false } : null)
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
   const chooseVideo = channel === 'fill' && figma
@@ -306,8 +320,16 @@ function PaintEditor({
         }} />}
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={inline || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
-        {target ? <>
+      <div className="paint-color-row" data-inline-solid={!isEditableGradient(p.kind) && inline || undefined} data-gradient={isEditableGradient(p.kind) || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
+        {isEditableGradient(p.kind) ? <>
+          <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
+            aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: gradientPreview(p) }}
+            onClick={() => setGradientPicker(current => current && !current.focusOpacity ? null : { focusOpacity: false })} />
+          <span className="paint-hex paint-gradient-name">{tr(gradientKindText[p.kind])}</span>
+          <button type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog"
+            aria-expanded={!!gradientPicker?.focusOpacity}
+            onClick={() => setGradientPicker(current => current?.focusOpacity ? null : { focusOpacity: true })}>{Math.round(p.opacity * 100)}%</button>
+        </> : target ? <>
           <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
           {inline ? <>
             <DraftInput className="paint-inline-color"
@@ -340,6 +362,8 @@ function PaintEditor({
           imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
+      {isEditableGradient(p.kind) && gradientPicker && <GradientPaintDialog trigger={gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
+        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
       {p.kind !== 'solid' && (
         <details>
           <summary>{tr("填充变换 / 图片裁切")}</summary>
@@ -427,7 +451,7 @@ function PaintEditor({
                 }}
               />
               <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
-                label={tr("位置 %")}
+                label={tr("位置 %")} caption="位置"
                 value={s.offset * 100}
                 min={0}
                 max={100}
@@ -1242,12 +1266,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind === 'ellipse' && !n.network && (
-            <div className="field-grid">
-              <NumberField historyLabel="圆弧起始 °" diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
+            <div className="ellipse-arc-fields">
+              <NumberField historyLabel="圆弧起始 °" diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} caption="⌒" formatValue={formatArcDegrees}
+                value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
                 onChange={v => update(n => { n.arc = { sweepAngle: Math.PI * 2, innerRadius: 0, ...n.arc, startAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆弧扫过 °" diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
+              <NumberField historyLabel="圆弧扫过 °" diagnosticFamily={2} unit="angle" label={tr("圆弧扫过 °")} caption="◡" formatValue={formatArcDegrees}
+                value={(n.arc?.sweepAngle ?? Math.PI * 2) * 180 / Math.PI} min={-360} max={360}
                 onChange={v => update(n => { n.arc = { startAngle: 0, innerRadius: 0, ...n.arc, sweepAngle: v * Math.PI / 180 } })} />
-              <NumberField historyLabel="圆环内径 %" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
+              <NumberField historyLabel="圆环内径 %" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} caption="◎"
+                value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
             </div>
           )}
