@@ -1,0 +1,34 @@
+{
+  "family": "Space Grotesk",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/spacegrotesk",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/spacegrotesk/OFL.txt",
+      "bytes": 4495,
+      "sha1": "e6f1aedf7c9e5b554e715b49567c62d63edb0954",
+      "sha256": "564ce565c371c5e5bbf286006565a7c9aa55a9f56e7ca58d56e05d649dd61a72"
+    },
+    {
+      "file": "SpaceGrotesk-Variable.ttf",
+      "upstreamFile": "SpaceGrotesk[wght].ttf",
+      "style": "Regular",
+      "postscript": "SpaceGrotesk-Light",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          300,
+          300,
+          700
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf",
+      "bytes": 136676,
+      "sha1": "dc03dcd18b41fb1d43c192aaa8519b0a33cde8b6",
+      "sha256": "acad6de1fc93436f5c0f1f4137751ef04f1aea3063e7036535970ffcfbd79f72"
+    }
+  ]
+}

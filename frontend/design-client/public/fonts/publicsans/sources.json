@@ -1,0 +1,53 @@
+{
+  "family": "Public Sans",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/publicsans",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/publicsans/OFL.txt",
+      "bytes": 4390,
+      "sha1": "57000d5b9ff2d4570f8e17b4499b5a17b19e41d9",
+      "sha256": "157a9e77f7580246e97c769490e2e977ae94399f9d30f4556015c41fe8c28bac"
+    },
+    {
+      "file": "PublicSans-Variable.ttf",
+      "upstreamFile": "PublicSans[wght].ttf",
+      "style": "Regular",
+      "postscript": "PublicSans-Thin",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          100,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/publicsans/PublicSans%5Bwght%5D.ttf",
+      "bytes": 103316,
+      "sha1": "cd9e3f5b16ffc28ef785ede936fa6acc3f1a1393",
+      "sha256": "d75a7dc1a27eb9e336d5b33f55489d2ecb5621bf694d5c43b2415bce2ca830a8"
+    },
+    {
+      "file": "PublicSans-Italic.ttf",
+      "upstreamFile": "PublicSans-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "PublicSans-ThinItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          100,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/publicsans/PublicSans-Italic%5Bwght%5D.ttf",
+      "bytes": 107940,
+      "sha1": "6718770cf06fea18ab8ac9ef3df194b49bcae932",
+      "sha256": "6ce292b05aa8c66bc644bedff834b4d0ddee9af75c55f98dcb28faa32a81056f"
+    }
+  ]
+}

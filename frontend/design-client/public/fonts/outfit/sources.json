@@ -1,0 +1,34 @@
+{
+  "family": "Outfit",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/outfit",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/outfit/OFL.txt",
+      "bytes": 4389,
+      "sha1": "511f83d0f91295c07861ca6308599199126848bf",
+      "sha256": "c676351bf8576b9aba743cd5eaa8c0e7ee0d51f805d720447b4df4ddb6a2e416"
+    },
+    {
+      "file": "Outfit-Variable.ttf",
+      "upstreamFile": "Outfit[wght].ttf",
+      "style": "Regular",
+      "postscript": "Outfit-Thin",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          100,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/outfit/Outfit%5Bwght%5D.ttf",
+      "bytes": 110884,
+      "sha1": "79d17fecaebca7d8229cbbeb3796859fcbcfdbd4",
+      "sha256": "fc7287273e66929776e2ba54f144fe699080bec29f61bf649d70d871468aeade"
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "family": "Figtree",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/figtree",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/figtree/OFL.txt",
+      "bytes": 4388,
+      "sha1": "cb6b70d11a028e30a97f267abc3a3060c1447958",
+      "sha256": "140d37233e7f3ce7313798befa9600893bcceaf41a55fa0fa5ad52f7f657a268"
+    },
+    {
+      "file": "Figtree-Variable.ttf",
+      "upstreamFile": "Figtree[wght].ttf",
+      "style": "Regular",
+      "postscript": "Figtree-Light",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          300,
+          300,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/figtree/Figtree%5Bwght%5D.ttf",
+      "bytes": 62712,
+      "sha1": "a24b4898bc43ce9be6d82e15f713891e29f29e7a",
+      "sha256": "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714"
+    },
+    {
+      "file": "Figtree-Italic.ttf",
+      "upstreamFile": "Figtree-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Figtree-LightItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          300,
+          300,
+          900
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/figtree/Figtree-Italic%5Bwght%5D.ttf",
+      "bytes": 62632,
+      "sha1": "6dafe0c229dbaa786e87f2783fa45d872f014146",
+      "sha256": "94dec1f18b9275d69e8b4a91b6514bdc18199048347e1c36e1285b11b0b87653"
+    }
+  ]
+}
