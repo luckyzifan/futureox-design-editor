@@ -826,6 +826,11 @@ const phrases: Record<string, string> = {
   "绑定变量": "Bind variable",
   "批量导入字体资源": "Batch import font resources",
   "字体资源超过 32 项": "A document supports at most 32 font resources",
+  "图层已锁定，仅显示选框": "Layer is locked; selection bounds only",
+  "部分所选图层已隐藏，仅显示可见图层": "Some selected layers are hidden; showing visible layers only",
+  "所选图层已隐藏，画布不显示": "Selected layers are hidden and not shown on the canvas",
+  "所选图层不在当前页面或已不存在": "Selected layers are not on the current page or no longer exist",
+  "网格渐变": "Mesh gradient",
 }
 
 const patterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [
