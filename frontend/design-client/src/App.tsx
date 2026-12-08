@@ -33,7 +33,7 @@ import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { appendImageFiles, captureImageImportAnchor, StaleImageImport } from './append-image-files'
-import { enqueuePlaceImages, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
+import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
 import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
 import { beginEditorAction } from './editor-action-route'
@@ -2079,7 +2079,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {shapeTools.map(({ id, label, key, icon: Icon }) => (
                   <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
                 ))}
-                <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowShapes(false); requestPlaceImagePicker() }}>
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+                  setShowShapes(false)
+                  finishImageCropEdit(editor)
+                  requestPlaceImagePicker()
+                }}>
                   <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
                 </button>
               </ToolPopover>
@@ -2261,7 +2265,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (target.closest('[data-property-preview], [data-property-preview-undo]') || (hasCanvasColorPicker(editor) && target.closest('[data-testid="canvas"]'))) return
           if (!editor.settleOwnedPropertyPreview('outside')) { e.preventDefault(); e.stopPropagation(); return }
         }
-        if (editor.interactionActive && (!target.closest('[data-testid="canvas"]') || target.closest('button,input,select,textarea,.canvas-controls'))) {
+        const cropChrome = target.closest('[data-testid="interactive-crop-bar"],[data-testid="image-fill-mode"],[data-testid="image-adjust-controls"],[data-testid="pattern-tile-controls"]')
+        if (!cropChrome && editor.interactionActive && (!target.closest('[data-testid="canvas"]') || target.closest('button,input,select,textarea,.canvas-controls'))) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
