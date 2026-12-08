@@ -232,6 +232,30 @@ to every `native-render:load/frame/stats` request and only decides when the host
 stops waiting and retires the sidecar. It changes no pixel and never relaxes an
 export, readback or reference path.
 
+### Experimental frame slot transport
+
+`CORE_FRAME_TRANSPORT=shm` is an experimental, host-owned opt-in that is off by
+default; unset and every other value keep the current behaviour. It applies only
+when the bridge also runs the correlated `frb1` protocol
+(`CORE_NATIVE_RENDER_PROTOCOL=frb1`); under `json` it is ignored with one warning.
+
+```sh
+CORE_NATIVE_RENDER_PROTOCOL=frb1 CORE_FRAME_TRANSPORT=shm npm start
+```
+
+For each spawn the host creates a `futureox-shm-*` directory under the OS temp
+directory with a preallocated 48 MiB `frame.rgba` and passes `--frame-shm <path>`.
+The renderer only opens that file (read/write, never create or truncate): a
+missing, relative, non-regular or undersized slot is a startup error. A frame
+reply is written to slot offset 0 and flushed before stdout carries a 12-byte
+`FRS1` header (metadata length, pixel length) plus metadata; no pixels cross
+stdout. `loaded`, `stats` and `error` replies keep the `FRB1` wire. The bridge
+keeps exactly one request pending, so one serial slot is sufficient, and the
+host removes the directory after the child exits (retrying on Windows).
+
+This changes only the transport: pixels, encoding, export, readback and
+reference paths are identical, and the default path creates no files.
+
 Use `design-render --cpu-tiled` with `--backend auto` or `--backend cpu` to
 select the CPU tile host before native GPU initialization. A batch render with
 `--compare-cpu` requires a native GPU frame. On Windows, an `auto` comparison
