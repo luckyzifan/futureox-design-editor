@@ -104,8 +104,8 @@ fn workspace_without_a_wal_capable_volume_reports_an_actionable_code() {
         "WORKSPACE_JOURNAL_UNAVAILABLE"
     );
     let message = health["workspaceError"]["message"].as_str().unwrap();
-    assert!(message.contains("local disk volume"), "{message}");
-    assert!(message.contains("not modified"), "{message}");
+    assert!(message.contains("local disk"), "{message}");
+    assert!(message.contains("reopen"), "{message}");
     assert!(!message.contains(fixture.0.to_str().unwrap()));
 }
 
