@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { shortcutPlatform } from './shortcut-profiles'
 import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
-import { blank } from './model'
+import { blankForLocale } from './model'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
 
@@ -27,7 +27,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const listId = useId()
   async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { return await work() } finally { setBusy(false) } }
-  const newDocument = () => void open(() => session.replace(blank()))
+  const newDocument = () => void open(() => session.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
   const activateDocument = (id: string) => {
     if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return Promise.resolve(true) }
     return open(async () => {

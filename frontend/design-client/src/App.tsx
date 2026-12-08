@@ -163,7 +163,7 @@ import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
 import { DesktopLeaveDialog } from './DesktopLeaveDialog'
 import { DesktopSession, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session'
-import { blank, demo, uid, copyName, type DesignDocument } from './model'
+import { blank, blankForLocale, demo, uid, copyName, type DesignDocument } from './model'
 import {
   localOpen,
   localList,
@@ -359,7 +359,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const [editor] = useState(() => source?.editor || new Editor(blank()))
+  const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
     settle: settleOpening, cancelReading: cancelOpeningRead,
@@ -432,6 +432,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setUiMinimized(value => !value)
     return true
   }, [editor, setUiMinimized])
+  useEffect(() => {
+    document.documentElement.lang = locale
+    document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'
+  }, [locale])
   useEffect(() => {
     if (!desktop?.setInterfaceLocale) return
     let disposed = false, previous: string | undefined
@@ -1669,7 +1673,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           transitioning: desktopStatus.transitioning, interactionActive: editor.interactionActive,
           modalOwnsFocus: modalOwnsKeyboard(document.activeElement) })) return
         if (!commitPendingEdits(editor)) return
-        if (name === 'new') void switchDocument(blank())
+        if (name === 'new') void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(String(error)))
         else if (name === 'openPending' && desktopSession) void desktopSession.openPending().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(String(error)))
         return
@@ -1694,7 +1698,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'save') saveCurrentDesign()
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
-      else if (name === 'new') void desktopSession.replace(blank())
+      else if (name === 'new') void desktopSession.replace(blankForLocale(interfacePreference.getSnapshot().locale))
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
@@ -2392,7 +2396,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => switchDocument(blank())}
+        onNew={() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
@@ -2531,7 +2535,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </button>
             <button
               onClick={() => {
-                void switchDocument(blank())
+                void switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))
               }}
             >
               <Plus size={15} />

@@ -499,6 +499,9 @@ register('design-knowledge-search', value => designKnowledge.search(value), fals
 register('set-interface-locale', value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   interfaceLocale = value
+  if (window && !window.isDestroyed?.()) {
+    window.setTitle?.(interfaceLocale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
+  }
   rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)

@@ -805,6 +805,17 @@ export function blank(name = '未命名设计'): DesignDocument {
     nodes: {},
   }
 }
+export function blankForLocale(locale: 'zh-CN' | 'en', name?: string): DesignDocument {
+  if (locale !== 'en') return blank(name)
+  return {
+    schemaVersion: 2,
+    rasterProfile: 'analytic',
+    id: uid(),
+    name: name ?? 'Untitled',
+    pages: [{ id: uid(), name: 'Page 1', children: [], background: '#f5f5f5' }],
+    nodes: {},
+  }
+}
 export function demo(): DesignDocument {
   const d = blank('futureox-desgin · 探索画布')
   d.schemaVersion = 5
