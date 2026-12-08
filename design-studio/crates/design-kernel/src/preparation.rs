@@ -115,7 +115,7 @@ impl Preparation {
         }
     }
     /// Install host-owned platform fallback faces in every preparation lane.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(windows)]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
         self.lanes
             .iter_mut()

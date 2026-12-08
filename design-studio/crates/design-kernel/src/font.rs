@@ -9,10 +9,11 @@ use crate::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    path::PathBuf,
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -379,6 +380,7 @@ struct LocalFonts {
     /// Ordered host-installed faces used as general shaping fallbacks for
     /// glyphs the authored fonts do not cover (Windows UI/CJK/symbol faces).
     /// Only the trusted host installs these; document names never populate it.
+    #[cfg(windows)]
     platform_fallbacks: Vec<String>,
     total_bytes: usize,
 }
@@ -726,7 +728,7 @@ struct LocalFontInput {
     #[serde(default)]
     sketch_system_fallback: bool,
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(windows)]
 #[derive(serde::Deserialize)]
 struct PlatformFallbackSpec {
     #[serde(default)]
@@ -1197,6 +1199,7 @@ pub(crate) struct FontSourceStamp {
     named: BTreeMap<String, ([u8; 32], u32)>,
     local: BTreeMap<String, ([u8; 32], u32)>,
     sketch_system_fallbacks: Vec<String>,
+    #[cfg(windows)]
     platform_fallbacks: Vec<String>,
     quantized: bool,
     local_sketch_ui: bool,
@@ -2148,6 +2151,7 @@ impl Fonts {
         FontSourceStamp { default:self.data_digest, quantized:self.quantize_glyph_origins, local_sketch_ui: self.local_sketch_ui,
             local_source_fonts: self.local_source_fonts,
             sketch_system_fallbacks: self.local.sketch_system_fallbacks.clone(),
+            #[cfg(windows)]
             platform_fallbacks: self.local.platform_fallbacks.clone(),
             local:self.local.faces.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect(),
             named:self.named.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect() }
@@ -2326,6 +2330,7 @@ impl Fonts {
         self.refresh_resources_stamp();
         Ok(id)
     }
+    #[cfg(windows)]
     fn install_platform_fallback_face(
         &mut self,
         bytes: Arc<Vec<u8>>,
@@ -2353,19 +2358,23 @@ impl Fonts {
         self.clear_derived_path_caches();
         #[cfg(not(target_arch = "wasm32"))]
         if self.local_source_fonts {
-            // Platform fallbacks belong to the host, not to this document's
-            // Sketch source set. Keep their faces and order across reloads.
-            let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
-            let platform: Vec<(String, FontData)> = platform_fallbacks
-                .iter()
-                .filter_map(|id| self.local.faces.get(id).cloned().map(|face| (id.clone(), face)))
-                .collect();
-            let platform_bytes: usize = platform.iter().map(|(_, face)| face.bytes.len()).sum();
-            self.local = LocalFonts::default();
-            self.local.platform_fallbacks = platform_fallbacks;
-            self.local.total_bytes = platform_bytes;
-            for (id, face) in platform {
-                self.local.faces.insert(id, face);
+            #[cfg(windows)]
+            {
+                // Keep the host's face order across document reloads.
+                let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
+                let mut local = LocalFonts::default();
+                for id in &platform_fallbacks {
+                    if let Some(face) = self.local.faces.remove(id) {
+                        local.total_bytes += face.bytes.len();
+                        local.faces.insert(id.clone(), face);
+                    }
+                }
+                local.platform_fallbacks = platform_fallbacks;
+                self.local = local;
+            }
+            #[cfg(not(windows))]
+            {
+                self.local = LocalFonts::default();
             }
             let _ = self.resolve_sketch_source_fonts();
         }
@@ -2522,7 +2531,7 @@ impl Fonts {
     /// Install host-owned platform fallback faces from trusted directories.
     /// The host supplies both the directories and the ordered family list;
     /// nothing here is derived from document content.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(windows)]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
         let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
             return 0;
@@ -2608,7 +2617,7 @@ impl Fonts {
     fn install_source_candidates_mode(
         &mut self,
         candidates: Vec<(String, std::path::PathBuf)>,
-        platform_fallback: bool,
+        _platform_fallback: bool,
     ) -> usize {
         const READ_BUDGET: usize = 64 * 1024 * 1024;
         let mut read_bytes = 0usize;
@@ -2671,11 +2680,14 @@ impl Fonts {
         let mut installed = 0usize;
         for (_, choice) in best {
             let Some(data) = files.get(&choice.path).cloned() else { continue };
-            let installed_face = if platform_fallback {
+            #[cfg(windows)]
+            let installed_face = if _platform_fallback {
                 self.install_platform_fallback_face(data, choice.index, choice.keys)
             } else {
                 self.install_local_face(data, choice.index, choice.keys)
             };
+            #[cfg(not(windows))]
+            let installed_face = self.install_local_face(data, choice.index, choice.keys);
             if installed_face.is_ok() {
                 installed += 1;
             }
@@ -3787,7 +3799,7 @@ impl Fonts {
         // so resource replacement and cloned snapshots cannot reuse stale faces.
         let mut coverage_faces = HashMap::new();
         let mut chain: Vec<&str> =
-            Vec::with_capacity(style.fallbacks.len() + 2 + usize::from(self.local_sketch_ui) + self.local.platform_fallbacks.len());
+            Vec::with_capacity(style.fallbacks.len() + 2 + usize::from(self.local_sketch_ui));
         for range in visual {
             let rtl = levels[range.start].is_rtl();
             let mut pieces: Vec<(usize, usize, &str, f64, f32, Option<usize>)> = Vec::new();
@@ -3825,6 +3837,7 @@ impl Fonts {
                 }
                 chain.push(font_id);
                 chain.extend(style.fallbacks.iter().map(String::as_str));
+                #[cfg(windows)]
                 if self.local_source_fonts {
                     chain.extend(self.local.platform_fallbacks.iter().map(String::as_str));
                 }
@@ -8021,7 +8034,7 @@ mod fig_text_flow_tests {
         assert_ne!(short_layout.glyphs.last().unwrap().id, ellipsis.0);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(windows)]
     fn platform_fallback_document(text: &str) -> String {
         serde_json::json!({
             "schemaVersion": 16, "id": "platform-fallbacks", "name": "platform fallbacks",
@@ -8036,7 +8049,7 @@ mod fig_text_flow_tests {
         }).to_string()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(windows)]
     #[test]
     fn host_platform_fallbacks_cover_missing_glyphs_without_overriding_primary() {
         let abeezee = std::fs::read(concat!(

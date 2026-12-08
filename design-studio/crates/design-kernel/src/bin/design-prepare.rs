@@ -119,6 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = Preparation::new(&font)?;
     session.enable_local_sketch_ui();
     session.enable_local_source_fonts();
+    #[cfg(windows)]
     if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
         session.install_platform_fallbacks_json(&spec);
     }

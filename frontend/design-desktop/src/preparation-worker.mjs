@@ -9,7 +9,7 @@ import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 const fontFallbacks=platformFontFallbackSpec()
 const childEnv=documentChildEnvironment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(k))))
 if(fontFallbacks)childEnv.FUTUREOX_FONT_FALLBACKS=fontFallbacks
-const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,env:childEnv})
+const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,...(process.platform==='win32'?{windowsHide:true}:{}),env:childEnv})
 const queue=[];let active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
 function fail(error){
  if(stopped)return;stopped=true
