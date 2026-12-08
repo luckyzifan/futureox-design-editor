@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import { apply, around, boxPoints, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
-import { editableNetwork, applyEditableNetwork } from './editable-network'
+import { editableNetwork, editablePointNetwork, applyEditableNetwork } from './editable-network'
 import { vector_fill_region_json, vector_tool_json } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
 import { uid, type DesignNode, type Matrix, type Network, type Point } from './model'
@@ -120,7 +120,7 @@ export function commitVectorBranch(
   if (!isVectorEditableNode(source)) return false
   let base: Network
   try {
-    base = source.network ? structuredClone(source.network) : editableNetwork(source, sketch)
+    base = editablePointNetwork(source, sketch)
   } catch {
     return false
   }

@@ -49,7 +49,7 @@ const menuLabels = {
   'Enter Component Source': '进入控件源', 'Rename': '重命名',
   'Bring to Front': '移到最前面', 'Bring Forward': '前置一层', 'Send Backward': '后置一层', 'Send to Back': '移到最后面',
   'Add Stack Layout': '添加层叠布局', 'Remove Stack Layout': '移除层叠布局', 'Make Grid…': '制作网格…',
-  'Close Path': '闭合路径', 'Join': '连接路径', 'Reverse Order': '倒序', 'Rotate Copies…': '旋转副本…', 'Outline Stroke': '轮廓化描边', 'Convert to Vector': '转换为矢量',
+  'Close Path': '闭合路径', 'Join': '连接路径', 'Scissors': '剪刀', 'Reverse Order': '倒序', 'Rotate Copies…': '旋转副本…', 'Outline Stroke': '轮廓化描边', 'Convert to Vector': '转换为矢量',
   'Combine Shapes': '结合形状', 'Union': '联集', 'Subtract': '减去顶层', 'Intersect': '交集', 'Exclude': '差集',
   'Insert Text': '插入文本', 'Run Command…': '运行命令…', 'Keyboard Shortcuts': '键盘快捷键',
   'About Futureox Design': '关于 Futureox Design', 'Services': '服务',
