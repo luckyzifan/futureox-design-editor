@@ -64,6 +64,7 @@ import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
+import { displayCapabilityArguments, selectHdrDisplay } from './display-policy.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -95,6 +96,13 @@ const isolatedProfile = process.argv.includes('--desktop-isolated-profile')
 const renderCheck = renderCheckConfig(process.argv, app.isPackaged)
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
 const gpuColdStartFallbackMs = selectGpuColdStartFallbackMs(process.env.CORE_GPU_COLD_START_FALLBACK_MS, { platform: process.platform })
+// Host-owned HDR display launch policy, default off. A strict CPU launch has no
+// GPU display surface, so it never forwards the bit. The preload pins the value
+// into the renderer's execution policy before application code starts.
+const hdrDisplay = !cpuOnly && selectHdrDisplay({
+  flag: process.argv.includes('--desktop-hdr-display'),
+  env: process.env.CORE_HDR_DISPLAY,
+})
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
 const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs(process.env.CORE_NATIVE_RENDER_TIMEOUT_MS, { platform: process.platform })
@@ -1662,6 +1670,8 @@ async function buildWindow() {
       additionalArguments: [
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
+        ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
+        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
         ...(renderDiagnosticsEnabled?['--core-render-diagnostics',...(process.env.CORE_RENDER_DIAGNOSTICS==='detail'?['--core-render-diagnostics-detail']:[])]:[]),

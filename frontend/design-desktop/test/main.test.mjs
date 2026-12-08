@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, prepare } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, customRendererRoot = false, displays, prepare } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -144,7 +144,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     },
   }
   const screen = new EventEmitter()
-  state.displays = [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
+  state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
   Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
   state.screen = screen
   state.electron = {
@@ -386,6 +386,42 @@ test('host forwards a validated GPU working budget and leaves the lower-memory d
       assert.equal(arguments_.includes('--core-cpu-only'), false)
     } finally { await state.dispose() }
   }
+})
+
+test('host forwards HDR display only when launched with the explicit switch', async () => {
+  const previous = process.argv
+  try {
+    process.argv = [...previous, '--desktop-hdr-display']
+    const enabled = await host()
+    try {
+      const arguments_ = enabled.window.options.webPreferences.additionalArguments
+      assert.equal(arguments_.filter(value => value === '--desktop-hdr-display').length, 1)
+      assert.equal(arguments_.some(value => value.startsWith('--desktop-hdr-display=')), false)
+    } finally { await enabled.dispose() }
+    process.argv = previous
+    const disabled = await host()
+    try {
+      assert.equal(disabled.window.options.webPreferences.additionalArguments.includes('--desktop-hdr-display'), false)
+    } finally { await disabled.dispose() }
+  } finally { process.argv = previous }
+})
+
+test('host forwards only the primary display capability Electron actually reported', async () => {
+  const reported = await host({
+    displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+      workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    const arguments_ = reported.window.options.webPreferences.additionalArguments
+    assert.ok(arguments_.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(arguments_.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(arguments_.includes('--desktop-display-color-depth=30'))
+  } finally { await reported.dispose() }
+  const unreported = await host({ displays: [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }] })
+  try {
+    const arguments_ = unreported.window.options.webPreferences.additionalArguments
+    assert.equal(arguments_.some(value => value.startsWith('--desktop-display-')), false)
+  } finally { await unreported.dispose() }
 })
 
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {

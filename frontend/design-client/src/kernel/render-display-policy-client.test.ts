@@ -29,3 +29,28 @@ test('Electron launch GPU budget is copied once without consulting document or p
   expect(renderExecutionPolicy.gpuWorkingBudgetMiB).toBe(4096)
   expect(Object.isFrozen(renderExecutionPolicy)).toBe(true)
 })
+
+test('the desktop host launch bit owns HDR float display and beats dev overrides', async () => {
+  vi.resetModules()
+  vi.stubEnv('VITE_DESIGN_HDR', '1')
+  vi.stubGlobal('window', { coreDesktop: { version: 1, renderPolicy: { cpuOnly: false, hdrDisplay: false } } })
+  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('localStorage', { getItem: () => '1' })
+  const disabled = await import('./client')
+  expect(disabled.renderExecutionPolicy.hdrCompositing).toBe(false)
+
+  vi.resetModules()
+  vi.stubEnv('VITE_DESIGN_HDR', '0')
+  vi.stubGlobal('window', { coreDesktop: { version: 1, renderPolicy: { cpuOnly: false, hdrDisplay: true } } })
+  const enabled = await import('./client')
+  expect(enabled.renderExecutionPolicy.hdrCompositing).toBe(true)
+})
+
+test('a web host keeps the dev override chain for HDR float display', async () => {
+  vi.resetModules()
+  vi.stubEnv('VITE_DESIGN_HDR', '1')
+  vi.stubGlobal('window', {})
+  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('localStorage', { getItem: () => null })
+  expect((await import('./client')).renderExecutionPolicy.hdrCompositing).toBe(true)
+})
