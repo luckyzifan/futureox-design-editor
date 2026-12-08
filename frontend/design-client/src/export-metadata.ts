@@ -367,6 +367,7 @@ function stopChannels(value: string, encodedP3: boolean) {
 }
 
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
+  if (target.kind === 'selection' && target.nodeIds.length === 0) return []
   doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined

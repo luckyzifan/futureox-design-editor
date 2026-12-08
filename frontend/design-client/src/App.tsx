@@ -96,7 +96,7 @@ import { utilityToolNames } from './utility-tools'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditsChanged, registerPendingEdit, subscribePendingEdits } from './pending-edits'
-import { modalOwnsKeyboard } from './modal-keyboard'
+import { modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { VariablesWorkspace } from './VariablesWorkspace'
 import { sketchPreviewStart } from './sketch-prototype-actions'
@@ -304,11 +304,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchPropertiesTab, setSketchPropertiesTab] = useState<'design' | 'prototype'>('design')
   const [showPrototype, setShowPrototype] = useState<{ kind: 'inline' | 'present'; startNode?: string } | false>(false)
   const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number; from?: string }>()
-  const requestSketchPreview = (from?: string) => {
-    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-    const session = editor.sessionGeneration
-    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
-  }
   useEffect(() => { if (uiMode !== 'figma') setShowPrototype(false) }, [uiMode])
   const [showCommands, setShowCommands] = useState(false)
   const [showShapeBuilder, setShowShapeBuilder] = useState(false)
@@ -358,6 +353,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
   const [editor] = useState(() => source?.editor || new Editor(blank()))
+  const requestSketchPreview = useCallback((from?: string) => {
+    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const session = editor.sessionGeneration
+    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
+  }, [editor])
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
     settle: settleOpening, cancelReading: cancelOpeningRead,
@@ -469,11 +469,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     exports.activate(editor)
     return () => exports.dispose()
   }, [editor, exports])
-  function openExportPanel(entry: 'merged' | 'assets' | 'selection-presets' = 'merged') {
+  const openExportPanel = useCallback((entry: 'merged' | 'assets' | 'selection-presets' = 'merged') => {
     setExportEntry(entry)
     if(source)source.prepareExport(()=>setShowExport(true))
     else setShowExport(true)
-  }
+  }, [source])
+  const openDocumentColors = useCallback(() => {
+    if (commitPendingEdits(editor)) setShowColor(true)
+  }, [editor])
+  const openPageStyles = useCallback(() => setShowTools('styles'), [])
+  const openPageExport = useCallback(() => openExportPanel(), [openExportPanel])
+  const openSketchSidebar = useCallback(() => {
+    setUiMinimized(false)
+    setShowLayers(true)
+  }, [])
+  const previewFlow = useCallback((startNode: string) => {
+    setShowPrototype({ kind: 'inline', startNode })
+  }, [])
   async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 310)
     try {
@@ -2026,9 +2038,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
-              onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
-              onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
-              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
+              onOpenDocumentColors={sketchDocumentInspector ? openDocumentColors : undefined}
+              onOpenPageStyles={uiMode === 'figma' && !source ? openPageStyles : undefined}
+              onOpenPageExport={uiMode === 'figma' && !source ? openPageExport : undefined} />
       </PendingEditContext.Provider>
   const designToolbar = (
           <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
@@ -2718,10 +2730,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <Layers editor={editor} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
-            sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
-              if (uiMinimized) setUiMinimized(false)
-              if (!showLayers) setShowLayers(true)
-            }} drawThumbnails={uiMode === 'figma' && figmaDraw}
+            sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={openSketchSidebar} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !source}
             onOpenLibraries={uiMode === 'figma' && !source ? openLibraries : undefined}
             documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
@@ -2747,7 +2756,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
-            editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
+            editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={previewFlow}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
@@ -2837,16 +2846,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {localFiles && (
         <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) { fileImports.invalidate(); setLocalFiles(null); focusCanvas() } }}>
           <section className="remote-modal workspace-library" role="dialog" aria-modal="true" aria-label={translateProfessional('本机文件', locale)}
-            onKeyDown={event => {
-              if (event.key === 'Escape') {
-                event.preventDefault(); event.stopPropagation(); fileImports.invalidate(); setLocalFiles(null); focusCanvas()
-              } else if (event.key === 'Tab') {
-                const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
-                const first = buttons[0], last = buttons.at(-1)
-                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-                else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-              }
-            }}>
+            tabIndex={-1}
+            onKeyDown={event => modalKeyDown(event, () => { fileImports.invalidate(); setLocalFiles(null); focusCanvas() })}>
             <h2>
               {translateProfessional('本机文件', locale)}<button autoFocus aria-label={translateProfessional('关闭本机文件', locale)} onClick={() => { fileImports.invalidate(); setLocalFiles(null); focusCanvas() }}>×</button>
             </h2>

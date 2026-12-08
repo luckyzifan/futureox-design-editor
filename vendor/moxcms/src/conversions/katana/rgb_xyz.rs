@@ -50,7 +50,7 @@ impl<
 {
     fn to_pcs(&self, input: &[T]) -> Result<Vec<f32>, CmsError> {
         let src_layout = Layout::from(LAYOUT);
-        if input.len() % src_layout.channels() != 0 {
+        if !input.len().is_multiple_of(src_layout.channels()) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
         let mut dst = try_vec![0.; input.len() / src_layout.channels() * 3];
@@ -69,7 +69,7 @@ impl<
 
         for (src, dst) in input
             .chunks_exact(src_layout.channels())
-            .zip(dst.chunks_exact_mut(3))
+            .zip(dst.as_chunks_mut::<3>().0.iter_mut())
         {
             let j_r = src[0].as_() * scale;
             let j_g = src[1].as_() * scale;

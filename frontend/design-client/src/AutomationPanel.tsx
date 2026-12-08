@@ -4,6 +4,7 @@ import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
 import { documentCapacity } from './document-capacity'
 import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown } from './modal-keyboard'
 import { automationScopeLabel, automationText } from './automation-interface-messages'
 import { createEditorDesignAutomation } from './automation'
 import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDesignSvg } from './automation/export'
@@ -109,10 +110,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory}:{editor:Edit
     else await publishProduct('html-zip','design-html.zip',codeExportZip(data))
   }
   return <div className="modal-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget&&!busy)onClose()}}>
-    <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e=>{
-      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();onClose()}
-      if(e.key==='Tab'){const items=[...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),summary,iframe')];const first=items[0],last=items.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}}
-    }}>
+    <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e => modalKeyDown(e, onClose)}>
       <header className="dialog-header">
         <div className="dialog-header-title">
           <h2>{text.title}</h2>

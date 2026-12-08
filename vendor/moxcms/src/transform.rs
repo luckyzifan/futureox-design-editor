@@ -817,50 +817,51 @@ impl ColorProfile {
             let transform = self.transform_matrix(dst_pr);
 
             #[cfg(feature = "extended_range")]
-            if !T::FINITE && options.allow_extended_range_rgb_xyz {
-                if let Some(gamma_evaluator) = dst_pr.try_extended_gamma_evaluator() {
-                    if let Some(linear_evaluator) = self.try_extended_linearizing_evaluator() {
-                        use crate::conversions::{
-                            TransformShaperFloatInOut, make_rgb_xyz_rgb_transform_float_in_out,
-                        };
-                        use std::marker::PhantomData;
-                        let p = TransformShaperFloatInOut {
-                            linear_evaluator,
-                            gamma_evaluator,
-                            adaptation_matrix: transform.to_f32(),
-                            phantom_data: PhantomData,
-                        };
-                        return make_rgb_xyz_rgb_transform_float_in_out::<T>(
-                            src_layout, dst_layout, p, BIT_DEPTH,
-                        );
-                    }
-
-                    let lin_r = self.build_r_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
-                        options.allow_use_cicp_transfer,
-                    )?;
-                    let lin_g = self.build_g_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
-                        options.allow_use_cicp_transfer,
-                    )?;
-                    let lin_b = self.build_b_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
-                        options.allow_use_cicp_transfer,
-                    )?;
-
+            if !T::FINITE
+                && options.allow_extended_range_rgb_xyz
+                && let Some(gamma_evaluator) = dst_pr.try_extended_gamma_evaluator()
+            {
+                if let Some(linear_evaluator) = self.try_extended_linearizing_evaluator() {
                     use crate::conversions::{
-                        TransformShaperRgbFloat, make_rgb_xyz_rgb_transform_float,
+                        TransformShaperFloatInOut, make_rgb_xyz_rgb_transform_float_in_out,
                     };
                     use std::marker::PhantomData;
-                    let p = TransformShaperRgbFloat {
-                        r_linear: lin_r,
-                        g_linear: lin_g,
-                        b_linear: lin_b,
+                    let p = TransformShaperFloatInOut {
+                        linear_evaluator,
                         gamma_evaluator,
                         adaptation_matrix: transform.to_f32(),
                         phantom_data: PhantomData,
                     };
-                    return make_rgb_xyz_rgb_transform_float::<T, LINEAR_CAP>(
+                    return make_rgb_xyz_rgb_transform_float_in_out::<T>(
                         src_layout, dst_layout, p, BIT_DEPTH,
                     );
                 }
+
+                let lin_r = self.build_r_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
+                    options.allow_use_cicp_transfer,
+                )?;
+                let lin_g = self.build_g_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
+                    options.allow_use_cicp_transfer,
+                )?;
+                let lin_b = self.build_b_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
+                    options.allow_use_cicp_transfer,
+                )?;
+
+                use crate::conversions::{
+                    TransformShaperRgbFloat, make_rgb_xyz_rgb_transform_float,
+                };
+                use std::marker::PhantomData;
+                let p = TransformShaperRgbFloat {
+                    r_linear: lin_r,
+                    g_linear: lin_g,
+                    b_linear: lin_b,
+                    gamma_evaluator,
+                    adaptation_matrix: transform.to_f32(),
+                    phantom_data: PhantomData,
+                };
+                return make_rgb_xyz_rgb_transform_float::<T, LINEAR_CAP>(
+                    src_layout, dst_layout, p, BIT_DEPTH,
+                );
             }
 
             if self.are_all_trc_the_same() && dst_pr.are_all_trc_the_same() {
@@ -947,20 +948,20 @@ impl ColorProfile {
 
             if dst_pr.color_space == DataColorSpace::Gray {
                 #[cfg(feature = "extended_range")]
-                if !T::FINITE && options.allow_extended_range_rgb_xyz {
-                    if let Some(gamma_evaluator) = dst_pr.try_extended_gamma_evaluator() {
-                        if let Some(linear_evaluator) = self.try_extended_linearizing_evaluator() {
-                            // Gray -> Gray case extended range
-                            use crate::conversions::make_gray_to_one_trc_extended;
-                            return make_gray_to_one_trc_extended::<T>(
-                                src_layout,
-                                dst_layout,
-                                linear_evaluator,
-                                gamma_evaluator,
-                                BIT_DEPTH,
-                            );
-                        }
-                    }
+                if !T::FINITE
+                    && options.allow_extended_range_rgb_xyz
+                    && let Some(gamma_evaluator) = dst_pr.try_extended_gamma_evaluator()
+                    && let Some(linear_evaluator) = self.try_extended_linearizing_evaluator()
+                {
+                    // Gray -> Gray case extended range
+                    use crate::conversions::make_gray_to_one_trc_extended;
+                    return make_gray_to_one_trc_extended::<T>(
+                        src_layout,
+                        dst_layout,
+                        linear_evaluator,
+                        gamma_evaluator,
+                        BIT_DEPTH,
+                    );
                 }
 
                 // Gray -> Gray case
@@ -1091,20 +1092,20 @@ impl ColorProfile {
             };
 
             #[cfg(feature = "extended_range")]
-            if !T::FINITE && options.allow_extended_range_rgb_xyz {
-                if let Some(gamma_evaluator) = dst_pr.try_extended_gamma_evaluator() {
-                    if let Some(linear_evaluator) = self.try_extended_linearizing_evaluator() {
-                        use crate::conversions::make_rgb_to_gray_extended;
-                        return make_rgb_to_gray_extended::<T>(
-                            src_layout,
-                            dst_layout,
-                            linear_evaluator,
-                            gamma_evaluator,
-                            vector,
-                            BIT_DEPTH,
-                        );
-                    }
-                }
+            if !T::FINITE
+                && options.allow_extended_range_rgb_xyz
+                && let Some(gamma_evaluator) = dst_pr.try_extended_gamma_evaluator()
+                && let Some(linear_evaluator) = self.try_extended_linearizing_evaluator()
+            {
+                use crate::conversions::make_rgb_to_gray_extended;
+                return make_rgb_to_gray_extended::<T>(
+                    src_layout,
+                    dst_layout,
+                    linear_evaluator,
+                    gamma_evaluator,
+                    vector,
+                    BIT_DEPTH,
+                );
             }
 
             let lin_r = self.build_r_linearize_table::<T, LINEAR_CAP, BIT_DEPTH>(
@@ -1414,7 +1415,7 @@ mod tests {
             )
             .unwrap();
         let mut src = vec![0u8; 256 * 256 * 3];
-        for dst in src.chunks_exact_mut(3) {
+        for dst in src.as_chunks_mut::<3>().0 {
             dst[0] = 175;
             dst[1] = 75;
             dst[2] = 13;
@@ -1433,7 +1434,7 @@ mod tests {
 
         transform_inverse.transform(&dst, &mut src).unwrap();
 
-        for src in src.chunks_exact_mut(3) {
+        for src in src.as_chunks_mut::<3>().0 {
             let diff0 = (src[0] as i32 - 175).abs();
             let diff1 = (src[1] as i32 - 75).abs();
             let diff2 = (src[2] as i32 - 13).abs();
@@ -1465,7 +1466,7 @@ mod tests {
             )
             .unwrap();
         let mut src = vec![0u16; 256 * 256 * 3];
-        for dst in src.chunks_exact_mut(3) {
+        for dst in src.as_chunks_mut::<3>().0 {
             dst[0] = 175;
             dst[1] = 256;
             dst[2] = 512;
@@ -1484,7 +1485,7 @@ mod tests {
 
         transform_inverse.transform(&dst, &mut src).unwrap();
 
-        for src in src.chunks_exact_mut(3) {
+        for src in src.as_chunks_mut::<3>().0 {
             let diff0 = (src[0] as i32 - 175).abs();
             let diff1 = (src[1] as i32 - 256).abs();
             let diff2 = (src[2] as i32 - 512).abs();
@@ -1516,7 +1517,7 @@ mod tests {
             )
             .unwrap();
         let mut src = vec![0u16; 256 * 256 * 3];
-        for dst in src.chunks_exact_mut(3) {
+        for dst in src.as_chunks_mut::<3>().0 {
             dst[0] = 1750;
             dst[1] = 2560;
             dst[2] = 3143;
@@ -1535,7 +1536,7 @@ mod tests {
 
         transform_inverse.transform(&dst, &mut src).unwrap();
 
-        for src in src.chunks_exact_mut(3) {
+        for src in src.as_chunks_mut::<3>().0 {
             let diff0 = (src[0] as i32 - 1750).abs();
             let diff1 = (src[1] as i32 - 2560).abs();
             let diff2 = (src[2] as i32 - 3143).abs();
@@ -1567,7 +1568,7 @@ mod tests {
             )
             .unwrap();
         let mut src = vec![0u16; 256 * 256 * 3];
-        for dst in src.chunks_exact_mut(3) {
+        for dst in src.as_chunks_mut::<3>().0 {
             dst[0] = 1760;
             dst[1] = 2560;
             dst[2] = 5120;
@@ -1586,7 +1587,7 @@ mod tests {
 
         transform_inverse.transform(&dst, &mut src).unwrap();
 
-        for src in src.chunks_exact_mut(3) {
+        for src in src.as_chunks_mut::<3>().0 {
             let diff0 = (src[0] as i32 - 1760).abs();
             let diff1 = (src[1] as i32 - 2560).abs();
             let diff2 = (src[2] as i32 - 5120).abs();

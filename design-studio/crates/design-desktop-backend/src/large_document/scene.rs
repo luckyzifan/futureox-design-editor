@@ -782,18 +782,7 @@ pub(super) fn commit_nodes(
             return Err(issue("Source canvas identity is ambiguous; reload the source before saving"));
         }
         let next_key = format!("{p}:{}", roots[0]);
-        let mut undo = s.undo.clone();
-        undo.push(s.state.clone());
-        while undo.len() > HISTORY_LIMIT
-            || undo
-                .iter()
-                .map(State::retained_bytes)
-                .sum::<usize>()
-                > HISTORY_BYTES
-        {
-            undo.remove(0);
-        }
-        let mut result = commit(s, next, undo, Vec::new(), Some((p, index)), cancel)?;
+        let mut result = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
         scene.key = next_key;
         result["key"] = json!(scene.key);
         Ok(result)

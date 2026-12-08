@@ -36,6 +36,45 @@ struct DeriveRequest {
     expected_target: Option<StateReceipt>, delta: Vec<Value>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactTransformsPatch {
+    transforms: std::collections::BTreeMap<String, crate::math::Transform>,
+}
+
+pub(crate) fn parse_document_patch_or_transforms(
+    engine: &Engine,
+    raw: &str,
+) -> Result<crate::editing::DocumentPatch, String> {
+    use std::collections::BTreeMap;
+    if raw.len() <= 262_144 && raw.trim_start().starts_with("{\"transforms\"") {
+        let compact: CompactTransformsPatch =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid patch: {e}"))?;
+        if compact.transforms.is_empty() {
+            return Err("Invalid patch: transforms cannot be empty".into());
+        }
+        let doc = engine.authored_document().ok_or("No document loaded")?;
+        let mut nodes = BTreeMap::new();
+        for (id, transform) in compact.transforms {
+            if !transform.0.iter().all(|value| value.is_finite()) {
+                return Err("Invalid patch: non-finite transform".into());
+            }
+            let mut node = doc
+                .nodes
+                .get(&id)
+                .ok_or("Missing node in transform patch")?
+                .clone();
+            node.transform = transform;
+            nodes.insert(id, Some(node));
+        }
+        return Ok(crate::editing::DocumentPatch {
+            nodes,
+            fields: BTreeMap::new(),
+        });
+    }
+    serde_json::from_str(raw).map_err(|e| format!("Invalid patch: {e}"))
+}
+
 fn bitmap_rotation_patch(engine: &Engine, value: &str) -> Result<crate::editing::DocumentPatch, String> {
     use std::collections::BTreeMap;
     if value.len() > 65536 { return Err("Bitmap rotation patch exceeds budget".into()); }
@@ -305,7 +344,7 @@ impl Preparation {
             "apply_document_patch_with_damage" => {
                 lane.source = None; lane.reusable = false;
                 let patch = if bitmap_rotation { bitmap_rotation_patch(engine, string(0)?)? }
-                    else { serde_json::from_str(string(0)?).map_err(|e|format!("Invalid patch: {e}"))? };
+                    else { parse_document_patch_or_transforms(engine, string(0)?)? };
                 let mut display_damage = None;
                 let damage = engine.apply_document_patch_with_display_damage(
                     &patch, analytic_display_scale.map(|scale| (scale, &mut display_damage)),
@@ -1243,4 +1282,33 @@ mod tests {
         assert!(error.contains("not an isolated"), "{error}");
     }
 
+    #[test]
+    fn compact_transforms_patch_matches_full_node_patch_and_rejects_invalid_entries() {
+        let mut compact_session = session();
+        let mut full_session = session();
+        let before: crate::scene::Document = serde_json::from_value(document()).unwrap();
+        let mut after = before.clone();
+        after.nodes.get_mut("r").unwrap().transform = crate::math::Transform([1.0, 0.0, 0.0, 1.0, 24.0, 14.0]);
+        let full_patch = crate::editing::DocumentPatch::between(&before, &after).unwrap();
+
+        let compact_reply = compact_session
+            .request("canvas", "apply_document_patch_with_damage", &[json!(r#"{"transforms":{"r":[1,0,0,1,24,14]}}"#)])
+            .unwrap();
+        let full_reply = full_session
+            .request("canvas", "apply_document_patch_with_damage", &[json!(serde_json::to_string(&full_patch).unwrap())])
+            .unwrap();
+        assert_eq!(compact_reply.metadata["value"], full_reply.metadata["value"]);
+
+        let opts = options().to_string();
+        assert_eq!(
+            compact_session.request("canvas", "render_cpu_frame", &[json!(&opts), Value::Null]).unwrap().bytes,
+            full_session.request("canvas", "render_cpu_frame", &[json!(&opts), Value::Null]).unwrap().bytes,
+        );
+        assert!(compact_session
+            .request("canvas", "apply_document_patch_with_damage", &[json!(r#"{"transforms":{}}"#)])
+            .is_err());
+        assert!(compact_session
+            .request("canvas", "apply_document_patch_with_damage", &[json!(r#"{"transforms":{"missing":[1,0,0,1,0,0]}}"#)])
+            .is_err());
+    }
 }

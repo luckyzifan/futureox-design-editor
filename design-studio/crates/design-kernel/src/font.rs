@@ -1050,7 +1050,7 @@ impl ParsedFontFace {
         bytes
     }
 }
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 struct ShapedRunKey {
     face: FontFaceKey,
     text: String,
@@ -1060,6 +1060,103 @@ struct ShapedRunKey {
     language: Option<rustybuzz::Language>,
     flags: u32,
     cluster_level: u8,
+}
+trait ShapedRunLookup {
+    fn face(&self) -> &FontFaceKey;
+    fn text(&self) -> &str;
+    fn feature_len(&self) -> usize;
+    fn feature_at(&self, index: usize) -> ([u8; 4], u32, u32, u32);
+    fn props(&self) -> (u8, rustybuzz::Script, &Option<rustybuzz::Language>, u32, u8);
+}
+fn eq_shaped_run_lookup(lhs: &dyn ShapedRunLookup, rhs: &dyn ShapedRunLookup) -> bool {
+    lhs.props() == rhs.props()
+        && lhs.text() == rhs.text()
+        && lhs.feature_len() == rhs.feature_len()
+        && lhs.face() == rhs.face()
+        && (0..lhs.feature_len()).all(|i| lhs.feature_at(i) == rhs.feature_at(i))
+}
+fn hash_shaped_run_lookup<H: std::hash::Hasher>(item: &dyn ShapedRunLookup, state: &mut H) {
+    use std::hash::Hash;
+    item.face().hash(state);
+    item.text().hash(state);
+    let len = item.feature_len();
+    len.hash(state);
+    for i in 0..len {
+        item.feature_at(i).hash(state);
+    }
+    item.props().hash(state);
+}
+impl PartialEq for ShapedRunKey {
+    fn eq(&self, other: &Self) -> bool {
+        eq_shaped_run_lookup(self, other)
+    }
+}
+impl Eq for ShapedRunKey {}
+impl std::hash::Hash for ShapedRunKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_shaped_run_lookup(self, state);
+    }
+}
+impl ShapedRunLookup for ShapedRunKey {
+    fn face(&self) -> &FontFaceKey {
+        &self.face
+    }
+    fn text(&self) -> &str {
+        &self.text
+    }
+    fn feature_len(&self) -> usize {
+        self.features.len()
+    }
+    fn feature_at(&self, index: usize) -> ([u8; 4], u32, u32, u32) {
+        self.features[index]
+    }
+    fn props(&self) -> (u8, rustybuzz::Script, &Option<rustybuzz::Language>, u32, u8) {
+        (self.direction, self.script, &self.language, self.flags, self.cluster_level)
+    }
+}
+struct ShapedRunQuery<'a> {
+    face: &'a FontFaceKey,
+    text: &'a str,
+    features: &'a [rustybuzz::Feature],
+    direction: u8,
+    script: rustybuzz::Script,
+    language: Option<rustybuzz::Language>,
+    flags: u32,
+    cluster_level: u8,
+}
+impl ShapedRunLookup for ShapedRunQuery<'_> {
+    fn face(&self) -> &FontFaceKey {
+        self.face
+    }
+    fn text(&self) -> &str {
+        self.text
+    }
+    fn feature_len(&self) -> usize {
+        self.features.len()
+    }
+    fn feature_at(&self, index: usize) -> ([u8; 4], u32, u32, u32) {
+        let f = &self.features[index];
+        (f.tag.to_bytes(), f.value, f.start, f.end)
+    }
+    fn props(&self) -> (u8, rustybuzz::Script, &Option<rustybuzz::Language>, u32, u8) {
+        (self.direction, self.script, &self.language, self.flags, self.cluster_level)
+    }
+}
+impl PartialEq for dyn ShapedRunLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        eq_shaped_run_lookup(self, other)
+    }
+}
+impl Eq for dyn ShapedRunLookup + '_ {}
+impl std::hash::Hash for dyn ShapedRunLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_shaped_run_lookup(self, state);
+    }
+}
+impl<'a> std::borrow::Borrow<dyn ShapedRunLookup + 'a> for ShapedRunKey {
+    fn borrow(&self) -> &(dyn ShapedRunLookup + 'a) {
+        self
+    }
 }
 struct ShapedRun {
     infos: Vec<rustybuzz::GlyphInfo>,
@@ -1080,7 +1177,7 @@ impl Default for ShapedRunCache {
 /// HarfBuzz shape plans, shared by every string that uses the same face,
 /// script, direction, language and feature list. Plans hold lookup indices,
 /// not glyph outlines or raster coverage.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 struct ShapePlanKey {
     face: FontFaceKey,
     features: Vec<([u8; 4], u32, u32, u32)>,
@@ -1089,6 +1186,91 @@ struct ShapePlanKey {
     /// plan input, so the two must not collapse.
     script: Option<rustybuzz::Script>,
     language: Option<rustybuzz::Language>,
+}
+trait ShapePlanLookup {
+    fn face(&self) -> &FontFaceKey;
+    fn feature_len(&self) -> usize;
+    fn feature_at(&self, index: usize) -> ([u8; 4], u32, u32, u32);
+    fn props(&self) -> (rustybuzz::Direction, Option<rustybuzz::Script>, &Option<rustybuzz::Language>);
+}
+fn eq_shape_plan_lookup(lhs: &dyn ShapePlanLookup, rhs: &dyn ShapePlanLookup) -> bool {
+    lhs.props() == rhs.props()
+        && lhs.feature_len() == rhs.feature_len()
+        && lhs.face() == rhs.face()
+        && (0..lhs.feature_len()).all(|i| lhs.feature_at(i) == rhs.feature_at(i))
+}
+fn hash_shape_plan_lookup<H: std::hash::Hasher>(item: &dyn ShapePlanLookup, state: &mut H) {
+    use std::hash::Hash;
+    item.face().hash(state);
+    let len = item.feature_len();
+    len.hash(state);
+    for i in 0..len {
+        item.feature_at(i).hash(state);
+    }
+    item.props().hash(state);
+}
+impl PartialEq for ShapePlanKey {
+    fn eq(&self, other: &Self) -> bool {
+        eq_shape_plan_lookup(self, other)
+    }
+}
+impl Eq for ShapePlanKey {}
+impl std::hash::Hash for ShapePlanKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_shape_plan_lookup(self, state);
+    }
+}
+impl ShapePlanLookup for ShapePlanKey {
+    fn face(&self) -> &FontFaceKey {
+        &self.face
+    }
+    fn feature_len(&self) -> usize {
+        self.features.len()
+    }
+    fn feature_at(&self, index: usize) -> ([u8; 4], u32, u32, u32) {
+        self.features[index]
+    }
+    fn props(&self) -> (rustybuzz::Direction, Option<rustybuzz::Script>, &Option<rustybuzz::Language>) {
+        (self.direction, self.script, &self.language)
+    }
+}
+struct ShapePlanQuery<'a> {
+    face: &'a FontFaceKey,
+    features: &'a [rustybuzz::Feature],
+    direction: rustybuzz::Direction,
+    script: Option<rustybuzz::Script>,
+    language: Option<rustybuzz::Language>,
+}
+impl ShapePlanLookup for ShapePlanQuery<'_> {
+    fn face(&self) -> &FontFaceKey {
+        self.face
+    }
+    fn feature_len(&self) -> usize {
+        self.features.len()
+    }
+    fn feature_at(&self, index: usize) -> ([u8; 4], u32, u32, u32) {
+        let f = &self.features[index];
+        (f.tag.to_bytes(), f.value, f.start, f.end)
+    }
+    fn props(&self) -> (rustybuzz::Direction, Option<rustybuzz::Script>, &Option<rustybuzz::Language>) {
+        (self.direction, self.script, &self.language)
+    }
+}
+impl PartialEq for dyn ShapePlanLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        eq_shape_plan_lookup(self, other)
+    }
+}
+impl Eq for dyn ShapePlanLookup + '_ {}
+impl std::hash::Hash for dyn ShapePlanLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_shape_plan_lookup(self, state);
+    }
+}
+impl<'a> std::borrow::Borrow<dyn ShapePlanLookup + 'a> for ShapePlanKey {
+    fn borrow(&self) -> &(dyn ShapePlanLookup + 'a) {
+        self
+    }
 }
 struct ShapePlanCache {
     inner: crate::read_cache::ReadCache<ShapePlanKey, rustybuzz::ShapePlan>,
@@ -1491,77 +1673,144 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
         .map(|n| n.id.clone())
         .collect();
     for id in ids {
-        let original = doc.nodes[&id].clone();
-        let cached_spans = fonts.node_rich_text_spans_shared(&original)?;
-        let mut children = Vec::new();
-        for (i, (color, outline)) in cached_spans.iter().enumerate() {
-            if outline.commands.is_empty() {
-                continue;
+        let cached_spans = fonts.node_rich_text_spans_shared(&doc.nodes[&id])?;
+        let active_spans: Vec<(usize, &(Option<String>, Arc<Path>))> = cached_spans
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, outline))| !outline.commands.is_empty())
+            .collect();
+        let new_unique = active_spans
+            .iter()
+            .filter(|(i, _)| !doc.nodes.contains_key(&format!("{id}:text-span:{i}")))
+            .count();
+        // Derived spans share the session's aggregate resource allowance;
+        // pre-check atomically before mutating the document node table.
+        crate::capacity::check_document_counts(
+            doc.nodes.len().saturating_add(new_unique),
+            doc.pages.len(),
+        )?;
+        let mut children = Vec::with_capacity(active_spans.len());
+        if !active_spans.is_empty() {
+            let empty_network: Arc<crate::scene::Network> = (crate::scene::Network {
+                vertices: vec![],
+                edges: vec![],
+                filled_faces: None,
+                curve_modes: None,
+                fill_rule: "nonzero".into(),
+            })
+            .into();
+            // Build one lightweight span template without copying authored text, runs,
+            // effects, layout, constraints, bindings, component data, or children.
+            let src = &doc.nodes[&id];
+            let needs_inherited_fills = active_spans.iter().any(|(_, (color, _))| color.is_none());
+            let template = crate::scene::Node {
+                sketch_data: src.sketch_data.clone(),
+                spatial: src.spatial.clone(),
+                repeat: src.repeat.clone(),
+                repeat_origin: src.repeat_origin.clone(),
+                projected_inset_stroke: src.projected_inset_stroke.clone(),
+                paint_projection: src.paint_projection.clone(),
+                vector_brush: src.vector_brush.clone(),
+                dynamic_stroke: src.dynamic_stroke.clone(),
+                guides: src.guides.clone(),
+                text_path: None,
+                path_offset: src.path_offset,
+                connector: src.connector.clone(),
+                board: src.board.clone(),
+                layout_grid: src.layout_grid.clone(),
+                layout_grids: src.layout_grids.clone(),
+                prototype_overflow: src.prototype_overflow,
+                fixed_to_viewport: src.fixed_to_viewport,
+                export_settings: src.export_settings.clone(),
+                arc: src.arc,
+                corner_radius: src.corner_radius,
+                constrain_proportions: src.constrain_proportions,
+                graphic: src.graphic,
+                sketch_template: src.sketch_template,
+                sketch_fade: src.sketch_fade.clone(),
+                derived_path: None,
+                derived_text_paint: src.derived_text_paint,
+                boolean_operation: src.boolean_operation.clone(),
+                bindings: Default::default(),
+                variable_modes: src.variable_modes.clone(),
+                style_refs: Default::default(),
+                sketch_layer_style_overridden: src.sketch_layer_style_overridden,
+                mask_type: src.mask_type.clone(),
+                mask_chain: None,
+                id: String::new(),
+                kind: "vector".into(),
+                name: src.name.clone(),
+                transform: Default::default(),
+                width: src.width,
+                height: src.height,
+                children: Vec::new(),
+                visible: src.visible,
+                locked: src.locked,
+                opacity: 1.,
+                blend: "normal".into(),
+                fills: if needs_inherited_fills { src.fills.clone() } else { Vec::new() },
+                strokes: src.strokes.clone(),
+                stroke_weights: src.stroke_weights.clone(),
+                effects: Vec::new(),
+                radii: src.radii,
+                corner_style: src.corner_style,
+                corner_styles: src.corner_styles.clone(),
+                auto_corners: src.auto_corners,
+                smoothing: src.smoothing,
+                clip: false,
+                mask: false,
+                points: src.points,
+                inner_radius: src.inner_radius,
+                network: Some(Arc::clone(&empty_network)),
+                vector_geometry: src.vector_geometry.clone(),
+                text: String::new(),
+                font_size: src.font_size,
+                text_style: src.text_style.clone(),
+                text_runs: Default::default(),
+                layout: None,
+                sizing: None,
+                constraints: None,
+                component: None,
+                component_set: src.component_set,
+                component_key: None,
+                instance: None,
+                instance_origin: None,
+                dev_status: src.dev_status.clone(),
+            };
+            let span_count = active_spans.len();
+            let mut template_opt = Some(template);
+            for (idx, (i, (color, outline))) in active_spans.into_iter().enumerate() {
+                let mut n = if idx + 1 == span_count {
+                    template_opt.take().unwrap()
+                } else {
+                    template_opt.as_ref().unwrap().clone()
+                };
+                let span_id = format!("{id}:text-span:{i}");
+                n.id = span_id.clone();
+                n.derived_path = Some(Arc::clone(outline));
+                if let Some(color) = color.clone() {
+                    n.fills = vec![crate::scene::Paint {
+                        id: String::new(),
+                        kind: "solid".into(),
+                        color,
+                        opacity: 1.,
+                        visible: true,
+                        angle: 0.,
+                        stops: vec![],
+                        image: None,
+                        video: None,
+                        fit: "cover".into(),
+                        blend: "normal".into(),
+                        adjust: None,
+                        tile: None,
+                        color_interpolation: None,
+                        mesh: None,
+                        transform: None,
+                    }];
+                }
+                children.push(span_id.clone());
+                doc.nodes.insert(span_id, n);
             }
-            let mut n = original.clone();
-            n.id = format!("{id}:text-span:{i}");
-            n.kind = "vector".into();
-            n.text_path = None;
-            n.transform = Default::default();
-            n.children.clear();
-            n.effects.clear();
-            n.opacity = 1.;
-            n.blend = "normal".into();
-            n.mask = false;
-            n.clip = false;
-            n.component = None;
-            n.instance = None;
-            n.instance_origin = None;
-            n.component_key = None;
-            n.bindings.clear();
-            n.style_refs.clear();
-            n.layout = None;
-            n.sizing = None;
-            n.constraints = None;
-            n.text.clear();
-            n.text_runs.clear();
-            n.derived_path = Some(Arc::clone(outline));
-            n.network = Some(
-                (crate::scene::Network {
-                    vertices: vec![],
-                    edges: vec![],
-                    filled_faces: None,
-                    curve_modes: None,
-                    fill_rule: "nonzero".into(),
-                })
-                .into(),
-            );
-            if let Some(color) = color.clone() {
-                n.fills = vec![crate::scene::Paint {
-                    id: String::new(),
-                    kind: "solid".into(),
-                    color,
-                    opacity: 1.,
-                    visible: true,
-                    angle: 0.,
-                    stops: vec![],
-                    image: None,
-                    video: None,
-                    fit: "cover".into(),
-                    blend: "normal".into(),
-                    adjust: None,
-                    tile: None,
-                    color_interpolation: None,
-                    mesh: None,
-                    transform: None,
-                }];
-            }
-            // Derived spans share the session's aggregate resource allowance;
-            // a legacy 40k business threshold must not reject an admitted scene.
-            // Per-text glyph/outline guards above remain independently bounded.
-            crate::capacity::check_document_counts(
-                doc.nodes
-                    .len()
-                    .saturating_add(usize::from(!doc.nodes.contains_key(&n.id))),
-                doc.pages.len(),
-            )?;
-            children.push(n.id.clone());
-            doc.nodes.insert(n.id.clone(), n);
         }
         let n = doc.nodes.get_mut(&id).unwrap();
         n.kind = "group".into();
@@ -2912,6 +3161,30 @@ impl Fonts {
         // rustybuzz::shape guesses once more before it builds a plan. Do that
         // first so the cached run and the reused plan see the same properties.
         buffer.guess_segment_properties();
+        let direction = buffer.direction() as u8;
+        let script = buffer.script();
+        let language = buffer.language();
+        let flags = buffer.flags().bits();
+        let cluster_level = buffer.cluster_level() as u8;
+        let query = ShapedRunQuery {
+            face: face.borrow_key(),
+            text,
+            features,
+            direction,
+            script,
+            language: language.clone(),
+            flags,
+            cluster_level,
+        };
+        if let Some(shaped) = self
+            .shaped_runs
+            .read()
+            .map_err(|_| "Shaping cache poisoned")?
+            .inner
+            .get(&query as &dyn ShapedRunLookup)
+        {
+            return Ok(shaped);
+        }
         let key = ShapedRunKey {
             face: face.borrow_key().clone(),
             text: text.to_owned(),
@@ -2919,21 +3192,12 @@ impl Fonts {
                 .iter()
                 .map(|f| (f.tag.to_bytes(), f.value, f.start, f.end))
                 .collect(),
-            direction: buffer.direction() as u8,
-            script: buffer.script(),
-            language: buffer.language(),
-            flags: buffer.flags().bits(),
-            cluster_level: buffer.cluster_level() as u8,
+            direction,
+            script,
+            language,
+            flags,
+            cluster_level,
         };
-        if let Some(shaped) = self
-            .shaped_runs
-            .read()
-            .map_err(|_| "Shaping cache poisoned")?
-            .inner
-            .get(&key)
-        {
-            return Ok(shaped);
-        }
         let plan = self.shape_plan(face, &buffer, features)?;
         let shaped = rustybuzz::shape_with_plan(face.borrow_face(), &plan, buffer);
         let value = ShapedRun {
@@ -2964,25 +3228,34 @@ impl Fonts {
         // guess_segment_properties never stores Some(UNKNOWN); it leaves the
         // script unset. ShapePlan::new treats that as the default shaper.
         let script = (script != rustybuzz::script::UNKNOWN).then_some(script);
-        let key = ShapePlanKey {
-            face: face.borrow_key().clone(),
-            features: features
-                .iter()
-                .map(|feature| (feature.tag.to_bytes(), feature.value, feature.start, feature.end))
-                .collect(),
-            direction: buffer.direction(),
+        let direction = buffer.direction();
+        let language = buffer.language();
+        let query = ShapePlanQuery {
+            face: face.borrow_key(),
+            features,
+            direction,
             script,
-            language: buffer.language(),
+            language: language.clone(),
         };
         if let Some(plan) = self
             .shape_plans
             .read()
             .map_err(|_| "Shaping plan cache poisoned")?
             .inner
-            .get(&key)
+            .get(&query as &dyn ShapePlanLookup)
         {
             return Ok(plan);
         }
+        let key = ShapePlanKey {
+            face: face.borrow_key().clone(),
+            features: features
+                .iter()
+                .map(|feature| (feature.tag.to_bytes(), feature.value, feature.start, feature.end))
+                .collect(),
+            direction,
+            script,
+            language,
+        };
         let plan = rustybuzz::ShapePlan::new(
             face.borrow_face(),
             buffer.direction(),

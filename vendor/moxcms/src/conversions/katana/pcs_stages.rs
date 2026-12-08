@@ -48,12 +48,12 @@ pub(crate) type KatanaDefaultIntermediate = dyn KatanaIntermediateStage<f32> + S
 
 impl KatanaIntermediateStage<f32> for KatanaMatrixStage {
     fn stage(&self, input: &mut Vec<f32>) -> Result<Vec<f32>, CmsError> {
-        if input.len() % 3 != 0 {
+        if !input.len().is_multiple_of(3) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
 
         for m in self.matrices.iter() {
-            for dst in input.chunks_exact_mut(3) {
+            for dst in input.as_chunks_mut::<3>().0 {
                 let x = dst[0];
                 let y = dst[1];
                 let z = dst[2];

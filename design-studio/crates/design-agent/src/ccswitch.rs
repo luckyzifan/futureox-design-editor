@@ -248,14 +248,20 @@ fn flag(row: &Value, key: &str) -> bool {
 }
 
 fn sqlite_json(db: &Path, sql: &str) -> Result<Vec<Value>, String> {
-    let output = Command::new("sqlite3").arg("-json").arg(db).arg(sql).output().map_err(|error| format!("sqlite3: {error}"))?;
+    let output = Command::new("sqlite3")
+        .arg("-readonly")
+        .arg("-json")
+        .arg(db)
+        .arg(sql)
+        .output()
+        .map_err(|_| "sqlite3 unavailable".to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err("cc-switch database query failed".to_string());
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let text = text.trim();
     if text.is_empty() { return Ok(Vec::new()); }
-    serde_json::from_str(text).map_err(|error| error.to_string())
+    serde_json::from_str(text).map_err(|_| "invalid cc-switch database rows".to_string())
 }
 
 #[cfg(test)]

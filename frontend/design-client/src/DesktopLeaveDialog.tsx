@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { LeaveDecision, LeaveReason } from './desktop-session'
 import { leaveBody, useProfessionalDialogText } from './professional-dialog-messages'
+import { modalKeyDown } from './modal-keyboard'
 
 export function DesktopLeaveDialog({ name, reason, onDecision }: {
   name: string
@@ -15,17 +16,7 @@ export function DesktopLeaveDialog({ name, reason, onDecision }: {
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
   }, [])
   return <div className="modal-backdrop" data-desktop-dialog="true" role="presentation" onPointerDown={(event) => event.stopPropagation()}>
-    <section className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true" aria-labelledby="desktop-unsaved-title" onKeyDown={(event) => {
-      // Canvas shortcuts must not edit the document behind this confirmation.
-      event.stopPropagation()
-      if (event.key === 'Escape') { event.preventDefault(); onDecision('cancel') }
-      if (event.key === 'Tab') {
-        const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
-        const first = buttons[0], last = buttons.at(-1)
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-      }
-    }}>
+    <section className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true" aria-labelledby="desktop-unsaved-title" onKeyDown={(event) => modalKeyDown(event, () => onDecision('cancel'))}>
       <h2 id="desktop-unsaved-title">{tr('保存当前设计的修改？')}</h2>
       <p>{leaveBody(name, reason, locale)}</p>
       <div className="remote-actions">

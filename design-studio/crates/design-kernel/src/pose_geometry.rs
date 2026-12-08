@@ -16,7 +16,7 @@ use crate::{
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 thread_local! {
@@ -24,19 +24,26 @@ thread_local! {
     static LINE_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-fn flag(name: &str, slot: &Cell<Option<bool>>) -> bool {
-    if let Some(value) = slot.get() {
-        return value;
-    }
-    std::env::var(name).ok().as_deref() != Some("0")
-}
+static REUSE_ENV: OnceLock<bool> = OnceLock::new();
+static LINE_ENV: OnceLock<bool> = OnceLock::new();
+static LINE_STRICT_ENV: OnceLock<bool> = OnceLock::new();
 
 pub(crate) fn reuse_enabled() -> bool {
-    REUSE_OVERRIDE.with(|slot| flag("FUTUREOX_POSE_GEOMETRY", slot))
+    REUSE_OVERRIDE.with(|slot| {
+        if let Some(value) = slot.get() {
+            return value;
+        }
+        *REUSE_ENV.get_or_init(|| std::env::var("FUTUREOX_POSE_GEOMETRY").ok().as_deref() != Some("0"))
+    })
 }
 
 pub(crate) fn line_basis_enabled() -> bool {
-    LINE_OVERRIDE.with(|slot| flag("FUTUREOX_LINE_BASIS", slot))
+    LINE_OVERRIDE.with(|slot| {
+        if let Some(value) = slot.get() {
+            return value;
+        }
+        *LINE_ENV.get_or_init(|| std::env::var("FUTUREOX_LINE_BASIS").ok().as_deref() != Some("0"))
+    })
 }
 
 #[cfg(test)]
@@ -130,7 +137,7 @@ impl LineBasisCache {
         if contours_bits_eq(&realized, fill) {
             self.insert(id, paths.clone(), Kind::Lines { linear: linear_bits(matrix), contours });
         } else {
-            if std::env::var("FUTUREOX_LINE_BASIS_STRICT").ok().as_deref() == Some("1") {
+            if *LINE_STRICT_ENV.get_or_init(|| std::env::var("FUTUREOX_LINE_BASIS_STRICT").ok().as_deref() == Some("1")) {
                 panic!("straight fill basis diverged from flatten_for_fill");
             }
             self.insert(id, paths.clone(), Kind::NotLines);
