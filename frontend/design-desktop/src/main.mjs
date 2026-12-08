@@ -363,9 +363,7 @@ function enqueueNativeFile(filePath) {
     return false
   }
   pendingFiles.push(filePath)
-  if (hostReady && !quitRequested) void createWindow().then(() => {
-    if (rendererReady) sendCommand('openPending')
-  }).catch(reportWindowError)
+  if (hostReady && !quitRequested) void createWindow().then(() => sendCommand('openPending')).catch(reportWindowError)
   return true
 }
 for (const filePath of launchFilesFromArgv(process.argv, process.platform)) enqueueNativeFile(filePath)
