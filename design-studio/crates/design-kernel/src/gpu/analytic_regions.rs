@@ -161,7 +161,7 @@ pub(super) fn uniform_inner_shadow(node: &Node, p: &Prepared, output: Rect, doma
     let scale = p.matrix.max_scale();
     let sigma = fx.radius * scale / 2.;
     let spread = (fx.spread * scale).abs().ceil();
-    if !(32. ..=512.).contains(&sigma) || !(16. ..=2048.).contains(&spread) { return None; }
+    if !(8. ..=512.).contains(&sigma) || !(4. ..=2048.).contains(&spread) { return None; }
     let [a, b, c, d, _, _] = p.matrix.0;
     let dx = a * fx.x + c * fx.y;
     let dy = b * fx.x + d * fx.y;

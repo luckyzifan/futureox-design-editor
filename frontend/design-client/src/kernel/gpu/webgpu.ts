@@ -2528,7 +2528,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.COPY_DST |
-        (variableFilterStorage ? GPUTextureUsage.STORAGE_BINDING : 0),
+        (variableFilterStorage || format === 'rgba32float' ? GPUTextureUsage.STORAGE_BINDING : 0),
     })
     const t = {
       width,
