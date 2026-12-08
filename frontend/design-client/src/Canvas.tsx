@@ -2253,12 +2253,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       if (e.key === 'Escape' && cancelComponentPlacement(editor)) { e.preventDefault(); return }
       if (handleKeyboardBox.current(e)) return
-      if (figmaDevMode() && interfacePreference.getSnapshot().uiMode === 'figma' && (e.target === host.current || e.target === window)) {
-        if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      if (figmaDevMode() && interfacePreference.getSnapshot().uiMode === 'figma' && !shortcutTargetOwnsKeyboard(e.target)) {
+        if ((e.target === host.current || e.target === window) && e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
           space.current = true
           setSpaceHeld(true)
           e.preventDefault()
-        } else if (e.key === 'Escape' && !drag.current) {
+        } else if ((e.target === host.current || e.target === window) && e.key === 'Escape' && !drag.current) {
           if (!e.repeat) editor.select([])
           e.preventDefault()
         }

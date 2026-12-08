@@ -56,8 +56,9 @@ export type Op =
 export type EditSource = 'system' | 'user' | 'plugin' | 'onboarding' | 'autosave' | 'ai'
 
 /** Edit-scope transaction options carried by one op batch. `ignoreUndoRedo`
- * applies the batch without an undo entry; `writeInReadonly` is a reserved
- * explicit authorization channel (no document readonly mode yet). */
+ * applies the batch without an undo entry. `writeInReadonly` authorizes the
+ * batch while the host has called `set_document_readonly`. That flag is not
+ * read from document JSON. */
 export interface EditScope {
   source: EditSource
   ignoreUndoRedo?: boolean

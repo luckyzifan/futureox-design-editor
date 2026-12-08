@@ -557,8 +557,7 @@ test('accepted active capability survives many cancelled renderer-open replaceme
       'ok',
     )
     assert.equal(state.requests.findLast(request => request.method === 'recovery.write').params.sourcePath, '/tmp/active.fd')
-    // Imported source grants remain usable, but exporting must choose an independent copy.
-    state.save.push({ canceled: false, filePath: '/tmp/active-copy.fd' })
+    // An opened .fd saves in place. Save As still cannot replace that source.
     assert.equal(
       (await state.invoke('save', { handle: current.handle, documentJson: '{"name":"active"}' }))
         .status,
@@ -566,6 +565,17 @@ test('accepted active capability survives many cancelled renderer-open replaceme
     )
     assert.equal(
       state.requests.find((request) => request.method === 'save').params.path,
+      '/tmp/active.fd',
+    )
+    state.save.push({ canceled: false, filePath: '/tmp/active.fd' })
+    assert.equal((await state.invoke('save', { handle: current.handle, documentJson: '{"name":"active"}', saveAs: true })).status, 'error')
+    state.save.push({ canceled: false, filePath: '/tmp/active-copy.fd' })
+    assert.equal(
+      (await state.invoke('save', { handle: current.handle, documentJson: '{"name":"copy"}', saveAs: true })).status,
+      'ok',
+    )
+    assert.equal(
+      state.requests.findLast((request) => request.method === 'save').params.path,
       '/tmp/active-copy.fd',
     )
     assert.equal(
@@ -1001,12 +1011,10 @@ test('accepted catalog document keeps its root grant through sixteen later folde
     }
     assert.equal((await state.invoke('recovery-write', { handle: opened.handle, documentJson: '{}' })).status, 'ok')
     assert.equal(state.requests.findLast(request => request.method === 'recovery.write').params.sourcePath, path.join(activePath, 'drawing.fd'))
-    state.save.push({ canceled: false, filePath: path.join(activePath, 'drawing-copy.fd') })
     const saved = await state.invoke('save', { handle: opened.handle, documentJson: '{}' })
     assert.equal(saved.status, 'ok')
-    assert.equal(state.requests.at(-1).params.path, path.join(activePath, 'drawing-copy.fd'))
-    assert.equal(state.requests.at(-1).params.directoryId, undefined)
-    assert.ok(state.requests.filter(request => request.method === 'save').every(request => request.params.path !== path.join(activePath, 'drawing.fd')))
+    assert.equal(state.requests.at(-1).params.path, path.join(activePath, 'drawing.fd'))
+    assert.equal(state.requests.at(-1).params.directoryId, 'directory-1')
   } finally { await state.dispose() }
 })
 

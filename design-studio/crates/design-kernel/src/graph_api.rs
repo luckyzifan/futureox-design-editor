@@ -82,6 +82,8 @@ pub struct GraphApi {
     /// Scope of the most recent successful commit, including
     /// ignore-undo-redo commits absent from the undo stack.
     last_scope: Option<EditScope>,
+    /// Host-owned. Never loaded from document JSON.
+    document_readonly: bool,
 }
 
 impl GraphApi {
@@ -101,7 +103,27 @@ impl GraphApi {
             scope_stack: Vec::new(),
             next_scope_token: 1,
             last_scope: None,
+            document_readonly: false,
         })
+    }
+
+    /// The desktop host sets this from the file's OS read-only or lock state.
+    /// Document JSON cannot turn it on.
+    pub fn set_document_readonly(&mut self, readonly: bool) {
+        self.document_readonly = readonly;
+    }
+
+    pub fn document_readonly(&self) -> bool {
+        self.document_readonly
+    }
+
+    fn authorize_write(&self, scope: EditScope) -> Result<EditScope, Error> {
+        if self.document_readonly && !scope.write_in_readonly {
+            return Err(Error::Protocol(
+                "write_in_readonly required while the document is read-only".into(),
+            ));
+        }
+        Ok(scope)
     }
 
     pub fn revision(&self) -> u64 {
@@ -225,7 +247,7 @@ impl GraphApi {
         document_json: &str,
         explicit: Option<EditScope>,
     ) -> Result<u64, Error> {
-        let scope = self.scope_for_commit(explicit)?;
+        let scope = self.authorize_write(self.scope_for_commit(explicit)?)?;
         let mut next: Document =
             serde_json::from_str(document_json).map_err(|e| Error::Json(e.to_string()))?;
         // Appends change page metadata and therefore use whole-document replace.
@@ -381,7 +403,7 @@ impl GraphApi {
         if ops.is_empty() {
             return Ok(());
         }
-        let scope = self.scope_for_commit(explicit)?;
+        let scope = self.authorize_write(self.scope_for_commit(explicit)?)?;
         let mut next = self.snapshot(scope.source);
         let mut removed = false;
         for op in ops {
@@ -495,6 +517,11 @@ impl GraphApi {
     // -- history ---------------------------------------------------------------
 
     pub fn undo(&mut self) -> Result<bool, Error> {
+        if self.document_readonly {
+            return Err(Error::Protocol(
+                "write_in_readonly required while the document is read-only".into(),
+            ));
+        }
         let Some(previous) = self.undo.pop() else {
             return Ok(false);
         };
@@ -507,6 +534,11 @@ impl GraphApi {
     }
 
     pub fn redo(&mut self) -> Result<bool, Error> {
+        if self.document_readonly {
+            return Err(Error::Protocol(
+                "write_in_readonly required while the document is read-only".into(),
+            ));
+        }
         let Some(next) = self.redo.pop() else {
             return Ok(false);
         };
@@ -613,7 +645,7 @@ impl GraphApi {
     }
 
     pub fn import_binary(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        let scope = self.scope_for_commit(None)?;
+        let scope = self.authorize_write(self.scope_for_commit(None)?)?;
         let mut document = crate::binfmt::decode(bytes).map_err(Error::Binary)?;
         let store = NodeStore::from_document(&document);
         document.nodes.clear();
@@ -1246,10 +1278,31 @@ mod tests {
         )
         .unwrap();
         let scope = api.last_commit_scope().unwrap();
-        // write_in_readonly is recorded as an explicit authorization but has
-        // no readonly mode to bypass yet (reserved channel).
         assert!(scope.write_in_readonly && scope.ignore_undo_redo);
         assert_eq!(scope.source, EditSource::Ai);
+        api.set_document_readonly(true);
+        assert!(api.document_readonly());
+        let handle = api.node_handle("f1");
+        assert!(
+            api.set_name(handle, "blocked").is_err(),
+            "a normal edit is rejected while the host document is read-only"
+        );
+        api.apply_ops_scoped(
+            vec![Op::SetName {
+                id: "f1".into(),
+                name: "authorized".into(),
+            }],
+            EditScope {
+                source: EditSource::User,
+                ignore_undo_redo: false,
+                write_in_readonly: true,
+            },
+        )
+        .unwrap();
+        assert!(api.document_json().contains("authorized"));
+        assert!(api.undo().is_err(), "undo is a write while the document is read-only");
+        api.set_document_readonly(false);
+        assert!(api.undo().unwrap());
         assert_eq!(
             api.undo_depth(),
             0,

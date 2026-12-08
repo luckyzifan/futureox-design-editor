@@ -337,7 +337,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       clickReset.current = setTimeout(() => { suppressClick.current = false }, 0)
       if (active.range) selectionAnchor.current = active.id
       else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
-      else if (plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
+      else if (!devMode && plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
         editor.reparentMany(payload.ids, plan.parent, plan.before)
     }
     cancelPointerDrag(true)
@@ -435,6 +435,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     return () => o.disconnect()
   }, [])
   function renameIntendedPage(pageId: string) {
+    if (devMode) return
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
     const target = editor.state.doc.pages.find((page) => page.id === pageId)
     if (!target || session !== renderSession || documentId !== s.doc.id) return
@@ -747,7 +748,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 data-layer-id={id}
                 draggable={false}
                 onPointerDown={event => {
-                  if (event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
+                  if (devMode || event.button !== 0 || (event.target as Element).closest('button,input,textarea,select') || renaming || !commitPendingEdits(editor) || editor.interactionActive) return
                   const selected = editor.state.selection.includes(id)
                   const ids = selected ? editor.topSelection() : [id]
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
@@ -764,7 +765,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onPointerCancel={() => cancelPointerDrag()}
                 onLostPointerCapture={() => { if (pointerDrag.current) cancelPointerDrag() }}
                 onDragStart={(e) => {
-                  if (renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
+                  if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: orderedLayerRoots(editor.state.doc, editor.state.page, editor.topSelection()) }
                   e.dataTransfer.setData('application/x-forma-layer', id)
@@ -781,7 +782,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 onDrop={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
-                  if (!commitPendingEdits(editor)) return
+                  if (devMode || !commitPendingEdits(editor)) return
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
                   const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(container(n), (e.clientY - bounds.top) / bounds.height), plan = dropPlan(id, position)
                   if (source && payload && plan) editor.reparentMany(payload.ids, plan.parent, plan.before)
@@ -808,7 +809,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
                 onContextMenu={event => {
                   event.preventDefault(); event.stopPropagation()
-                  if (!commitPendingEdits(editor) || editor.interactionActive) return
+                  if (devMode || !commitPendingEdits(editor) || editor.interactionActive) return
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   setContext({ x: event.clientX, y: event.clientY, id })
                 }}
@@ -846,7 +847,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     normalize={(value) => value.trim()} validate={(value) => !!value}
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
-                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor) && allowSketchLayerRename(editor,[id])) setRenaming(id) }}>
+                </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (devMode || !commitPendingEdits(editor) || !allowSketchLayerRename(editor,[id])) return; setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
                   {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
@@ -861,6 +862,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   className={n.locked ? 'always' : ''}
                   onClick={(e) => {
                     e.stopPropagation()
+                    if (devMode) return
                     editor.update([id], { locked: !n.locked }, '切换锁定')
                   }}
                 >
@@ -875,6 +877,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   className={!n.visible ? 'always' : ''}
                   onClick={(e) => {
                     e.stopPropagation()
+                    if (devMode) return
                     editor.update([id], { visible: !n.visible }, '切换可见性')
                   }}
                 >

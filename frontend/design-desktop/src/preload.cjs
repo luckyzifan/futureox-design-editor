@@ -222,7 +222,12 @@ contextBridge.exposeInMainWorld(
       readCursor: value => invoke('cloud-read-cursor', value),
       writeCursor: value => invoke('cloud-write-cursor', value),
     }),
-    live: Object.freeze({initial:()=>invoke('live-initial'),observe:value=>invoke('live-observe',value),openWindow:value=>invoke('live-new-window',value)}),
+    live: Object.freeze({
+      initial:()=>invoke('live-initial'),
+      observe:value=>invoke('live-observe',value),
+      openWindow:value=>invoke('live-new-window',value),
+      claimWrite:value=>invoke('live-claim-write',value),
+    }),
     clipboard: Object.freeze({
       read: () => invoke('clipboard-read'),
       write: (value) => invoke('clipboard-write', value),
@@ -337,6 +342,12 @@ contextBridge.exposeInMainWorld(
     }),
     openPendingDocument: () => invoke('open-pending'),
     acceptDocument: (value) => invoke('document-accept', value),
+    reloadDocument: (value) => invoke('file-reload', value),
+    releaseDocument: (value) => invoke('file-release', value),
+    onFileAccess: callback => subscribe('design-desktop:file-access', callback, value =>
+      !!value && (value.handle === undefined || typeof value.handle === 'string') &&
+      (value.sourceKind === undefined || value.sourceKind === 'portable' || value.sourceKind === 'sketch' || value.sourceKind === 'large') &&
+      (value.changed === undefined || typeof value.changed === 'boolean')),
     saveDocument: (value) => invoke('save', value),
     saveDocumentDeflate: (value) => invoke('save', value),
     // FD and HTML/asset ZIP only. The main process checks the bytes and shows the save dialog.

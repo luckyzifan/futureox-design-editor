@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CirclePlus, MoreHorizontal, Plus, Search } from 'lucide-react'
 import type { Editor } from './engine'
@@ -17,6 +18,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
 }) {
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
+  const devLock = useFigmaDevMode() && uiMode === 'figma'
   const listId = useId()
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
@@ -64,8 +66,9 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   }, [open, state.page, state.doc.id, uiMode])
   // Page topology cannot change underneath a captured Canvas transaction.
   // Recheck at the action boundary: begin() may not emit a React update yet.
-  const canMutatePages = () => !editor.interactionActive && !editor.state.busy
+  const canMutatePages = () => !devLock && !editor.interactionActive && !editor.state.busy
   const action = (fn: (id: string) => void, mutatesPages = false) => {
+    if (devLock) { setMenu(null); return }
     if (menu && valid(menu) && (!mutatesPages || canMutatePages()) && commitPendingEdits(editor) &&
         valid(menu) && (!mutatesPages || canMutatePages())) fn(menu.id)
     setMenu(null)
@@ -145,7 +148,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
           <button type="button" className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
-            onClick={() => editor.switchPage(page.id)} onDoubleClick={() => onRename(page.id)}>
+            onClick={() => editor.switchPage(page.id)} onDoubleClick={() => { if (!devLock) onRename(page.id) }}>
             <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
           </button>
           <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={hoverPage === page.id ? 0 : -1} aria-hidden={hoverPage !== page.id || undefined} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
