@@ -308,6 +308,22 @@ test('HDR display is an off-by-default host launch bit pinned into the render po
     assert.throws(() => load(invalid), /--desktop-hdr-display/, invalid.join(' '))
 })
 
+test('display dither is an off-by-default host launch bit absent from a default policy', () => {
+  assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayDither'), false)
+  assert.equal(Object.hasOwn(load(['?displayDither=true']).api.renderPolicy, 'displayDither'), false)
+  const argv = ['--desktop-display-dither']
+  const { api } = load(argv)
+  assert.equal(api.renderPolicy.displayDither, true)
+  assert.equal(Object.isFrozen(api.renderPolicy), true)
+  argv.length = 0
+  assert.equal(api.renderPolicy.displayDither, true)
+  assert.throws(() => { api.renderPolicy.displayDither = false }, TypeError)
+  // Value forms and duplicates fail closed before a bridge exists.
+  for (const invalid of [['--desktop-display-dither=1'], ['--desktop-display-dither=false'],
+    ['--desktop-display-dither', '--desktop-display-dither']])
+    assert.throws(() => load(invalid), /--desktop-display-dither/, invalid.join(' '))
+})
+
 test('host display capability is forwarded as an advisory immutable snapshot', () => {
   const { api } = load([
     '--desktop-display-color-space=display-p3',
