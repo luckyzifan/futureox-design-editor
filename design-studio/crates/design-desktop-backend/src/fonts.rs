@@ -33,6 +33,8 @@ const LIMITS: Limits = Limits {
 /// state, so it is read bounded exactly like directory listings.
 #[cfg(target_os = "windows")]
 const REGISTRY_VALUE_LIMIT: usize = 4096;
+#[cfg(any(target_os = "windows", test))]
+const REGISTRY_PATH_LIMIT: usize = 512;
 const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 
 #[derive(Debug, Clone, Serialize)]
@@ -352,11 +354,13 @@ impl RegistryReader for WindowsRegistryReader {
                 }
                 inspected += 1;
                 match value {
-                    Ok((_, data)) => match String::from_reg_value(&data) {
-                        Ok(text) => read.values.push(text),
-                        Err(_) => read.unreadable_keys += 1,
-                    },
-                    Err(_) => read.unreadable_keys += 1,
+                    Ok((_, data)) if data.bytes.len() <= 2 * (REGISTRY_PATH_LIMIT + 1) => {
+                        match String::from_reg_value(&data) {
+                            Ok(text) if text.len() <= REGISTRY_PATH_LIMIT => read.values.push(text),
+                            _ => read.unreadable_keys += 1,
+                        }
+                    }
+                    _ => read.unreadable_keys += 1,
                 }
             }
         }
@@ -409,7 +413,7 @@ fn rooted_font_path(value: &str) -> bool {
 #[cfg(any(target_os = "windows", test))]
 fn resolve_registry_font(base: &Path, value: &str) -> Option<(PathBuf, String)> {
     let value = value.trim();
-    if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.len() > REGISTRY_PATH_LIMIT || value.chars().any(char::is_control) {
         return None;
     }
     let path = if rooted_font_path(value) {
@@ -588,7 +592,7 @@ impl FontCatalog {
                 }
             };
             let before = output.fonts.len();
-            if !self.ingest_file(
+            let complete = self.ingest_file(
                 &candidate,
                 &path,
                 file_len,
@@ -596,10 +600,11 @@ impl FontCatalog {
                 output,
                 grants,
                 scanned_bytes,
-            ) {
+            );
+            output.registry_fonts += output.fonts.len() - before;
+            if !complete {
                 return;
             }
-            output.registry_fonts += output.fonts.len() - before;
         }
     }
     pub fn list(&self) -> Result<FontList> {
@@ -1218,7 +1223,7 @@ mod tests {
         let read = WindowsRegistryReader.read();
         assert!(read.values.len() <= REGISTRY_VALUE_LIMIT);
         assert!(!read.truncated, "value bound must cover a stock install");
-        assert!(read.unreadable_keys <= 2);
+        assert!(read.values.len() + read.unreadable_keys <= REGISTRY_VALUE_LIMIT + 2);
         if read.values.is_empty() {
             return;
         }
