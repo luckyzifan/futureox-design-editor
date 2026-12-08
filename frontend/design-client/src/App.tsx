@@ -689,13 +689,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const placeImageInput = useRef<HTMLInputElement>(null)
   const placeImageState = useSyncExternalStore(subscribePlaceImage, placeImageSnapshot)
   const lastPlacePickerGen = useRef(placeImageState.pickerGeneration)
+  const placingImageFiles = useRef(false)
   async function queuePlacedImageFiles(files: File[]) {
-    if (!files.length || !ready || editor.interactionActive) return
+    if (!files.length || !ready || placingImageFiles.current || editor.interactionActive) return
     if (!commitPendingEdits(editor)) return
     const session = editor.sessionGeneration, docId = editor.state.doc.id, pageId = editor.state.page
     const maxPixels = editor.state?.doc?.colorManagement ? 8_388_608 : 16_777_216
+    placingImageFiles.current = true
     setImporting(true)
     try {
+      assertImportInputBytes(files.reduce((total, file) => total + file.size, 0))
       const decoded: PlaceImageItem[] = []
       for (const file of files) {
         assertImportInputBytes(file.size)
@@ -708,11 +711,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         editor.notify(decoded.length > 1
           ? `已加载 ${decoded.length} 张图片，单击或拖拽画布依次置入`
           : '已加载图片，单击或拖拽画布落图，或点击图层直接填充')
-      }
+      } else editor.notify('图片队列未能加载')
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       editor.notify(`图片加载失败: ${detail}`)
     } finally {
+      placingImageFiles.current = false
       setImporting(false)
     }
   }
@@ -854,7 +858,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (placeImageState.pickerGeneration === lastPlacePickerGen.current) return
     lastPlacePickerGen.current = placeImageState.pickerGeneration
-    if (!ready || showHome || source || editor.interactionActive || editor.state.busy) return
+    if (!ready || showHome || source || placingImageFiles.current || editor.interactionActive || editor.state.busy) return
     placeImageInput.current?.click()
   }, [placeImageState.pickerGeneration, ready, showHome, source, editor])
   const selectedMaster=uiMode==='sketch' && ready && !showHome && !source &&

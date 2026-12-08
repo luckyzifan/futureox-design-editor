@@ -7,6 +7,7 @@ import {
   clearPlaceImageQueue,
   closeImageCrop,
   consumeNextPlaceImage,
+  commitNextPlaceImage,
   enqueuePlaceImages,
   fillNodeWithPlacedImage,
   IMAGE_ADJUST_FIELDS,
@@ -91,8 +92,11 @@ describe('image-editing (#1927)', () => {
 
   test('image crop session rejects non-image or locked nodes and tracks valid image nodes', () => {
     const { editor, rect } = makeEditor()
-    expect(requestImageCrop(editor, rect.id)).toBe(true)
-    expect(imageCropSnapshot()?.nodeId).toBe(rect.id)
+    const paintId = editor.state.doc.nodes[rect.id].fills[0].id
+    expect(requestImageCrop(editor, rect.id, 'missing-fill')).toBe(false)
+    expect(imageCropSnapshot()).toBeNull()
+    expect(requestImageCrop(editor, rect.id, paintId)).toBe(true)
+    expect(imageCropSnapshot()).toMatchObject({ nodeId: rect.id, paintId })
     closeImageCrop()
     expect(imageCropSnapshot()).toBeNull()
 
@@ -134,5 +138,21 @@ describe('image-editing (#1927)', () => {
 
     editor.undo()
     expect(editor.state.doc.nodes[targetShape.id].fills.some(f => f.kind === 'image')).toBe(false)
+  })
+
+  test('rejected placement keeps the current image and stale gestures cannot advance a replacement queue', () => {
+    const { editor } = makeEditor()
+    const item = { uri: PNG_1X1, width: 1, height: 1, name: 'image.png' }
+    expect(enqueuePlaceImages(editor, [item])).toBe(true)
+    const first = placeImageSnapshot()
+    expect(commitNextPlaceImage(editor, first, () => false)).toBe(false)
+    expect(placeImageSnapshot()).toBe(first)
+    expect(enqueuePlaceImages(editor, [item, { ...item, width: 0 }])).toBe(false)
+    expect(placeImageSnapshot()).toBe(first)
+    expect(enqueuePlaceImages(editor, [{ ...item, name: 'replacement.png' }])).toBe(true)
+    const replacement = placeImageSnapshot()
+    expect(commitNextPlaceImage(editor, first, () => true)).toBe(false)
+    expect(placeImageSnapshot()).toBe(replacement)
+    clearPlaceImageQueue()
   })
 })

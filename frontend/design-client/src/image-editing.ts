@@ -108,7 +108,7 @@ export function resizeCropBounds(
 /** Interactive image crop shell session (never persisted into document or history). */
 type Listener = () => void
 const cropListeners = new Set<Listener>()
-let activeCropTarget: { nodeId: string; session: number; docId: string; pageId: string } | null = null
+let activeCropTarget: { nodeId: string; paintId: string; session: number; docId: string; pageId: string } | null = null
 
 function emitCrop() {
   for (const listener of [...cropListeners]) listener()
@@ -123,11 +123,14 @@ export function imageCropSnapshot() {
   return activeCropTarget
 }
 
-export function requestImageCrop(editor: Editor, nodeId: string): boolean {
+export function requestImageCrop(editor: Editor, nodeId: string, paintId?: string): boolean {
   const n = editor.state.doc.nodes[nodeId]
-  if (!n || n.locked || n.network || !n.fills.some(f => f.kind === 'image' && f.visible && f.image)) return false
+  if (!n || n.locked || n.network) return false
+  const fill = n.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
+  if (!fill) return false
   activeCropTarget = {
     nodeId,
+    paintId: fill.id,
     session: editor.sessionGeneration,
     docId: editor.state.doc.id,
     pageId: editor.state.page,
@@ -182,12 +185,12 @@ export function requestPlaceImagePicker() {
 }
 
 export function enqueuePlaceImages(editor: Editor, items: PlaceImageItem[]) {
-  const valid = items.filter(item => !!item.uri && Number.isFinite(item.width) && item.width > 0 && Number.isFinite(item.height) && item.height > 0)
-  if (!valid.length) return false
+  if (!items.length || !items.every(item => !!item.uri && Number.isFinite(item.width) && item.width > 0 &&
+    Number.isFinite(item.height) && item.height > 0)) return false
   closeImageCrop()
   placeState = {
-    items: valid,
-    total: valid.length,
+    items: [...items],
+    total: items.length,
     pickerGeneration: placeState.pickerGeneration,
     session: editor.sessionGeneration,
     docId: editor.state.doc.id,
@@ -197,8 +200,8 @@ export function enqueuePlaceImages(editor: Editor, items: PlaceImageItem[]) {
   return true
 }
 
-export function consumeNextPlaceImage(): PlaceImageItem | null {
-  if (!placeState.items.length) return null
+export function consumeNextPlaceImage(expected = placeState): PlaceImageItem | null {
+  if (expected !== placeState || !placeState.items.length) return null
   const [head, ...rest] = placeState.items
   placeState = rest.length
     ? { ...placeState, items: rest }
@@ -218,6 +221,13 @@ export function isPlaceQueueCurrent(editor: Editor, snapshot: PlaceImageState): 
     snapshot.session === editor.sessionGeneration &&
     snapshot.docId === editor.state.doc.id &&
     snapshot.pageId === editor.state.page
+}
+
+export function commitNextPlaceImage(editor: Editor, expected: PlaceImageState, place: (item: PlaceImageItem) => boolean): boolean {
+  if (placeState !== expected || !isPlaceQueueCurrent(editor, expected) || editor.interactionActive || editor.state.busy) return false
+  if (!place(expected.items[0])) return false
+  consumeNextPlaceImage(expected)
+  return true
 }
 
 const MAX_DEFAULT_PLACE_SIDE = 960

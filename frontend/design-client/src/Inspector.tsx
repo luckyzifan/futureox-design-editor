@@ -613,7 +613,7 @@ function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next:
   const { tr } = usePropertyText()
   const cropTarget = useSyncExternalStore(subscribeImageCrop, imageCropSnapshot)
   const selectedId = editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined
-  const cropping = !!selectedId && cropTarget?.nodeId === selectedId
+  const cropping = !!selectedId && cropTarget?.nodeId === selectedId && cropTarget.paintId === p.id
   const mode = imageFillMode(p, cropping)
   return (
     <div className="image-fill-mode-bar" role="group" aria-label={tr('图片填充模式')} data-testid="image-fill-mode">
@@ -624,9 +624,8 @@ function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next:
           aria-pressed={mode === id}
           onClick={() => {
             if (id === 'crop') {
-              onChange(applyImageFillMode(p, 'crop'))
               if (editor && selectedId && p.image) {
-                if (!requestImageCrop(editor, selectedId)) editor.notify('请选中可裁剪的图片图层')
+                if (!requestImageCrop(editor, selectedId, p.id)) editor.notify('请选中可裁剪的图片图层')
               }
             } else {
               if (cropping) closeImageCrop()

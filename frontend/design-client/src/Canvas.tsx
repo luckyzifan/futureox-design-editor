@@ -1289,7 +1289,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const placeImageState = useSyncExternalStore(subscribePlaceImage, placeImageSnapshot)
   const activeCropNode = cropTarget && cropTarget.session === editor.sessionGeneration &&
     cropTarget.docId === state.doc.id && cropTarget.pageId === state.page &&
-    state.selection.length === 1 && state.selection[0] === cropTarget.nodeId
+    state.selection.length === 1 && state.selection[0] === cropTarget.nodeId &&
+    state.doc.nodes[cropTarget.nodeId]?.fills.some(f => f.id === cropTarget.paintId && f.kind === 'image' && f.visible && f.image)
     ? state.doc.nodes[cropTarget.nodeId] : undefined
   const [interactiveCropBox, setInteractiveCropBox] = useState<Bounds | null>(null)
   useEffect(() => {
@@ -1299,7 +1300,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       return
     }
     setInteractiveCropBox({ x: 0, y: 0, width: activeCropNode.width, height: activeCropNode.height })
-  }, [activeCropNode?.id, activeCropNode?.width, activeCropNode?.height])
+  }, [activeCropNode?.id, activeCropNode?.width, activeCropNode?.height, cropTarget?.paintId])
   useEffect(() => {
     if (!activeCropNode || !interactiveCropBox) return
     const onKey = (event: KeyboardEvent) => {
@@ -1312,12 +1313,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         event.stopPropagation()
         const box = interactiveCropBox
         closeImageCrop()
-        if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box)
+        if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box, cropTarget?.paintId)
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [activeCropNode, interactiveCropBox])
+  }, [activeCropNode, cropTarget?.paintId, interactiveCropBox])
   useEffect(() => {
     if (placeImageState.items.length && !isPlaceQueueCurrent(editor, placeImageState)) clearPlaceImageQueue()
   }, [editor, placeImageState, state.page, state.doc.id])
@@ -4600,17 +4601,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     setRubber(null)
     clearMoveGuides()
   }
-  async function applyCrop(id: string, rect: Bounds) {
+  async function applyCrop(id: string, rect: Bounds, paintId?: string) {
     const generation = editor.sessionGeneration
     const version = editor.state.version, page = editor.state.page, epoch = pendingOperationEpoch(editor)
     try {
       const source = editor.state.doc.nodes[id]
-      const fill = source?.fills.find((f) => f.kind === 'image' && f.visible && f.image)
+      const fill = source?.fills.find(f => f.kind === 'image' && f.visible && f.image && (paintId === undefined || f.id === paintId))
       if (!source || !fill?.image) return
       const natural = !fill.transform && fill.fit !== 'stretch' ? await imageNaturalSize(fill.image) : undefined
       if (!mounted.current || editor.sessionGeneration !== generation || editor.state.version !== version || editor.state.page !== page || pendingOperationEpoch(editor) !== epoch) return
       const live = editor.state.doc.nodes[id]
-      const liveFill = live?.fills.find((f) => f.kind === 'image' && f.visible && f.image)
+      const liveFill = live?.fills.find(f => f.id === fill.id && f.kind === 'image' && f.visible && f.image)
       if (!live || !liveFill) return
       const result = cropImageNode({ width: live.width, height: live.height, transform: live.transform }, liveFill, rect, natural)
       editor.update(
@@ -4619,8 +4620,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           n.transform = result.transform
           n.width = result.width
           n.height = result.height
-          const target = n.fills.find((f) => f.kind === 'image' && f.visible && f.image)
-          if (target) target.transform = result.fillTransform
+          const target = n.fills.find(f => f.id === fill.id)
+          if (target) {
+            target.transform = result.fillTransform
+            if (paintId !== undefined) delete target.tile
+          }
         },
         '裁切图片',
       )
@@ -5052,7 +5056,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           onApply={() => {
             const box = interactiveCropBox
             closeImageCrop()
-            if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box)
+            if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box, cropTarget?.paintId)
           }}
           onCancel={() => closeImageCrop()}
         />

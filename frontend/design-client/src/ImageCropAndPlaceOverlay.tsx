@@ -7,7 +7,7 @@ import {
   canFillNodeWithPlacedImage,
   clearPlaceImageQueue,
   closeImageCrop,
-  consumeNextPlaceImage,
+  commitNextPlaceImage,
   fillNodeWithPlacedImage,
   placeImageAtPoint,
   placeImageInRect,
@@ -232,19 +232,13 @@ export function PlaceImageStage({
         const endScreen = toScreen(event)
         const endWorld = screenToWorld(view, endScreen)
         const dist = Math.hypot(endScreen.x - active.startScreen.x, endScreen.y - active.startScreen.y)
-        const nextItem = consumeNextPlaceImage()
-        if (!nextItem) return
-        if (dist >= 6) {
-          const worldRect = boxFromPoints(active.startWorld, endWorld, event.shiftKey)
-          placeImageInRect(editor, nextItem, worldRect)
-        } else {
+        commitNextPlaceImage(editor, placeState, nextItem => {
+          if (dist >= 6) return !!placeImageInRect(editor, nextItem, boxFromPoints(active.startWorld, endWorld, event.shiftKey))
           const hitId = hitNodeAt(endWorld)
-          if (hitId && canFillNodeWithPlacedImage(editor.state.doc.nodes[hitId])) {
-            fillNodeWithPlacedImage(editor, hitId, nextItem)
-          } else {
-            placeImageAtPoint(editor, nextItem, endWorld)
-          }
-        }
+          return hitId && canFillNodeWithPlacedImage(editor.state.doc.nodes[hitId])
+            ? fillNodeWithPlacedImage(editor, hitId, nextItem)
+            : !!placeImageAtPoint(editor, nextItem, endWorld)
+        })
       }}
       onPointerCancel={() => {
         drag.current = null
