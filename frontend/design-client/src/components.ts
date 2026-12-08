@@ -882,6 +882,7 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
         ]),
       )
     remapValues(n.instance.propertyValues, componentId)
+    const remappedOverrides: typeof n.instance.overrides = {}
     for (const [path, fields] of Object.entries(n.instance.overrides)) {
       if (fields.propertyValues && typeof fields.propertyValues === 'object') {
         const targetComponent = overrideComponents.get(path)
@@ -889,8 +890,16 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
       }
       if (typeof fields.swapComponent === 'string')
         fields.swapComponent = mapped(fields.swapComponent)
+      remappedOverrides[path.split('/').map(mapped).join('/')] = fields
     }
-    if (n.instance.slotContents) for (const [slot, roots] of Object.entries(n.instance.slotContents)) n.instance.slotContents[slot] = roots.map(mapped)
+    n.instance.overrides = remappedOverrides
+    if (n.instance.slotContents) {
+      const remappedSlots: Record<string, string[]> = {}
+      for (const [slot, roots] of Object.entries(n.instance.slotContents)) {
+        remappedSlots[slot.split('/').map(mapped).join('/')] = roots.map(mapped)
+      }
+      n.instance.slotContents = remappedSlots
+    }
     n.instance.componentId = mapped(componentId)
   }
   if (n.instanceOrigin) {

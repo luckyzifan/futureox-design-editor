@@ -62,13 +62,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const targetId = available(target) ? target : 'default', sourceId = available(source) ? source : 'default'
   const options = filtered.some(font => font.id === targetId) ? filtered : [...filtered, choices.find(font => font.id === targetId)!]
   return <section aria-label={tr("字体管理")} className="font-management-panel">
-    <label>{tr("搜索文档字体")}<input aria-label={tr("搜索文档字体")} placeholder={tr("字体名称、样式或 PostScript 名称")} value={query} onChange={event => setQuery(event.target.value)} /></label>
+    <label className="font-management-search">{tr("搜索文档字体")}<input aria-label={tr("搜索文档字体")} placeholder={tr("名称、样式或 PostScript")} value={query} onChange={event => setQuery(event.target.value)} /></label>
     <label className="labeled-select">{tr("目标字体")}<select aria-label={tr("目标字体")} value={targetId} onChange={event => setTarget(event.target.value)}>
       {options.map(font => <option key={font.id} value={font.id}>{font.family}{font.style ? ` · ${font.style}` : ''}</option>)}
     </select></label>
     <label><input type="checkbox" checked={detach} onChange={event => setDetach(event.target.checked)} />{tr("转为本地文字样式")}</label>
     <button type="button" disabled={!textIds.length} onClick={() => setMessage(fontEditStatus(applySelectionFont(editor, textIds, targetId, { detachSharedStyle: detach }), 'apply'))}>{locale === 'en' ? `Apply to selected text (${textIds.length})` : `应用所选文字（${textIds.length}）`}</button>
-    <small>{tr("应用会统一所选文字的字体，保留字号、字重和颜色。")}</small>
+    <small>{tr("应用后将统一所选文字的字体，保留字号、字重和颜色。")}</small>
     {includeNative && <SystemFontPicker editor={editor} ids={textIds} detachSharedStyle={detach} />}
     {missing.length > 0 && <details open><summary>{tr('缺失字体')} ({missing.length})</summary>
       <small>{tr('下列原字体没有对应的字体文件。确认后才替换，不会下载或安装字体。本机若已安装同名字体，用「匹配文档原字体」。')}</small>
@@ -96,7 +96,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       <button type="button" disabled={sourceId === targetId || (scope === 'selection' && !textIds.length)} onClick={() => setMessage(fontEditStatus(replaceFontReferences(editor, scope === 'document' ? { kind: 'document' } : { kind: 'selection', ids: textIds }, sourceId, targetId, { includeFallbacks: fallbacks, detachSharedStyle: detach }), 'replace'))}>{tr("替换匹配的字体")}</button>
       <small>{tr("仅替换匹配引用，保留混排。文档范围跳过锁定图层；组件继承继续跟随主组件。共享样式默认保留，勾选后才转为本地覆盖。")}</small>
     </details>
-    <small>{tr("未覆盖的字形由已有后备字体和内置字体处理；不会下载或安装字体。")}</small>
+    <small>{tr("未覆盖的字形由已有后备字体和内置字体处理；内置与导入字体仅保留在本机，不会联网下载。")}</small>
     {message && <p role="status">{propertyStatusText(message, locale)}</p>}
   </section>
 }

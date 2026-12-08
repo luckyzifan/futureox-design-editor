@@ -55,8 +55,22 @@ export function wholeTextCase(node: DesignNode): TextCase | 'mixed' {
 
 export function setWholeTextFontSize(node: DesignNode, size: number) {
   if (node.kind !== 'text') return
+  const previousSize = node.fontSize
+  const scaleParagraph = node.textStyle?.lineHeightPixels === undefined && previousSize > 0 && Number.isFinite(size) && size > 0
   node.fontSize = size
-  for (const run of node.textRuns || []) delete run.fontSize
+  for (const run of node.textRuns || []) {
+    const runPrevSize = run.fontSize ?? previousSize
+    if (scaleParagraph && run.paragraph && runPrevSize > 0) {
+      const ratio = size / runPrevSize
+      if (run.paragraph.minimumLineHeight > 0) {
+        run.paragraph.minimumLineHeight = Math.min(10000, Math.max(0, Number((run.paragraph.minimumLineHeight * ratio).toFixed(2))))
+      }
+      if (run.paragraph.maximumLineHeight > 0) {
+        run.paragraph.maximumLineHeight = Math.min(10000, Math.max(run.paragraph.minimumLineHeight, Number((run.paragraph.maximumLineHeight * ratio).toFixed(2))))
+      }
+    }
+    delete run.fontSize
+  }
 }
 
 /** Layer fill edits replace range colors while preserving every other run attribute. */

@@ -268,6 +268,24 @@
   }
   .sketch-appearance-opacity:is(:hover,:focus-within) input[type=range] { opacity: 1; pointer-events: auto; }
   .sketch-appearance-opacity .number-field { width: 100%; }
+  .inspector .paint-options .field-grid,
+  .inspector details .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inspector .paint-options .labeled-select {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .inspector .paint-options .labeled-select select {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
+  .inspector .paint-options .number-field {
+    min-width: 0;
+  }
 }
 @media (max-width: 1100px) {
   .editor-shell[data-ui-mode="sketch"] {

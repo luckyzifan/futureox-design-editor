@@ -740,14 +740,14 @@ export function PrototypePlayer({
             {native ? <X size={15} /> : tr('关闭预览')}
           </button>
           {!sketch && videoReady && (
-            <>
+            <div className="prototype-export-actions">
               <button type="button" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('mp4')}>
                 {tr('导出过渡 MP4')}
               </button>
               <button type="button" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('webm')}>
                 {tr('导出过渡 WebM')}
               </button>
-            </>
+            </div>
           )}
           {videoAsset && <a href={videoAsset.url} download={videoAsset.name}>{downloadAsset(videoAsset.name, locale)}</a>}
         </header>

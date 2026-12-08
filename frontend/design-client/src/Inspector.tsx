@@ -338,6 +338,7 @@ function PaintEditor({
           </>}
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
           onVideo={chooseVideo} isVideo={!!p.video}
+          image={p.kind === 'image' ? p.image : undefined}
           imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
       </div>
@@ -501,7 +502,7 @@ function PaintEditor({
             }}
           />
           <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
-            <ImagePlus size={14} />{tr("选择图片")}</button>
+            <ImagePlus size={14} />{p.image ? tr("替换图片") : tr("选择图片")}</button>
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
             aria-label={tr("图片适应方式")}

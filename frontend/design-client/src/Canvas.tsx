@@ -5532,6 +5532,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         view={displayView} requestedView={state.view} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>}
       {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && <CanvasOutlines source={outlineScene} view={displayView} size={size} selected={selection} />}
+      {outlines && (
+        <div
+          className="canvas-outlines-banner"
+          data-testid="canvas-outlines-banner"
+          role="status"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span>{locale === 'en' ? 'Outline mode' : '轮廓模式'}</span>
+          <button
+            type="button"
+            onClick={() => editor.set({ outlines: false })}
+          >
+            {locale === 'en' ? 'Exit (Shift+O)' : '退出 (Shift+O)'}
+          </button>
+        </div>
+      )}
       {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
         <ShapeBuilderCanvasOverlay editor={editor} view={displayView} size={size} spaceHeld={panning} />
       )}
