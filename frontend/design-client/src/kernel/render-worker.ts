@@ -1484,7 +1484,9 @@ const compileStarted=performance.now()
             }
 const terminal = pose.terminal && terminalOptions
             const poseOptions = pose.terminal || prepareMotionAhead ? terminalOptions ?? session.options : session.options
-            const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !pose.terminal && !terminal
+            // A queued small leaf can finish in its existing capture when no
+            // separate terminal view is required. Subtree packets stay motion-only.
+            const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !terminal && (queuedLeaf || !pose.terminal)
             if (canReusePoseArena && !clippedBitmapPose) poseArena = acquirePoseArena()
             const compile = async () => {
               if (usePoseLeaf) {
@@ -1640,7 +1642,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                   const at=performance.now()
                   const aheadOptions = terminalOptions ?? session.options
                   const packet = await journalCompile(async () => {
-                    if (poseLeafId && !work.pose.terminal) {
+                    if (poseLeafId && (queuedLeaf ? !terminalOptions : !work.pose.terminal)) {
                       try {
                         return await kernel.prepare_gpu_scene(withPoseLeafOption(aheadOptions, poseLeafId), signal, false)
                       } catch (err) {
