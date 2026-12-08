@@ -19,7 +19,7 @@ import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, previewSilenceMs } from './gpu-cold-start'
+import { PREVIEW_SILENCE_MS, RetiredWorkerQuiesce, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartReferenceEnabled as launchGpuColdStartReferenceEnabled, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -167,6 +167,7 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+const gpuColdStartReference = launchGpuColdStartReferenceEnabled(desktopHost)
 
 /** Page-wide GPU holder limit. Every KernelClient owns one render worker, and
  * that worker holds at most one GPU device (plus its pool budget) for its
@@ -616,6 +617,7 @@ export class KernelClient {
     tile.bitmap=undefined;return result.gpuTile
   }
   private worker?: Worker
+  private retiredWorkers = new RetiredWorkerQuiesce()
   private preparationWorker?: Worker
   private closeNativePreparation?: () => void
   private serializeNative?: (value: unknown) => Promise<string>
@@ -883,8 +885,13 @@ export class KernelClient {
     // The worker (and any device it held) is gone: release the page GPU slot
     // and hand it to the next queued client.
     this.releaseGpuPermit(error)
-    this.worker?.terminate()
+    const retiringWorker = this.worker
     this.worker = undefined
+    if (retiringWorker) {
+      const quiesceColdBuild = gpuColdStartReference && !this.disposed && resetCode === 1 &&
+        [...this.pending.values()].some(pending => pending.gpuBuild !== undefined)
+      this.retiredWorkers.retire(retiringWorker, !quiesceColdBuild)
+    }
     this.preparationWorker?.terminate()
     this.preparationWorker = undefined
     this.closeNativePreparation?.()
@@ -1377,6 +1384,7 @@ export class KernelClient {
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
     this.reset(new Error('渲染器已关闭'))
+    this.retiredWorkers.disposeAll()
     this.terminalDiagnostics.flush(); this.terminalDiagnostics.close()
   }
 }

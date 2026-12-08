@@ -3743,16 +3743,99 @@ impl Engine {
                 local
             };
         }
+        let mut early_pose_leaf_chain: Option<(String, Vec<String>)> = if let Some(leaf_id) = pose_leaf {
+            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
+                || unmanaged_tile || !wide_image_gaussians.is_empty()
+            {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            };
+            if !leaf_node.visible || leaf_node.mask
+                || leaf_node.outline_mask_node(false).is_some()
+                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
+            {
+                return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
+            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
+            while let Some(sub_id) = sub_stack.pop() {
+                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                let Some(sub) = doc.nodes.get(sub_id) else {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                };
+                if sub.outline_mask_node(false).is_some()
+                    || crate::scene::selected_backdrop(&sub.effects).is_some()
+                {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                sub_stack.extend(sub.render_children().iter().map(String::as_str));
+            }
+            let chain: Vec<String> = if let Some(index) = self.render_index.as_ref().filter(|idx| !idx.has_instance_slots) {
+                let mut rev: Vec<String> = index.parents.ancestors(leaf_id).map(str::to_owned).collect();
+                rev.reverse();
+                let root_id = rev.first().map(String::as_str).unwrap_or(leaf_id);
+                if index.page_of_root.get(root_id).map(String::as_str) != Some(options.page_id.as_str()) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                let mut child = leaf_id;
+                for anc_id in rev.iter().rev() {
+                    let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                    if !anc.render_children().iter().any(|c| c == child) {
+                        return Err("POSE_LEAF_UNAVAILABLE".into());
+                    }
+                    child = anc_id;
+                }
+                rev
+            } else {
+                fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
+                    for id in children {
+                        if id == target { return true; }
+                        if let Some(n) = doc.nodes.get(id) {
+                            out.push(id.as_str());
+                            if find_ancestors(doc, n.render_children(), target, out) { return true; }
+                            out.pop();
+                        }
+                    }
+                    false
+                }
+                let mut raw = Vec::new();
+                if !find_ancestors(doc, &page.children, leaf_id, &mut raw) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                raw.into_iter().map(str::to_owned).collect()
+            };
+            for anc_id in &chain {
+                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
+                    || anc.outline_mask_node(false).is_some()
+                    || anc.effects.iter().any(|e| e.visible)
+                    || !prepared.contains_key(anc_id)
+                {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+            }
+            Some((leaf_id.to_owned(), chain))
+        } else { None };
         let unmanaged_foreground = analytic_regions && !compatible && doc.color_management.is_none()
             && (0.25..32.).contains(&options.view.zoom)
             && options.pixel_preview.is_none() && options.animation.is_none() && !properties.has_zoom;
         if has_region && !regional_foreground && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()
         {
-            regional_foreground = page.children.iter().all(|id|
-                foreground_region_supported(doc, id, viewport, &prepared, crate::fidelity::coherent_samples(doc, options),
+            if let Some((leaf_id, _)) = &early_pose_leaf_chain {
+                regional_foreground = foreground_region_supported(doc, leaf_id, viewport, &prepared, crate::fidelity::coherent_samples(doc, options),
                     options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel || unmanaged_foreground,
-                    gaussian_regions,source_filter_fields,false));
+                    gaussian_regions,source_filter_fields,false);
+            } else {
+                regional_foreground = page.children.iter().all(|id|
+                    foreground_region_supported(doc, id, viewport, &prepared, crate::fidelity::coherent_samples(doc, options),
+                        options.raster_profile==crate::fidelity::RasterProfile::FigmaSubpixel || unmanaged_foreground,
+                        gaussian_regions,source_filter_fields,false));
+            }
         }
         let backdrop_chain = metadata.backdrop_chain;
         let extent = {
@@ -3837,6 +3920,18 @@ impl Engine {
                 && backdrop_chain;
             if regional_foreground {
                 viewport.expand(2)
+            } else if let Some((leaf_id, _)) = &early_pose_leaf_chain {
+                let leaf_halo = required_halo(
+                    doc,
+                    leaf_id,
+                    viewport,
+                    &prepared,
+                    padding,
+                    analytic_managed,
+                    true,
+                    backdrop_chain,
+                );
+                viewport.expand(leaf_halo)
             } else {
                 // Every root is an independent subtree, and this bound is a
                 // pure maximum over them: evaluating the roots on the idle
@@ -4041,72 +4136,22 @@ impl Engine {
             warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
                 options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
         }
-        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some(leaf_id) = pose_leaf {
-            if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
-                || unmanaged_tile || analytic.is_some() || stages.is_some()
-                || !wide_image_gaussians.is_empty() || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
+        let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some((leaf_id, chain)) = early_pose_leaf_chain.take() {
+            if analytic.is_some() || stages.is_some()
+                || !backdrop_outputs.is_empty() || !shadow_outputs.is_empty()
             {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            }
-            let Some(leaf_node) = doc.nodes.get(leaf_id) else {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            };
-            if !leaf_node.visible || leaf_node.mask
-                || leaf_node.outline_mask_node(false).is_some()
-                || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
-            {
-                return Err("POSE_LEAF_UNAVAILABLE".into());
-            }
-            // Validate a bounded, self-contained subtree: no internal node may
-            // depend on outside siblings (backdrop reads or outline projections).
-            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
-            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
-            while let Some(sub_id) = sub_stack.pop() {
-                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                let Some(sub) = doc.nodes.get(sub_id) else {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                };
-                if sub.outline_mask_node(false).is_some()
-                    || crate::scene::selected_backdrop(&sub.effects).is_some()
-                {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                sub_stack.extend(sub.render_children().iter().map(String::as_str));
-            }
-            fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
-                for id in children {
-                    if id == target { return true; }
-                    if let Some(n) = doc.nodes.get(id) {
-                        out.push(id.as_str());
-                        if find_ancestors(doc, n.render_children(), target, out) { return true; }
-                        out.pop();
-                    }
-                }
-                false
-            }
-            let mut chain = Vec::new();
-            if !find_ancestors(doc, &page.children, leaf_id, &mut chain) {
                 return Err("POSE_LEAF_UNAVAILABLE".into());
             }
             let mut parent_matrix = camera;
             let mut ancestor_rects = Vec::with_capacity(chain.len());
             for anc_id in chain {
-                let Some(anc) = doc.nodes.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
-                if !anc.visible || anc.mask || doc.mask_child(anc).is_some()
-                    || anc.outline_mask_node(false).is_some()
-                    || anc.effects.iter().any(|e| e.visible)
-                {
-                    return Err("POSE_LEAF_UNAVAILABLE".into());
-                }
-                let Some(p) = prepared.get(anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
+                let Some(p) = prepared.get(&anc_id) else { return Err("POSE_LEAF_UNAVAILABLE".into()); };
                 let rect = p.bounds.intersect(extent);
                 if rect.empty() { return Err("POSE_LEAF_UNAVAILABLE".into()); }
                 parent_matrix = p.matrix;
-                ancestor_rects.push((anc_id.to_owned(), rect));
+                ancestor_rects.push((anc_id, rect));
             }
-            Some((leaf_id.to_owned(), parent_matrix, ancestor_rects))
+            Some((leaf_id, parent_matrix, ancestor_rects))
         } else { None };
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable

@@ -2528,7 +2528,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.COPY_DST |
-        (variableFilterStorage || format === 'rgba32float' ? GPUTextureUsage.STORAGE_BINDING : 0),
+        (variableFilterStorage ? GPUTextureUsage.STORAGE_BINDING : 0),
     })
     const t = {
       width,
@@ -4158,10 +4158,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. HDR reads the counters only for
-    // enabled diagnostics and keeps the same completion fence.
+    // certified result or exact fallback. Both SDR and HDR read counters only
+    // when GPU diagnostics are enabled, preserving the exact completion fence.
     const prefixCounterBoundary = !!this.prefix?.scratchBytes && !!waitReason
-    const readPrefixCounters = prefixCounterBoundary && (!this.hdr || gpuDiagnosticsEnabled())
+    const readPrefixCounters = prefixCounterBoundary && gpuDiagnosticsEnabled()
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()
