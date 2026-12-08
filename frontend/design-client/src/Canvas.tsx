@@ -153,7 +153,8 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, editableGradient, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientEndpoints, gradientStopOffset, gradientStopPoint, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { toggleSketchMaxRadius, sketchRadiiAfterDrag, cornerHandlePoint, cornerRadiiAfterDrag, canvasGradientEdit, firstGlass, glassHandleLocal, glassLightAngle, gradientAngleFromLocal, gradientAngleHandle, gradientCrossHandle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientStopPoint, gradientSupportsCrossAxis, insertGradientStop, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { endGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEditing, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -279,7 +280,7 @@ type Drag = {
   figmaFrameClick?: { parent?: string; size?: ReturnType<typeof lastFigmaFrameSize> }
   creationTool?: Tool
   hotspotBounds?: Bounds
-  parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter'
+  parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter'
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
   materialFill?: number
   materialStop?: number
@@ -909,6 +910,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
   }, [editor])
   const [gradientKeyboardTarget, setGradientKeyboardTarget] = useState<GradientStopKeyboardTarget | null>(null)
+  const gradientEdit = useSyncExternalStore(subscribeGradientCanvasEdit, gradientCanvasEdit, gradientCanvasEdit)
+  useEffect(() => {
+    const edit = gradientCanvasEdit()
+    if (!edit) return
+    const { selection, page } = editor.state
+    if (edit.session !== editor.sessionGeneration || edit.page !== page || selection.length !== 1 || selection[0] !== edit.nodeId)
+      endGradientCanvasEdit()
+  }, [editor, editor.sessionGeneration, state.page, state.selection, gradientEdit])
   const handleTap = useRef<CanvasHandleTap | null>(null)
   const titleTap = useRef<CanvasTitleTap | null>(null)
   const [frameTitleEdit, setFrameTitleEdit] = useState<FrameTitleEditState | null>(null)
@@ -2200,6 +2209,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (!e.repeat) closeShortcutReference()
         return
       }
+      if (e.key === 'Escape' && !e.repeat && !drag.current && gradientCanvasEdit()) endGradientCanvasEdit()
       if (shortcut?.command === 'open-shortcut-reference') {
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
@@ -3814,14 +3824,34 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return
       }
-      if ((d.parameter === 'gradientAngle' || d.parameter === 'gradientStop') && d.materialFill !== undefined) {
+      if ((d.parameter === 'gradientAngle' || d.parameter === 'gradientStop' || d.parameter === 'gradientCross' || d.parameter === 'meshPoint') && d.materialFill !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const fills = structuredClone(d.node.fills)
         const fill = fills[d.materialFill]
-        if (fill && d.parameter === 'gradientAngle') fill.angle = gradientAngleFromLocal(d.node.width, d.node.height, local, e.shiftKey, fill.angle)
+        if (fill && d.parameter === 'gradientAngle') {
+          const radius = gradientSupportsCrossAxis(fill.kind)
+            ? readGradientCrossRadius(d.node.width, d.node.height, fill.angle, fill.transform) : undefined
+          fill.angle = gradientAngleFromLocal(d.node.width, d.node.height, local, e.shiftKey, fill.angle)
+          if (radius !== undefined) {
+            const transform = gradientEllipseTransform(d.node.width, d.node.height, fill.angle, radius)
+            if (transform) fill.transform = transform
+            else delete fill.transform
+          }
+        }
+        if (fill && d.parameter === 'gradientCross' && gradientSupportsCrossAxis(fill.kind)) {
+          const transform = gradientEllipseTransform(d.node.width, d.node.height, fill.angle,
+            gradientCrossRadiusFromLocal(d.node.width, d.node.height, fill.angle, local))
+          if (transform) fill.transform = transform
+          else delete fill.transform
+        }
         if (fill && d.parameter === 'gradientStop' && d.materialStop !== undefined && fill.stops[d.materialStop]) {
           const ends = gradientEndpoints(d.node.width, d.node.height, fill.angle)
           fill.stops[d.materialStop].offset = gradientStopOffset(ends.start, ends.end, local)
+        }
+        if (fill?.mesh && d.parameter === 'meshPoint' && d.handle !== undefined && fill.mesh.points[d.handle] && d.node.width > 0 && d.node.height > 0) {
+          const clamp = (value: number) => Math.max(-2, Math.min(3, Math.round(value * 1000) / 1000))
+          fill.mesh.points[d.handle].x = clamp(local.x / d.node.width)
+          fill.mesh.points[d.handle].y = clamp(local.y / d.node.height)
         }
         editor.preview({ [d.node.id]: { fills } }); return
       }
@@ -5619,18 +5649,74 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     </circle>
                   </g>)
                 }
-                const gradient = editableGradient(n)
-                if (gradient) {
+                const gradient = gradientEdit && gradientCanvasEditing(gradientEdit, n.id, gradientEdit.paintId, editor.sessionGeneration, state.page)
+                  ? canvasGradientEdit(n, gradientEdit.paintId) : null
+                if (gradient?.paint.kind === 'mesh' && gradient.paint.mesh) {
+                  const mesh = gradient.paint.mesh
+                  const meshPoint = (index: number) => worldPoint({ x: mesh.points[index].x * n.width, y: mesh.points[index].y * n.height })
+                  const meshLines: React.ReactNode[] = []
+                  for (let row = 0; row < mesh.rows; row++) for (let column = 0; column < mesh.columns; column++) {
+                    const index = row * mesh.columns + column
+                    if (column + 1 < mesh.columns) {
+                      const a = meshPoint(index), b = meshPoint(index + 1)
+                      meshLines.push(<line key={`mh-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />)
+                    }
+                    if (row + 1 < mesh.rows) {
+                      const a = meshPoint(index), b = meshPoint(index + mesh.columns)
+                      meshLines.push(<line key={`mv-${row}-${column}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />)
+                    }
+                  }
+                  marks.push(<g key="mesh" data-testid="mesh-gradient-canvas">
+                    {meshLines}
+                    {mesh.points.map((point, index) => {
+                      const p = meshPoint(index)
+                      return <circle key={index} data-testid={`mesh-point-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
+                        fill={point.color} stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'move' }}
+                        onPointerDown={(event) => beginMaterial(event, 'meshPoint', index, '调整网格渐变', gradient.index)}>
+                        <title>{chromeCopy.meshPoint}</title>
+                      </circle>
+                    })}
+                  </g>)
+                } else if (gradient) {
                   const ends = gradientEndpoints(n.width, n.height, gradient.paint.angle)
                   const startPoint = worldPoint(ends.start)
                   const endPoint = worldPoint(ends.end)
                   const anglePoint = worldPoint(gradientAngleHandle(n.width, n.height, gradient.paint.angle, 14 / zoom))
+                  const addStop = (event: React.PointerEvent<SVGLineElement>) => {
+                    if (event.button !== 0 || editor.interactionActive) return
+                    event.stopPropagation()
+                    const local = apply(inverse(chromeSelected[0].matrix), world(event))
+                    const offset = gradientStopOffset(ends.start, ends.end, local)
+                    const current = editor.state.doc.nodes[n.id]?.fills[gradient.index]
+                    const next = current && current.id === gradient.paint.id ? insertGradientStop(current.stops, offset) : null
+                    if (!next) return
+                    editor.updateProperties([n.id], node => {
+                      const fill = node.fills[gradient.index]
+                      if (fill && fill.id === gradient.paint.id) fill.stops = next
+                    }, '添加渐变色标')
+                  }
+                  const cross = gradientSupportsCrossAxis(gradient.paint.kind)
+                    ? gradientCrossHandle(n.width, n.height, gradient.paint.angle,
+                      readGradientCrossRadius(n.width, n.height, gradient.paint.angle, gradient.paint.transform))
+                    : null
+                  const crossPoint = cross ? worldPoint(cross) : null
+                  const origin = worldPoint({ x: n.width / 2, y: n.height / 2 })
                   marks.push(<g key="gradient">
                     <line data-testid="gradient-line" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y} stroke="#0d99ff" strokeWidth={1 / zoom} pointerEvents="none" />
+                    <line data-testid="gradient-stop-axis" x1={startPoint.x} y1={startPoint.y} x2={endPoint.x} y2={endPoint.y}
+                      stroke="transparent" strokeWidth={12 / zoom} pointerEvents="stroke" style={{ cursor: 'copy' }} onPointerDown={addStop}>
+                      <title>{chromeCopy.gradientAddStop}</title>
+                    </line>
+                    {crossPoint && <line data-testid="gradient-cross-axis" x1={origin.x} y1={origin.y} x2={crossPoint.x} y2={crossPoint.y}
+                      stroke="#0d99ff" strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} pointerEvents="none" />}
                     <circle data-testid="gradient-angle-handle" cx={anglePoint.x} cy={anglePoint.y} r={5 / zoom} fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
                       onPointerDown={(event) => beginMaterial(event, 'gradientAngle', undefined, '调整渐变', gradient.index)}>
                       <title>{chromeCopy.gradientAngle}</title>
                     </circle>
+                    {crossPoint && <circle data-testid="gradient-cross-handle" cx={crossPoint.x} cy={crossPoint.y} r={5 / zoom} fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: 'crosshair' }}
+                      onPointerDown={(event) => beginMaterial(event, 'gradientCross', undefined, '调整渐变椭圆', gradient.index)}>
+                      <title>{chromeCopy.gradientCross}</title>
+                    </circle>}
                     {gradient.paint.stops.map((stop, stopIndex) => {
                       const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset))
                       const active = gradientKeyboardTarget?.nodeId === n.id && gradientKeyboardTarget.paintId === gradient.paint.id &&

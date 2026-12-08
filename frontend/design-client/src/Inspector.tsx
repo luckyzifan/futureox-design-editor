@@ -28,6 +28,7 @@ import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
 import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
+import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
@@ -169,12 +170,14 @@ function PaintEditor({
   maxImagePixels,
   target,
   channel = 'fill',
+  nodeId,
 }: {
   target?: PaintColorTarget
   value: Paint
   onChange: (p: Paint) => void
   maxImagePixels: number
   channel?: 'fill' | 'stroke'
+  nodeId?: string
 }) {
   const { locale, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
@@ -282,7 +285,11 @@ function PaintEditor({
     if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
   }
   return (
-    <div className="paint-editor">
+    <div className="paint-editor" onPointerDownCapture={() => {
+      if (!nodeId || !editor) return
+      if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh')
+        beginGradientCanvasEdit(editor, nodeId, p.id)
+    }}>
       {chooseVideo && <input ref={videoFile} type="file" hidden accept={LOCAL_VIDEO_ACCEPT}
         aria-label={tr('选择视频')} onChange={event => {
           const selected = event.currentTarget.files?.[0]
@@ -1414,6 +1421,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <StylePropertyRow key={p.id} sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
+                nodeId={n.id}
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                 value={p}
                 target={p.kind === 'solid' ? { kind: 'solid-fill', nodeId: n.id, fillId: p.id, fillIndex: i } : undefined}

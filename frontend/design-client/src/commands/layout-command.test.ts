@@ -240,10 +240,23 @@ test.each([['figma', 0], ['sketch', 16]] as const)('inferred %s wrapper respects
     e.autoLayout()
     const frame = e.state.doc.nodes[e.state.selection[0]]
     expect(frame.layout).toMatchObject({ mode: 'horizontal', gap: 40, padding: [padding, padding, padding, padding] })
+    expect(frame.name).toBe(uiMode === 'sketch' ? (interfacePreference.getSnapshot().locale === 'en' ? 'Stack' : '层叠') : '自动布局')
     expect(frame.transform).toEqual([1, 0, 0, 1, 10 - padding, 10 - padding])
     expect(e.state.doc.nodes[a.id].transform).toEqual([1, 0, 0, 1, padding, padding])
     e.undo(); expect(e.state.doc).toEqual(before)
   } finally { e.dispose(); interfacePreference.set({ uiMode: previousMode }) }
+})
+test('Sketch English names a new stack container Stack', () => {
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank(), a = node('rectangle', 10, 10, 30, 20), b = node('rectangle', 80, 10, 40, 20)
+  doc.nodes = { [a.id]: a, [b.id]: b }; doc.pages[0].children = [a.id, b.id]
+  const e = new Editor(doc)
+  try {
+    e.select([a.id, b.id])
+    e.autoLayout()
+    expect(e.state.doc.nodes[e.state.selection[0]].name).toBe('Stack')
+  } finally { e.dispose(); interfacePreference.set({ uiMode: previous.uiMode, locale: previous.locale }) }
 })
 test.each([
   ['horizontal', 0], ['vertical', 0], ['horizontal', 1e-10], ['vertical', 1e-10],
