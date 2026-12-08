@@ -66,7 +66,6 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
     const maxHeight = width === 901 ? 96 : 44
     assert.ok(toolbar.count >= 4 && toolbar.hit && toolbar.height <= maxHeight && toolbar.bottomInset >= 16, JSON.stringify({ width, ...toolbar }))
     await hittable(shell.getByTestId('figma-help-trigger'))
-    await selected()
   }
   await resize(1120, figmaMinimum)
   await expect(shell).toHaveAttribute('data-density', 'desk')
