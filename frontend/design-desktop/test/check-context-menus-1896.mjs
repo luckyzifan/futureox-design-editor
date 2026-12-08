@@ -115,10 +115,10 @@ try {
   const tabMenu = page.locator('.document-tab-menu')
   await expect(tabMenu).toBeVisible()
   const expectedRevealLabel = process.platform === 'darwin'
-    ? '在访达中显示'
+    ? '在访达中显示工作区目录'
     : process.platform === 'win32'
-      ? '在文件资源管理器中显示'
-      : '在文件管理器中显示'
+      ? '在文件资源管理器中显示工作区目录'
+      : '在文件管理器中显示工作区目录'
   await expect(tabMenu.getByRole('menuitem')).toHaveText(['关闭', '关闭其他标签', '重命名', '复制文档', expectedRevealLabel])
   await expect(tabMenu.locator('[data-menu-command="reveal-workspace"]')).toBeEnabled()
   await page.screenshot({ path: path.join(shots, 'figma-tab-menu.png') })

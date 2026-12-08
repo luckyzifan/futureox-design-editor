@@ -142,7 +142,7 @@ test('WorkspaceTabs switches tabs on ⇧⌘[ / ⇧⌘] and adapts reveal label p
   await act(async () => {
     tabRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 16, clientY: 16, button: 2 }))
   })
-  expect(document.querySelector('[data-menu-command="reveal-workspace"]')?.textContent).toBe('Show in File Manager')
+  expect(document.querySelector('[data-menu-command="reveal-workspace"]')?.textContent).toBe('Show workspace folder in File Manager')
 })
 
 test('importWarningText translates FIG, Sketch, and SVG compatibility notes into English without Chinese leaks (#1975)', () => {

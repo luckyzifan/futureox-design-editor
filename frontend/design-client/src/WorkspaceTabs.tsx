@@ -15,9 +15,9 @@ const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
 
 function revealWorkspaceLabel(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
-  if (platform === 'mac') return en ? 'Show in Finder' : '在访达中显示'
-  if (platform === 'windows') return en ? 'Show in File Explorer' : '在文件资源管理器中显示'
-  return en ? 'Show in File Manager' : '在文件管理器中显示'
+  if (platform === 'mac') return en ? 'Show workspace folder in Finder' : '在访达中显示工作区目录'
+  if (platform === 'windows') return en ? 'Show workspace folder in File Explorer' : '在文件资源管理器中显示工作区目录'
+  return en ? 'Show workspace folder in File Manager' : '在文件管理器中显示工作区目录'
 }
 
 function revealWorkspaceError(platform: ReturnType<typeof shortcutPlatform>, en: boolean) {
