@@ -182,7 +182,8 @@ import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextM
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
 import { isAlignmentCommand } from './alignment-availability'
-import { applyEditableNetwork, editableNetwork } from './editable-network'
+import { editablePointNetwork } from './editable-network'
+import { pointNetworkPatch } from './vector-point-corners'
 import {
   PEN_BLUE, PEN_HIT_PX, constrainToAngles, penAffordance, penCurvePath, penHandleMove, penHitsNetwork,
   penPointerDown, popPenPoint, dragBezierHandle, changeCurveModes, explicitCurveMode, pruneCurveModes, anchorModeLabels, SKETCH_CURVE_MODES, type PenDraft,
@@ -2699,7 +2700,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           e.preventDefault()
           if (drag.current || editor.interactionActive || editor.state.busy) return
           const layer = editor.state.doc.nodes[editor.state.selection[0]]
-          const points = layer && editableNetwork(layer, true).vertices
+          const points = layer && editablePointNetwork(layer, true).vertices
           if (!points?.length) return
           const index = points.findIndex(v => v.id === editor.state.editingVertex)
           const step = e.shiftKey ? -1 : 1
@@ -2758,13 +2759,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           editor.update(
             editor.state.selection,
             (n) => {
-              if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
-              if (n.network) {
-                n.network.vertices = n.network.vertices.filter((p) => !vertices.has(p.id))
-                n.network.edges = n.network.edges.filter((e) => !vertices.has(e.from) && !vertices.has(e.to))
-                pruneCurveModes(n.network)
-                if(n.network.filledFaces){const edges=new Set(n.network.edges.map(e=>e.id));n.network.filledFaces=n.network.filledFaces.filter(f=>f.every(id=>edges.has(id)))}
+              const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
+              network.vertices = network.vertices.filter(p => !vertices.has(p.id))
+              network.edges = network.edges.filter(e => !vertices.has(e.from) && !vertices.has(e.to))
+              pruneCurveModes(network)
+              if (network.filledFaces) {
+                const edges = new Set(network.edges.map(edge => edge.id))
+                network.filledFaces = network.filledFaces.filter(face => face.every(id => edges.has(id)))
               }
+              if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
             },
             '删除矢量节点',
           )
@@ -2793,8 +2796,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const dx = e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0
             const dy = e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0
             const delta = { x: inv[0] * dx + inv[2] * dy, y: inv[1] * dx + inv[3] * dy }
-            if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
-            n.network=translateVertices(n.network,vertices,delta)
+            if (n.network) n.network = translateVertices(n.network, vertices, delta)
+            else {
+              const network = translateVertices(editablePointNetwork(n, uiMode === 'sketch'), vertices, delta)
+              Object.assign(n, pointNetworkPatch(n, network))
+            }
           }, '微移矢量节点'))
         } else if (!editor.state.selection.length) {
           // Mac Figma: Arrow and Shift+Arrow with nothing selected do not pan.
@@ -2983,9 +2989,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.sessionGeneration !== session || editor.state.page !== page || editor.state.selection.length !== 1 ||
         editor.topSelection()[0] !== id || !commitCurveModeAllowed()) return
     try {
-      const network = editableNetwork(editor.state.doc.nodes[id], true)
+      const network = editablePointNetwork(editor.state.doc.nodes[id], true)
       if (changeCurveModes(network, vertices, mode))
-        editor.update([id], node => applyEditableNetwork(node, network), '修改矢量锚点类型')
+        editor.update([id], node => Object.assign(node, pointNetworkPatch(node, network)), '修改矢量锚点类型')
     } catch (error) {
       editor.notify(String(error))
     }
@@ -3265,7 +3271,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const penEditable = !!selectedNode && ['line', 'vector', 'rectangle', 'ellipse', 'polygon', 'star'].includes(selectedNode.kind)
       if (!draft && penEditable && editor.topSelection().includes(selectedNode.id)) {
         try {
-          const network = selectedNode.network ? structuredClone(selectedNode.network) : editableNetwork(selectedNode)
+          const network = editablePointNetwork(selectedNode)
           const probe = apply(inverse(worldMatrix(s.doc, selectedNode.id)), vectorPointSnaps(s.snapPixels, e.ctrlKey, s.view.zoom) ? kernelSnapPoint(p) : p)
           const shown = displayedSnapshot?.document.nodes[selectedNode.id]
           const shownVertex = shown?.network && displayedSnapshot
@@ -3493,7 +3499,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       localBox: dragLocal,
       handle,
       ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.current.point}}:{}),
-      node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editableNetwork(s.doc.nodes[nodeId],uiMode === 'sketch') } : {}) } : undefined,
+      node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
       vertex,
       vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
       edge: edgeId,
@@ -4264,7 +4270,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const screen = pointerScreen
       if (screen.x === d.screen.x && screen.y === d.screen.y) {
         const originalNetwork = d.sizes?.[d.node.id]?.network
-        if (editor.state.doc.nodes[d.node.id].network !== originalNetwork)
+        const live = editor.state.doc.nodes[d.node.id]
+        if (live.network !== originalNetwork || d.sampledMovement && d.node.vectorGeometry?.cornerSource)
           editor.preview({ [d.node.id]: { ...d.node, network: originalNetwork } })
         return
       }
@@ -4308,9 +4315,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !e.shiftKey) return
         Object.assign(network, edited)
       }
-      // A real point edit replaces precise render curves, never adds a second
-      // authority. d.node retains the authored curves for return-to-origin.
-      editor.preview({ [n.id]: { network, vectorGeometry: undefined, kind: 'vector', arc: undefined, cornerRadius: undefined } })
+      // The draft has one geometry authority. A rounded straight contour
+      // rebuilds its curves from the moved anchors and retained radii.
+      try {
+        editor.preview({ [n.id]: pointNetworkPatch(n, network) })
+      } catch {
+        editor.notify('此位置无法保留矢量圆角')
+      }
       return
     }
     const duplicateMove = d.kind === 'move' && !d.moveFromAnywhere && e.altKey
@@ -4858,7 +4869,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const vectorNode = useMemo(() => {
     const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
-    try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editableNetwork(n,uiMode === 'sketch') } : null}catch{return null}
+    try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editablePointNetwork(n,uiMode === 'sketch') } : null}catch{return null}
   }, [state.tool, state.selection, state.doc, uiMode])
   const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorDegrees = useMemo(() => vectorNode?.network ? vectorVertexDegrees(vectorNode.network) : undefined, [vectorNode?.network])
@@ -4877,7 +4888,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   useEffect(()=>{
     if(state.tool!=='vector'||state.selection.length!==1||vectorNode)return
     const n=state.doc.nodes[state.selection[0]]
-    if(n?.vectorGeometry){try{editableNetwork(n)}catch(error){editor.set({tool:'select'});editor.notify(String(error))}}
+    if(n?.vectorGeometry){try{editablePointNetwork(n)}catch(error){editor.set({tool:'select'});editor.notify(String(error))}}
   },[state.tool,state.selection,state.doc,vectorNode,editor])
   const widthNode =
     state.tool === 'width' && state.selection.length === 1
@@ -6275,8 +6286,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                         editor.update(
                           [vectorNode.id],
                           (n) => {
-                            if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
-                            splitEdge(n.network!, edge.id)
+                            const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
+                            splitEdge(network, edge.id)
+                            if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
                           },
                           '分割路径段',
                         )
@@ -6288,8 +6300,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                       editor.update(
                         [vectorNode.id],
                         (n) => {
-                          if (!n.network) { n.network = editableNetwork(n, uiMode === 'sketch'); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
-                          splitEdge(n.network!, edge.id)
+                          const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
+                          splitEdge(network, edge.id)
+                          if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
                         },
                         '分割路径段',
                       )
@@ -6390,17 +6403,18 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     editor.update(
                       [vectorNode.id],
                       (n) => {
-                        if (!n.network) { n.network = editableNetwork(n); delete n.vectorGeometry; n.kind = 'vector'; delete n.arc; delete n.cornerRadius }
-                        for (const edge of n.network!.edges) {
+                        const network = n.network ?? editablePointNetwork(n)
+                        for (const edge of network.edges) {
                           if (edge.from === v.id) {
-                            const to = n.network!.vertices.find((p) => p.id === edge.to)!
+                            const to = network.vertices.find((p) => p.id === edge.to)!
                             edge.c1 = lerp(v, to, 0.33)
                           }
                           if (edge.to === v.id) {
-                            const from = n.network!.vertices.find((p) => p.id === edge.from)!
+                            const from = network.vertices.find((p) => p.id === edge.from)!
                             edge.c2 = lerp(v, from, 0.33)
                           }
                         }
+                        if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
                       },
                       '转换为曲线节点',
                     )

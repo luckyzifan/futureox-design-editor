@@ -24,6 +24,7 @@ import { canRotateCopies } from './sketch-rotate-copies'
 import { canFitFrameContents, editableFrameCrop } from './selection-properties'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { canChangeSketchContainer } from './sketch-sections'
+import { isVectorEditableNode } from './vector-editing-depth'
 import { sketchActionCommandLabel } from './tool-registry'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
@@ -236,7 +237,7 @@ const sketchContextOrder: EditorCommand[] = [
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
   'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'ungroup', 'rename', 'create-component', 'detach-instance', 'sketch-detach-all-contents', 'auto-layout', 'remove-auto-layout',
-  'edit-selection', 'select-containing-symbol',
+  'edit-selection', 'set-tool-cut', 'select-containing-symbol',
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
@@ -357,6 +358,9 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const mutable = !disabled && !lockedSelectionIds(editor).length && editor.topSelection().length > 0
     const nested = selection.some(id => parents.get(id) !== editor.state.page)
     const node = editor.state.doc.nodes[selection[0]]
+    if (selection.length === 1 && isVectorEditableNode(node) && editor.topSelection()[0] === node.id)
+      available.set('set-tool-cut', { command: 'set-tool-cut', label: locale === 'en' ? 'Scissors' : '剪刀',
+        group: 'geometry', disabled })
     const add = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) =>
       available.set(command, { command, group, label: locale === 'en' ? en : zh,
         shortcut: shortcutLabel(command, { ...context, uiMode }), disabled: disabled || !allowed })

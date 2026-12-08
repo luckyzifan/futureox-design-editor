@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
-import { editableNetwork } from './editable-network'
+import { editablePointNetwork } from './editable-network'
 import { add, matrixString, sub } from './geometry'
 import type { DesignNode, Matrix, Point } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -54,7 +54,7 @@ export function VectorEditBar({
   const en = locale === 'en'
   const armed = useVectorBranchArmed(editor)
   const stats = useMemo(() => {
-    try { return vectorNetworkStats(editableNetwork(node)) } catch { return null }
+    try { return vectorNetworkStats(editablePointNetwork(node)) } catch { return null }
   }, [node])
   useEffect(() => {
     if (tool !== 'vector') setVectorBranchArmed(editor, false)
