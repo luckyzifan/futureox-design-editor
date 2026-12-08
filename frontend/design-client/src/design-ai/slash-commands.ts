@@ -72,6 +72,18 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
     descriptionEn: 'Inspect local token usage, cache hit rate, cost, and privacy redactions',
   },
   {
+    name: 'lint',
+    aliases: ['audit'],
+    description: '离线执行 WCAG 对比度、字号、点击热区、4px 栅格与反 AI 模板化静态设计审查（零 Token）',
+    descriptionEn: 'Run deterministic offline Craft & WCAG accessibility linter (zero tokens)',
+  },
+  {
+    name: 'jury',
+    aliases: ['critique'],
+    description: '基于静态审查基线启动同会话多角色设计评审（视觉 / 品牌 / 无障碍 / 文案加权评分）',
+    descriptionEn: 'Seed a same-session weighted Design Jury critique from deterministic canvas facts',
+  },
+  {
     name: 'changes',
     aliases: ['diff'],
     description: '打开或查看 AI 对当前画布图层所做的实时变更对比',

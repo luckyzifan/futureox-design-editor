@@ -8,6 +8,48 @@ use serde::{Deserialize, Serialize};
 
 use crate::operations::DesignContext;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CraftRuleId {
+    Typography,
+    Color,
+    LayoutRhythm,
+    Accessibility,
+    AntiAiSlop,
+}
+
+impl CraftRuleId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Typography => "typography",
+            Self::Color => "color",
+            Self::LayoutRhythm => "layout-rhythm",
+            Self::Accessibility => "accessibility-baseline",
+            Self::AntiAiSlop => "anti-ai-slop",
+        }
+    }
+
+    pub fn guide(self) -> &'static str {
+        match self {
+            Self::Typography => {
+                "字阶工艺：正文 >= 14px、辅助说明 >= 12px，全页控制在 4–5 个清晰字阶，标题适度收紧字距。"
+            }
+            Self::Color => {
+                "色彩工艺：保持中性背景梯度与单一主强调色，若文档已有变量优先复用，避免高饱和渐变抢占内容。"
+            }
+            Self::LayoutRhythm => {
+                "栅格节奏：间距、内边距与圆角对齐 4px/8px 基准，且卡片内边距不超过卡片间距。"
+            }
+            Self::Accessibility => {
+                "无障碍基线：正文对比度 >= 4.5:1（大字 >= 3.0:1），桌面可点击控件高度 >= 28px，不靠纯色表达状态。"
+            }
+            Self::AntiAiSlop => {
+                "反模板化：禁止使用默认 Tailwind 蓝紫渐变套壳、用 Emoji 充当 UI 图标或输出 Lorem Ipsum/Acme 占位文案。"
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SkillId {
@@ -28,6 +70,30 @@ impl SkillId {
             Self::Style => "style",
             Self::Critique => "critique",
             Self::Iterate => "iterate",
+        }
+    }
+
+    /// Universal 4th-axis craft rules scoped strictly to each skill so unused
+    /// guidelines do not bloat prompt context.
+    pub fn craft_rules(self) -> &'static [CraftRuleId] {
+        match self {
+            Self::OneClickGenerate | Self::Iterate => &[
+                CraftRuleId::Typography,
+                CraftRuleId::Color,
+                CraftRuleId::LayoutRhythm,
+                CraftRuleId::Accessibility,
+                CraftRuleId::AntiAiSlop,
+            ],
+            Self::DetailAdjust => &[CraftRuleId::Typography, CraftRuleId::Accessibility],
+            Self::Layout => &[CraftRuleId::LayoutRhythm],
+            Self::Style => &[CraftRuleId::Color, CraftRuleId::Accessibility, CraftRuleId::AntiAiSlop],
+            Self::Critique => &[
+                CraftRuleId::Typography,
+                CraftRuleId::Color,
+                CraftRuleId::LayoutRhythm,
+                CraftRuleId::Accessibility,
+                CraftRuleId::AntiAiSlop,
+            ],
         }
     }
 
@@ -64,6 +130,27 @@ pub fn default_skills() -> &'static [SkillId] {
         SkillId::Critique,
         SkillId::Iterate,
     ]
+}
+
+/// Compose deduplicated universal Craft rules for the active skill set.
+pub fn craft_guidance_for(skills: &[SkillId]) -> String {
+    let mut seen = Vec::new();
+    for skill in skills {
+        for &rule in skill.craft_rules() {
+            if !seen.contains(&rule) {
+                seen.push(rule);
+            }
+        }
+    }
+    if seen.is_empty() {
+        return String::new();
+    }
+    let lines = seen
+        .into_iter()
+        .map(|rule| format!("- [{}] {}", rule.as_str(), rule.guide()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("通用设计工艺基线：\n{lines}")
 }
 
 /// Pick skills from the latest utterance, earlier turns, then the page the
@@ -208,5 +295,19 @@ mod tests {
         assert!(!skills.contains(&SkillId::OneClickGenerate));
         let empty = route_skills("改一下", "", &DesignContext::default());
         assert_eq!(empty, vec![SkillId::OneClickGenerate]);
+    }
+
+    #[test]
+    fn craft_guidance_is_scoped_and_deduplicated_per_skill() {
+        assert_eq!(craft_guidance_for(&[]), "");
+
+        let layout_only = craft_guidance_for(&[SkillId::Layout]);
+        assert!(layout_only.contains("[layout-rhythm]"));
+        assert!(!layout_only.contains("[anti-ai-slop]"));
+
+        let combined = craft_guidance_for(&[SkillId::OneClickGenerate, SkillId::Style, SkillId::Critique]);
+        assert_eq!(combined.matches("[color]").count(), 1);
+        assert_eq!(combined.matches("[accessibility-baseline]").count(), 1);
+        assert_eq!(combined.matches("[anti-ai-slop]").count(), 1);
     }
 }

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::items::TurnItem;
 use crate::operations::DesignContext;
 use crate::providers::{anthropic_url, chat_url, tool_schema, Provider, ProviderKind, Wire};
-use crate::skills::{route_skills, SkillId};
+use crate::skills::{craft_guidance_for, route_skills, SkillId};
 
 #[derive(Debug, Clone)]
 pub struct ToolCall {
@@ -103,10 +103,12 @@ pub async fn remote_turn(http: &reqwest::Client, provider: &Provider, latest: &s
     if provider.kind == ProviderKind::Local || provider.base_url.is_empty() {
         return Err(ProviderFailure::not_configured());
     }
+    let craft = craft_guidance_for(skills);
     let system = format!(
-        "你是 Futureox 的页面设计助手。只回答和修改设计：页面、画板、文字、颜色、字体、布局。不要写程序，不要建议代码。技能已经按这段对话选好：{}。\n{}\n{}",
+        "你是 Futureox 的页面设计助手。只回答和修改设计：页面、画板、文字、颜色、字体、布局。不要写程序，不要建议代码。技能已经按这段对话选好：{}。\n{}\n{}\n{}",
         skills.iter().map(|skill| skill.as_str()).collect::<Vec<_>>().join(", "),
         skills.iter().map(|skill| skill.guide()).collect::<Vec<_>>().join("\n"),
+        craft,
         design_context_text(ctx)
     );
     let _ = latest;

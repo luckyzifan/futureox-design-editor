@@ -9,6 +9,50 @@ import path from 'node:path'
 const MAX_SKILL_BYTES = 64 * 1024
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 
+export const CRAFT_RULE_SLUGS = Object.freeze([
+  'typography',
+  'color',
+  'layout-rhythm',
+  'accessibility-baseline',
+  'state-coverage',
+  'anti-ai-slop',
+])
+
+export const CRAFT_SECTIONS = Object.freeze({
+  typography: 'Typography: maintain <= 5 type steps (>=1.25x ratio), >=14px body / >=12px caption floors, tight display tracking, tabular numerals.',
+  color: 'Color: bind fills/strokes to document color variables when present, keep a 3-tier neutral ladder, and avoid raw #808080 gray over tinted surfaces.',
+  'layout-rhythm': 'Layout Rhythm: snap Auto Layout gap/padding/radii to 4px increments and keep inner padding <= outer spacing.',
+  'accessibility-baseline': 'Accessibility: enforce WCAG 2.1 AA contrast (>=4.5:1 normal, >=3.0:1 large), >=28px desktop / >=44px mobile hit targets, never color-only status.',
+  'state-coverage': 'State Coverage: specify Default/Hover/Pressed/Focus/Disabled plus empty, loading, error, and truncation states.',
+  'anti-ai-slop': 'Anti-AI-Slop: avoid generic Tailwind indigo-purple gradients, emoji-as-UI-iconography, and placeholder Lorem Ipsum / Acme copy.',
+})
+
+const CRAFT_SLUG_SET = new Set(CRAFT_RULE_SLUGS)
+
+export function resolveCraftSections(slugs) {
+  if (!Array.isArray(slugs)) throw new TypeError('craft slugs must be an array')
+  const seen = new Set()
+  const out = []
+  for (const raw of slugs) {
+    const slug = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+    if (!CRAFT_SLUG_SET.has(slug)) {
+      const err = new Error(`不支持的 Craft 规则分组：${String(raw)}`)
+      err.code = 'SKILL_INVALID_CRAFT'
+      throw err
+    }
+    if (seen.has(slug)) continue
+    seen.add(slug)
+    out.push({ slug, guidance: CRAFT_SECTIONS[slug] })
+  }
+  return out
+}
+
+export function composeCraftPrompt(slugs) {
+  const sections = resolveCraftSections(slugs)
+  if (sections.length === 0) return ''
+  return `## Craft Guidelines\n${sections.map(s => `- [${s.slug}] ${s.guidance}`).join('\n')}`
+}
+
 const fail = (error, code = error?.code || 'SKILLS') => ({
   status: 'error',
   code: typeof code === 'string' && code ? code : 'SKILLS',
@@ -20,6 +64,7 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     name: 'design-system-audit',
     title: '设计系统一致性审查',
     description: '审查当前页面或选中图层的颜色变量、字体层级、圆角与间距规范，定位硬编码样式并给出可执行替换建议。',
+    craft: Object.freeze(['color', 'typography', 'layout-rhythm', 'accessibility-baseline']),
     builtin: true,
     body: `# Design System Audit
 
@@ -35,6 +80,7 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     name: 'landing-page-craft',
     title: '高保真落地页设计搭建',
     description: '从零创建结构完整、自动布局规范的现代产品落地页（导航栏、Hero、核心卖点、数据证明、CTA 与页脚），并在完成后截图自检。',
+    craft: Object.freeze(['typography', 'color', 'layout-rhythm', 'anti-ai-slop']),
     builtin: true,
     body: `# Landing Page Craft
 
@@ -49,6 +95,7 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     name: 'component-spec',
     title: '组件规范与状态矩阵',
     description: '为选中组件或交互模块生成 Default / Hover / Active / Disabled 状态变体与尺寸规格标注。',
+    craft: Object.freeze(['state-coverage', 'layout-rhythm', 'accessibility-baseline']),
     builtin: true,
     body: `# Component Spec & Variants
 
@@ -61,6 +108,7 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     name: 'accessibility-contrast',
     title: '无障碍对比度与可读性检查',
     description: '检查选中区域或整页的 WCAG AA/AAA 对比度、最小字号、触控点击热区尺寸，并可一键修复。',
+    craft: Object.freeze(['accessibility-baseline', 'typography', 'color']),
     builtin: true,
     body: `# Accessibility & Contrast Audit
 
@@ -73,6 +121,7 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
     name: 'figma-mcp-workflow',
     title: 'MCP 多步读改验工作流',
     description: '标准读-改-截图验证闭环：先读取真实画布与变量，再用批量操作原子写入，最后截图复核质量。',
+    craft: Object.freeze(['layout-rhythm', 'anti-ai-slop']),
     builtin: true,
     body: `# Read → Edit → Verify MCP Workflow
 
@@ -82,11 +131,21 @@ export const BUILTIN_DESIGN_SKILLS = Object.freeze([
   },
 ])
 
+function parseCraftList(raw) {
+  const cleaned = String(raw || '').trim().replace(/^\[/, '').replace(/\]$/, '')
+  if (!cleaned) return []
+  return cleaned
+    .split(',')
+    .map(token => token.trim().replace(/^['"]|['"]$/g, '').toLowerCase())
+    .filter(Boolean)
+}
+
 export function parseSkillMarkdown(raw, fallbackName = '') {
   const text = String(raw || '').replace(/^\uFEFF/, '')
   let name = fallbackName
   let title = ''
   let description = ''
+  let craft = []
   let body = text.trim()
 
   const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text)
@@ -101,13 +160,14 @@ export function parseSkillMarkdown(raw, fallbackName = '') {
       if (key === 'name' && val) name = val
       else if (key === 'title' && val) title = val
       else if (key === 'description' && val) description = val
+      else if (key === 'craft') craft = parseCraftList(m[2])
     }
   }
   if (!description) {
     const firstLine = body.split(/\r?\n/).find(l => l.trim() && !l.trim().startsWith('#')) || ''
     description = firstLine.trim().slice(0, 160)
   }
-  return { name: name || fallbackName, title: title || name || fallbackName, description, body }
+  return { name: name || fallbackName, title: title || name || fallbackName, description, craft, body }
 }
 
 export function createDesignSkillsHost({ skillsDir } = {}) {
@@ -135,6 +195,7 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
         name: ent.name,
         title: parsed.title,
         description: parsed.description,
+        craft: parsed.craft,
         body: parsed.body,
         builtin: false,
       })
@@ -160,6 +221,7 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
             name: s.name,
             title: s.title,
             description: s.description,
+            craft: [...(s.craft || [])],
             builtin: s.builtin,
             enabled: !disabledSet.has(s.name),
           })),
@@ -175,12 +237,16 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
         const list = await allSkills()
         const found = list.find(s => s.name === name)
         if (!found) return fail(new Error(`未找到技能：${name}`), 'SKILL_NOT_FOUND')
+        const craftSlugs = [...(found.craft || [])]
+        const craftPrompt = composeCraftPrompt(craftSlugs)
         return {
           status: 'ok',
           skill: {
             name: found.name,
             title: found.title,
             description: found.description,
+            craft: craftSlugs,
+            craftPrompt,
             builtin: found.builtin,
             enabled: !disabledSet.has(found.name),
             body: found.body,
@@ -201,15 +267,18 @@ export function createDesignSkillsHost({ skillsDir } = {}) {
         }
         const title = String(value?.title || slug).trim().slice(0, 80)
         const description = String(value?.description || '').trim().slice(0, 240)
+        const rawCraft = value?.craft === undefined ? [] : value.craft
+        const resolvedCraft = resolveCraftSections(rawCraft).map(s => s.slug)
         const body = String(value?.body || '').trim()
         if (!body || Buffer.byteLength(body, 'utf8') > MAX_SKILL_BYTES) {
           return fail(new Error('技能内容不能为空且不超过 64 KiB'), 'SKILL_INVALID')
         }
-        const content = `---\nname: ${slug}\ntitle: ${title}\ndescription: ${description}\n---\n\n${body}\n`
+        const craftLine = resolvedCraft.length > 0 ? `\ncraft: [${resolvedCraft.join(', ')}]` : ''
+        const content = `---\nname: ${slug}\ntitle: ${title}\ndescription: ${description}${craftLine}\n---\n\n${body}\n`
         const targetDir = path.join(dir, slug)
         await mkdir(targetDir, { recursive: true })
         await writeFile(path.join(targetDir, 'SKILL.md'), content, 'utf8')
-        return { status: 'ok', name: slug }
+        return { status: 'ok', name: slug, craft: resolvedCraft }
       } catch (err) {
         return fail(err)
       }

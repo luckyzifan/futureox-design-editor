@@ -145,6 +145,38 @@ test('skills-host exposes built-in design skills and manages custom SKILL.md saf
     assert.equal(removed.status, 'ok')
     const builtinRemove = await host.remove({ name: 'design-system-audit' })
     assert.equal(builtinRemove.status, 'error')
+
+    // 4th-axis Craft frontmatter composition & fail-closed validation
+    const builtinLoaded = await host.load({ name: 'landing-page-craft' })
+    assert.equal(builtinLoaded.status, 'ok')
+    assert.deepEqual(builtinLoaded.skill.craft, ['typography', 'color', 'layout-rhythm', 'anti-ai-slop'])
+    assert.match(builtinLoaded.skill.craftPrompt, /Anti-AI-Slop/)
+
+    const craftedSave = await host.save({
+      name: 'crafted-card',
+      title: '精致卡片规范',
+      description: '显式组合 typography 与 accessibility-baseline',
+      craft: ['typography', 'accessibility-baseline'],
+      body: '# Crafted Card\n\n使用清晰字阶与高对比度。',
+    })
+    assert.equal(craftedSave.status, 'ok')
+    assert.deepEqual(craftedSave.craft, ['typography', 'accessibility-baseline'])
+    const craftedLoad = await host.load({ name: 'crafted-card' })
+    assert.equal(craftedLoad.status, 'ok')
+    assert.deepEqual(craftedLoad.skill.craft, ['typography', 'accessibility-baseline'])
+    assert.match(craftedLoad.skill.craftPrompt, /WCAG 2\.1 AA/)
+    assert.doesNotMatch(craftedLoad.skill.craftPrompt, /Anti-AI-Slop/)
+
+    // Unknown craft slug must fail closed without writing SKILL.md
+    const invalidCraft = await host.save({
+      name: 'bad-craft-skill',
+      title: '非法规则',
+      description: '包含未知 craft 分组',
+      craft: ['typography', 'unknown-craft-axis'],
+      body: '# Bad Craft',
+    })
+    assert.equal(invalidCraft.status, 'error')
+    assert.equal(invalidCraft.code, 'SKILL_INVALID_CRAFT')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
