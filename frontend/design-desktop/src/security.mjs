@@ -118,7 +118,12 @@ export function resultError(error) {
       'The local Rust backend is unavailable. Your canvas remains open; restart the app to recover the last snapshot.',
     BACKEND_TIMEOUT:
       'The local backend did not finish in time. Verify the file before trying again.',
-    INVALID_DOCUMENT: 'The file is not a supported, valid futureox-desgin document.',
+    INVALID_DOCUMENT: 'The file is not a supported, valid Futureox Design document.',
+    INVALID_PATH: 'The selected file path is invalid or cannot be opened. The current canvas has been preserved.',
+    NOT_FOUND: 'The selected file could not be found. The current canvas has been preserved.',
+    ENOENT: 'The selected file could not be found. The current canvas has been preserved.',
+    EACCES: 'The selected file could not be read due to file permissions. The current canvas has been preserved.',
+    UNSUPPORTED_FORMAT: 'Unsupported file format. Choose a .fd, .sketch, .fig, .svg, .pdf, .json, or image file.',
     DOCUMENT_RESOURCE_LIMIT: 'This document needs more working memory than this session can safely admit. Stored bytes and the current canvas are preserved.',
     DOCUMENT_TOO_LARGE: 'This document exceeds the current working-memory allowance. Stored bytes and the current canvas are preserved.',
     TOO_LARGE: 'The document exceeds the available working-memory allowance. Close other documents or use a machine with more memory.',

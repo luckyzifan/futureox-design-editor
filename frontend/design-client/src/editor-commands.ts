@@ -206,6 +206,26 @@ export function selectionCameraBox(editor: Editor): Bounds | undefined {
   return finiteBox(direct) ? direct : finiteBox(sceneBox) ? sceneBox : undefined
 }
 // The Ghent toolbar floats over the canvas. Center in the unobscured area.
+function pageCameraBox(editor: Editor): Bounds | undefined {
+  const entries = editor.entries().filter(entry => entry.depth === 0)
+  if (!entries.length) return undefined
+  const box = unionBounds(entries.map(entry => entry.bounds))
+  return finiteBox(box) ? box : undefined
+}
+function boundsVisibleInViewport(
+  box: Bounds,
+  view: { x: number; y: number; zoom: number },
+  width: number,
+  height: number,
+  inset: number,
+): boolean {
+  const left = box.x * view.zoom + view.x
+  const right = (box.x + box.width) * view.zoom + view.x
+  const top = box.y * view.zoom + view.y
+  const bottom = (box.y + box.height) * view.zoom + view.y
+  const margin = Math.min(24, width * 0.1, Math.max(0, height - inset) * 0.1)
+  return right > margin && left < width - margin && bottom > inset + margin && top < height - margin
+}
 function sketchToolbarInset(mode: UiMode) {
   if (mode !== 'sketch' || typeof document === 'undefined') return 0
   const canvas = document.querySelector('[data-testid="canvas"]')
@@ -517,15 +537,38 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (command.startsWith('zoom-')) {
+      if (editor.interactionActive) return
       const host = document.querySelector('[data-testid=canvas]'), width = host?.clientWidth || 800, height = host?.clientHeight || 600
       // Land any parked wheel camera first: computing from the committed view
       // would let the next rAF commit roll this command's zoom back.
       const view = editor.flushPendingView()
+      const uiMode = interfacePreference.getSnapshot().uiMode
       if (command === 'zoom-fit' || command === 'zoom-selection') {
-        fitEditorCamera(editor, { width, height }, command === 'zoom-selection', interfacePreference.getSnapshot().uiMode)
+        fitEditorCamera(editor, { width, height }, command === 'zoom-selection', uiMode)
       } else {
-        const anchor = options.zoomAnchor && Number.isFinite(options.zoomAnchor.x) && Number.isFinite(options.zoomAnchor.y) ? options.zoomAnchor : { x: width / 2, y: height / 2 }
-        editor.setViewFromCommand(zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1), anchor))
+        const hasExplicitAnchor = Boolean(options.zoomAnchor && Number.isFinite(options.zoomAnchor.x) && Number.isFinite(options.zoomAnchor.y))
+        const inset = sketchToolbarInset(uiMode)
+        const selectionBox = !hasExplicitAnchor ? selectionCameraBox(editor) : undefined
+        const targetBox = command === 'zoom-100' && !hasExplicitAnchor ? (selectionBox ?? pageCameraBox(editor)) : undefined
+        const anchor = hasExplicitAnchor
+          ? options.zoomAnchor!
+          : (() => {
+            if (command !== 'zoom-100' && selectionBox && boundsVisibleInViewport(selectionBox, view, width, height, inset)) {
+              const cx = (selectionBox.x + selectionBox.width / 2) * view.zoom + view.x
+              const cy = (selectionBox.y + selectionBox.height / 2) * view.zoom + view.y
+              return { x: Math.max(0, Math.min(width, cx)), y: Math.max(inset, Math.min(height, cy)) }
+            }
+            return { x: width / 2, y: (inset + height) / 2 }
+          })()
+        let next = zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1), anchor)
+        if (command === 'zoom-100' && targetBox && !boundsVisibleInViewport(targetBox, next, width, height, inset)) {
+          next = {
+            zoom: 1,
+            x: width / 2 - (targetBox.x + targetBox.width / 2),
+            y: (inset + height) / 2 - (targetBox.y + targetBox.height / 2),
+          }
+        }
+        editor.setViewFromCommand(next)
       }
       return
     }
