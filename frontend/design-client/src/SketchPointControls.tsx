@@ -5,10 +5,13 @@ import { apply, inverse, multiply, worldMatrix } from './geometry'
 import { editableNetwork, applyEditableNetwork } from './editable-network'
 import { changeCurveModes, explicitCurveMode, SKETCH_CURVE_MODES, anchorModeLabels } from './pen-geometry'
 import { NumberField } from './fields'
+import { UnitNumberField } from './UnitNumberField'
 import { translateVertices } from './utility-tools'
 import { commitPendingEdits } from './pending-edits'
 import { sketchFrameDistance } from './sketch-frame-distance'
 import { usePropertyText } from './property-interface-messages'
+import { vectorNetworkStats, vertexDegree } from './vector-editing-depth'
+import { edit_vector_corners_json } from './generated/design-kernel/design_kernel'
 
 function PointGlyph({ mode }: { mode: CurveMode }) {
   return <svg width="21" height="19" viewBox="0 0 22 20" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden>
@@ -43,8 +46,19 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
     const next = applyEdit(structuredClone(network!))
     if (next) editor.update([node.id], n => applyEditableNetwork(n,next), label)
   }
+  const stats = vectorNetworkStats(network)
+  const singleDegree = points.length === 1 ? vertexDegree(network, points[0].id) : 0
+  const cornerSource = node.vectorGeometry?.cornerSource
+  const cornerIndex = points.length === 1 && cornerSource
+    ? cornerSource.network.vertices.findIndex(vertex => vertex.id === points[0].id) : -1
+  const cornerScale = cornerIndex >= 0 && cornerSource ? Math.min(...cornerSource.scale) : 1
   return <section className="sketch-point-controls" data-testid="sketch-point-controls">
-    {position && <><h4>{en ? 'Position' : '位置'}</h4>
+    <div className="vector-network-summary" data-testid="vector-network-summary">
+      <span>{en ? `${stats.vertexCount} vertices · ${stats.edgeCount} edges` : `${stats.vertexCount} 顶点 · ${stats.edgeCount} 边`}</span>
+      {stats.hubVertexIds.length > 0 && <span className="vector-hub-badge" data-testid="vector-hub-badge">{en ? `${stats.hubVertexIds.length} branch hubs` : `${stats.hubVertexIds.length} 处分叉`}</span>}
+      {stats.filledFaceCount > 0 && <span>{en ? `${stats.filledFaceCount} filled faces` : `${stats.filledFaceCount} 个填色面`}</span>}
+    </div>
+    {position && <><h4>{en ? 'Position' : '位置'}{singleDegree >= 3 && <span className="vector-degree-chip" data-testid="vector-degree-chip">{en ? `${singleDegree} edges` : `${singleDegree} 条边`}</span>}</h4>
       <div className="field-grid">
         {(['x','y'] as const).map(axis => <NumberField key={axis} historyLabel="微移矢量节点" unit="length"
           label={axis.toUpperCase()} value={position[axis]} onChange={value => {
@@ -77,6 +91,30 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
           <PointGlyph mode={mode}/>
         </button>
       })}
+    </div>
+    {cornerIndex >= 0 && cornerSource && cornerScale > 0 && (
+      <UnitNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
+        unit="length" unitScale={cornerScale} value={cornerSource.radii[cornerIndex]} min={0} max={1e7}
+        onChange={value => {
+          if (!enabled) return
+          editor.update([node.id], target => {
+            const geometry = target.vectorGeometry
+            const current = geometry?.cornerSource
+            if (!geometry || !current || cornerIndex >= current.radii.length) return
+            const radii = current.radii.map((old, index) => index === cornerIndex ? value : old)
+            target.vectorGeometry = JSON.parse(edit_vector_corners_json(
+              JSON.stringify(geometry), Float64Array.from(radii), current.smoothing,
+            ))
+          }, '修改矢量圆角')
+        }} />
+    )}
+    <div className="vector-quick-tools">
+      <button type="button" data-testid="vector-tool-paint" disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: 'paint-bucket' }) }}>
+        {en ? 'Paint Bucket' : '油漆桶填面'}
+      </button>
+      <button type="button" data-testid="vector-tool-scissors" disabled={!enabled} onClick={() => { if (commitPendingEdits(editor)) editor.set({ tool: 'cut' }) }}>
+        {en ? 'Scissors' : '剪刀剪断'}
+      </button>
     </div>
   </section>
 }
