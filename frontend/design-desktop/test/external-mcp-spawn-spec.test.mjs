@@ -25,10 +25,10 @@ test('win32 resolves a bare npx name to its .cmd shim and launches it through Co
     assert.equal(spec.viaComSpec, true)
     assert.equal(spec.windowsVerbatimArguments, true)
     assert.equal(spec.windowsHide, true)
-    assert.deepEqual(spec.args.slice(0, 3), ['/d', '/s', '/c'])
-    assert.equal(spec.args.length, 4)
+    assert.deepEqual(spec.args.slice(0, 4), ['/d', '/v:off', '/s', '/c'])
+    assert.equal(spec.args.length, 5)
     // One pair of quotes around the whole /s /c line, one pair per token.
-    assert.equal(spec.args[3], `""${path.win32.join(dir, 'npx.cmd')}" "-y" "@scope/server@1.0.0""`)
+    assert.equal(spec.args[4], `""${path.win32.join(dir, 'npx.cmd')}" "-y" "@scope/server@1.0.0""`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -40,7 +40,7 @@ test('win32 keeps an argument containing spaces inside one quoted token', async 
     env: { ComSpec: COMSPEC },
   })
   assert.equal(spec.command, COMSPEC)
-  assert.equal(spec.args[3], '""C:\\Tool Space\\mcp shim.cmd" "--config" "C:\\My Files\\mcp config.json""')
+  assert.equal(spec.args[4], '""C:\\Tool Space\\mcp shim.cmd" "--config" "C:\\My Files\\mcp config.json""')
 })
 
 test('win32 prefers an .exe over a shim and spawns it directly', async () => {

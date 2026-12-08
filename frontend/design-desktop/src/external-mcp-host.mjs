@@ -193,7 +193,11 @@ function quoteCmdToken(value) {
  * scripts), so those go through ComSpec with windowsVerbatimArguments and a
  * fully quoted line; everything else is spawned directly as before.
  */
-export function resolveSpawnSpec(command, args = [], { platform = process.platform, env = process.env } = {}) {
+export function resolveSpawnSpec(command, args = [], {
+  platform = process.platform,
+  env = process.env,
+  comspec = envValue(env, 'ComSpec') || 'cmd.exe',
+} = {}) {
   const tokens = [String(command ?? ''), ...(Array.isArray(args) ? args : []).map(value => String(value))]
   if (platform !== 'win32') {
     return { command: tokens[0], args: tokens.slice(1), windowsHide: true, windowsVerbatimArguments: false, viaComSpec: false }
@@ -205,7 +209,6 @@ export function resolveSpawnSpec(command, args = [], { platform = process.platfo
   if (!BATCH_SCRIPT_RE.test(resolved)) {
     return { command: resolved, args: tokens.slice(1), windowsHide: true, windowsVerbatimArguments: false, viaComSpec: false }
   }
-  const comspec = envValue(env, 'ComSpec') || process.env.ComSpec || 'cmd.exe'
   let line
   try {
     line = [resolved, ...tokens.slice(1)].map(quoteCmdToken).join(' ')
@@ -214,7 +217,7 @@ export function resolveSpawnSpec(command, args = [], { platform = process.platfo
   }
   // `/s` strips the outer pair of quotes, leaving the individually quoted argv
   // for cmd's parser so arguments containing spaces stay one token.
-  return { command: comspec, args: ['/d', '/s', '/c', `"${line}"`], windowsHide: true, windowsVerbatimArguments: true, viaComSpec: true }
+  return { command: comspec, args: ['/d', '/v:off', '/s', '/c', `"${line}"`], windowsHide: true, windowsVerbatimArguments: true, viaComSpec: true }
 }
 
 function createStdioClient(entry, baseEnv = process.env, platform = process.platform) {
@@ -260,7 +263,9 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
   return {
     async connect() {
       const childEnv = { ...baseEnv, ...(entry.env || {}) }
-      const plan = resolveSpawnSpec(entry.command, entry.args || [], { platform, env: childEnv })
+      const plan = resolveSpawnSpec(entry.command, entry.args || [], {
+        platform, env: childEnv, comspec: envValue(baseEnv, 'ComSpec') || 'cmd.exe',
+      })
       proc = spawn(plan.command, plan.args, {
         env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -270,7 +275,10 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
       let stderr = ''
       proc.on('error', err => {
         closed = true
-        rejectAll(new Error(`无法启动 MCP ${entry.name}（${entry.command}）: ${err.message}${stderr ? `: ${stderr}` : ''}`))
+        const detail = platform === 'win32'
+          ? `${entry.name}（${entry.command}）: ${err.message}${stderr ? `: ${stderr}` : ''}`
+          : `${entry.name}: ${err.message}`
+        rejectAll(new Error(`无法启动 MCP ${detail}`))
       })
       proc.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-600) })
       proc.stdout?.on('data', chunk => {
@@ -316,8 +324,14 @@ function createStdioClient(entry, baseEnv = process.env, platform = process.plat
       if (target && target.exitCode == null && target.signalCode == null) {
         // A shim launched through ComSpec makes cmd.exe the direct child only;
         // the server itself is a grandchild, so terminate the tree on Windows.
-        if (platform === 'win32' && Number.isInteger(target.pid)) void killProcessTree(target.pid).catch(() => {})
-        try { target.kill() } catch {}
+        const killChild = () => {
+          if (target.exitCode == null && target.signalCode == null) {
+            try { target.kill() } catch {}
+          }
+        }
+        if (platform === 'win32' && Number.isInteger(target.pid)) {
+          void killProcessTree(target.pid).then(killChild, killChild)
+        } else killChild()
       }
     },
   }
