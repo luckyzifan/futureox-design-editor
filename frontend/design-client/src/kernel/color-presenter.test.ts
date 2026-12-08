@@ -6,11 +6,12 @@ afterEach(() => vi.unstubAllGlobals())
 type FakeConfiguration = Record<string, unknown>
 
 function fakeCanvas(
-  request: { actual?: FakeConfiguration; missing?: boolean; contextMissing?: boolean },
+  request: { actual?: FakeConfiguration; missing?: boolean; contextMissing?: boolean; configureThrows?: boolean },
 ) {
   const calls: FakeConfiguration[] = []
   const context = {
     configure(value: FakeConfiguration) {
+      if (request.configureThrows) throw new TypeError('unsupported configuration')
       calls.push(value)
     },
     getConfiguration() {
@@ -88,6 +89,9 @@ test('an opaque or missing surface configuration is rejected, not assumed', asyn
 
   const noSurface = fakeCanvas({ contextMissing: true })
   await expect(ColorPresenter.create(noSurface.canvas)).rejects.toMatchObject({ code: 'surface-unavailable' })
+
+  const rejected = fakeCanvas({ configureThrows: true })
+  await expect(ColorPresenter.create(rejected.canvas)).rejects.toMatchObject({ code: 'configure-rejected' })
 })
 
 test('absent WebGPU or adapters report their own codes so the renderer can fall back to SDR', async () => {

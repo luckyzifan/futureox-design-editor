@@ -35,15 +35,19 @@ export class ColorPresenter {
   }
   private configure() {
     const toneMapping = this.hdr ? 'extended' : 'standard'
-    this.context.configure({
-      device: this.device,
-      format: 'rgba16float',
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
-      alphaMode: 'premultiplied',
-      colorSpace: this.space,
-      toneMapping: { mode: toneMapping },
-    })
+    try {
+      this.context.configure({
+        device: this.device,
+        format: 'rgba16float',
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+        alphaMode: 'premultiplied',
+        colorSpace: this.space,
+        toneMapping: { mode: toneMapping },
+      })
+    } catch {
+      throw new FloatDisplayError('浏览器拒绝浮点显示配置', 'configure-rejected')
+    }
     const mismatch = floatCanvasConfigurationMismatch(
       this.context.getConfiguration(),
       floatCanvasExpectation(this.space, toneMapping),

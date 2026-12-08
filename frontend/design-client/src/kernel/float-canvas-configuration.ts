@@ -14,7 +14,7 @@ export type FloatCanvasExpectation = Readonly<{
 /** Structured display failures. The code crosses the Surface boundary without
  * carrying document content, node ids or paths. */
 export type FloatDisplayFailure = FloatCanvasMismatch | 'webgpu-unavailable' | 'adapter-unavailable' |
-  'surface-unavailable' | 'device-lost'
+  'surface-unavailable' | 'configure-rejected' | 'device-lost'
 export class FloatDisplayError extends Error {
   constructor(message: string, readonly code: FloatDisplayFailure) {
     super(message)
