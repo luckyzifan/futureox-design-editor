@@ -1,0 +1,53 @@
+{
+  "family": "Mulish",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/mulish",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/mulish/OFL.txt",
+      "bytes": 4385,
+      "sha1": "39a6bfba3ed425138ba450e7da8d28be4c01a1c7",
+      "sha256": "097e9ac414d9251c8580c073a13f8899798c66db746de60662148789ca693f19"
+    },
+    {
+      "file": "Mulish-Variable.ttf",
+      "upstreamFile": "Mulish[wght].ttf",
+      "style": "Regular",
+      "postscript": "Mulish-ExtraLight",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200,
+          200,
+          1000
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/mulish/Mulish%5Bwght%5D.ttf",
+      "bytes": 211988,
+      "sha1": "5345ed552b99de1690864fd4e69b886d4a03ed03",
+      "sha256": "00f1105796291a2fdda117a0fc7f25d8e68f8010cdbb34a411f60b3bd57717ac"
+    },
+    {
+      "file": "Mulish-Italic.ttf",
+      "upstreamFile": "Mulish-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Mulish-ExtraLightItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200,
+          200,
+          1000
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/mulish/Mulish-Italic%5Bwght%5D.ttf",
+      "bytes": 219548,
+      "sha1": "1cb3c48b64e5bec9f8a9044603608784d8a58dad",
+      "sha256": "4f4d5f97b530500232d9d487101b8283840168dcfe7b8b9a285af65f0fa8aaab"
+    }
+  ]
+}

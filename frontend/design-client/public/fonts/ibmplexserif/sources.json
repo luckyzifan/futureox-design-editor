@@ -1,0 +1,85 @@
+{
+  "family": "IBM Plex Serif",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/OFL.txt",
+      "bytes": 4456,
+      "sha1": "0ae1afdcc6d9bc8ed3195c89cbcba5fcd3dda1db",
+      "sha256": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+    },
+    {
+      "file": "IBMPlexSerif-Light.ttf",
+      "upstreamFile": "IBMPlexSerif-Light.ttf",
+      "style": "Light",
+      "postscript": "IBMPlexSerif-Light",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-Light.ttf",
+      "bytes": 162748,
+      "sha1": "f195b1c868d1a7ce9b1432dc3e16c6673d98e4d1",
+      "sha256": "698bad1d5e52004cb1d504249bd704cf0aed03740d7ef22d7a533db2bc020f69"
+    },
+    {
+      "file": "IBMPlexSerif-Regular.ttf",
+      "upstreamFile": "IBMPlexSerif-Regular.ttf",
+      "style": "Regular",
+      "postscript": "IBMPlexSerif-Regular",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-Regular.ttf",
+      "bytes": 163068,
+      "sha1": "06dba4f3ab31cc15e05acd4dcf05586d32084941",
+      "sha256": "e882efa9c41949a528ac2369079ec5ef050c1c996bbd0bacce3c3326d44cf80d"
+    },
+    {
+      "file": "IBMPlexSerif-Medium.ttf",
+      "upstreamFile": "IBMPlexSerif-Medium.ttf",
+      "style": "Medium",
+      "postscript": "IBMPlexSerif-Medium",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-Medium.ttf",
+      "bytes": 164104,
+      "sha1": "57597fdddc1f98a75534f981d2e318037ea585a1",
+      "sha256": "32925e73e5b4a441df9d23e847f2b8c4046c1fc3db094e90bad8883157811509"
+    },
+    {
+      "file": "IBMPlexSerif-SemiBold.ttf",
+      "upstreamFile": "IBMPlexSerif-SemiBold.ttf",
+      "style": "SemiBold",
+      "postscript": "IBMPlexSerif-SemiBold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-SemiBold.ttf",
+      "bytes": 164528,
+      "sha1": "ab0b2cdabd66bbf84c5909087a48ab873c115dc9",
+      "sha256": "27ce4d105591b48f666b228e1e399838a704594efea22b730000951bea700a60"
+    },
+    {
+      "file": "IBMPlexSerif-Bold.ttf",
+      "upstreamFile": "IBMPlexSerif-Bold.ttf",
+      "style": "Bold",
+      "postscript": "IBMPlexSerif-Bold",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-Bold.ttf",
+      "bytes": 163800,
+      "sha1": "eed19206158fe3630d9340817390484e17045965",
+      "sha256": "534c02c295999dd86e770457ece1d43db0de9256dd98bf741426f63ae904209e"
+    },
+    {
+      "file": "IBMPlexSerif-Italic.ttf",
+      "upstreamFile": "IBMPlexSerif-Italic.ttf",
+      "style": "Italic",
+      "postscript": "IBMPlexSerif-Italic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-Italic.ttf",
+      "bytes": 173004,
+      "sha1": "99e98a3ed3edfd167b43b2dbebb241215003cc14",
+      "sha256": "4b75b38be4673527231f49c48818d090c913d5042dd5c747b525bf6185d29ecb"
+    },
+    {
+      "file": "IBMPlexSerif-BoldItalic.ttf",
+      "upstreamFile": "IBMPlexSerif-BoldItalic.ttf",
+      "style": "Bold Italic",
+      "postscript": "IBMPlexSerif-BoldItalic",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/ibmplexserif/IBMPlexSerif-BoldItalic.ttf",
+      "bytes": 173032,
+      "sha1": "1b83a2030cee2ed5250c28cdd4dfe9d4625098c0",
+      "sha256": "2a32b76ac19c1942bf5942dbbd2a1566e5f1ae9833e421ebcf36d3522715e153"
+    }
+  ]
+}

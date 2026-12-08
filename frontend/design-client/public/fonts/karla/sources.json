@@ -1,0 +1,53 @@
+{
+  "family": "Karla",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/karla",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/karla/OFL.txt",
+      "bytes": 4384,
+      "sha1": "0e046bb392c27b9284daf90a989391b51f5bc360",
+      "sha256": "edf2c840acb9570fe02f40721126aa0da4e4011a0030cc6dce30780569f609b6"
+    },
+    {
+      "file": "Karla-Variable.ttf",
+      "upstreamFile": "Karla[wght].ttf",
+      "style": "Regular",
+      "postscript": "Karla-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200,
+          400,
+          800
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/karla/Karla%5Bwght%5D.ttf",
+      "bytes": 94016,
+      "sha1": "d96122d6b46f29eb39527703e20a429af1b57e66",
+      "sha256": "ed3ca4cd9bdd899c543927c30bf5ff50706b24b3f2b7328e64b25f7d2a9d23dc"
+    },
+    {
+      "file": "Karla-Italic.ttf",
+      "upstreamFile": "Karla-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Karla-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          200,
+          400,
+          800
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/karla/Karla-Italic%5Bwght%5D.ttf",
+      "bytes": 96248,
+      "sha1": "a3a0e3e8f48a256ecc732d990daae88b0f4ecb36",
+      "sha256": "98c02551288197a43d9c7e62c105f4b6f283a57f0f06d623313ea32d5c701977"
+    }
+  ]
+}
