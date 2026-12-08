@@ -3868,7 +3868,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const rgbaBlur=canvasBlur&&!target.scalarCoverage&&channels===15&&!!this.canvasBlurRgbaPipeline
     const uniformBox = rgbaBlur && this.canvasUniformBoxPipeline && this.canvasUniformBoxEligible(target, u, inputs)
     const rgbaPipeline = uniformBox ? this.canvasUniformBoxPipeline : this.canvasBlurRgbaPipeline
-    const exactSmallBox = !canvasBlur && !displayFilter && this.smallExactBoxRequested && this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
+    const exactSmallBox = this.smallExactBoxRequested && this.smallExactBoxPipeline && u[16]===22 && u[36]<=8 &&
       channels===15 && !sourceWindow && !target.scalarCoverage && !target.binaryCoverage &&
       this.canvasUniformBoxEligible(target,u,inputs,true)
     const pipelines = exactSmallBox ? [this.smallExactBoxPipeline!] : canvasSpatial ? [this.canvasSpatialPipelines.get(u[16])!] : canvasBlur ? (target.scalarCoverage ? [this.canvasBlurScalarPipeline!] : rgbaBlur ? [rgbaPipeline!] : channels===8 ? [this.canvasBlurAlphaPipeline!] : this.canvasBlurPipelines) : target.scalarCoverage ? [u[16]===49?this.alphaResolvePipeline!:u[16]===22?this.scalarFilterPipeline!:u[16]===31?(sampleOnly?this.sampleOnlyScalarPipeline!:this.scalarAreaPipeline!):this.scalarPipelines.get(u[16])!] : displayFilter ? [this.displayFilterPipeline!] : target.binaryCoverage
@@ -4185,10 +4185,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     } else if (waitReason) {
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
-      const overlapValidation = waitReason === 'interaction' || waitReason === 'periodic' || waitReason === 'prefix-scratch'
-      if (overlapValidation && !byteTentSnapshot.length && !retiredTables.length) {
+      if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
         // All commands in this scope have been submitted. Observe validation
-        // while the existing completion fence is in flight, and require both.
+        // while the existing pose fence is in flight, and require both.
         pendingValidation = this.popFrameScope().then(
           value => ({status: 'fulfilled', value}),
           reason => ({status: 'rejected', reason}),

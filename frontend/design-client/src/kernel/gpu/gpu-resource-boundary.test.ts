@@ -754,28 +754,6 @@ test('failed periodic completion preserves prefix ownership and never maps uncom
   } finally { setGpuDiagnosticSink(undefined); f.boundary.rejectWait(false); await f.close() }
 })
 
-test('validation scope pop overlaps periodic and prefix-scratch fences too', async () => {
-  const { boundary, driver } = await createDriver(true)
-  const target = driver.create(8, 8)
-  for (let i = 0; i < 3; i++) {
-    driver.begin(new Float32Array(0)); driver.clear(target)
-    await driver.finish(target, empty.extent, 8, 8, false, undefined, false)
-  }
-  driver.begin(new Float32Array(0)); driver.clear(target)
-  boundary.holdWait()
-  const checked = vi.spyOn((driver as any).device, 'popErrorScope')
-  const fourth = driver.finish(target, empty.extent, 8, 8, false, undefined, false)
-  try {
-    expect(checked).toHaveBeenCalledTimes(1)
-    expect(driver.completedResourceEpoch).toBe(0)
-  } finally {
-    boundary.releaseWait()
-    await fourth
-    expect(driver.completedResourceEpoch).toBe(4)
-    expect(checked).toHaveBeenCalledTimes(1)
-    checked.mockRestore(); driver.dispose()
-  }
-})
 
 
 test('admission context rides the existing fence event without advancing completion early', async () => {
