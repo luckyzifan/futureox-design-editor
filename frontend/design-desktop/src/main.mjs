@@ -1,5 +1,6 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
+import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -351,7 +352,9 @@ function enqueueNativeFile(filePath) {
     if (hostReady) reportPendingOverflow()
     return false
   }
+  const wasEmpty = pendingFiles.length === 0
   pendingFiles.push(filePath)
+  if (hostReady && wasEmpty) rebuildApplicationMenu()
   if (hostReady && !quitRequested) void createWindow().then(() => sendCommand('openPending')).catch(reportWindowError)
   return true
 }
@@ -1159,7 +1162,10 @@ register('open-pending', async (value) => {
   catch (error) {
     // A permanently invalid Finder item is reported once and cannot block later
     // valid items. Transient backend/IO failure retains it for explicit retry.
-    if (['NOT_FOUND', 'INVALID_PATH', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE'].includes(error.code) && pendingFiles[0] === selected) pendingFiles.shift()
+    if (['NOT_FOUND', 'INVALID_PATH', 'INVALID_DOCUMENT', 'DOCUMENT_TOO_LARGE'].includes(error.code) && pendingFiles[0] === selected) {
+      pendingFiles.shift()
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
     throw error
   }
   return { status: 'ok', handle: grant(opened.path, opened.hash, undefined, selected),
@@ -1171,7 +1177,10 @@ register('document-accept', async (value) => {
   activeHandle = params.handle
   if (target.pendingPath) {
     const index = pendingFiles.indexOf(target.pendingPath)
-    if (index >= 0) pendingFiles.splice(index, 1)
+    if (index >= 0) {
+      pendingFiles.splice(index, 1)
+      if (hostReady && pendingFiles.length === 0) rebuildApplicationMenu()
+    }
     delete target.pendingPath
   }
   noteRecent(target.path)
@@ -1909,7 +1918,7 @@ async function buildWindow() {
             { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
           ] : []),
           { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
-          { label: 'Open Pending Finder File', click: () => sendCommand('openPending') },
+          ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(process.platform), click: () => sendCommand('openPending') }] : []),
           ...(process.platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
             { label: 'Clear Recent', role: 'clearRecentDocuments' },
           ] }] : []),
@@ -2371,6 +2380,9 @@ else {
       screen.on('display-metrics-changed', constrainWindow)
       await createWindow()
       if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {
+        void ensureLinuxFdMimeRegistered().catch(() => {})
+      }
       reportPendingOverflow()
       const startupError = await backendCheck
       if (startupError)

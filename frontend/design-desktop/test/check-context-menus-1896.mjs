@@ -114,7 +114,12 @@ try {
   await (await active()).click({ button: 'right' })
   const tabMenu = page.locator('.document-tab-menu')
   await expect(tabMenu).toBeVisible()
-  await expect(tabMenu.getByRole('menuitem')).toHaveText(['关闭', '关闭其他标签', '重命名', '复制文档', '在访达中显示'])
+  const expectedRevealLabel = process.platform === 'darwin'
+    ? '在访达中显示'
+    : process.platform === 'win32'
+      ? '在文件资源管理器中显示'
+      : '在文件管理器中显示'
+  await expect(tabMenu.getByRole('menuitem')).toHaveText(['关闭', '关闭其他标签', '重命名', '复制文档', expectedRevealLabel])
   await expect(tabMenu.locator('[data-menu-command="reveal-workspace"]')).toBeEnabled()
   await page.screenshot({ path: path.join(shots, 'figma-tab-menu.png') })
   await tabMenu.locator('[data-menu-command="reveal-workspace"]').click()

@@ -306,6 +306,7 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   expect(commands()).toEqual([
     'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-rulers', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
   ])
-  expect(labels()).toContain('插入画板')
+  expect(labels()).toContain('插入画框')
+  expect(labels()).not.toContain('显示/隐藏界面')
   interfacePreference.set({ uiMode: 'figma' })
 })

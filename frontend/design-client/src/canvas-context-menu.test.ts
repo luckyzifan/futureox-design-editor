@@ -646,7 +646,7 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
     expect(sketch.find(item => item.command === 'toggle-rulers')?.shortcut).toBe('⌃ R')
     expect(sketch.find(item => item.command === 'toggle-grid')).toMatchObject({ label: '网格', checked: false, shortcut: '⌃ G' })
     expect(sketch.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局', shortcut: '⌃ L' })
-    expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画板')
+    expect(sketch.find(item => item.command === 'set-tool-frame')?.label).toBe('插入画框')
     await dispatchEditorCommand(editor, 'set-tool-frame')
     expect(editor.state.tool).toBe('frame')
     expect(editor.state.doc).toBe(before)
