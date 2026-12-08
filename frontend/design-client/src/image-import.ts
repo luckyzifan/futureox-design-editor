@@ -1,3 +1,4 @@
+import { EMBEDDED_RASTER_URI_PREFIX } from './embedded-raster'
 export {
   EMBEDDED_RASTER_PREFIXES,
   GIF_FIRST_FRAME_RULE,
@@ -41,9 +42,14 @@ export async function imageData(
 
 function declaredMime(file: File): string | null {
   if (file.type === 'image/x-tiff') return 'image/tiff'
+  if (file.type === 'image/x-png') return 'image/png'
+  if (file.type === 'image/jpg') return 'image/jpeg'
   if (STILL_MIME.has(file.type) || TRUSTED_MIME.has(file.type)) return file.type
   if (file.type && file.type !== 'application/octet-stream') return null
   const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase()
+  if (extension === 'png') return 'image/png'
+  if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg'
+  if (extension === 'webp') return 'image/webp'
   if (extension === 'gif') return 'image/gif'
   if (extension === 'tif' || extension === 'tiff') return 'image/tiff'
   return null
@@ -66,7 +72,8 @@ function canonicalDataUrl(data: string, mime: string): string {
   if (comma < 0 || !header.includes('base64')) throw new Error('图片读取结果无效')
   const prefix = `data:${mime};base64,`
   if (data.startsWith(prefix)) return data
-  if (mime === 'image/gif' || mime === 'image/tiff') return prefix + data.slice(comma + 1)
+  if (mime === 'image/gif' || mime === 'image/tiff' || !EMBEDDED_RASTER_URI_PREFIX.test(data))
+    return prefix + data.slice(comma + 1)
   return data
 }
 

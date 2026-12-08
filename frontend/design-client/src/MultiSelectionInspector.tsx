@@ -112,6 +112,20 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   </div>
   const blend = commonValue(nodes.map((node) => node.blend))
   const visible = commonValue(nodes.map((node) => node.visible)), locked = commonValue(nodes.map((node) => node.locked))
+  const parents = editor.parentMap(editor.state.doc)
+  const sketchLocked = sketch && nodes.every(node => {
+    if (node.locked) return true
+    const seen = new Set<string>([node.id])
+    let ancestor = parents.get(node.id)
+    while (ancestor && !seen.has(ancestor)) {
+      seen.add(ancestor)
+      const parentNode = editor.state.doc.nodes[ancestor]
+      if (!parentNode) break
+      if (parentNode.locked) return true
+      ancestor = parents.get(ancestor)
+    }
+    return false
+  })
   const metricField = (field: SelectionMetric, label: string) => {
     const rotation = field === 'rotation', opacity = field === 'opacity'
     const dimension = field === 'width' || field === 'height'
@@ -141,8 +155,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const roundedLayers = !sketch && nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
   return <aside className="inspector" aria-label={tr("多选属性")} data-geometry-mode={uiMode}>
-    {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
-      {spacingBesideTidy && spacingFields}</div>}
+    {sketch && <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}><div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
+      {spacingBesideTidy && spacingFields}</div></fieldset>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
       {sketch ? <span>{propertyLayerCount(nodes.length, locale)}</span> : <>
         <div className="property-selection-title">
@@ -237,6 +251,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </>}
     </div>
     <div className="inspector-scroll">
+      <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
       <section className="geometry-position-section" data-property-section="position">
         {!sketch && <><h3>{tr('位置')}</h3><AlignmentControls editor={editor} compact /></>}
@@ -348,6 +363,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           >＋</button>
         </div>
       </section>
+      </fieldset>
     </div>
   </aside>
 }
