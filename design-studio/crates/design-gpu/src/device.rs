@@ -117,6 +117,9 @@ pub struct NativeGpu {
     /// Present only when `FUTUREOX_GPU_TIMESTAMPS` opted in and the adapter
     /// exposes timestamp queries.
     timings: Option<GpuTimings>,
+    /// Opt-in `FUTUREOX_PIPELINED_READBACK`: overlap the next band's GPU copy
+    /// with the current band's mapping. Off keeps the serial copy/map loop.
+    pipelined_readback: bool,
 }
 
 struct ResidentWords {
@@ -200,6 +203,10 @@ fn env_switch(name: &str) -> bool {
 
 fn gpu_timestamps_from_env() -> bool {
     env_switch("FUTUREOX_GPU_TIMESTAMPS")
+}
+
+fn pipelined_readback_from_env() -> bool {
+    env_switch("FUTUREOX_PIPELINED_READBACK")
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
@@ -856,6 +863,7 @@ impl NativeGpu {
             uniform_upload_bytes: std::cell::Cell::new(0),
             instance_upload_bytes: std::cell::Cell::new(0),
             timings,
+            pipelined_readback: pipelined_readback_from_env(),
         })
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
@@ -2090,7 +2098,7 @@ impl<'a> Frame<'a> {
             }
         }
     }
-    fn submit(&mut self) {
+    fn submit(&mut self) -> wgpu::SubmissionIndex {
         self.flush_pending_draws();
         if !self.uniforms.is_empty() {
             let uploaded = upload_bytes(
@@ -2118,12 +2126,14 @@ impl<'a> Frame<'a> {
                 .instance_upload_bytes
                 .set(self.gpu.instance_upload_bytes.get() + uploaded);
         }
-        self.gpu
+        let submission = self
+            .gpu
             .queue
             .submit([self.encoder.take().unwrap().finish()]);
         self.submissions += 1;
         self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
         self.uniforms.clear();
+        submission
     }
     pub fn add_instances(&mut self, data: &[f32]) -> Result<(u32, u32), String> {
         if !data.len().is_multiple_of(20) || self.instance_data.len() + data.len() > MAX_INSTANCES {
@@ -2487,6 +2497,23 @@ impl<'a> Frame<'a> {
         let mut rgba = Vec::new();
         rgba.try_reserve_exact(row_bytes * height as usize)
             .map_err(|_| "Cannot allocate GPU readback output".to_owned())?;
+        if self.gpu.pipelined_readback {
+            let readback_started = Instant::now();
+            self.read_bands_pipelined(
+                output,
+                width,
+                height,
+                origin_x,
+                origin_y,
+                stride,
+                band_rows,
+                staging_bytes,
+                row_bytes,
+                &mut rgba,
+            )?;
+            self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
+            return Ok(rgba);
+        }
         // Reuse one staging buffer after each completed map. Its ledger
         // charge covers the actual allocation, even for a final partial band.
         self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes);
@@ -2571,6 +2598,185 @@ impl<'a> Frame<'a> {
         }
         self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
         Ok(rgba)
+    }
+    /// Pipelined band reader for `FUTUREOX_PIPELINED_READBACK`. Two staging
+    /// buffers alternate so band N+1's copy is in flight on the GPU while band
+    /// N is mapped and copied on the CPU. The copy descriptors, the row
+    /// stripping and the append order are the serial loop's, so the bytes are
+    /// identical; only the placement of the wait changes.
+    #[allow(clippy::too_many_arguments)]
+    fn read_bands_pipelined(
+        &mut self,
+        output: Surface,
+        width: u32,
+        height: u32,
+        origin_x: u32,
+        origin_y: u32,
+        stride: u32,
+        band_rows: u32,
+        staging_bytes: u64,
+        row_bytes: usize,
+        rgba: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        // Both staging allocations are charged; the guard frees them on every
+        // return path, early errors included.
+        self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes * 2);
+        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes * 2);
+        let staging = |label: &str| {
+            self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: staging_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        };
+        let buffers = [
+            staging("Pipelined RGBA readback A"),
+            staging("Pipelined RGBA readback B"),
+        ];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        if let Some(timings) = self.gpu.timings.as_ref() {
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .write_timestamp(&timings.query_set, TIMESTAMP_COPY_START);
+        }
+        // (slot, submission, mapping callback, band bytes) awaiting a CPU copy.
+        let mut inflight: Option<(
+            usize,
+            wgpu::SubmissionIndex,
+            std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+            u64,
+        )> = None;
+        let mut slot = 0;
+        let mut row_offset = 0;
+        while row_offset < height {
+            let rows = band_rows.min(height - row_offset);
+            let band_bytes = u64::from(stride) * u64::from(rows);
+            self.encoder.as_mut().unwrap().copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[output.id].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: origin_x,
+                        y: origin_y + row_offset,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffers[slot],
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(rows),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            if row_offset + rows == height
+                && let Some(timings) = self.gpu.timings.as_ref()
+            {
+                self.encoder
+                    .as_mut()
+                    .unwrap()
+                    .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
+            }
+            let submission = self.submit();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            buffers[slot].slice(0..band_bytes).map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+            if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
+                self.consume_band(
+                    &buffers[prev_slot],
+                    prev_submission,
+                    prev_rx,
+                    prev_bytes,
+                    row_bytes,
+                    stride,
+                    deadline,
+                    rgba,
+                )?;
+            }
+            inflight = Some((slot, submission, rx, band_bytes));
+            slot ^= 1;
+            row_offset += rows;
+        }
+        if let Some((prev_slot, prev_submission, prev_rx, prev_bytes)) = inflight.take() {
+            self.consume_band(
+                &buffers[prev_slot],
+                prev_submission,
+                prev_rx,
+                prev_bytes,
+                row_bytes,
+                stride,
+                deadline,
+                rgba,
+            )?;
+        }
+        Ok(())
+    }
+    /// Wait for one submitted band, append its rows in band order and unmap so
+    /// the staging buffer can be recorded into again.
+    #[allow(clippy::too_many_arguments)]
+    fn consume_band(
+        &self,
+        buffer: &wgpu::Buffer,
+        submission: wgpu::SubmissionIndex,
+        receiver: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+        band_bytes: u64,
+        row_bytes: usize,
+        stride: u32,
+        deadline: Instant,
+        rgba: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let window = || deadline.saturating_duration_since(Instant::now());
+        let waited = self
+            .gpu
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(window()),
+            })
+            .map_err(|e| format!("GPU completion: {e}"));
+        let consumed = waited.and_then(|_| {
+            let mut received = receiver.recv_timeout(window().min(Duration::from_secs(1)));
+            if received.is_err() {
+                // A backend may defer this submission's mapping callbacks
+                // under a targeted wait; drain the queue once and retry.
+                self.gpu
+                    .device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(window()),
+                    })
+                    .map_err(|e| format!("GPU completion: {e}"))?;
+                received = receiver.recv_timeout(window().min(Duration::from_secs(1)));
+            }
+            received
+                .map_err(|e| format!("GPU mapping callback: {e}"))?
+                .map_err(|e| format!("GPU readback: {e}"))?;
+            let mapped = buffer
+                .get_mapped_range(0..band_bytes)
+                .map_err(|e| format!("GPU mapped range: {e}"))?;
+            if row_bytes == stride as usize {
+                rgba.extend_from_slice(&mapped);
+            } else {
+                for row in mapped.chunks_exact(stride as usize) {
+                    rgba.extend_from_slice(&row[..row_bytes]);
+                }
+            }
+            Ok(())
+        });
+        // Always drop the mapping: a timed-out callback may still arrive, and
+        // the next frame reuses this buffer.
+        buffer.unmap();
+        consumed
     }
     /// Resolve the opt-in timestamp marks and print one content-free line.
     /// Nothing here runs unless `FUTUREOX_GPU_TIMESTAMPS` created the marks,
@@ -2821,6 +3027,58 @@ mod tests {
         }
         // Unset names are the normal case: the switches are off.
         assert!(!env_switch("FUTUREOX_NO_SUCH_DIAGNOSTIC_SWITCH"));
+    }
+
+    /// Real-GPU contrast for `FUTUREOX_PIPELINED_READBACK`: the same scene is
+    /// read back through the serial and the pipelined band reader on one
+    /// device, and the emitted bytes must match exactly. The second size is
+    /// 4 px wide, whose rows pad to 256 bytes, so the 32 MiB staging budget
+    /// holds 131072 rows and the frame needs two bands.
+    ///
+    /// Honest scope: ignored, and never completed on the local Windows host,
+    /// whose FXC pipeline cannot produce a frame.
+    #[tokio::test]
+    #[ignore = "requires a real GPU adapter; the local FXC-only host cannot produce frames"]
+    async fn pipelined_readback_is_byte_identical_to_serial() {
+        let document = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "d",
+            "name": "pipelined readback",
+            "pages": [{ "id": "p", "name": "p", "children": ["a"], "background": "#ffffff" }],
+            "nodes": {
+                "a": {
+                    "id": "a",
+                    "kind": "rectangle",
+                    "transform": [1, 0, 0, 1, 1.5, 2.5],
+                    "width": 2.5,
+                    "height": 3.25,
+                    "fills": [{ "kind": "solid", "color": "#336699aa" }]
+                }
+            }
+        })
+        .to_string();
+        let mut gpu = NativeGpu::new(wgpu::Backends::PRIMARY).await.unwrap();
+        for (width, height) in [(97u32, 73u32), (4, 131_073)] {
+            let options: futureox_design_kernel::RenderOptions =
+                serde_json::from_value(serde_json::json!({
+                    "pageId": "p",
+                    "width": width,
+                    "height": height,
+                    "transparent": true,
+                    "rasterProfile": "figma",
+                    "view": { "x": 0, "y": 0, "zoom": 1 }
+                }))
+                .unwrap();
+            let mut engine = futureox_design_kernel::Engine::new();
+            engine.load_document(&document).unwrap();
+            let scene = engine.compile_gpu(&options).unwrap();
+            gpu.pipelined_readback = false;
+            let serial = gpu.render(&scene).unwrap().rgba;
+            gpu.pipelined_readback = true;
+            let pipelined = gpu.render(&scene).unwrap().rgba;
+            assert_eq!(serial.len(), pipelined.len());
+            assert!(serial == pipelined, "{width}x{height} serial/pipelined differ");
+        }
     }
 
     #[test]
