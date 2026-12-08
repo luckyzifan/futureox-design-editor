@@ -27,7 +27,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
-import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
+import { LoosePaintColor, SolidFillColorInput, paintSummaryLabel } from './ColorPickerPopover'
 import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
@@ -197,6 +197,7 @@ function PaintEditor({
   const [stopAt, setStopAt] = useState(0)
   const [videoError, setVideoError] = useState('')
   const [videoLoading, setVideoLoading] = useState(false)
+  const [imageError, setImageError] = useState('')
   latestPaint.current = p
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
   useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
@@ -305,6 +306,7 @@ function PaintEditor({
           if (selected) void importVideo(selected)
         }} />}
       {videoError && <p role="alert">{tr(videoError)}</p>}
+      {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
       <div className="paint-color-row" data-inline-solid={inline || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
         {target ? <>
@@ -332,10 +334,10 @@ function PaintEditor({
               <span aria-hidden="true">%</span>
             </span>
           </> : <>
-            <span className="paint-hex" title={p.color}>{hex}</span>
+            <span className="paint-hex" title={p.kind === 'solid' ? p.color : paintSummaryLabel(p.kind, !!p.video, hex, tr)}>{paintSummaryLabel(p.kind, !!p.video, hex, tr)}</span>
             <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
           </>}
-        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
+        </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} paint={p} channel={channel} onKind={changeKind}
           onVideo={chooseVideo} isVideo={!!p.video}
           imageControls={p.kind === 'image' && p.image && !p.video ? <ImageAdjustControls paint={p} onChange={onChange} /> : null}
           onChange={patch => onChange({ ...p, ...patch })} />}
@@ -479,27 +481,35 @@ function PaintEditor({
             title={GIF_FIRST_FRAME_RULE}
             hidden
             onChange={async (e) => {
-              const f = e.target.files?.[0]
+              const f = e.currentTarget.files?.[0]
+              e.currentTarget.value = ''
               if (f) {
+                setImageError('')
                 const request = ++imageRequest.current, generation = editor?.sessionGeneration, page = editor?.state.page
                 const epoch = editor ? pendingOperationEpoch(editor) : 0
                 let pageChanged = false
                 const unsubscribe = editor?.subscribe(() => { if (editor.state.page !== page) pageChanged = true })
-                const current = () => mounted.current && !pageChanged && request === imageRequest.current && latestPaint.current === p &&
+                const current = () => mounted.current && !pageChanged && request === imageRequest.current &&
+                  latestPaint.current.id === p.id && latestPaint.current.kind === 'image' &&
                   (!editor || (editor.sessionGeneration === generation && editor.state.page === page && pendingOperationEpoch(editor) === epoch))
                 try {
                   const image = await imageData(f, maxImagePixels)
                   if (!current()) return
-                  onChange({ ...stillPaint(p), image: image.data })
+                  setImageError('')
+                  onChange({ ...stillPaint(latestPaint.current), image: image.data })
                 } catch (error) {
-                  if (current()) alert(String(error))
+                  if (current()) {
+                    const detail = error instanceof Error ? error.message : String(error)
+                    setImageError(detail)
+                    editor?.notify(detail)
+                  }
                 } finally {
                   unsubscribe?.()
                 }
               }
             }}
           />
-          <button className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
+          <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{tr("选择图片")}</button>
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
@@ -790,6 +800,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const hasAutoLayout = n.layout !== undefined && n.layout.mode !== 'none'
   const autoLayoutLabel = tr(hasAutoLayout ? '移除自动布局' : '添加自动布局')
   const parents = editor.parentMap(s.doc)
+  let lockedInHierarchy = n.locked
+  if (!lockedInHierarchy) {
+    const seen = new Set<string>([n.id])
+    let ancestor = parents.get(n.id)
+    while (ancestor && !seen.has(ancestor)) {
+      seen.add(ancestor)
+      const parentNode = s.doc.nodes[ancestor]
+      if (!parentNode) break
+      if (parentNode.locked) { lockedInHierarchy = true; break }
+      ancestor = parents.get(ancestor)
+    }
+  }
+  const sketchLocked = uiMode === 'sketch' && lockedInHierarchy
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
@@ -1077,7 +1100,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
-            disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
+            disabled={s.busy || editor.interactionActive || sketchLocked || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
             onChange={event => {
               const next = event.currentTarget.value
@@ -1124,8 +1147,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }}>⋯</button>
         </div>
       </div>
-      {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
+      {sketchStyles && !sketchPoints && <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}><div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div></fieldset>}
       <div className="inspector-scroll">
+        <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
         {sketchPoints ? <SketchPointControls editor={editor} node={n} /> : <>
@@ -1762,9 +1786,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         radius: locale === 'en' ? 'Blur' : '模糊',
                         x: 'X',
                         y: 'Y',
-                        spread: locale === 'en' ? 'Sprd' : '扩展',
+                        spread: locale === 'en' ? 'Spread' : '扩展',
                         opacity: '◐',
-                        amount: locale === 'en' ? 'Amt' : '强度',
+                        amount: locale === 'en' ? 'Amount' : '强度',
                       }[key]) : undefined}
                       value={key === 'opacity' ? fx[key] * 100 : fx[key]}
                       min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
@@ -1888,6 +1912,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           <SketchInteractionPanel editor={editor} doc={s.doc} selection={s.selection} armed={false} inline />}
         <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
         {n.kind !== 'slice' && extraLayerControls}
+        </fieldset>
       </div>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>

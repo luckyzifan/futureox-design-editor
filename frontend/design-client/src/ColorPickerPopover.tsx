@@ -6,6 +6,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
 import type { PaintColorTarget } from './property-preview'
 import { paint, type Paint } from './model'
+import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
   aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatPickerColor,
@@ -54,9 +55,31 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   </span>
 }
 
+export function paintSummarySwatch(paintValue: Paint | undefined, color: string, documentSpace?: string): string {
+  const kind = paintValue?.kind
+  if (!kind || kind === 'solid') return swatchPaint(color, documentSpace) ?? color
+  if (kind === 'image') {
+    if (paintValue?.image) return `url("${paintValue.image}") center / cover no-repeat`
+    return 'repeating-conic-gradient(#d1d5db 0% 25%, #ffffff 0% 50%) 0 / 8px 8px'
+  }
+  if (kind === 'mesh') return meshCssPreviewBackground(paintValue?.mesh ?? defaultMeshGradient())
+  const stops = paintValue?.stops?.length
+    ? paintValue.stops.map(s => `${s.color} ${Math.round(s.offset * 1000) / 10}%`).join(', ')
+    : `${color} 0%, #ffffff 100%`
+  if (kind === 'radial' || kind === 'diamond') return `radial-gradient(circle, ${stops})`
+  if (kind === 'angular') return `conic-gradient(from ${paintValue?.angle ?? 0}deg, ${stops})`
+  return `linear-gradient(${paintValue?.angle ?? 90}deg, ${stops})`
+}
+
+export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: boolean | undefined, hex: string, tr: (source: string) => string): string {
+  if (isVideo) return tr('视频')
+  if (!kind || kind === 'solid') return hex
+  return tr(kindLabel[kind])
+}
+
 /** Stroke and other paints have no preview lease. The same popover commits once. */
-export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, onKind, onVideo, isVideo, imageControls, channel = 'stroke' }: {
-  label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']
+export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paintValue, onChange, onKind, onVideo, isVideo, imageControls, channel = 'stroke' }: {
+  label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']; paint?: Paint
   onChange: (patch: { color: string; opacity: number }) => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   onVideo?: () => void; isVideo?: boolean
@@ -78,11 +101,15 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
   const managed = !!editor?.state.doc.colorManagement
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
+  const isSolid = !kind || kind === 'solid'
+  const summarySwatch = paintSummarySwatch(paintValue, color, editor?.state.doc.colorManagement?.documentSpace)
+  const summaryText = paintSummaryLabel(kind, isVideo, hex, tr)
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
-      style={{ background: swatchPaint(color, editor?.state.doc.colorManagement?.documentSpace) ?? color }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
-    <GamutBadge color={color} />
-    <span className="paint-hex">{hex}</span>
+      data-paint-kind={isVideo ? 'video' : (kind ?? 'solid')}
+      style={{ background: summarySwatch }} onClick={() => show(false)}><span className="sr-only">{label}</span></button>
+    {isSolid && <GamutBadge color={color} />}
+    <span className="paint-hex" title={isSolid ? color : summaryText}>{summaryText}</span>
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
       onClick={() => show(true)}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
