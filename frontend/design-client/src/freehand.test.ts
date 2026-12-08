@@ -76,6 +76,34 @@ test('input limits fail explicitly without unbounded accumulation', () => {
   expect(() => input.append([event(8193, 0)], map)).toThrow(/8192/)
   expect(input.samples).toHaveLength(8192)
 })
+test('pen contact samples reported as zero pressure keep the last measured width', () => {
+  // Windows pen pipelines can report pressure 0 on the down sample and on
+  // coalesced moves while the pen is still touching. Zero is the neutral value
+  // reserved for release samples, so it must not reach the width profile.
+  const input = new PencilInput(1, true)
+  input.append([event(0, 0, 0.8)], map)
+  input.append([event(10, 0, 0), event(20, 0, 0)], map)
+  expect(input.samples.map(sample => sample.pressure)).toEqual([0.8, 0.8, 0.8])
+  const n = freehandNode(uid(), input.samples, defaultBrush(), 1, 'brush')
+  expect(n.strokes[0].widthProfile!.every(point => point.left > 0 && point.right > 0)).toBe(true)
+})
+test('a pen tap with no pressure data still commits a visible dab', () => {
+  const input = new PencilInput(1, true)
+  input.append([event(0, 0, 0)], map)
+  expect(input.samples).toEqual([{ x: -50, y: -20, pressure: 0.5 }])
+  const n = freehandNode(uid(), input.samples, { ...defaultBrush(), width: 20 }, 1, 'brush')
+  expect(n.kind).toBe('ellipse')
+  expect(n.width).toBe(20)
+  expect(n.opacity).toBe(1)
+})
+test('the pen zero-pressure fallback leaves mouse samples and real pen pressure untouched', () => {
+  const mouse = new PencilInput(1, true)
+  mouse.append([event(0, 0, 0, 'mouse'), event(10, 0, 0, 'mouse')], map)
+  expect(mouse.samples.map(sample => sample.pressure)).toEqual([0.5, 0.5])
+  const pen = new PencilInput(1, true)
+  pen.append([event(0, 0, 0.35), event(10, 0, 0.9), event(20, 0, 0.9)], map)
+  expect(pen.samples.map(sample => sample.pressure)).toEqual([0.35, 0.9, 0.9])
+})
 test('single-click dab matches the width and pressure and survives persistence', () => {
   const n = freehandNode(
     uid(),
