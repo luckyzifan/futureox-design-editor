@@ -408,8 +408,11 @@ where
 }
 
 /// Publish a fully-written temporary file at a destination that must not
-/// already exist. Windows can fall back to a same-directory move without
-/// replace or copy permissions when a hard link is unavailable.
+/// already exist. A same-directory hard link is atomic create-if-absent, but
+/// FAT/exFAT/SMB do not support it; on Windows, reserve the name with
+/// create_new and rename over our own empty placeholder. A racing writer still
+/// loses with AlreadyExists and is never overwritten. This stays inside the
+/// crate's safe-code policy; no Win32 move primitive is required.
 pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> {
     match fs::hard_link(temporary, path) {
         Ok(()) => Ok(()),
@@ -417,8 +420,18 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
         Err(_error) => {
             #[cfg(windows)]
             {
-                rename_with_retry_inner(temporary, path, move_new_windows, replace_backoff)
-                    .map_err(|(_, error)| error)
+                let placeholder = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)?;
+                drop(placeholder);
+                match rename_with_retry(temporary, path) {
+                    Ok(()) => Ok(()),
+                    Err(rename_error) => {
+                        let _ = fs::remove_file(path);
+                        Err(rename_error)
+                    }
+                }
             }
             #[cfg(not(windows))]
             {
@@ -426,37 +439,6 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
             }
         }
     }
-}
-
-#[cfg(windows)]
-fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-    }
-
-    fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
-        let mut wide: Vec<u16> = normalize_long_path(path).as_os_str().encode_wide().collect();
-        if wide.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid file path",
-            ));
-        }
-        wide.push(0);
-        Ok(wide)
-    }
-
-    let from = wide_path(from)?;
-    let to = wide_path(to)?;
-    // Both UTF-16 buffers remain valid through the call. Zero flags preserve
-    // create-if-absent semantics and prohibit cross-volume copying.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// `\\?\` normalization for absolute local paths on Windows.
@@ -741,23 +723,22 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_move_publication_leaves_existing_files_and_unused_source_intact() {
-        let root = std::env::temp_dir().join(format!("forma-move-new-test-{}", crate::unique_id()));
+    fn publish_new_file_keeps_a_competing_destination_and_source_intact() {
+        let root = std::env::temp_dir().join(format!("forma-publish-race-test-{}", crate::unique_id()));
         fs::create_dir(&root).unwrap();
         let source = root.join("source");
         let destination = root.join("destination.fd");
         fs::write(&source, b"complete file").unwrap();
         fs::write(&destination, b"existing file").unwrap();
         assert_eq!(
-            move_new_windows(&source, &destination).unwrap_err().kind(),
+            publish_new_file(&source, &destination).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&source).unwrap(), b"complete file");
         assert_eq!(fs::read(&destination).unwrap(), b"existing file");
         fs::remove_file(&destination).unwrap();
-        move_new_windows(&source, &destination).unwrap();
+        publish_new_file(&source, &destination).unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"complete file");
-        assert!(!source.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
