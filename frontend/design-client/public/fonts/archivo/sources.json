@@ -1,0 +1,65 @@
+{
+  "family": "Archivo",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/archivo",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/archivo/OFL.txt",
+      "bytes": 4388,
+      "sha1": "35d54efe9577f2057e8bdb5f77ec50e21fd0c09c",
+      "sha256": "108b4e57c9c796d3d38d0428ca7ee39de47ad93187302718d9b2d8864b9b716b"
+    },
+    {
+      "file": "Archivo-Variable.ttf",
+      "upstreamFile": "Archivo[wdth,wght].ttf",
+      "style": "Regular",
+      "postscript": "Archivo-SemiBold",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          600,
+          900
+        ],
+        [
+          "wdth",
+          62,
+          100,
+          125
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/archivo/Archivo%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 658596,
+      "sha1": "7b9deb8883fbf04a3a623094affd293bdae5a0fe",
+      "sha256": "0e094a7d3c7c4c25cf1310c4b30014f1dae9332220b1c2c88f4fa996f0b05053"
+    },
+    {
+      "file": "Archivo-Italic.ttf",
+      "upstreamFile": "Archivo-Italic[wdth,wght].ttf",
+      "style": "Italic",
+      "postscript": "Archivo-SemiBoldItalic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          100,
+          600,
+          900
+        ],
+        [
+          "wdth",
+          62,
+          100,
+          125
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/archivo/Archivo-Italic%5Bwdth%2Cwght%5D.ttf",
+      "bytes": 741368,
+      "sha1": "1ba3a92a74779a7f1008453641f7176c485edaab",
+      "sha256": "305d13b4eb80e62f7d517f78d7c045250d977552a420f2dbed906f314e761305"
+    }
+  ]
+}

@@ -76,6 +76,34 @@ test('CJK and web names suggest the built-in face until a real family is present
   expect(embedded.kind).toBe('substitute')
 })
 
+test('Chinese design-file aliases, macOS system faces, and newly bundled families resolve in FONT_CATALOG', () => {
+  expect(catalogEntryFor('Source Han Sans CN-Medium')).toMatchObject({
+    entry: { family: 'Noto Sans SC', category: 'bundled' },
+    style: 'Medium',
+  })
+  expect(catalogEntryFor('思源黑体CN Bold')?.entry.family).toBe('Noto Sans SC')
+  expect(catalogEntryFor('HarmonyOS_Sans_SC_Bold')).toMatchObject({
+    entry: { family: 'HarmonyOS Sans SC', category: 'cjk' },
+    style: 'Bold',
+  })
+  expect(catalogEntryFor('Alibaba PuHuiTi-Medium')).toMatchObject({
+    entry: { family: 'Alibaba PuHuiTi', category: 'cjk' },
+    style: 'Medium',
+  })
+  expect(catalogEntryFor('YouSheBiaoTiHei')?.entry.category).toBe('cjk')
+  expect(catalogEntryFor('MiSans Bold')?.entry.family).toBe('MiSans')
+  expect(suggestDocumentFont('HarmonyOS_Sans_SC_Bold', []).fontId).toBe('default')
+  expect(suggestDocumentFont('Alibaba PuHuiTi-Bold', []).fontId).toBe('default')
+
+  for (const name of ['Barlow-Medium', 'IBMPlexSerif-Regular', 'Schibsted Grotesk Medium', 'Cinzel-Regular', 'Arimo Bold', 'Cousine Regular']) {
+    expect(catalogEntryFor(name)?.entry.category, name).toBe('bundled')
+  }
+  expect(catalogEntryFor('SFProText-Semibold')).toMatchObject({ entry: { family: 'SF Pro', category: 'system' }, style: 'Semibold' })
+  expect(catalogEntryFor('NewYorkMedium-Regular')?.entry.family).toBe('New York')
+  expect(catalogEntryFor('DINPro-Medium')).toMatchObject({ entry: { family: 'DIN Pro', category: 'system' }, style: 'Medium' })
+  expect(catalogEntryFor('DIN Alternate-Bold')?.entry.family).toBe('DIN Alternate')
+})
+
 test('confirming a built-in substitute clears the missing warning and keeps the other run', () => {
   const doc = blank('缺失字体')
   doc.schemaVersion = 4

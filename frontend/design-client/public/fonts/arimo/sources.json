@@ -1,0 +1,53 @@
+{
+  "family": "Arimo",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "source": "https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/arimo",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/arimo/OFL.txt",
+      "bytes": 4384,
+      "sha1": "3e61a7a142c92754a2008e0a4337bf25ddb3195f",
+      "sha256": "11cce536cd2f3864d767003af5dcd739e2e15818cf2279b6175edeadd3960992"
+    },
+    {
+      "file": "Arimo-Variable.ttf",
+      "upstreamFile": "Arimo[wght].ttf",
+      "style": "Regular",
+      "postscript": "Arimo-Regular",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400,
+          400,
+          700
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/arimo/Arimo%5Bwght%5D.ttf",
+      "bytes": 496268,
+      "sha1": "c5c2003317f40e7ed4398c28f9432e09e647bbf7",
+      "sha256": "e43898b143ec826ac8cb4034816458a7047fbe0836558de2a1f8c6223ae3e0ca"
+    },
+    {
+      "file": "Arimo-Italic.ttf",
+      "upstreamFile": "Arimo-Italic[wght].ttf",
+      "style": "Italic",
+      "postscript": "Arimo-Italic",
+      "variable": true,
+      "axes": [
+        [
+          "wght",
+          400,
+          400,
+          700
+        ]
+      ],
+      "url": "https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/arimo/Arimo-Italic%5Bwght%5D.ttf",
+      "bytes": 543196,
+      "sha1": "6da1081c0563caa34f045ce39228c55919b58bf8",
+      "sha256": "a80fc54fd0233c1dfe298577c4d00f5ae81d5bb83510975e473c47e699b7f4ed"
+    }
+  ]
+}
