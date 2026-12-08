@@ -1985,6 +1985,9 @@ footer button {
   position: relative;
 }
 .editor-shell > .editor-workspace { display: contents; }
+.editor-shell[data-sketch-assets] :is(.adaptive-layers-shell, .workspace-rail, .canvas-workspace, .properties-workspace) {
+  display: none;
+}
 .sketch-components-view {
   grid-area: 3 / 1 / 4 / -1;
   min-width: 0;

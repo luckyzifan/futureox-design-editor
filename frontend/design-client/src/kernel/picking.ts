@@ -341,6 +341,28 @@ let layoutEngine: VectorEngine | undefined
 // Exact published root + engine identity; undo/branch/font switches take the
 // full path unless they still own the native receipt. Not document metadata.
 let componentBase: {document:DesignDocument;head?:DesignDocument;engine:VectorEngine;receipt:number}|undefined
+const RELEASED_LAYOUT_DOCUMENT = '{"schemaVersion":2,"rasterProfile":"analytic","id":"released-layout","name":"released","pages":[{"id":"released-page","name":"page","children":[],"background":"#ffffff"}],"nodes":{}}'
+export function residentComponentDocumentId() {
+  return componentBase?.document.id
+}
+/** Drop the main-thread component mirror, including after returning home. */
+export function releaseResidentComponentBase() {
+  cancelComponentWarmup()
+  if (!componentBase) return
+  const engine = componentBase.engine
+  componentBase = undefined
+  if (!ready || engine !== layoutEngine) return
+  try { engine.load_document(RELEASED_LAYOUT_DOCUMENT) }
+  catch { /* The next component document reinstalls the resident scene. */ }
+}
+function releaseForeignComponentBase(document: DesignDocument) {
+  if (!componentBase || componentBase.engine !== layoutEngine) return
+  if (componentBase.document === document || componentBase.head === document || componentBase.document.id === document.id) return
+  cancelComponentWarmup()
+  componentBase = undefined
+  try { layoutEngine?.load_document(layoutWire.get(document) ?? JSON.stringify(document)) }
+  catch { /* The next component document reinstalls the resident scene. */ }
+}
 let pendingComponentWarmup: {document:DesignDocument;cancel():void}|undefined
 function cancelComponentWarmup(){
   pendingComponentWarmup?.cancel()
@@ -1109,8 +1131,10 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     !components && !connectors &&
     !documentNodes.some((n) => n.graphic || n.layout || n.sizing || n.constraints ||
       hasSketchSmartLayout(document, n))
-  )
+  ) {
+    releaseForeignComponentBase(document)
     return document
+  }
   if (
     previous && !connectors &&
     !components &&

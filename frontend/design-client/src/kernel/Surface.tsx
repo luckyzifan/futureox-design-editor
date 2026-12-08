@@ -1,3 +1,4 @@
+import { RETAINED_DOCUMENT_RELEASE_MS } from './client'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError } from './navigation-coverage'
 import { acceptFinishedReferenceFrame, coveringReferenceIndex } from './reference-zoom-frame'
@@ -109,6 +110,9 @@ export type SurfaceProps = {
   pixelPreview?: 0 | 1 | 2
   /** Hide non-error canvas loading placeholder and status badge while an outer opening overlay owns progress. */
   suppressLoadingPlaceholder?: boolean
+  paused?: boolean
+  /** After the surface has stayed paused, drop retained source copies but keep the client. */
+  releaseRetainedSource?: boolean
 }
 export function ReferenceSurface(
   props: SurfaceProps & {
@@ -445,6 +449,11 @@ export function ReferenceSurface(
       return client.current.bindNavigationInput(props.navigationInputOwner)
   }, [props.navigationInputOwner, props.paused, props.visible])
   useEffect(() => {
+    if (!props.releaseRetainedSource) return
+    const timer = window.setTimeout(() => client.current?.releaseRetainedDocument(), RETAINED_DOCUMENT_RELEASE_MS)
+    return () => window.clearTimeout(timer)
+  }, [props.releaseRetainedSource])
+  useEffect(() => {
     displayFailure.current = null
   }, [backend, document.colorManagement])
   useEffect(() => {
@@ -780,7 +789,7 @@ export function KernelSurface(props: SurfaceProps) {
           locale={locale}
           // The retained source is appended last and covers the replacement.
           // Keep the replacement GPU canvas drawable during the handoff.
-          backend={source} paused={held} visible={true}
+          backend={source} paused={held || !!props.paused} releaseRetainedSource={held ? false : props.releaseRetainedSource} visible={true}
           onPresentation={onGpuPresentation}
           onFallback={onFallback}
         />
@@ -789,7 +798,8 @@ export function KernelSurface(props: SurfaceProps) {
         const held = holdReference && presented?.computeBackend === source
         return <ReferenceSurface key={`reference:${source}`}
           {...(held ? heldProps : renderProps)}
-          paused={held}
+          paused={held || !!props.paused}
+          releaseRetainedSource={held ? false : props.releaseRetainedSource}
           fallbackReason={fallback?.reason}
           fallbackFrom={fallback?.from}
           visible={held || (!holding && (!fallback || fallback.committed))}
