@@ -50,6 +50,8 @@ import {
   SLASH_COMMANDS,
   type PermissionMode,
 } from './slash-commands'
+import { lintDesignDocument } from './design-linter'
+import { DEFAULT_CRITIQUE_THRESHOLD, seedCritiqueFromLinter } from './critique-ratchet'
 import { formatTokenCount } from './provider-presets'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
@@ -463,6 +465,49 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           { label: '激活 MCP 工具', value: `${activeTools.length} / ${bridge.allTools().length}` },
           { label: '会话累计 Token', value: `${formatTokenCount(sessionUsage.totalTokens)}（压缩阈值 ${formatTokenCount(autoCompactTokens)}）` },
         ],
+      })
+      return true
+    }
+
+    if (cmd.name === 'lint') {
+      const report = lintDesignDocument(snapshot.doc, {
+        pageId: page?.id,
+        nodeIds: snapshot.selection.length > 0 ? snapshot.selection : undefined,
+      })
+      pushSystemCard({
+        title: `静态设计质量审查：${report.score.toFixed(1)} / 10`,
+        subtitle: `离线扫描 ${report.scannedNodes} 个可见图层（零 Token） · P0: ${report.counts.p0} · P1: ${report.counts.p1} · P2: ${report.counts.p2}`,
+        metrics: [
+          { label: '综合评分', value: `${report.score.toFixed(1)} / 10` },
+          { label: '无障碍', value: `${report.byAxis.accessibility.toFixed(1)}` },
+          { label: '品牌一致性', value: `${report.byAxis.brand.toFixed(1)}` },
+          { label: '视觉 / 文案', value: `${report.byAxis.critic.toFixed(1)} / ${report.byAxis.copy.toFixed(1)}` },
+        ],
+        items: report.findings.length > 0
+          ? report.findings.slice(0, 12).map(f => ({
+              label: `${f.nodeName} · ${f.rule}`,
+              badge: f.severity,
+              detail: `${f.message} ${f.suggestion}`,
+            }))
+          : [{ label: '未发现静态规范问题', badge: 'PASS', detail: '对比度、最小字号、热区、4px 栅格与反模板检查全部通过。' }],
+      })
+      return true
+    }
+
+    if (cmd.name === 'jury') {
+      const report = lintDesignDocument(snapshot.doc, {
+        pageId: page?.id,
+        nodeIds: snapshot.selection.length > 0 ? snapshot.selection : undefined,
+      })
+      const seeded = seedCritiqueFromLinter(report)
+      pushSystemCard({
+        title: `Design Jury 基线评分：${report.score.toFixed(1)} / 10（达标线 ${DEFAULT_CRITIQUE_THRESHOLD.toFixed(1)}）`,
+        subtitle: '已按 40% 视觉批判 / 20% 品牌 / 20% 无障碍 / 20% 文案 生成客观初审，后续对话可直接围绕失分项迭代。',
+        items: seeded.entries.map(e => ({
+          label: e.role,
+          badge: e.score !== null ? `${e.score.toFixed(1)} / 10` : 'N/A',
+          detail: e.issues.length > 0 ? e.issues.slice(0, 2).join('；') : e.summary,
+        })),
       })
       return true
     }
