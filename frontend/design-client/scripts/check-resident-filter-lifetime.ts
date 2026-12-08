@@ -88,6 +88,7 @@ await runProof('futureox-resident-filter-lifetime', [], async proof => {
     const { initializeKernelModule } = await import('/src/kernel/module.ts')
     const { VectorEngine } = await import('/src/generated/design-kernel/design_kernel.js')
     const { createGpu } = await import('/src/kernel/gpu/factory.ts')
+    const { setGpuDiagnosticSink } = await import('../../design-desktop/src/render-terminal-diagnostics.mjs')
     type Driver = import('/src/kernel/gpu/webgpu.ts').WebGpuDriver
     type Scene = import('/src/kernel/gpu/types.ts').GpuScene
     type Texture = import('/src/kernel/gpu/types.ts').Texture
@@ -247,6 +248,7 @@ await runProof('futureox-resident-filter-lifetime', [], async proof => {
               wholeFilterAxes: result.wholeFilterAxes, prefixEncodes, ...ledger('frame'), stats: driver.stats() })
           }
           let pressure: unknown, cancellation: unknown
+          setGpuDiagnosticSink(() => {})
           try {
             // No observer reads, checkpoint injections or clone synchronization
             // between these consecutive ordinary product frames.
@@ -342,6 +344,7 @@ await runProof('futureox-resident-filter-lifetime', [], async proof => {
               frames: fixture.frames, beforeProofDrain, continuousLedger, frameRecords, retirements, checkpoints, counters,
               proofFinalPrefixCounters, tableAttempts, pressure, cancellation })
           } finally {
+            setGpuDiagnosticSink(undefined)
             driver.finish = originals.finish; driver.retireImageTable = originals.retire
             driver.checkpoint = originals.checkpoint; driver.prepareFilters = originals.prepareFilters
             owner.prepareFilterImageTable = originalPrepareTable

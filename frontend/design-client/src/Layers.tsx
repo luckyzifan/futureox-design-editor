@@ -748,9 +748,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         }}
       >
         <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
-          {rows.slice(start, end).map(({ id, depth }, offset) => {
+          {(() => {
+            const layerParents = editor.parentMap(s.doc)
+            return rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
-              layerParents = editor.parentMap(s.doc),
               ownLocked = sweepView?.kind === 'locked' && sweepView.ids.includes(id) ? sweepView.value : n.locked,
               inheritedLocked = !ownLocked && hasLockedAncestor(s.doc, id, layerParents),
               shownLocked = ownLocked || inheritedLocked,
@@ -984,7 +985,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 </button>
               </div>
             )
-          })}
+          })})()}
         </div>
       </div>}
       </div>

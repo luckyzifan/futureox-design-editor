@@ -1976,11 +1976,11 @@ export class Editor {
   }
   selectionBounds() {
     const ids = new Set(this.topSelection())
-    return unionBounds(
-      this.entries()
-        .filter((e) => ids.has(e.id))
-        .map((e) => e.bounds),
-    )
+    const list = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
+      ?? scene(this.state.doc, this.state.page)
+    const boxes = []
+    for (const entry of list) if (ids.has(entry.id)) boxes.push(entry.bounds)
+    return unionBounds(boxes)
   }
   /** Canvas press and the hover outline use the Mac Figma rule. Child paint
    * inside a frame selects that child; empty frame area selects the frame.

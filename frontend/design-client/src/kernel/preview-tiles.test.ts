@@ -252,3 +252,9 @@ it('64 MiB sampling/parameter field budget splits spatially into exact subtiles 
     expect(mixed).toHaveBeenCalledOnce()
   }
 })
+
+it('admits Retina-sized preview assemblies up to 8_388_608 pixels while still rejecting > 8_388_608', async () => {
+  const result = await renderPreviewRegions(2400, 2000, async () => {}, 512)
+  expect(result.tiles).toBeGreaterThan(0)
+  await expect(renderPreviewRegions(3000, 3000, async () => {}, 512)).rejects.toThrow('dimensions')
+})

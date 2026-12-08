@@ -130,12 +130,12 @@ export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, w
     if(dx<=0||dy<=0)continue
     if(i===focused) return [i]
     // Small catalogue images already represent dense grids at overview scale.
-    // Request a precision scene for appreciable on-screen artwork even when
-    // the artboard fits the viewport so large boards never stay blurry at 176px.
+    // Request a precision scene once an on-screen artboard exceeds the 384px
+    // thumbnail side, bounding initial simultaneous conversion bursts.
     const missing=source.finished&&!source.images.has(i)
-    if(missing || Math.max(w,h)*dpr>256 && dx*dy>=width*height/64)visible.push({index:i,area:dx*dy,missing})
+    if(missing || Math.max(w,h)*dpr>384 && dx*dy>=width*height/64)visible.push({index:i,area:dx*dy,missing})
   }
-  return visible.sort((a,b)=>b.area-a.area).slice(0,16).map(v=>v.index).sort((a,b)=>a-b)
+  return visible.sort((a,b)=>b.area-a.area).slice(0,8).map(v=>v.index).sort((a,b)=>a-b)
 }
 export type SourceThumbnailCoverage=RefObject<((view:CanvasCamera,width:number,height:number,requirement?:'all'|'any',maximumScale?:number)=>boolean)|undefined>
 const Thumbnail=memo(function Thumbnail({item,index,src,loaded,onImageReady}:{item:SourceCanvasItem;index:number;src:string;loaded:Map<number,string>;onImageReady?:()=>void}){

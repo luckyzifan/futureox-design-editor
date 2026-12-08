@@ -222,22 +222,33 @@ export type StyleMatch<T> = { face: T; kind: StyleMatchKind; distance: number }
 
 type Split = { family: string; style: string; entry?: CatalogFamily; rewritten?: string; recognized: boolean }
 
-function styleTail(name: string, label: string): string | undefined {
-  const foldedName = name.normalize('NFKC').toLowerCase()
-  const foldedLabel = label.normalize('NFKC').toLowerCase()
+const SEPARATOR_CHAR = /[\s_-]/
+
+function firstNonSeparatorChar(folded: string): string {
+  for (let i = 0; i < folded.length; i++) {
+    const ch = folded[i]!
+    if (!SEPARATOR_CHAR.test(ch)) return ch
+  }
+  return ''
+}
+
+function styleTailFolded(name: string, foldedName: string, foldedLabel: string): string | undefined {
   let nameIndex = 0
   let labelIndex = 0
-  const separator = /[\s_-]/
   while (labelIndex < foldedLabel.length && nameIndex < foldedName.length) {
-    if (separator.test(foldedName[nameIndex]!)) { nameIndex++; continue }
-    if (separator.test(foldedLabel[labelIndex]!)) { labelIndex++; continue }
+    if (SEPARATOR_CHAR.test(foldedName[nameIndex]!)) { nameIndex++; continue }
+    if (SEPARATOR_CHAR.test(foldedLabel[labelIndex]!)) { labelIndex++; continue }
     if (foldedName[nameIndex] !== foldedLabel[labelIndex]) return undefined
     nameIndex++; labelIndex++
   }
   if (labelIndex !== foldedLabel.length) return undefined
   const rest = foldedName.slice(nameIndex).replace(/[\s_-]/g, '')
-  if (rest && !separator.test(foldedName[nameIndex] ?? '') && !recognizedFontStyle(rest)) return undefined
+  if (rest && !SEPARATOR_CHAR.test(foldedName[nameIndex] ?? '') && !recognizedFontStyle(rest)) return undefined
   return name.slice(nameIndex).replace(/^[\s_-]+/, '')
+}
+
+function styleTail(name: string, label: string): string | undefined {
+  return styleTailFolded(name, name.normalize('NFKC').toLowerCase(), label.normalize('NFKC').toLowerCase())
 }
 
 const CATALOG_EXACT_INDEX: ReadonlyMap<string, CatalogFamily> = (() => {
@@ -255,15 +266,30 @@ export function catalogFamilyForKey(key: string): CatalogFamily | undefined {
   return CATALOG_EXACT_INDEX.get(key)
 }
 
-const CATALOG_PREFIX_TABLE: ReadonlyArray<readonly [CatalogFamily, string, number]> = FONT_CATALOG
-  .flatMap(entry => [entry.family, ...entry.aliases].map(label => [entry, label, norm(label).length] as const))
-  .sort((a, b) => b[2] - a[2])
+type PrefixBucketEntry = readonly [CatalogFamily, string, number]
+const CATALOG_PREFIX_BUCKETS: ReadonlyMap<string, readonly PrefixBucketEntry[]> = (() => {
+  const rows: PrefixBucketEntry[] = FONT_CATALOG
+    .flatMap(entry => [entry.family, ...entry.aliases].map(label => [entry, label.normalize('NFKC').toLowerCase(), norm(label).length] as const))
+    .sort((a, b) => b[2] - a[2])
+  const buckets = new Map<string, PrefixBucketEntry[]>()
+  for (const row of rows) {
+    const first = firstNonSeparatorChar(row[1])
+    if (!first) continue
+    let bucket = buckets.get(first)
+    if (!bucket) { bucket = []; buckets.set(first, bucket) }
+    bucket.push(row)
+  }
+  return buckets
+})()
 
 export function catalogEntryFor(name: string): { entry: CatalogFamily; style: string } | undefined {
   const exact = CATALOG_EXACT_INDEX.get(norm(name))
   if (exact) return { entry: exact, style: '' }
-  for (const [entry, label] of CATALOG_PREFIX_TABLE) {
-    const tail = styleTail(name, label)
+  const foldedName = name.normalize('NFKC').toLowerCase()
+  const bucket = CATALOG_PREFIX_BUCKETS.get(firstNonSeparatorChar(foldedName))
+  if (!bucket) return undefined
+  for (const [entry, foldedLabel] of bucket) {
+    const tail = styleTailFolded(name, foldedName, foldedLabel)
     if (tail !== undefined) return { entry, style: tail }
   }
   return undefined

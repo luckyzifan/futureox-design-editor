@@ -3837,6 +3837,8 @@ impl Engine {
                 && backdrop_chain;
             if regional_foreground {
                 viewport.expand(2)
+            } else if padding == 0 {
+                viewport
             } else {
                 // Every root is an independent subtree, and this bound is a
                 // pure maximum over them: evaluating the roots on the idle
@@ -4036,11 +4038,6 @@ impl Engine {
             && backdrop_outputs.is_empty() && shadow_outputs.is_empty()
             && gaussian_reduction == 0 && !source_filter_fields
             && prepared.len() >= 128;
-        let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
-        if pose_samples || dense_samples {
-            warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
-                options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
-        }
         let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> = if let Some(leaf_id) = pose_leaf {
             if doc.color_management.is_some() || properties.has_zoom || metadata.noise_guard.is_some()
                 || unmanaged_tile || analytic.is_some() || stages.is_some()
@@ -4075,19 +4072,56 @@ impl Engine {
                 }
                 sub_stack.extend(sub.render_children().iter().map(String::as_str));
             }
-            fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
-                for id in children {
-                    if id == target { return true; }
-                    if let Some(n) = doc.nodes.get(id) {
-                        out.push(id.as_str());
-                        if find_ancestors(doc, n.render_children(), target, out) { return true; }
-                        out.pop();
+            // Prefer O(depth) parent walk via RenderIndex; fall back to DFS
+            // only if the render index is absent (e.g. direct test fixtures).
+            let mut chain: Vec<&str> = Vec::new();
+            let mut found = false;
+            if let Some(index) = self.render_index.as_deref() {
+                let mut rev = Vec::new();
+                let mut seen_anc = std::collections::HashSet::from([leaf_id]);
+                let mut cyclic = false;
+                for anc_id in index.parents.ancestors(leaf_id) {
+                    if rev.len() >= 64 || !seen_anc.insert(anc_id) {
+                        cyclic = true;
+                        break;
+                    }
+                    rev.push(anc_id);
+                }
+                if !cyclic {
+                    let top = rev.last().copied().unwrap_or(leaf_id);
+                    if page.children.iter().any(|root| root == top) {
+                        rev.reverse();
+                        // Verify each parent really emits the next child in its
+                        // render_children() (not detached/outline-only).
+                        let mut valid_edges = true;
+                        for idx in 0..rev.len() {
+                            let child = if idx + 1 < rev.len() { rev[idx + 1] } else { leaf_id };
+                            if !doc.nodes.get(rev[idx]).is_some_and(|n| n.render_children().iter().any(|c| c == child)) {
+                                valid_edges = false;
+                                break;
+                            }
+                        }
+                        if valid_edges {
+                            chain = rev;
+                            found = true;
+                        }
                     }
                 }
-                false
+            } else {
+                fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
+                    for id in children {
+                        if id == target { return true; }
+                        if let Some(n) = doc.nodes.get(id) {
+                            out.push(id.as_str());
+                            if find_ancestors(doc, n.render_children(), target, out) { return true; }
+                            out.pop();
+                        }
+                    }
+                    false
+                }
+                found = find_ancestors(doc, &page.children, leaf_id, &mut chain);
             }
-            let mut chain = Vec::new();
-            if !find_ancestors(doc, &page.children, leaf_id, &mut chain) {
+            if !found {
                 return Err("POSE_LEAF_UNAVAILABLE".into());
             }
             let mut parent_matrix = camera;
@@ -4108,6 +4142,11 @@ impl Engine {
             }
             Some((leaf_id.to_owned(), parent_matrix, ancestor_rects))
         } else { None };
+        let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
+        if pose_leaf_plan.is_none() && (pose_samples || dense_samples) {
+            warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
+                options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift, !pose_samples)?;
+        }
         // A whole-frame compile still visits every offscreen root only to
         // reject it on prepared bounds. A leaf's rejection reads immutable
         // inputs and returns an empty rect, which the parent's union treats as

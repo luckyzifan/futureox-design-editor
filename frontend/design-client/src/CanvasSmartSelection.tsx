@@ -33,6 +33,10 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null),[hover,setHover]=useState(false)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';marked:string[];moved:boolean}|null>(null)
   const hoverBox=useRef<{left:number;top:number;right:number;bottom:number}|null>(null)
+  const visibleRef=useRef(visible)
+  visibleRef.current=visible
+  const hostRect=useRef<DOMRect|null>(null)
+  useEffect(()=>{hostRect.current=null},[size.width,size.height])
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
   useEffect(()=>{cancel();setMarked([]);setHover(false)},[session,page,selectionKey,panel.tool])
@@ -42,18 +46,29 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}
   },[editor])
   useEffect(()=>{
+    const invalidate=()=>{hostRect.current=null}
     const move=(event:PointerEvent)=>{
-      if(active.current)return
+      if(active.current||!visibleRef.current||editor.interactionActive||event.buttons!==0)return
       const hostEl=host.current,area=hoverBox.current
       if(!hostEl||!area){setHover(value=>value?false:value);return}
-      const rect=hostEl.getBoundingClientRect()
+      let rect=hostRect.current
+      if(!rect||rect.width<=0||rect.height<=0){
+        rect=hostEl.getBoundingClientRect()
+        if(rect.width>0&&rect.height>0)hostRect.current=rect
+      }
       const x=event.clientX-rect.left,y=event.clientY-rect.top
       const inside=x>=area.left&&x<=area.right&&y>=area.top&&y<=area.bottom
       setHover(value=>value===inside?value:inside)
     }
     window.addEventListener('pointermove',move)
-    return()=>window.removeEventListener('pointermove',move)
-  },[])
+    window.addEventListener('resize',invalidate,{passive:true})
+    window.addEventListener('scroll',invalidate,{passive:true,capture:true})
+    return()=>{
+      window.removeEventListener('pointermove',move)
+      window.removeEventListener('resize',invalidate)
+      window.removeEventListener('scroll',invalidate,true)
+    }
+  },[editor])
   const {doc,selection} = panel
   const selectionModel = useMemo(() => {
     if (selection.length > 1) {
@@ -64,10 +79,21 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       ? smartSelectionForLayer(doc, page, selection[0], entries) : null
   }, [editor, doc, page, selection, entries, uiMode])
   const model = selectionModel || active.current?.model
-  const tidyOffer = !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor)
-  const areaBox = model
-    ? unionBounds(model.ids.map(id => model.boxes[id]))
-    : tidyOffer ? editor.selectionBounds() : null
+  const tidyOffer = useMemo(
+    () => !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor),
+    [model, selection, panel.tool, editor, doc, page],
+  )
+  const areaBox = useMemo(() => {
+    if (model) return unionBounds(model.ids.map(id => model.boxes[id]))
+    if (!tidyOffer) return null
+    if (entries) {
+      const ids = new Set(editor.topSelection())
+      const boxes: Bounds[] = []
+      for (const entry of entries) if (ids.has(entry.id)) boxes.push(entry.bounds)
+      return unionBounds(boxes)
+    }
+    return editor.selectionBounds()
+  }, [model, tidyOffer, entries, editor, doc, page, selection])
   if (areaBox && Number.isFinite(areaBox.width) && Number.isFinite(areaBox.height)) {
     const pad = 16
     const extra = tidyOffer ? 40 : 0
@@ -79,9 +105,8 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     }
   } else hoverBox.current = null
   if((!model&&!tidyOffer)||panel.tool!=='select')return null
-  if (uiMode === 'sketch' && model && !active.current) {
-    const { width, height } = unionBounds(model.ids.map(id => model.boxes[id]))
-    if (Math.max(width, height) * view.zoom < gapHandleSize) return null
+  if (uiMode === 'sketch' && model && !active.current && areaBox) {
+    if (Math.max(areaBox.width, areaBox.height) * view.zoom < gapHandleSize) return null
   }
   const showHandles = !!model && !model.unevenAxis && (hover || !!active.current)
   const showTidy = tidyOffer && hover && !active.current

@@ -186,8 +186,9 @@ export function buildUnifiedFontFamilies(params: {
   const map = new Map<string, UnifiedFontFamily>()
 
   const ensureGroup = (familyName: string): UnifiedFontFamily => {
-    const catalog = catalogEntryFor(familyName)
-    const canonical = catalog && !catalog.style ? catalog.entry.family : familyName.trim()
+    const trimmed = familyName.trim()
+    const exact = catalogFamilyForKey(normalizeFamilyKey(trimmed))
+    const canonical = exact ? exact.family : trimmed
     const key = normalizeFamilyKey(canonical)
     let group = map.get(key)
     if (!group) {
@@ -530,8 +531,38 @@ const BUNDLED_PREVIEW_BY_FAMILY: ReadonlyMap<string, string> = (() => {
   return urls
 })()
 
+const MAX_CONCURRENT_BUNDLED_PREVIEWS = 4
+const pendingBundledPreviews: Array<{ family: string; url: string }> = []
+let activeBundledPreviews = 0
+
+function pumpBundledPreviews(): void {
+  while (activeBundledPreviews < MAX_CONCURRENT_BUNDLED_PREVIEWS && pendingBundledPreviews.length > 0) {
+    const next = pendingBundledPreviews.shift()!
+    if (!canRegisterBrowserFontFaces()) {
+      pendingBundledPreviews.length = 0
+      return
+    }
+    activeBundledPreviews++
+    try {
+      const face = new FontFace(next.family, `url("${next.url}")`)
+      void face
+        .load()
+        .then((loaded) => {
+          document.fonts.add(loaded)
+        })
+        .catch(() => {})
+        .finally(() => {
+          activeBundledPreviews--
+          pumpBundledPreviews()
+        })
+    } catch {
+      activeBundledPreviews--
+    }
+  }
+}
+
 /** Lazily register CSS preview FontFaces only for currently visible bundled families
- * when the font picker popover is opened. Avoids eager multi-MB font downloads on text selection. */
+ * when the font picker popover is opened, with bounded concurrency. */
 export function ensureBundledFamilyPreviews(families: readonly Pick<UnifiedFontFamily, 'family'>[]): void {
   if (!canRegisterBrowserFontFaces()) return
   for (const item of families) {
@@ -539,13 +570,9 @@ export function ensureBundledFamilyPreviews(families: readonly Pick<UnifiedFontF
     const url = BUNDLED_PREVIEW_BY_FAMILY.get(item.family)
     if (!url) continue
     registeredBundledPreviewFamilies.add(item.family)
-    try {
-      const face = new FontFace(item.family, `url("${url}")`)
-      void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
-    } catch {
-      // Ignore preview-only load failures in restricted sandboxes
-    }
+    pendingBundledPreviews.push({ family: item.family, url })
   }
+  pumpBundledPreviews()
 }
 
 export function ensureLiveFontPreviews(

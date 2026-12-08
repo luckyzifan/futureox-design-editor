@@ -2528,7 +2528,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.COPY_SRC |
         GPUTextureUsage.COPY_DST |
-        (variableFilterStorage || format === 'rgba32float' ? GPUTextureUsage.STORAGE_BINDING : 0),
+        (variableFilterStorage ||
+          (format === 'rgba32float' && import.meta.env.VITE_DESIGN_PREFIX_COMPUTE_ALPHA !== '0')
+          ? GPUTextureUsage.STORAGE_BINDING
+          : 0),
     })
     const t = {
       width,
@@ -4158,10 +4161,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
     // Counters do not authorize pixels: each GPU line already selects its
-    // certified result or exact fallback. HDR reads the counters only for
-    // enabled diagnostics and keeps the same completion fence.
+    // certified result or exact fallback. Read prefix counters only when GPU
+    // diagnostics are explicitly enabled; keep the same completion fence and
+    // scratch release sequence for both SDR and HDR.
     const prefixCounterBoundary = !!this.prefix?.scratchBytes && !!waitReason
-    const readPrefixCounters = prefixCounterBoundary && (!this.hdr || gpuDiagnosticsEnabled())
+    const readPrefixCounters = prefixCounterBoundary && gpuDiagnosticsEnabled()
     if (readPrefixCounters) this.prefix!.encodeCountersReadback(this.encoder)
     this.uploadUniforms()
     this.submitEncoder()

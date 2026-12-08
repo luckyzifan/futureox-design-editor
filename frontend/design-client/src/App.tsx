@@ -253,6 +253,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const documentChooser = useRef(documentChooserActive)
   documentChooser.current = documentChooserActive
   const enteredCanvas = useRef(false)
+  const [homeOpenedSession, setHomeOpenedSession] = useState(-1)
   useLayoutEffect(() => {
     if (showHome) return
     enteredCanvas.current = true
@@ -1274,11 +1275,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // first frame render while the existing recovery queue persists it.
       const opened = await desktopSession.replace(input, adoption.isCurrent, isPreparedDocument(input) ? () => {
         if (adoption.isLatest() && editor.state.doc.id === input.id) {
+          if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
+            setHomeOpenedSession(editor.sessionGeneration)
           onAdopted?.()
           setShowHome(false)
         }
       } : undefined)
       if (opened && adoption.isLatest()) {
+        if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
+          setHomeOpenedSession(editor.sessionGeneration)
         onAdopted?.()
         setMenu(false)
       }
@@ -1337,6 +1342,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       saver.open(next, editor.state.version)
       await localSelect(document.id)
       if (!ownsSession()) return false
+      if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
+        setHomeOpenedSession(editor.sessionGeneration)
       onAdopted?.()
       setMenu(false)
       setLocalFiles(null)
@@ -2716,7 +2723,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             setHomeImportError('')
             try {
               const opened = await desktopSession.openPicked(f)
-              if (opened) resumeEditor()
+              if (opened) {
+                if (!enteredCanvas.current && editor.preservedViewSession !== editor.sessionGeneration)
+                  setHomeOpenedSession(editor.sessionGeneration)
+                resumeEditor()
+              }
               else if (desktopSession.status.error) {
                 if (showHome) setHomeImportError(desktopSession.status.error)
                 else editor.notify(desktopSession.status.error)
@@ -2860,6 +2871,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
               preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+            fitInitialSession={homeOpenedSession}
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}

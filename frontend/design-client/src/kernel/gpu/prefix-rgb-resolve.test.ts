@@ -178,3 +178,46 @@ test('alpha-only prefix resolve uses compute storage write when STORAGE_BINDING 
     vi.unstubAllGlobals()
   }
 })
+
+test('TexturePrefix.create compiles a single shader module when compute alpha is enabled and falls back cleanly on storage rejection', async () => {
+  vi.stubGlobal('GPUTextureUsage', { STORAGE_BINDING: 8 })
+  vi.stubGlobal('GPUShaderStage', { COMPUTE: 1, FRAGMENT: 2, VERTEX: 4 })
+  try {
+    let modules = 0
+    const mockDevice = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: ({ code }: { code: string }) => {
+        modules++
+        return {
+          code,
+          getCompilationInfo: async () => ({ messages: [] }),
+        }
+      },
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+    } as unknown as GPUDevice
+    const prefix = await TexturePrefix.create(mockDevice, () => ({ buffer: {} as GPUBuffer, offset: 0, size: 1024 }), shader, false)
+    expect(modules).toBe(1)
+    expect((prefix as any).resolveAlpha).toBeDefined()
+    prefix.destroy()
+
+    let fallbackModules = 0
+    const fallbackDevice = {
+      ...mockDevice,
+      createShaderModule: ({ code }: { code: string }) => {
+        fallbackModules++
+        const reject = code.includes('prefixResolveAlpha')
+        return {
+          getCompilationInfo: async () => ({ messages: reject ? [{ type: 'error', lineNum: 1, message: 'unsupported storage' }] : [] }),
+        }
+      },
+    } as unknown as GPUDevice
+    const fallback = await TexturePrefix.create(fallbackDevice, () => ({ buffer: {} as GPUBuffer, offset: 0, size: 1024 }), shader, false)
+    expect(fallbackModules).toBe(2)
+    expect((fallback as any).resolveAlpha).toBeUndefined()
+    fallback.destroy()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

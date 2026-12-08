@@ -15,7 +15,7 @@ vi.mock('./client',()=>({backendPreference:()=> 'webgpu',renderExecutionPolicy:{
  }
  attachPresentation(){} present(){} releasePresented(){} dispose(){calls.disposed++}
 }}))
-vi.mock('./presentation',()=>({useDevicePixelRatio:()=>1}))
+vi.mock('./presentation',async importOriginal=>({...await importOriginal<typeof import('./presentation')>(),useDevicePixelRatio:()=>1}))
 vi.mock('./tile-plan-aligned',()=>({planTilesWithPrefetchRim:(_bounds:unknown,zoom:number)=>({viewport:[{key:`tile:${zoom}`,x:0,y:0,width:514,height:514,zoom,gutter:1}],rim:[],cacheLimitSkipped:0})}))
 import{NativeSourceSurface,type NativeSourceStatus}from'./NativeSourceSurface'
 import type{SourceCanvasSnapshot}from'../desktop'

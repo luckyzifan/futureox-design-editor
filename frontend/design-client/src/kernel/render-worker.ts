@@ -229,9 +229,30 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
   return work().finally(() => { if (generation === navigationCaptureGeneration) navigationJournal.record(5, { sequence }) })
 }
 const poseCurveArenas: CurveArenaSlot[] = []
-const acquirePoseArena = () => poseCurveArenas.pop() ?? createCurveArenaSlot()
-const releasePoseArena = (slot: CurveArenaSlot | undefined) => {
-  if (slot && poseCurveArenas.length < 2) poseCurveArenas.push(slot)
+const sceneUsesArena = (scene: GpuScene | undefined, buffer: ArrayBuffer) =>
+  !!scene && scene.curves instanceof Float32Array && scene.curves.buffer === buffer
+const poseArenaReferenced = (slot: CurveArenaSlot, activeAdvance?: { arena?: CurveArenaSlot }): boolean => {
+  const buf = slot.buffer.buffer
+  if (activeAdvance?.arena === slot) return true
+  if (poseSession && (sceneUsesArena(poseSession.scene, buf) || poseSession.poseLeafBaseCurves?.buffer === buf)) return true
+  if (sceneUsesArena(lanes.get('interaction').compiledScene?.scene, buf)) return true
+  if (sceneUsesArena(lanes.get('canvas').compiledScene?.scene, buf)) return true
+  return false
+}
+const acquirePoseArena = (activeAdvance?: { arena?: CurveArenaSlot }) => {
+  for (let i = poseCurveArenas.length - 1; i >= 0; i--) {
+    const candidate = poseCurveArenas[i]!
+    if (!poseArenaReferenced(candidate, activeAdvance)) {
+      poseCurveArenas.splice(i, 1)
+      return candidate
+    }
+  }
+  return createCurveArenaSlot()
+}
+const releasePoseArena = (slot: CurveArenaSlot | undefined, activeAdvance?: { arena?: CurveArenaSlot }) => {
+  if (!slot || poseCurveArenas.length >= 3 || poseCurveArenas.includes(slot)) return
+  if (poseArenaReferenced(slot, activeAdvance)) return
+  poseCurveArenas.push(slot)
 }
 const sameRect = (a?: Rect, b?: Rect) => !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
 function poseLeafCandidate(scene: GpuScene, leafId: string): boolean {
@@ -575,7 +596,7 @@ type CapturedClippedRelease = {
   slot:number; texture:object; driver:Driver; frame:NonNullable<typeof displayFrame>;
   document:DesignDocument; contract:string; input: ResidentPose['input'];
 }
-type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;
+type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;sceneArena?:CurveArenaSlot;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;
   origins:ReadonlyMap<string,readonly[number,number]>;
   vectorTranslationBasis?: ReturnType<typeof captureTranslationBasis>;
   patch?:TranslationPatchSession;native?:boolean;affine?:boolean;fixedWindow?:boolean;clippedBoard?:boolean;boundedLeaf?:boolean;window:import('./gpu/types').Rect;options:string;terminalOptions?:string;stopped:boolean;input?:ResidentPose['input'] & {owner?:string};bounds?:{x:number;y:number;width:number;height:number};
@@ -1493,7 +1514,9 @@ const terminal = pose.terminal && terminalOptions
             // A queued small leaf can finish in its existing capture when no
             // separate terminal view is required. Subtree packets stay motion-only.
             const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !terminal && (queuedLeaf || !pose.terminal)
-            if (canReusePoseArena && !clippedBitmapPose) poseArena = acquirePoseArena()
+            // Never back terminal scenes with a reusable pose arena: terminal
+            // scenes outlive the gesture in session/compiled caches.
+            if (canReusePoseArena && !clippedBitmapPose && !pose.terminal) poseArena = acquirePoseArena(advance)
             const compile = async () => {
               if (usePoseLeaf) {
                 try {
@@ -1627,7 +1650,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                 const transforms = chooseTransforms(nextPose)
                 const work:Advance={pose:nextPose,transforms,sequence:nextPose.input.sequence,session,kernel,
                   previous:superseded?.previous ?? renderTransforms,mutated:false,motion,
-                  arena: canReusePoseArena ? acquirePoseArena() : undefined}
+                  arena: canReusePoseArena && !nextPose.terminal ? acquirePoseArena(superseded) : undefined}
                 advance=work
                 const signal=motion ? AbortSignal.any([session.controller.signal,motion.signal]) : session.controller.signal
                 const prepare=async()=>{
@@ -1742,9 +1765,15 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
             pose.input=ending.input;pose.terminal=true;pendingPose=undefined
             if(!session.patch&&!document)document=authoredPose()
           }
+          const previousSessionArena = session.sceneArena
           session.scene=next
+          session.sceneArena = poseArena && next.curves instanceof Float32Array && next.curves.buffer === poseArena.buffer.buffer
+            ? poseArena : undefined
           if (session.native && !splicedLeaf && next.curves instanceof Float32Array && next.curves.buffer instanceof ArrayBuffer) {
-            session.poseLeafBaseCurves = next.curves as Float32Array<ArrayBuffer>
+            const arenaBacked = !!poseArena && next.curves.buffer === poseArena.buffer.buffer
+            session.poseLeafBaseCurves = arenaBacked
+              ? (next.curves.slice() as Float32Array<ArrayBuffer>)
+              : (next.curves as Float32Array<ArrayBuffer>)
           }
           session.firstInputWithoutCache = false
 session.bitmapPreviewOnly=!!bitmapRepairScene&&!pose.terminal
@@ -1756,6 +1785,9 @@ if(session.patch)session.patch.accept(next,renderTransforms)
             laneState.deferredInteractionDocument=patchedPose?undefined:document
           }
           laneState.compiledScene={revision:laneState.loadedRevision,options:session.options,scene:next}
+          if (previousSessionArena && previousSessionArena !== session.sceneArena) {
+            releasePoseArena(previousSessionArena, advance)
+          }
           if (supersededByReplay || movedForCoverage) {
             session.reuse=undefined
             if (!supersededByReplay && current()) {
@@ -1802,7 +1834,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
             continue
           if(current()){console.warn('[resident-interaction] rebuilding capture',String(error));rebasePose(pose)}break}
         } finally {
-          if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena)
+          if (poseArena && !bitmapRepairScene) releasePoseArena(poseArena, advance)
         }
       }
     }catch(error){
@@ -4506,7 +4538,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             } catch (recoveryError) { noteRetiredDevice(gpu); gpu = undefined; observation.end(deviceLifecyclePhase.recoveryFailed); throw recoveryError }
           }
           if (regionalInterval && previewBudget && preservedPreview && !executionPolicy.hdrCompositing &&
-              !renderOptions.pixelPreview && renderOptions.width * renderOptions.height <= 4_100_000) {
+              !renderOptions.pixelPreview && renderOptions.width * renderOptions.height <= 8_388_608) {
             try {
               await synchronizeDeferred()
               const tiledOptions = { ...renderOptions }
@@ -5016,7 +5048,8 @@ async function renderTiledPreview(
         preparedScene = undefined
         const regionRect = { x: (crop?.x || 0) + tile.x, y: (crop?.y || 0) + tile.y, w: tile.width, h: tile.height }
         const compileRegion = async () => {
-          const regionOptions = { ...options, width: tile.width, height: tile.height,
+          const { captureViewport: _ignoredCaptureViewport, ...baseOptions } = options
+          const regionOptions = { ...baseOptions, width: tile.width, height: tile.height,
           view: options.view, gpuViewport: regionRect,
           ...(prepareViewport ? { prepareViewport } : {}) }
           try { return await compilePacket(kernel,JSON.stringify(regionOptions),abortSignal) }

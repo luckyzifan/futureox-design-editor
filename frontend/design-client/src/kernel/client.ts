@@ -604,6 +604,10 @@ export class KernelClient {
   async captureContentBitmap(){const result=await this.request({command:'display-capture-content'});if(!result.bitmap||!result.contentFrame)throw Error('Missing document snapshot');return{bitmap:result.bitmap,frame:result.contentFrame}}
   releasePresented(ids: number[]) { if (ids.length) this.worker?.postMessage({ command: 'display-release', ids }) }
   moveResidentInteraction(slot:number,transforms:Record<string,import('../model').Matrix>,input:import('./interaction-layers').InteractionInput,terminal=false,promoteStandby=false) {
+    // Resident interaction poses mutate transforms inside the worker's
+    // interaction lane without changing `this.interactionSnapshot`. Mark the
+    // lane dirty so a subsequent render with the same base snapshot resyncs.
+    this.interactionPoseMutated = true
     this.worker?.postMessage({command:'interaction-pose',slot,transforms,input:{...input,owner:this.presentationInputOwner},...(terminal?{terminal:true}:{}),
       ...(promoteStandby ? { promoteStandby: true } : {})})
   }
@@ -641,6 +645,7 @@ export class KernelClient {
   private documentSnapshot?: DesignDocument
   private documentRevision = 0
   private interactionSnapshot?: DesignDocument
+  private interactionPoseMutated = false
   private interactionScope = 0
   private interactionRevision = 0
   private pending = new Map<
@@ -897,6 +902,7 @@ export class KernelClient {
     this.synchronizationInputs.clear()
     this.documentSnapshot = undefined
     this.interactionSnapshot = undefined
+    this.interactionPoseMutated = false
     this.sourceSnapshotToken = undefined
     this.fail(error)
   }
@@ -1062,7 +1068,8 @@ export class KernelClient {
         const interaction = options.interactionChannel === true
         const snapshot = interaction ? this.interactionSnapshot : this.documentSnapshot
         const baseDocumentRevision = interaction ? this.interactionRevision : this.documentRevision
-        if (document !== snapshot) {
+        const interactionDirty = interaction && this.interactionPoseMutated
+        if (document !== snapshot || interactionDirty) {
           // Capture predecessor authority before invalidating for this pending
           // mutation. No ACK from an older epoch may resurrect the old object.
           const beforeReceipt = !interaction && snapshot ? this.authoredPreparation.receiptFor(snapshot) : undefined
@@ -1076,7 +1083,7 @@ export class KernelClient {
             }
           }
           if (deriveFrom) { /* Empty derivation carries no authored JSON or patch. */ }
-          else if (snapshot?.id === document.id) {
+          else if (snapshot?.id === document.id && !interactionDirty) {
             const transition = beforeReceipt ? prepareAuthoredPatchTransition(snapshot, document) : { patch: documentPatch(snapshot, document), canAcknowledge: false }
             // Workset adoption/replacement already sends every node and new
             // page structure. A bulk patch cannot renew a property-patch
@@ -1128,7 +1135,7 @@ export class KernelClient {
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
           if (cancelled()) throw new Error('PREVIEW_CANCELLED')
-          if (interaction) { this.interactionSnapshot = document; this.interactionRevision++ }
+          if (interaction) { this.interactionSnapshot = document; this.interactionPoseMutated = false; this.interactionRevision++ }
           else { this.documentSnapshot = document; this.documentRevision++ }
         }
         if (!interaction && (serialized !== undefined || patchBaseReceipt)) acknowledge = this.authoredPreparation.capture(document)
@@ -1316,6 +1323,7 @@ export class KernelClient {
   retireInteractionDocument() {
     this.interactionScope++
     this.interactionSnapshot = undefined
+    this.interactionPoseMutated = false
     this.cancelPreview('interaction')
     this.worker?.postMessage({ command: 'retire-interaction-document' })
   }

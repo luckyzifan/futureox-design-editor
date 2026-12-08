@@ -276,13 +276,22 @@ export function FigmaFontPicker({
     [filtered, visibleLimit],
   )
 
-  // Load CSS @font-face previews lazily only when the font picker popover is actually open,
-  // avoiding startup decode/network overhead across all 21+ bundled families on app boot.
+  const [previewRange, setPreviewRange] = useState<[number, number]>([0, 14])
+  const previewFamilies = useMemo(
+    () => visibleFamilies.slice(previewRange[0], previewRange[1]),
+    [visibleFamilies, previewRange],
+  )
+  useEffect(() => {
+    if (!open) setPreviewRange([0, 14])
+  }, [open, query, tab])
+
+  // Load CSS @font-face previews lazily only for rows near the visible viewport
+  // when the font picker popover is actually open, avoiding eager multi-MB font bursts.
   useEffect(() => {
     if (!open) return
     ensureLiveFontPreviews(docFonts, draftFonts)
-    ensureBundledFamilyPreviews(visibleFamilies)
-  }, [open, docFonts, draftFonts, visibleFamilies])
+    ensureBundledFamilyPreviews(previewFamilies)
+  }, [open, docFonts, draftFonts, previewFamilies])
 
   const loadLocalCatalog = useCallback(
     async (forceRefresh = false) => {
@@ -642,6 +651,10 @@ export function FigmaFontPicker({
           if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80 && visibleLimit < filtered.length) {
             setVisibleLimit((prev) => Math.min(filtered.length, prev + RENDER_STEP_COUNT))
           }
+          const rowHeight = 30
+          const first = Math.max(0, Math.floor(el.scrollTop / rowHeight) - 4)
+          const last = Math.max(first + 14, Math.ceil((el.scrollTop + (el.clientHeight || 360)) / rowHeight) + 6)
+          setPreviewRange((prev) => (prev[0] === first && prev[1] === last ? prev : [first, last]))
         }}
       >
         {allowInherit && !query && tab === 'all' && onSelectInherit && (

@@ -23,20 +23,31 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
     if (!shell) return
     let capsule: HTMLElement | null = null
     const place = () => {
-      // This `left` value is the visual center and only matches a bottom toolbar
-      // shifted with translateX(-50%). This effect runs on the canvas toolbar.
+      // Batch all layout reads before any style mutation to avoid a forced
+      // synchronous reflow when shifting the centered toolbar.
       const canvasBox = canvas.getBoundingClientRect()
       const toolBox = toolbar.getBoundingClientRect()
-      const half = toolBox.width / 2
-      const left = `${Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))}px`
       const figma = shell.dataset.uiMode === 'figma'
-      const clearance = figma
-        ? figmaStatusClearance(Number.parseFloat(window.getComputedStyle(toolbar).bottom), toolBox.height)
-        : 0
+      const toolbarBottom = figma ? Number.parseFloat(window.getComputedStyle(toolbar).bottom) : 0
+      const capsuleBox = figma && capsule ? capsule.getBoundingClientRect() : null
+      const half = toolBox.width / 2
+      const centerPx = Math.max(half + 8, Math.min(window.innerWidth / 2 - canvasBox.left, canvasBox.width - half - 8))
+      const left = `${centerPx}px`
+      const clearance = figma ? figmaStatusClearance(toolbarBottom, toolBox.height) : 0
       const moved = toolbar.style.left !== left
+      const effectiveToolBox = moved
+        ? {
+            left: canvasBox.left + centerPx - half,
+            top: toolBox.top,
+            right: canvasBox.left + centerPx + half,
+            bottom: toolBox.bottom,
+            width: toolBox.width,
+            height: toolBox.height,
+          }
+        : toolBox
       if (moved) toolbar.style.left = left
-      if (figma && capsule) {
-        const offset = figmaViewCapsuleOffset(canvasBox, moved ? toolbar.getBoundingClientRect() : toolBox, capsule.getBoundingClientRect())
+      if (figma && capsule && capsuleBox) {
+        const offset = figmaViewCapsuleOffset(canvasBox, effectiveToolBox, capsuleBox)
         const right = offset ? `${offset.right}px` : ''
         const bottom = offset ? `${offset.bottom}px` : ''
         if (capsule.style.right !== right) capsule.style.right = right

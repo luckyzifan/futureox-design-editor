@@ -2161,7 +2161,7 @@ footer button {
 .properties-zoom { position: relative; }
 /* The compact readout clears 4.5:1 in the Figma pill and Sketch toolbar. */
 .properties-zoom .canvas-controls { position: static; display: flex; height: 30px; padding: 0; background: transparent; box-shadow: none; border: 0; border-radius: 0; font-size: 12px; color: #5d6673; }
-.compact-controls > .view-menu > summary { min-width: 58px; padding: 6px; font-size: 12px; list-style: none; cursor: pointer; color: #5d6673; }
+.compact-controls > .view-menu > summary { min-width: 58px; padding: 6px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; list-style: none; cursor: pointer; color: #5d6673; }
 .compact-controls > .view-menu > summary::-webkit-details-marker { display: none; }
 .compact-controls > .view-menu > summary::after { content: '⌄'; margin-left: 6px; }
 .editor-shell .view-menu-body { top: calc(100% + 6px); bottom: auto; right: 0; width: 230px; max-height: min(560px, calc(100dvh - 120px)); overflow: auto; background: var(--workspace-panel); color: var(--workspace-text); border-color: var(--workspace-border); border-radius: 9px; z-index: 60; }
@@ -3101,6 +3101,12 @@ html[data-reduced-motion=true] .animation-modal * {
   border: 0;
   background: transparent;
   box-shadow: none;
+}
+.figma-view-zoom .compact-controls > .view-menu > summary {
+  min-width: 68px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .editor-shell .figma-view-zoom .view-menu-body {
   top: auto;
