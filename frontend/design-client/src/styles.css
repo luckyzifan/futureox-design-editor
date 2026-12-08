@@ -881,9 +881,14 @@ main {
 }
 /* Image adjustments: label + slider + value per row (Figma imageColorAdjust
  * sliders, all in [-100,100]% ⇔ uniform [-1,1]). */
-.image-adjust summary {
-  margin: 6px 0;
-  cursor: pointer;
+.image-adjust-heading {
+  margin: 6px 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--workspace-muted, #5f6672);
+}
+.image-adjust .field-grid {
+  grid-template-columns: minmax(0, 1fr);
 }
 /* Pattern tiling panel: mode + per-axis size/offset fields. */
 .pattern-tile summary {
@@ -2514,6 +2519,13 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
    the label, never the editable value; the complete label remains in its
    accessible name and title. Keep other NumberField hosts unchanged. */
 .properties-content .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.properties-content .image-adjust .field-grid,
+.properties-content .image-adjust-sliders,
+.image-adjust-sliders {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.image-adjust-sliders > .adjust-row { position: relative; z-index: 0; min-width: 0; }
 .properties-content .number-field > span { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .properties-content .number-field input { width: 0; min-width: 48px; flex: 1 0 48px; }
 .properties-content .inspector h3 { font-size: 12px; font-weight: 600; line-height: 1.5; }

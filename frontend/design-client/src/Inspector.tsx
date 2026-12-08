@@ -51,7 +51,7 @@ import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { SketchPinControls } from './SketchPinControls'
 import {
   applyImageFillMode,
-  closeImageCrop,
+  releaseImageCropSession,
   IMAGE_ADJUST_FIELDS,
   IMAGE_FILL_MODES,
   imageCropSnapshot,
@@ -507,19 +507,23 @@ function PaintEditor({
           <ImageModeControls p={p} onChange={onChange} editor={editor} />
           <select
             aria-label={tr("图片适应方式")}
-            value={p.fit}
-            // Tiling replaces the fit placement (the pattern chain starts
-            // from its own tiling math, not cover/contain), so the mode is inert while
-            // a tile mode is active.
-            disabled={!!p.tile && p.tile.mode !== 'none'}
-            onChange={(e) => onChange({ ...p, fit: e.target.value as Paint['fit'] })}
+            value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}
+            disabled={!!p.transform || (!!p.tile && p.tile.mode !== 'none')}
+            onChange={(e) => {
+              const fit = e.target.value as Paint['fit']
+              if (editor) releaseImageCropSession(editor)
+              if (fit === 'stretch') {
+                const { tile: _tile, transform: _transform, ...rest } = p
+                onChange({ ...rest, fit: 'stretch' })
+              } else onChange(applyImageFillMode(p, fit === 'contain' ? 'fit' : 'fill'))
+            }}
           >
-            <option value="cover">{tr("填充 / 裁剪")}</option>
+            <option value="cover">{tr("填充")}</option>
             <option value="contain">{tr("适应")}</option>
             <option value="stretch">{tr("拉伸")}</option>
           </select>
-          <details className="pattern-tile" open={!!p.tile && p.tile.mode !== 'none'}>
-            <summary>{tr("图案平铺")}</summary>
+          {!!p.tile && p.tile.mode !== 'none' && <section className="pattern-tile" data-testid="pattern-tile-controls">
+            <div className="image-adjust-heading">{tr("图案平铺")}</div>
             <div className="field-grid">
               <label aria-label={tr("平铺模式")}>
                 <span>{tr("模式")}</span>
@@ -575,11 +579,11 @@ function PaintEditor({
                 )
               })}
             </div>
-          </details>
-          <details className="image-adjust" open={!!p.image}>
-            <summary>{tr("图片调整")}</summary>
+          </section>}
+          {p.image && <section className="image-adjust">
+            <div className="image-adjust-heading">{tr("图片调整")}</div>
             <ImageAdjustControls paint={p} onChange={onChange} />
-          </details>
+          </section>}
         </>
       )}
     </div>
@@ -588,13 +592,15 @@ function PaintEditor({
 function ImageAdjustControls({ paint, onChange }: { paint: Paint; onChange: (next: Paint) => void }) {
   const { tr } = usePropertyText()
   const adjust = { ...defaultImageAdjust(), ...paint.adjust }
-  return <div className="field-grid" data-testid="image-adjust-controls">
+  return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
     {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
       const value = Math.round((adjust[key] ?? 0) * 100)
       const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
       return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => set(0)}>
         <span>{tr(zh)}</span>
-        <input type="range" min={-100} max={100} step={1} value={value} onChange={event => set(Number(event.target.value))} />
+        <input type="range" min={-100} max={100} step={1} value={value}
+          onChange={event => set(Number(event.target.value))}
+          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); set(0) }} />
         <span className="adjust-value">{value}</span>
       </label>
     })}
@@ -620,7 +626,7 @@ function ImageModeControls({ p, onChange, editor }: { p: Paint; onChange: (next:
                 if (!requestImageCrop(editor, selectedId, p.id)) editor.notify('请选中可裁剪的图片图层')
               }
             } else {
-              if (cropping) closeImageCrop()
+              if (editor) releaseImageCropSession(editor)
               onChange(applyImageFillMode(p, id))
             }
           }}

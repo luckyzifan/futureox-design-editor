@@ -4,8 +4,10 @@ import { blank, node, paint, type Paint } from './model'
 import {
   applyImageFillMode,
   canFillNodeWithPlacedImage,
+  cancelImageCropEdit,
   clearPlaceImageQueue,
   closeImageCrop,
+  commitImageCropEdit,
   consumeNextPlaceImage,
   commitNextPlaceImage,
   enqueuePlaceImages,
@@ -17,15 +19,18 @@ import {
   placeImageAtPoint,
   placeImageInRect,
   placeImageSnapshot,
+  previewImageCrop,
   requestImageCrop,
   resizeCropBounds,
   updateImageAdjustField,
 } from './image-editing'
+import { panImageTransform } from './image-crop'
 
 const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
 
 const editors: Editor[] = []
 afterEach(() => {
+  editors.forEach(editor => cancelImageCropEdit(editor))
   closeImageCrop()
   clearPlaceImageQueue()
   editors.splice(0).forEach(e => e.dispose())
@@ -68,6 +73,36 @@ describe('image-editing (#1927)', () => {
     expect(fill.transform).toBeUndefined()
     expect(fill.tile).toBeUndefined()
     expect(imageFillMode(fill)).toBe('fill')
+    expect(imageFillMode({ ...base, fit: 'stretch' })).toBe('stretch')
+  })
+
+  test('live crop pans the image inside a fixed frame, commits once, and Esc restores the fill', () => {
+    const { editor, rect } = makeEditor()
+    const paintId = editor.state.doc.nodes[rect.id].fills[0].id
+    const width = rect.width
+    const height = rect.height
+    const nudged = panImageTransform([1, 0, 0, 1, 0, 0], 40, 0, width, height)
+    const replaced = panImageTransform([1, 0, 0, 1, 0, 0], 30, 12, width, height)
+    expect(previewImageCrop(editor, rect.id, paintId, nudged)).toBe(true)
+    expect(previewImageCrop(editor, rect.id, paintId, replaced)).toBe(true)
+    const live = editor.state.doc.nodes[rect.id]
+    expect(live.width).toBe(width)
+    expect(live.height).toBe(height)
+    expect(live.fills[0].transform?.[4]).toBeCloseTo(30 / width)
+    expect(live.fills[0].transform?.[5]).toBeCloseTo(12 / height)
+    expect(editor.canUndo).toBe(false)
+    expect(commitImageCropEdit(editor)).toBe(true)
+    expect(editor.canUndo).toBe(true)
+    editor.undo()
+    const restored = editor.state.doc.nodes[rect.id]
+    expect(restored.fills[0].transform).toBeUndefined()
+    expect(restored.width).toBe(width)
+    expect(restored.height).toBe(height)
+
+    expect(previewImageCrop(editor, rect.id, paintId, nudged)).toBe(true)
+    cancelImageCropEdit(editor)
+    expect(editor.state.doc.nodes[rect.id].fills[0].transform).toBeUndefined()
+    expect(editor.canUndo).toBe(false)
   })
 
   test('7-slider image adjustments clamp [-100, 100] and remove identity object when reset to 0', () => {
