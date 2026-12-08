@@ -1403,23 +1403,14 @@ pub fn encode_color_png(
     };
     let mut bytes = Vec::with_capacity(pixels.len() * 8);
     let transform = settings.prepare_output(output);
-    // Fill one scanline at a time so the encoder sees wide sequential writes
-    // instead of four byte-pair appends per channel.
-    let row_bytes = width as usize * 8;
-    let mut row = vec![0u8; row_bytes];
-    let mut at = 0usize;
     for pixel in pixels {
-        for c in transform.apply(*pixel) {
-            row[at..at + 2]
-                .copy_from_slice(&((c.clamp(0., 1.) * 65535.).round_ties_even() as u16).to_be_bytes());
-            at += 2;
+        let mut rgba = [0u8; 8];
+        for (channel, pair) in transform.apply(*pixel).into_iter().zip(rgba.chunks_exact_mut(2)) {
+            let value = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+            pair.copy_from_slice(&value.to_be_bytes());
         }
-        if at == row_bytes {
-            bytes.extend_from_slice(&row);
-            at = 0;
-        }
+        bytes.extend_from_slice(&rgba);
     }
-    bytes.extend_from_slice(&row[..at]);
     let mut png = Vec::new();
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Rgba;
