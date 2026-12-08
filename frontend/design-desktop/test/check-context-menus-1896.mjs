@@ -4,11 +4,11 @@ import assert from 'node:assert/strict'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
+import { electronAppDirectory, electronLaunchArgs } from '../scripts/lib/electron-app-path.mjs'
 
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
 const { _electron, expect: assertions } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
 const expect = assertions.configure({ timeout: 20000 })
@@ -23,7 +23,7 @@ try {
     executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
     chromiumSandbox: true,
     cwd: desktop,
-    args: [desktop, '--desktop-gui-test', '--core-cpu-only'],
+    args: electronLaunchArgs(desktop, ['--desktop-gui-test', '--core-cpu-only']),
     env: scratch.environment(),
   })
   const page = await app.firstWindow()
