@@ -1345,6 +1345,7 @@ export function ProgressiveSurfaceImpl(
             equalValue(retained?.witness, nextDoc)) {
           c.cancelTileFill()
           c.cancelPreview()
+          if (!latestContext.current.interaction?.active) c.cancelPreview('interaction')
           const historyToken = { client: c, silentEvicted: false }
           const entry: PreflightSync = {
             kind: 'history', client: c, doc: nextDoc, pageId: ctx.pageId, pageScope: ctx.pageScope,
@@ -3538,7 +3539,9 @@ export function ProgressiveSurfaceImpl(
               bytes: result.bytes, bitmap: result.bitmap, gpuTile: result.gpuTile, backend: result.backend,
               description: result.description || '', milliseconds: result.milliseconds, cached: false })
           } catch (error) {
-            if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
+            if (String(error).includes('PREVIEW_CANCELLED')) {
+              if (!current()) return
+            } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
               !/PREVIEW_BUDGET|GPU.*(?:budget|预算)|Invalid GPU viewport|GPU 区域超过安全限制/i.test(String(error))) throw error
             // The worker preserves existing residents on this optional failure.
             // Keep the UI placeholder until the atomic exact frame is ready.
@@ -3599,8 +3602,9 @@ export function ProgressiveSurfaceImpl(
             runningCoverage?.finish()
           } catch (error) {
             runningCoverage?.finish()
-            if (String(error).includes('PREVIEW_CANCELLED')) return
-            if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
+            if (String(error).includes('PREVIEW_CANCELLED')) {
+              if (!current()) return
+            } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
                 !isRecoverablePreviewBudget(error) && !isDisplayBudgetError(error) &&
                 !/PREVIEW_BUDGET|GPU.*(?:budget|预算)/i.test(String(error))) throw error
           }
