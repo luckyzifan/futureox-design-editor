@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { initializePicking, kernelBounds } from './kernel/picking'
 import {
   createBox,
+  pixelSnapStep,
   snapMove,
   zoomAt,
   resizeInBasis,
@@ -357,4 +358,32 @@ test('Control suspends vector point snapping only once the pixel grid is drawn',
   for (const zoom of [4, 8, 32]) expect(vectorPointSnaps(true, true, zoom)).toBe(false)
   // An unknown zoom is not a drawn grid.
   expect(vectorPointSnaps(true, true, Number.NaN)).toBe(true)
+})
+
+test('extreme-zoom snapMove and resizeInBasis eliminate the CSS deadzone while keeping normal zoom intact', () => {
+  for (const zoom of [undefined, 0.5, 1, 8, 15.99]) expect(pixelSnapStep(zoom)).toBe(1)
+  expect(pixelSnapStep(16)).toBe(1 / 16)
+  expect(pixelSnapStep(24)).toBe(1 / 32)
+  expect(pixelSnapStep(256)).toBe(1 / 256)
+
+  // Normal zoom (zoom < 16) stays 100% identical to integer world-pixel snapping.
+  const box = { x: 8.125, y: 8.125, width: 20.4, height: 12.6 }
+  expect(snapMove(box, { x: 5, y: 0 }, true, undefined, 8)).toEqual({ x: 4.875, y: -0.125 })
+
+  // At 25600% zoom, a 1 CSS px (1/256 world px) drag moves smoothly instead of stalling in a 128 CSS px deadzone.
+  const exact = { x: 10, y: 20, width: 4, height: 4 }
+  const oneScreenPx = 1 / 256
+  expect(snapMove(exact, { x: oneScreenPx, y: -3 * oneScreenPx }, true, undefined, 256)).toEqual({ x: oneScreenPx, y: -3 * oneScreenPx })
+  // Far-world coordinates stay finite and exact without hitting Rust snap_pixel's 1e7 limit.
+  const far = { x: 1_000_000, y: -500_000, width: 10, height: 10 }
+  expect(snapMove(far, { x: 5 / 256, y: 0 }, true, undefined, 256).x).toBeCloseTo(5 / 256, 12)
+
+  // At 25600% zoom, edge resize responds to single CSS px deltas and allows sub-pixel widths down to 1/256.
+  const basis = [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number]
+  const smallBox = { x: 0, y: 0, width: 2, height: 2 }
+  const grown = resizeInBasis(basis, smallBox, { x: 2, y: 1 }, { x: 2 + 3 / 256, y: 1 }, 5, false, false, true, undefined, 256)
+  expect(apply(grown, { x: 2, y: 1 }).x).toBeCloseTo(2 + 3 / 256, 10)
+  const microBox = { x: 0, y: 0, width: 0.25, height: 0.25 }
+  const tiny = resizeInBasis(basis, microBox, { x: 0.25, y: 0.125 }, { x: 0.0001, y: 0.125 }, 5, false, false, true, undefined, 256)
+  expect(apply(tiny, { x: 0.25, y: 0.125 }).x).toBeCloseTo(1 / 256, 10)
 })
