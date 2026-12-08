@@ -56,7 +56,7 @@ export type SourceWorkspace = {
 }
 /** Source storage owns the full archive and commits only its admitted workset.
  * UI is the ordinary App workbench; no separate Canvas/Inspector implementation. */
-export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening}:{bridge:LargeDocumentBridge;initialFile?:File;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void}) {
+export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,renderWorkbench,onInitialOpening}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void}) {
   const { locale, tr } = useProfessionalDialogText()
   const [editor]=useState(()=>new Editor(blank()))
   const state=useSyncExternalStore(editor.subscribe,editor.panelSnapshot)
@@ -528,7 +528,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
     alive.current=true
     if(!started.current){started.current=true;openOutcome.current='pending';void run(async()=>{
       try{
-        const result=await openSelectedFile(initialFile)
+        const result=initialResult ?? await openSelectedFile(initialFile)
         if(result.status==='cancelled'){pendingMaterial.current=null;openOutcome.current='cancelled';if(alive.current)onExit();return}
         const next=admitted(result);admittedOpen.current=next;openOutcome.current='ok'
         if(!alive.current)return

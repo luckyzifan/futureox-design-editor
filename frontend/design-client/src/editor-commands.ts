@@ -433,11 +433,22 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           normalized = packet(imported.document)
         } else if (content.image) {
           assertSize(content.image)
-          if (!/^data:image\/(png|jpeg|webp);base64,/.test(content.image)) throw new Error('剪贴板图片格式不支持')
-          const image = new Image(); image.src = content.image; await image.decode()
+          const match = /^data:image\/(png|jpeg|webp|gif|tiff|heic);base64,/.exec(content.image)
+          if (!match) throw new Error('剪贴板图片格式不支持')
+          let naturalWidth = 0, naturalHeight = 0
+          if (match[1] === 'gif' || match[1] === 'tiff' || match[1] === 'heic') {
+            const { trustedRasterSize } = await import('./image-import')
+            const info = await trustedRasterSize(content.image)
+            naturalWidth = info.width
+            naturalHeight = info.height
+          } else {
+            const image = new Image(); image.src = content.image; await image.decode()
+            naturalWidth = image.naturalWidth
+            naturalHeight = image.naturalHeight
+          }
           if (!current()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-          if (image.naturalWidth * image.naturalHeight > 16_777_216) throw new Error('剪贴板图片像素过大')
-          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, image.naturalWidth, image.naturalHeight)
+          if (naturalWidth * naturalHeight > 16_777_216) throw new Error('剪贴板图片像素过大')
+          const doc = blank('粘贴的图片'), n = node('rectangle', 0, 0, naturalWidth, naturalHeight)
           n.fills = [{ ...paint(), kind:'image', image:content.image, fit:'cover' }]
           doc.nodes[n.id] = n; doc.pages[0].children.push(n.id); normalized = packet(doc)
         } else if (content.text) {

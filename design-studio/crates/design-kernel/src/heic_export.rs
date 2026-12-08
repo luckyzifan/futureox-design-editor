@@ -18,6 +18,234 @@
 const MAX_PIXELS: u64 = 16_777_216;
 const CODING_BLOCK: u32 = 32;
 
+pub(crate) struct DecodedHeic {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub icc: Option<Vec<u8>>,
+}
+
+/// Pure-Rust decoder for lossless HEVC I_PCM 4:4:4 HEIC stills (matching
+/// `heic_export::encode`). Fails closed on compressed/inter-predicted HEVC
+/// payloads rather than silently misinterpreting pixels.
+pub(crate) fn decode_ipcm(bytes: &[u8]) -> Result<DecodedHeic, String> {
+    let top = parse_iso_boxes(bytes)?;
+    let ftyp = find_box(&top, b"ftyp").ok_or("HEIC file is missing ftyp box")?;
+    if ftyp.len() < 8
+        || !matches!(
+            &ftyp[0..4],
+            b"heic" | b"heif" | b"heix" | b"mif1" | b"msf1" | b"miaf"
+        )
+    {
+        return Err("HEIC file does not declare a supported HEIF/HEIC brand".into());
+    }
+    let meta = find_box(&top, b"meta").ok_or("HEIC file is missing meta box")?;
+    if meta.len() < 4 {
+        return Err("HEIC meta box is truncated".into());
+    }
+    let meta_children = parse_iso_boxes(&meta[4..])?;
+    let iprp = find_box(&meta_children, b"iprp").ok_or("HEIC file is missing iprp box")?;
+    let iprp_children = parse_iso_boxes(iprp)?;
+    let ipco = find_box(&iprp_children, b"ipco").ok_or("HEIC file is missing ipco box")?;
+    let ipco_children = parse_iso_boxes(ipco)?;
+    let ispe = find_box(&ipco_children, b"ispe").ok_or("HEIC file is missing ispe dimensions")?;
+    if ispe.len() < 12 {
+        return Err("HEIC ispe box is truncated".into());
+    }
+    let width = u32::from_be_bytes(ispe[4..8].try_into().unwrap());
+    let height = u32::from_be_bytes(ispe[8..12].try_into().unwrap());
+    if width == 0 || height == 0 || width > 8192 || height > 8192 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err("HEIC image dimensions exceed the supported 8192px / 16M pixel budget".into());
+    }
+    let icc = find_box(&ipco_children, b"colr").and_then(|colr| {
+        if colr.len() > 4 && (&colr[0..4] == b"prof" || &colr[0..4] == b"rICC") {
+            Some(colr[4..].to_vec())
+        } else {
+            None
+        }
+    });
+    let mdat = find_box(&top, b"mdat").ok_or("HEIC file is missing mdat box")?;
+    let nals = parse_length_prefixed_nals(mdat)?;
+    if nals.is_empty() || nals.len() > 2 {
+        return Err("HEIC decode currently supports lossless I_PCM HEIC stills; convert compressed HEVC HEIC to PNG or JPEG".into());
+    }
+    let padded_w = pad_block(width)?;
+    let padded_h = pad_block(height)?;
+    let mut rgba = vec![255u8; (width as usize) * (height as usize) * 4];
+    decode_ipcm_slice(nals[0], &mut rgba, width, height, padded_w, padded_h, false)?;
+    if nals.len() == 2 {
+        decode_ipcm_slice(nals[1], &mut rgba, width, height, padded_w, padded_h, true)?;
+    }
+    Ok(DecodedHeic { width, height, rgba, icc })
+}
+
+fn parse_iso_boxes(data: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, String> {
+    let mut boxes = Vec::new();
+    let mut at = 0usize;
+    while at < data.len() {
+        if at + 8 > data.len() {
+            return Err("HEIC ISO BMFF box header is truncated".into());
+        }
+        let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let kind: [u8; 4] = data[at + 4..at + 8].try_into().unwrap();
+        let (header, total) = if size == 1 {
+            if at + 16 > data.len() {
+                return Err("HEIC 64-bit ISO box header is truncated".into());
+            }
+            let ext = u64::from_be_bytes(data[at + 8..at + 16].try_into().unwrap());
+            let total = usize::try_from(ext).map_err(|_| "HEIC box size overflow".to_string())?;
+            (16usize, total)
+        } else if size == 0 {
+            (8usize, data.len() - at)
+        } else {
+            (8usize, size)
+        };
+        if total < header || at.checked_add(total).is_none_or(|end| end > data.len()) {
+            return Err("HEIC ISO box size is out of bounds".into());
+        }
+        boxes.push((kind, &data[at + header..at + total]));
+        at += total;
+        if boxes.len() > 256 {
+            return Err("HEIC ISO container has too many boxes".into());
+        }
+    }
+    Ok(boxes)
+}
+
+fn find_box<'a>(boxes: &[([u8; 4], &'a [u8])], kind: &[u8; 4]) -> Option<&'a [u8]> {
+    boxes.iter().find(|(k, _)| k == kind).map(|(_, payload)| *payload)
+}
+
+fn parse_length_prefixed_nals(data: &[u8]) -> Result<Vec<&[u8]>, String> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < data.len() {
+        if at + 4 > data.len() {
+            return Err("HEIC NAL length prefix is truncated".into());
+        }
+        let len = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        if at.checked_add(len).is_none_or(|end| end > data.len()) {
+            return Err("HEIC NAL payload is truncated".into());
+        }
+        out.push(&data[at..at + len]);
+        at += len;
+        if out.len() > 8 {
+            return Err("HEIC mdat contains too many NAL units".into());
+        }
+    }
+    Ok(out)
+}
+
+fn unescape_rbsp(ebsp: &[u8]) -> Result<Vec<u8>, String> {
+    if ebsp.len() < 2 {
+        return Err("HEIC NAL unit is truncated".into());
+    }
+    let nal_type = (ebsp[0] >> 1) & 0x3f;
+    if nal_type != 19 {
+        return Err("HEIC decode currently supports lossless I_PCM HEIC stills; convert compressed HEVC HEIC to PNG or JPEG".into());
+    }
+    let body = &ebsp[2..];
+    let mut out = Vec::with_capacity(body.len());
+    let mut zeros = 0u8;
+    let mut i = 0;
+    while i < body.len() {
+        let byte = body[i];
+        if zeros == 2 && byte == 3 {
+            zeros = 0;
+            i += 1;
+            continue;
+        }
+        out.push(byte);
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn decode_ipcm_slice(
+    nal: &[u8],
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    padded_w: u32,
+    padded_h: u32,
+    alpha: bool,
+) -> Result<(), String> {
+    let rbsp = unescape_rbsp(nal)?;
+    let cols = padded_w / CODING_BLOCK;
+    let rows = padded_h / CODING_BLOCK;
+    let channels: &[usize] = if alpha { &[3] } else { &[1, 2, 0] };
+    let block_bytes = (CODING_BLOCK as usize) * (CODING_BLOCK as usize) * channels.len();
+    let unsupported = || {
+        "HEIC decode currently supports lossless I_PCM HEIC stills; convert compressed HEVC HEIC to PNG or JPEG"
+            .to_string()
+    };
+
+    // Replay the exact deterministic CABAC prefixes/trailers produced by `slice_rbsp`
+    // and verify every header byte against `rbsp`, reading the byte-aligned CTU samples in between.
+    let mut cabac = Cabac::with_capacity(64);
+    cabac.bits.write_flag(true);
+    cabac.bits.write_flag(true);
+    cabac.bits.write_ue(0);
+    cabac.bits.write_ue(2);
+    cabac.bits.write_se(0);
+    cabac.bits.byte_alignment();
+    cabac.start();
+    let mut part = Context::part_mode();
+    let mut cursor = 0usize;
+
+    let consume_expected = |cabac: &mut Cabac, cursor: &mut usize| -> Result<(), String> {
+        let expected = &cabac.bits.bytes;
+        if *cursor + expected.len() > rbsp.len() || &rbsp[*cursor..*cursor + expected.len()] != expected.as_slice() {
+            return Err(unsupported());
+        }
+        *cursor += expected.len();
+        cabac.bits.bytes.clear();
+        Ok(())
+    };
+
+    for row in 0..rows {
+        for col in 0..cols {
+            let last = row + 1 == rows && col + 1 == cols;
+            cabac.encode_bin(1, &mut part);
+            cabac.encode_trm(true);
+            cabac.pcm_align();
+            consume_expected(&mut cabac, &mut cursor)?;
+            if cursor + block_bytes > rbsp.len() {
+                return Err(unsupported());
+            }
+            let origin_x = col * CODING_BLOCK;
+            let origin_y = row * CODING_BLOCK;
+            let mut offset = cursor;
+            for &channel in channels {
+                for y in 0..CODING_BLOCK {
+                    let sample_y = origin_y + y;
+                    if sample_y < height {
+                        let row_slice = &rbsp[offset..offset + CODING_BLOCK as usize];
+                        let copy_w = (width - origin_x).min(CODING_BLOCK) as usize;
+                        for x in 0..copy_w {
+                            let sample_x = origin_x as usize + x;
+                            rgba[((sample_y as usize) * (width as usize) + sample_x) * 4 + channel] = row_slice[x];
+                        }
+                    }
+                    offset += CODING_BLOCK as usize;
+                }
+            }
+            cursor += block_bytes;
+            cabac.start();
+            cabac.encode_trm(last);
+        }
+    }
+    cabac.finish();
+    cabac.bits.byte_alignment();
+    consume_expected(&mut cabac, &mut cursor)?;
+    if cursor != rbsp.len() {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
 pub(crate) fn encode(
     rgba: &[u8],
     width: u32,
@@ -1421,4 +1649,27 @@ fn hide_colour_box(data: &mut [u8]) {
         }
     }
     visit(data, 0, data.len());
+}
+
+#[cfg(test)]
+#[test]
+fn heic_decode_ipcm_roundtrips_exact_rgba_and_icc() {
+    let (w, h) = (37u32, 29u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba.push(((x * 7 + y * 3) & 0xff) as u8);
+            rgba.push(((x * 5 + y * 11) & 0xff) as u8);
+            rgba.push(((x * 13 + y * 2) & 0xff) as u8);
+            rgba.push(if (x + y) % 5 == 0 { 0 } else { ((x * 9 + 64) & 0xff) as u8 });
+        }
+    }
+    let icc = crate::export::srgb_icc_profile().unwrap();
+    let encoded = encode(&rgba, w, h, &icc, 1).unwrap();
+    let decoded = decode_ipcm(&encoded).unwrap();
+    assert_eq!(decoded.width, w);
+    assert_eq!(decoded.height, h);
+    assert_eq!(decoded.rgba, rgba);
+    assert_eq!(decoded.icc.as_deref(), Some(icc.as_slice()));
+    assert!(decode_ipcm(b"not-a-heic-file").is_err());
 }

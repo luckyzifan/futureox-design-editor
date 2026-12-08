@@ -1964,6 +1964,29 @@ impl Document {
             }
             let mut export_ids = HashSet::new();
             let mut zero_scales = Vec::new();
+            let suffix_has_forbidden = |value: &str| -> bool {
+                if value
+                    .chars()
+                    .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
+                {
+                    return true;
+                }
+                if value.contains('/') {
+                    if value.starts_with('/') || value.contains("//") {
+                        return true;
+                    }
+                    let segments: Vec<&str> = value.split('/').collect();
+                    for (idx, segment) in segments.iter().enumerate() {
+                        if *segment == "." || *segment == ".." {
+                            return true;
+                        }
+                        if segment.is_empty() && idx + 1 < segments.len() {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
             let malformed = n.export_settings.len() > 16
                 || n.export_settings.iter().enumerate().any(|(index, s)| {
                     if s.scale == 0. {
@@ -1979,9 +2002,7 @@ impl Document {
                         || !s.scale.is_finite()
                         || !(0.0..=128.).contains(&s.scale)
                         || s.suffix.encode_utf16().count() > 80
-                        || s.suffix
-                            .chars()
-                            .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+                        || suffix_has_forbidden(&s.suffix)
                 });
             // Scale 0 is not a native multiplier. It remains valid only as the
             // Sketch absolute-size sentinel carried with the source fields.

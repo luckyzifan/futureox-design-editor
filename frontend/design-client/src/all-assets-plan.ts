@@ -33,6 +33,8 @@ export type AllAssetTask = {
   executable: boolean
   blockReason?: string
   pixelCount: number
+  width?: number
+  height?: number
 }
 export type AllAssetPlan = {
   documentId: string
@@ -52,10 +54,14 @@ export function allAssetPath(
   mode: ExportAffixMode = 'suffix',
 ): string {
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
-  return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
+  const stem = formatLayerExportStem(nodeName, setting, mode)
+  const sanitized = stem.includes('/')
+    ? stem.split('/').filter(Boolean).map(segment => filename(segment)).join('/')
+    : filename(stem)
+  return `${sanitized}.${extension}`
 }
 
-function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> & { scale?: number } {
+function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, size: SketchExportSize, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
@@ -68,7 +74,9 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
     const raster = RASTER.has(setting.format) ? kernelExportPlan(bounds, scale) : undefined
     const pixelCount = raster ? raster.width * raster.height : 0
     if (!Number.isFinite(pixelCount) || pixelCount < 0) throw new Error('导出尺寸无效')
-    return { executable: true, pixelCount, scale }
+    const width = raster ? raster.width : Math.max(1, Math.round(bounds.width * scale))
+    const height = raster ? raster.height : Math.max(1, Math.round(bounds.height * scale))
+    return { executable: true, pixelCount, scale, width, height }
   } catch (error) {
     return { executable: false, blockReason: error instanceof Error ? error.message : String(error), pixelCount: 0 }
   }

@@ -4,7 +4,7 @@
 // carry a validated HTML/CSS manifest or a verified preset asset manifest.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
@@ -116,6 +116,15 @@ function assertBundle(files) {
 }
 
 const ASSET_EXPORT_EXTENSIONS = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp', svg: 'svg', pdf: 'pdf', 'pdf-vector': 'pdf', tiff: 'tiff', heic: 'heic' }
+const ALLOWED_DIRECTORY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.pdf', '.tiff', '.heic'])
+
+export function isSafeRelativeAssetPath(value) {
+  if (typeof value !== 'string' || !value || value.length > 200) return false
+  if (/[\u0000-\u001f\u007f\\:*?"<>|]/.test(value) || value.startsWith('/') || value.endsWith('/')) return false
+  const parts = value.split('/')
+  if (parts.some(part => !part || part === '.' || part === '..')) return false
+  return ALLOWED_DIRECTORY_EXTENSIONS.has(path.extname(parts.at(-1)).toLowerCase())
+}
 
 function assertAssetBundle(files) {
   const manifestBytes = files.get('manifest.json')
@@ -130,7 +139,7 @@ function assertAssetBundle(files) {
     if (!item || typeof item.path !== 'string') reject('bundle')
     if (item.status !== 'delivered') continue
     const name = item.path.normalize('NFC').toLowerCase()
-    if (name === 'manifest.json' || item.path.includes('/') || names.has(name)) reject('entries')
+    if (name === 'manifest.json' || !isSafeRelativeAssetPath(item.path) || names.has(name)) reject('entries')
     const extension = Object.hasOwn(ASSET_EXPORT_EXTENSIONS, item.format) ? ASSET_EXPORT_EXTENSIONS[item.format] : null
     const data = files.get(item.path)
     if (!extension || !item.path.endsWith('.' + extension) || !data?.length || data.length !== item.bytes ||
@@ -309,4 +318,48 @@ export async function publishProductExport(choice, bytes) {
   if (existing && choice.appended) reject('exists')
   await writeProductExportFile(target, bytes)
   return target
+}
+
+export function validateAssetDirectoryEntries(entries, limit = ASSET_ZIP_BYTE_LIMIT) {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_ZIP_ENTRIES - 1) reject('entries')
+  const seen = new Set()
+  let totalBytes = 0
+  const validated = []
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) reject('entries')
+    if (!isSafeRelativeAssetPath(item.path)) reject('name')
+    const key = item.path.normalize('NFC').toLowerCase()
+    if (seen.has(key)) reject('entries')
+    seen.add(key)
+    const buffer = coerceExportBytes(item.bytes, limit)
+    totalBytes += buffer.byteLength
+    if (totalBytes > limit) reject('size')
+    validated.push({ path: item.path, bytes: buffer })
+  }
+  return validated
+}
+
+export async function publishAssetsDirectory(rootDirectory, entries) {
+  const root = await realpath(rootDirectory)
+  const rootInfo = await lstat(root)
+  if (!rootInfo.isDirectory()) reject('path')
+  const validated = validateAssetDirectoryEntries(entries)
+  for (const entry of validated) {
+    const parts = entry.path.split('/')
+    const basename = parts.pop()
+    const targetDir = parts.length ? path.resolve(root, ...parts) : root
+    const relDir = path.relative(root, targetDir)
+    if (relDir === '..' || relDir.startsWith(`..${path.sep}`) || path.isAbsolute(relDir)) reject('path')
+    if (parts.length) await mkdir(targetDir, { recursive: true })
+    const realTargetDir = await realpath(targetDir)
+    const realRel = path.relative(root, realTargetDir)
+    if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) reject('path')
+    const target = path.join(realTargetDir, basename)
+    let existing = null
+    try { existing = await lstat(target) }
+    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && !existing.isFile()) reject('path')
+    await writeProductExportFile(target, entry.bytes)
+  }
+  return { count: validated.length, displayName: path.basename(root) }
 }
