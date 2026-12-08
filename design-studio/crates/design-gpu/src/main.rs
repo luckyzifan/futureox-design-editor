@@ -6,6 +6,7 @@ use serve_protocol::{Correlation, Protocol, Reply};
 use futureox_design_gpu::{
     Backends, DesktopAdmission, DesktopPrepare, NativeGpu, TileCache, TiledFrameHost, encode_png,
 };
+use futureox_design_gpu::frame_shm::FrameShm;
 use futureox_design_kernel::tiled_renderer::RenderFeatureFlags;
 use futureox_design_kernel::{
     Engine,
@@ -44,6 +45,10 @@ struct Args {
     /// JSON lines instead of a one-shot batch file.
     serve: bool,
     serve_protocol: Protocol,
+    /// Opt-in FRS1 slot: the Electron host pre-creates this file and reads raw
+    /// RGBA from offset 0 instead of stdout. Only valid with `--serve
+    /// --serve-protocol frb1`; every other combination fails at startup.
+    frame_shm: Option<PathBuf>,
 }
 fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut input: Option<PathBuf> = None;
@@ -62,12 +67,14 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut pan_step: Option<f64> = None;
     let mut serve = false;
     let mut serve_protocol = Protocol::Json;
+    let mut frame_shm: Option<PathBuf> = None;
     while let Some(key) = args.next() {
         if key == "--help" || key == "-h" {
             println!(
-                "design-render --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100] [--linear result.f32] [--color-output srgb|display-p3|rec2100-pq|rec2100-hlg] [--tone-map clip|reinhard|none] [--no-tile-cache] [--image-mips] [--cpu-tiled]\ndesign-render --serve [--serve-protocol json|frb1] [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--cpu-tiled]\nInput JSON: {{\"document\": <design document>, \"options\": <RenderOptions>}}. Native GPU supports analytic, figma, figmaSubpixel and figmaSoftware. GPU errors are reported; CPU is an explicit backend. Repeated renders reuse the dirty tile cache (byte-identical, falls back to full frames on rejection); --image-mips enables level-selected image sampling on both engines. --cpu-tiled routes frames through the kernel's Sketch-parity CPU tiled renderer (bucket-snapped zooms assemble tile residency byte-identically; other conditions fall back to full frames and are reported).\nServe mode speaks stdin/stdout JSON lines (the Electron native render bridge protocol): {{\"cmd\":\"load\",\"document\":\"<json>\",\"font\":\"<base64, optional>\"}} -> {{\"type\":\"loaded\"}}, {{\"cmd\":\"frame\",\"options\":<RenderOptions>,\"damage\":null|[[x,y,w,h]...],\"pan\":0}} -> {{\"type\":\"frame\",\"width\":W,\"height\":H,\"rgba\":\"<base64>\",\"stats\":{{...,\"gpu_memory\":<four-bucket breakdown>}}}}, {{\"cmd\":\"stats\"}} -> {{\"type\":\"stats\",\"stats\":{{\"gpu_memory\":...}}}}, {{\"cmd\":\"stop\"}} exits; errors answer {{\"type\":\"error\",\"message\":\"...\"}} and keep the loop alive. The default serve backend is the native GPU (Metal on macOS) with the kernel's four-bucket memory ledger installed into the device; --backend cpu forces the CPU tiled host for debugging."
+                "design-render --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100] [--linear result.f32] [--color-output srgb|display-p3|rec2100-pq|rec2100-hlg] [--tone-map clip|reinhard|none] [--no-tile-cache] [--image-mips] [--cpu-tiled]\ndesign-render --serve [--serve-protocol json|frb1] [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--cpu-tiled] [--frame-shm <path>]\nInput JSON: {{\"document\": <design document>, \"options\": <RenderOptions>}}. Native GPU supports analytic, figma, figmaSubpixel and figmaSoftware. GPU errors are reported; CPU is an explicit backend. Repeated renders reuse the dirty tile cache (byte-identical, falls back to full frames on rejection); --image-mips enables level-selected image sampling on both engines. --cpu-tiled routes frames through the kernel's Sketch-parity CPU tiled renderer (bucket-snapped zooms assemble tile residency byte-identically; other conditions fall back to full frames and are reported).\nServe mode speaks stdin/stdout JSON lines (the Electron native render bridge protocol): {{\"cmd\":\"load\",\"document\":\"<json>\",\"font\":\"<base64, optional>\"}} -> {{\"type\":\"loaded\"}}, {{\"cmd\":\"frame\",\"options\":<RenderOptions>,\"damage\":null|[[x,y,w,h]...],\"pan\":0}} -> {{\"type\":\"frame\",\"width\":W,\"height\":H,\"rgba\":\"<base64>\",\"stats\":{{...,\"gpu_memory\":<four-bucket breakdown>}}}}, {{\"cmd\":\"stats\"}} -> {{\"type\":\"stats\",\"stats\":{{\"gpu_memory\":...}}}}, {{\"cmd\":\"stop\"}} exits; errors answer {{\"type\":\"error\",\"message\":\"...\"}} and keep the loop alive. The default serve backend is the native GPU (Metal on macOS) with the kernel's four-bucket memory ledger installed into the device; --backend cpu forces the CPU tiled host for debugging."
             );
             println!("--cpu-tiled selects CPU before device initialization and requires --backend auto or cpu.");
+            println!("--frame-shm <path> (opt-in, frb1 only) carries frame pixels through one host-preallocated 48 MiB file instead of stdout: the frame is flushed at offset 0, then stdout carries only FRS1 + metadata length + pixel length + metadata. Controls keep the FRB1 wire. The bridge is serial (one pending request), so a single slot suffices.");
             std::process::exit(0);
         }
         if key == "--compare-cpu" {
@@ -90,6 +97,14 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             serve = true;
             continue;
         }
+        // Both spellings are accepted so the host can build one argument.
+        if let Some(value) = key.strip_prefix("--frame-shm=") {
+            if value.is_empty() {
+                return Err("Missing value for --frame-shm".into());
+            }
+            frame_shm = Some(value.into());
+            continue;
+        }
         let value = args
             .next()
             .ok_or_else(|| format!("Missing value for {key}"))?;
@@ -99,6 +114,7 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--font" => font = Some(value.into()),
             "--rgba" => rgba = Some(value.into()),
             "--linear" => linear = Some(value.into()),
+            "--frame-shm" => frame_shm = Some(value.into()),
             "--color-output" => {
                 color_space = Some(
                     serde_json::from_value::<ColorSpace>(json!(value))
@@ -136,11 +152,21 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     // `--input -` is the bridge's stdin marker; it implies serve mode.
     serve = serve || input.as_ref().is_some_and(|path| path.as_os_str() == "-");
+    // The slot transport exists only for the correlated frb1 serve protocol;
+    // any other combination fails here instead of degrading at frame time.
+    if frame_shm.is_some() {
+        if !serve {
+            return Err("--frame-shm requires --serve".into());
+        }
+        if serve_protocol != Protocol::Frb1 {
+            return Err("--frame-shm requires --serve-protocol frb1".into());
+        }
+    }
     if serve {
         if compare {
             return Err("--compare-cpu requires a batch render".into());
         }
-        return Ok(Args{pan_step,input:PathBuf::new(),output:PathBuf::new(),font,rgba:None,linear:None,color_output:None,backend,compare:false,repeat:1,tile_cache,image_mips,cpu_tiled,serve:true,serve_protocol});
+        return Ok(Args{pan_step,input:PathBuf::new(),output:PathBuf::new(),font,rgba:None,linear:None,color_output:None,backend,compare:false,repeat:1,tile_cache,image_mips,cpu_tiled,serve:true,serve_protocol,frame_shm});
     }
     let color_output = if color_space.is_some() || tone_map.is_some() {
         let space = color_space.unwrap_or_default();
@@ -155,7 +181,7 @@ fn args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     } else {
         None
     };
-    Ok(Args{pan_step,input:input.ok_or("Required: --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100]")?,output:output.ok_or("Missing --output")?,font,rgba,linear,color_output,backend,compare,repeat,tile_cache,image_mips,cpu_tiled,serve:false,serve_protocol})
+    Ok(Args{pan_step,input:input.ok_or("Required: --input request.json --output result.png [--backend auto|metal|vulkan|dx12|cpu] [--font font.ttf] [--compare-cpu] [--rgba result.rgba] [--repeat 1..100]")?,output:output.ok_or("Missing --output")?,font,rgba,linear,color_output,backend,compare,repeat,tile_cache,image_mips,cpu_tiled,serve:false,serve_protocol,frame_shm:None})
 }
 async fn read(path: &PathBuf, limit: u64) -> Result<Vec<u8>, String> {
     let meta = tokio::fs::metadata(path).await.map_err(|e| e.to_string())?;
@@ -209,6 +235,21 @@ mod cli_tests {
     fn gpu_comparison_is_batch_only() {
         let result = args(["--input", "-", "--compare-cpu"].into_iter().map(str::to_owned));
         assert_eq!(result.err().as_deref(), Some("--compare-cpu requires a batch render"));
+    }
+
+    #[test]
+    fn frame_shm_requires_serve_and_the_frb1_protocol() {
+        let serve = args(["--serve", "--serve-protocol", "frb1", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).unwrap();
+        assert_eq!(serve.frame_shm.as_deref(), Some(std::path::Path::new("C:/slot.rgba")));
+        let joined = args(["--serve", "--serve-protocol", "frb1", "--frame-shm=C:/slot.rgba"].into_iter().map(str::to_owned)).unwrap();
+        assert_eq!(joined.frame_shm.as_deref(), Some(std::path::Path::new("C:/slot.rgba")));
+        // Combined with the json protocol the transport fails closed at startup.
+        assert_eq!(args(["--serve", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).err().as_deref(), Some("--frame-shm requires --serve-protocol frb1"));
+        // A batch render never opens the slot.
+        assert_eq!(args(["--input", "i.json", "--output", "o.png", "--serve-protocol", "frb1", "--frame-shm", "C:/slot.rgba"].into_iter().map(str::to_owned)).err().as_deref(), Some("--frame-shm requires --serve"));
+        assert!(args(["--serve", "--serve-protocol", "frb1", "--frame-shm="].into_iter().map(str::to_owned)).is_err());
+        // The default serve path carries no slot.
+        assert!(args(["--serve", "--serve-protocol", "frb1"].into_iter().map(str::to_owned)).unwrap().frame_shm.is_none());
     }
 }
 
@@ -416,6 +457,12 @@ async fn serve(a: Args) -> Result<(), String> {
     } else {
         None
     };
+    // Open the host's slot before device creation so a misconfigured path is a
+    // structured startup error rather than a silently slower first frame.
+    let frame_shm = match a.frame_shm.as_deref() {
+        Some(path) => Some(FrameShm::open(path)?),
+        None => None,
+    };
     let backends = match a.backend.as_str() {
         "auto" => Backends::PRIMARY,
         "metal" => Backends::METAL,
@@ -437,7 +484,7 @@ async fn serve(a: Args) -> Result<(), String> {
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
     // A single bounded blocking task owns the engine, the device and the
     // protocol loop, exactly like the batch mode's worker.
-    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, a.serve_protocol))
+    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, a.serve_protocol, frame_shm))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -456,6 +503,7 @@ fn serve_loop(
     font: Option<Vec<u8>>,
     cpu_tiled: bool,
     protocol: Protocol,
+    mut frame_shm: Option<FrameShm>,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
     let backend = gpu.as_ref().map(|g| g.description().backend.clone());
@@ -535,8 +583,8 @@ fn serve_loop(
             _ => Err("Unknown command; expected load, frame, stats or stop".into()),
         };
         let written = match result {
-            Ok(reply) => serve_protocol::emit(&mut out, protocol, reply, correlation.as_ref()),
-            Err(error) => serve_protocol::emit(&mut out, protocol, Reply::error(error), correlation.as_ref()),
+            Ok(reply) => serve_protocol::emit_with_shm(&mut out, protocol, reply, correlation.as_ref(), frame_shm.as_mut()),
+            Err(error) => serve_protocol::emit_with_shm(&mut out, protocol, Reply::error(error), correlation.as_ref(), frame_shm.as_mut()),
         };
         // A dead parent closes the pipe; leave quietly instead of spinning.
         if written.is_err() {
