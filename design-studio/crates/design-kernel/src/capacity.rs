@@ -60,9 +60,17 @@ fn macos_available_memory_bytes() -> Option<u64> {
     parse_macos_available_memory(std::str::from_utf8(&output.stdout).ok()?)
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn available_memory_budget(available: u64) -> u64 {
     (available / 2).clamp(REPRESENTATION_RESERVE, WASM_ADDRESS_BYTES)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_available_memory_bytes() -> Option<u64> {
+    // sysinfo wraps GlobalMemoryStatusEx without unsafe code in this crate.
+    let mut system = sysinfo::System::new().ok()?;
+    system.refresh_memory();
+    Some(system.available_memory()).filter(|bytes| *bytes > 0)
 }
 
 pub fn configure(memory_bytes: u64) -> Result<(), String> {
@@ -107,12 +115,14 @@ fn detected_memory_bytes() -> u64 {
         if let Some(available) = macos_available_memory_bytes() {
             return available_memory_budget(available);
         }
-        // Windows: the kernel forbids unsafe code, and the only in-process
-        // query (GlobalMemoryStatusEx) is an FFI call. The remaining options are
-        // a PowerShell/WMI spawn (well over 100 ms and absent on minimal hosts)
-        // or a new dependency. The desktop host samples the real allowance once
-        // in Node and injects CORE_DOCUMENT_MEMORY_BYTES into every native
-        // child, so a direct launch keeps the conservative fail-safe value.
+        #[cfg(target_os = "windows")]
+        if let Some(available) = windows_available_memory_bytes() {
+            return available_memory_budget(available);
+        }
+        // The desktop host still samples the job-object allowance once in Node
+        // and injects CORE_DOCUMENT_MEMORY_BYTES into every native child; that
+        // exact reading wins over this process-wide probe. A failed probe keeps
+        // the conservative fail-safe value.
     }
     UNKNOWN_RUNTIME_MEMORY_BYTES
 }
@@ -226,5 +236,14 @@ mod tests {
             .parse::<u64>().unwrap();
         assert_eq!(memory_budget_bytes(), expected);
         assert_eq!(document_byte_limit(), (expected / REPRESENTATION_RESERVE) as usize);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_probe_reports_a_positive_available_allowance() {
+        let available = windows_available_memory_bytes().expect("available physical memory is readable");
+        assert!(available > 0);
+        let budget = available_memory_budget(available);
+        assert!((REPRESENTATION_RESERVE..=WASM_ADDRESS_BYTES).contains(&budget));
     }
 }

@@ -9,6 +9,8 @@ use crate::{
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::str::FromStr as _;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -375,6 +377,11 @@ struct LocalFonts {
     /// `PingFangSC-Regular` on macOS) used only for unresolved
     /// `sketchSourceFonts` entries without mutating authored font names.
     sketch_system_fallbacks: Vec<String>,
+    /// Ordered host-installed faces used as general shaping fallbacks for
+    /// glyphs the authored fonts do not cover (Windows UI/CJK/symbol faces).
+    /// Only the trusted host installs these; document names never populate it.
+    #[cfg(windows)]
+    platform_fallbacks: Vec<String>,
     total_bytes: usize,
 }
 
@@ -720,6 +727,14 @@ struct LocalFontInput {
     index: u32,
     #[serde(default)]
     sketch_system_fallback: bool,
+}
+#[cfg(windows)]
+#[derive(serde::Deserialize)]
+struct PlatformFallbackSpec {
+    #[serde(default)]
+    dirs: Vec<PathBuf>,
+    #[serde(default)]
+    families: Vec<String>,
 }
 
 // Internal shaping IDs cannot be stored as document font resources. The
@@ -1184,6 +1199,8 @@ pub(crate) struct FontSourceStamp {
     named: BTreeMap<String, ([u8; 32], u32)>,
     local: BTreeMap<String, ([u8; 32], u32)>,
     sketch_system_fallbacks: Vec<String>,
+    #[cfg(windows)]
+    platform_fallbacks: Vec<String>,
     quantized: bool,
     local_sketch_ui: bool,
     local_source_fonts: bool,
@@ -2134,6 +2151,8 @@ impl Fonts {
         FontSourceStamp { default:self.data_digest, quantized:self.quantize_glyph_origins, local_sketch_ui: self.local_sketch_ui,
             local_source_fonts: self.local_source_fonts,
             sketch_system_fallbacks: self.local.sketch_system_fallbacks.clone(),
+            #[cfg(windows)]
+            platform_fallbacks: self.local.platform_fallbacks.clone(),
             local:self.local.faces.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect(),
             named:self.named.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect() }
     }
@@ -2311,6 +2330,21 @@ impl Fonts {
         self.refresh_resources_stamp();
         Ok(id)
     }
+    #[cfg(windows)]
+    fn install_platform_fallback_face(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+        keys: BTreeSet<String>,
+    ) -> Result<String, String> {
+        let id = self.install_local_face(bytes, index, keys)?;
+        if !self.local.platform_fallbacks.iter().any(|existing| existing == &id) {
+            self.local.platform_fallbacks.push(id.clone());
+            self.clear_derived_path_caches();
+            self.refresh_resources_stamp();
+        }
+        Ok(id)
+    }
     /// Copy this document's retained Sketch source names. When the set changes,
     /// native hosts drop the previous document's faces and resolve the new
     /// names. WASM keeps faces already supplied by the host; the next
@@ -2324,7 +2358,24 @@ impl Fonts {
         self.clear_derived_path_caches();
         #[cfg(not(target_arch = "wasm32"))]
         if self.local_source_fonts {
-            self.local = LocalFonts::default();
+            #[cfg(windows)]
+            {
+                // Keep the host's face order across document reloads.
+                let platform_fallbacks = std::mem::take(&mut self.local.platform_fallbacks);
+                let mut local = LocalFonts::default();
+                for id in &platform_fallbacks {
+                    if let Some(face) = self.local.faces.remove(id) {
+                        local.total_bytes += face.bytes.len();
+                        local.faces.insert(id.clone(), face);
+                    }
+                }
+                local.platform_fallbacks = platform_fallbacks;
+                self.local = local;
+            }
+            #[cfg(not(windows))]
+            {
+                self.local = LocalFonts::default();
+            }
             let _ = self.resolve_sketch_source_fonts();
         }
         self.refresh_resources_stamp();
@@ -2477,25 +2528,97 @@ impl Fonts {
     ) -> usize {
         self.install_indexed_names(&local_sources::index(dirs), names)
     }
+    /// Install host-owned platform fallback faces from trusted directories.
+    /// The host supplies both the directories and the ordered family list;
+    /// nothing here is derived from document content.
+    #[cfg(windows)]
+    pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
+        let Ok(spec): Result<PlatformFallbackSpec, _> = serde_json::from_str(spec) else {
+            return 0;
+        };
+        if spec.families.is_empty() || spec.families.len() > 8 {
+            return 0;
+        }
+        let dirs: Vec<PathBuf> = spec.dirs.into_iter().filter(|dir| dir.is_absolute()).take(8).collect();
+        if dirs.is_empty() {
+            return 0;
+        }
+        let mut families: Vec<String> = Vec::new();
+        for family in spec.families {
+            let family = family.trim().to_string();
+            if !family.is_empty()
+                && family.chars().count() <= 200
+                && !families.iter().any(|existing| existing == &family)
+            {
+                families.push(family);
+            }
+        }
+        if families.is_empty() {
+            return 0;
+        }
+        self.local_source_fonts = true;
+        let wanted: BTreeSet<String> = families.iter().cloned().collect();
+        let installed = self.install_indexed_names_mode(&local_sources::index(&dirs), &wanted, true);
+        if installed > 0 {
+            // The host list is the fallback priority; restore it after the
+            // name-index install (which works in sorted name order).
+            let mut ordered = Vec::with_capacity(self.local.platform_fallbacks.len());
+            for family in &families {
+                if let Some(id) = self.local_face_id(family).map(str::to_owned)
+                    && !ordered.iter().any(|existing| existing == &id)
+                {
+                    ordered.push(id);
+                }
+            }
+            for id in std::mem::take(&mut self.local.platform_fallbacks) {
+                if !ordered.iter().any(|existing| existing == &id) {
+                    ordered.push(id);
+                }
+            }
+            self.local.platform_fallbacks = ordered;
+            self.refresh_resources_stamp();
+        }
+        installed
+    }
     #[cfg(not(target_arch = "wasm32"))]
     fn install_indexed_names(
         &mut self,
         index: &local_sources::Index,
         names: &BTreeSet<String>,
     ) -> usize {
-        let mut installed = self.install_source_candidates(index.candidates(names));
+        self.install_indexed_names_mode(index, names, false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn install_indexed_names_mode(
+        &mut self,
+        index: &local_sources::Index,
+        names: &BTreeSet<String>,
+        platform_fallback: bool,
+    ) -> usize {
+        let mut installed = self.install_source_candidates_mode(index.candidates(names), platform_fallback);
         let missing: BTreeSet<String> = names
             .iter()
             .filter(|name| self.local_face_id(name).is_none())
             .cloned()
             .collect();
         if !missing.is_empty() {
-            installed += self.install_source_candidates(index.name_table_candidates(&missing));
+            installed += self.install_source_candidates_mode(index.name_table_candidates(&missing), platform_fallback);
         }
         installed
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn install_source_candidates(&mut self, candidates: Vec<(String, std::path::PathBuf)>) -> usize {
+    fn install_source_candidates(
+        &mut self,
+        candidates: Vec<(String, std::path::PathBuf)>,
+    ) -> usize {
+        self.install_source_candidates_mode(candidates, false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn install_source_candidates_mode(
+        &mut self,
+        candidates: Vec<(String, std::path::PathBuf)>,
+        _platform_fallback: bool,
+    ) -> usize {
         const READ_BUDGET: usize = 64 * 1024 * 1024;
         let mut read_bytes = 0usize;
         let mut files: HashMap<std::path::PathBuf, Arc<Vec<u8>>> = HashMap::new();
@@ -2557,7 +2680,15 @@ impl Fonts {
         let mut installed = 0usize;
         for (_, choice) in best {
             let Some(data) = files.get(&choice.path).cloned() else { continue };
-            if self.install_local_face(data, choice.index, choice.keys).is_ok() {
+            #[cfg(windows)]
+            let installed_face = if _platform_fallback {
+                self.install_platform_fallback_face(data, choice.index, choice.keys)
+            } else {
+                self.install_local_face(data, choice.index, choice.keys)
+            };
+            #[cfg(not(windows))]
+            let installed_face = self.install_local_face(data, choice.index, choice.keys);
+            if installed_face.is_ok() {
                 installed += 1;
             }
         }
@@ -3706,6 +3837,10 @@ impl Fonts {
                 }
                 chain.push(font_id);
                 chain.extend(style.fallbacks.iter().map(String::as_str));
+                #[cfg(windows)]
+                if self.local_source_fonts {
+                    chain.extend(self.local.platform_fallbacks.iter().map(String::as_str));
+                }
                 if !self.data.is_empty() && !chain.iter().any(|id| *id == "default") {
                     chain.push("default");
                 }
@@ -5415,6 +5550,23 @@ mod tests {
         let mut fonts = Fonts::new();
         fonts.load(&font_bytes()).unwrap();
         fonts
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_platform_fallbacks_resolve() {
+        let windir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+        let spec = serde_json::json!({
+            "dirs": [windir.join("Fonts")],
+            "families": ["Segoe UI"]
+        })
+        .to_string();
+        let mut fonts = Fonts::new();
+        assert!(
+            fonts.install_platform_fallbacks_json(&spec) > 0,
+            "Segoe UI should resolve from the Windows font directory"
+        );
     }
     #[test]
     fn mac_roman_name_fallback_requires_checked_ascii() {
@@ -7880,5 +8032,62 @@ mod fig_text_flow_tests {
         let short_layout = fonts.node_layout(&short, Some(200.)).unwrap();
         assert_eq!(short_layout.lines.len(), 1);
         assert_ne!(short_layout.glyphs.last().unwrap().id, ellipsis.0);
+    }
+
+    #[cfg(windows)]
+    fn platform_fallback_document(text: &str) -> String {
+        serde_json::json!({
+            "schemaVersion": 16, "id": "platform-fallbacks", "name": "platform fallbacks",
+            "pages": [{"id":"p","name":"p","children":["t"],"background":"#ffffff"}],
+            "nodes": {"t": {
+                "id":"t","kind":"text","text":text,"fontSize":36,
+                "width":140,"height":64,"transform":[1,0,0,1,8,4],
+                "textStyle":{"fontId":"default"},
+                "fills":[{"kind":"solid","color":"#111111"}]
+            }},
+            "fonts": {}
+        }).to_string()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn host_platform_fallbacks_cover_missing_glyphs_without_overriding_primary() {
+        let abeezee = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let noto = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        )).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-platform-fallback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fallback-cjk.ttf"), &noto).unwrap();
+        let mut engine = crate::Engine::new();
+        engine.load_font(&abeezee).unwrap();
+        engine.load_document(&platform_fallback_document("你")).unwrap();
+        let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let before = engine.fonts.node_measure(node, None).unwrap();
+        assert!(before.glyphs.iter().all(|glyph| glyph.font_id == "default"));
+
+        let spec = serde_json::json!({
+            "dirs": [dir],
+            "families": ["Noto Sans SC"]
+        }).to_string();
+        assert_eq!(engine.fonts.install_platform_fallbacks_json(&spec), 1);
+
+        let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let after = engine.fonts.node_measure(node, None).unwrap();
+        assert!(after.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+
+        engine.load_document(&platform_fallback_document("A")).unwrap();
+        let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let latin = engine.fonts.node_measure(node, None).unwrap();
+        assert!(latin.glyphs.iter().all(|glyph| glyph.font_id == "default"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
