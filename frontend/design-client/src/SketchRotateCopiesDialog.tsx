@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import {
   applySketchRotateCopies,
   bindRotateCopiesDialog,
@@ -38,7 +37,15 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const title = text('旋转副本', 'Rotate Copies')
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
-  useModalOwnership(dialog, first)
+  useLayoutEffect(() => {
+    const panel = dialog.current
+    const previous = document.activeElement
+    first.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected && panel?.contains(document.activeElement))
+        previous.focus({ preventScroll: true })
+    }
+  }, [])
   const [raw, setRaw] = useState(String(DEFAULT_ROTATE_COPIES))
   const [failure, setFailure] = useState('')
   const preview = useRotateCopiesPreview(editor)
@@ -65,7 +72,12 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const centerChanged = Math.hypot(center.x - target.center.x, center.y - target.center.y) > 0.5
   return createPortal(<div className="rotate-copies-floating-layer">
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud" role="dialog"
-      aria-modal="false" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
+      aria-modal="false" aria-label={title} onKeyDown={event => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) onClose()
+      }}>
       <header>
         <strong>{title}</strong>
         <button type="button" className="dialog-close-btn" aria-label={text('关闭', 'Close')} onClick={onClose}>×</button>
