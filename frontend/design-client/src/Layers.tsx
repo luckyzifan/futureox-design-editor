@@ -589,7 +589,16 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   function sweepAccepts(id: string, kind: 'locked' | 'visible', value: boolean) {
     const node = editor.state.doc.nodes[id]
     if (!node) return false
-    return kind === 'locked' ? node.locked !== value && (value || node.locked) : node.visible !== value
+    return node[kind] !== value
+  }
+  function activateLayerToggle(event: React.MouseEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
+    event.stopPropagation()
+    if (event.detail !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    const doc = editor.state.doc
+    const node = doc.nodes[id]
+    if (!node || (kind === 'locked' && !node.locked && hasLockedAncestor(doc, id, editor.parentMap()))) return
+    if (kind === 'locked') editor.update([id], { locked: !node.locked }, '切换锁定')
+    else editor.update([id], { visible: !node.visible }, '切换可见性')
   }
   function beginSweep(event: React.PointerEvent<HTMLButtonElement>, id: string, kind: 'locked' | 'visible') {
     event.stopPropagation()
@@ -925,7 +934,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   aria-pressed={shownLocked}
                   onDoubleClick={(event) => event.stopPropagation()}
                   className={shownLocked ? 'always' : ''}
-                  onClick={(event) => { event.stopPropagation(); event.preventDefault() }}
+                  onClick={(event) => activateLayerToggle(event, id, 'locked')}
                   onPointerDown={(event) => beginSweep(event, id, 'locked')}
                   onPointerMove={moveSweep}
                   onPointerUp={endSweep}
@@ -941,7 +950,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   aria-pressed={!ownVisible}
                   onDoubleClick={(event) => event.stopPropagation()}
                   className={!ownVisible ? 'always' : ''}
-                  onClick={(event) => { event.stopPropagation(); event.preventDefault() }}
+                  onClick={(event) => activateLayerToggle(event, id, 'visible')}
                   onPointerDown={(event) => beginSweep(event, id, 'visible')}
                   onPointerMove={moveSweep}
                   onPointerUp={endSweep}

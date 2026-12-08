@@ -1959,14 +1959,16 @@ export class Editor {
   }
   /** Locked and unlocked layers together must not be partly moved or deleted. */
   selectionSplitsLocked() {
+    if (this.state.selection.length < 2) return false
     const doc = this.state.doc, parents = this.parentMap()
     let locked = false, open = false
     for (const id of this.state.selection) {
       if (!doc.nodes[id]) continue
       if (isEffectivelyLocked(doc, id, parents)) locked = true
       else open = true
+      if (locked && open) return true
     }
-    return locked && open
+    return false
   }
   entries() {
     const entries = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
@@ -2132,8 +2134,9 @@ export class Editor {
     // Pointer previews are aggregated by their gesture owner, not logged per update.
     const commandCode = typeof patch !== 'function' && Object.hasOwn(patch, 'locked') ? 241 : typeof patch !== 'function' && Object.hasOwn(patch, 'visible') ? 242 : 240
     const sketchProperties = source === 'properties' && interfacePreference.getSnapshot().uiMode === 'sketch'
-    const parents = this.parentMap()
     const exempt = label === '切换锁定' || label === '切换可见性' || label === '重命名图层'
+    const checkLayerLock = !exempt && (source !== 'properties' || sketchProperties)
+    const parents = checkLayerLock ? this.parentMap() : undefined
     const action = this.interactionActive ? undefined : beginEditorAction(this, CanvasAction.layer, source === 'properties' ? ActionSource.properties : ActionSource.unknown, commandCode)
     try {
     // Sketch treats a locked layer, including one under a locked parent, as
@@ -2145,7 +2148,7 @@ export class Editor {
         for (const id of ids) {
           const n = d.nodes[id]
           if (n) {
-            if (!exempt && isEffectivelyLocked(d, id, parents) && !(source === 'properties' && !sketchProperties)) continue
+            if (checkLayerLock && isEffectivelyLocked(d, id, parents)) continue
             const drawBrush = n.vectorBrush ? {
               strokeWidth: n.strokes[0]?.width,
               brushWidth: n.vectorBrush.width,

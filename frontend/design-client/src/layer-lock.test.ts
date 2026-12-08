@@ -32,6 +32,13 @@ test('effective lock and hidden walk the ancestor chain and stop at the page', (
   expect(isEffectivelyHidden(doc, sibling.id)).toBe(false)
 })
 
+test('cyclic ancestry blocks edits and visibility traversal', () => {
+  const { doc, frame, child } = scene()
+  const parents = new Map([[frame.id, child.id], [child.id, frame.id]])
+  expect(isEffectivelyLocked(doc, child.id, parents)).toBe(true)
+  expect(isEffectivelyHidden(doc, child.id, parents)).toBe(true)
+})
+
 test('Sketch property edits refuse a locked layer and a child of a locked parent', () => {
   const { doc, frame, child } = scene()
   frame.locked = true

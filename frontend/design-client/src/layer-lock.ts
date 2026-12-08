@@ -6,9 +6,12 @@ import type { ShortcutPlatform } from './shortcut-profiles'
 /** Self or any ancestor is locked. Page ids are not nodes and stop the walk. */
 export function hasLockedAncestor(doc: DesignDocument, id: string, parents?: ParentMap): boolean {
   const map = parents ?? allParents(doc)
+  const parent = map.get(id)
+  if (!parent || !doc.nodes[parent]) return false
   const seen = new Set<string>([id])
-  for (let current = map.get(id); current && doc.nodes[current]; current = map.get(current)) {
-    if (!seen.add(current)) return true
+  for (let current: string | undefined = parent; current && doc.nodes[current]; current = map.get(current)) {
+    if (seen.has(current)) return true
+    seen.add(current)
     if (doc.nodes[current].locked) return true
   }
   return false
@@ -21,9 +24,12 @@ export function isEffectivelyLocked(doc: DesignDocument, id: string, parents?: P
 
 export function hasHiddenAncestor(doc: DesignDocument, id: string, parents?: ParentMap): boolean {
   const map = parents ?? allParents(doc)
+  const parent = map.get(id)
+  if (!parent || !doc.nodes[parent]) return false
   const seen = new Set<string>([id])
-  for (let current = map.get(id); current && doc.nodes[current]; current = map.get(current)) {
-    if (!seen.add(current)) return true
+  for (let current: string | undefined = parent; current && doc.nodes[current]; current = map.get(current)) {
+    if (seen.has(current)) return true
+    seen.add(current)
     if (!doc.nodes[current].visible) return true
   }
   return false

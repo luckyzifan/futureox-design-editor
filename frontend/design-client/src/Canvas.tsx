@@ -457,16 +457,15 @@ function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize, projec
   })
 }
 
-function LockedSelectionChrome({ mode, locked, corners, zoom, project, label, onUnlock }: {
+function LockedSelectionChrome({ mode, corners, zoom, project, label, onUnlock }: {
   mode: 'figma' | 'sketch'
-  locked: boolean
   corners: readonly Point[]
   zoom: number
   project?: (point: Point) => Point
   label: string
   onUnlock: () => void
 }) {
-  if (!locked || !corners.length) return null
+  if (!corners.length) return null
   if (mode === 'sketch') {
     return <g data-testid="sketch-lock-handles" pointerEvents="none">
       {corners.map((corner, index) => {
@@ -5894,7 +5893,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 shapeRendering="crispEdges"
                 pointerEvents="none"
               />}
-              {zoom <= 16 && showSelectionChrome && <LockedSelectionChrome mode={uiMode} locked={selectionFeedback.locked}
+              {zoom <= 16 && showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
                 corners={spatialOutline ?? drawnCorners} zoom={zoom} label={locale === 'en' ? 'Unlock' : '解锁图层'}
                 onUnlock={() => {
                   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
@@ -6219,7 +6218,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 shapeRendering="crispEdges"
                 pointerEvents="none"
               />}
-              {showSelectionChrome && <LockedSelectionChrome mode={uiMode} locked={selectionFeedback.locked}
+              {showSelectionChrome && selectionFeedback.locked && <LockedSelectionChrome mode={uiMode}
                 corners={spatialOutline ?? drawnCorners} zoom={zoom} project={toScreen}
                 label={locale === 'en' ? 'Unlock' : '解锁图层'}
                 onUnlock={() => {

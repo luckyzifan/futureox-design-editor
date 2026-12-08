@@ -143,6 +143,10 @@ test('layer rows show inherited lock and hidden state and a lock sweep is one un
   }))
   const otherButton = document.querySelector<HTMLButtonElement>(`[data-testid="layer-${other.id}"] [data-layer-toggle="lock"]`)!
   const frameButton = document.querySelector<HTMLButtonElement>(`[data-testid="layer-${frame.id}"] [data-layer-toggle="lock"]`)!
+  await act(async () => otherButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 })))
+  expect(instance.state.doc.nodes[other.id].locked).toBe(true)
+  await act(async () => instance.undo())
+  expect(instance.state.doc.nodes[other.id].locked).toBe(false)
   document.elementFromPoint = () => frameButton.closest('[data-layer-id]')
   class PointerEventPolyfill extends MouseEvent {
     pointerId: number
