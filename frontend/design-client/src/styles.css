@@ -1050,14 +1050,17 @@ main {
   font-variant-numeric: tabular-nums;
 }
 .stop-row {
-  display: flex;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px;
+  gap: 4px;
   align-items: center;
   margin: 6px 0;
 }
-.stop-row .number-field {
-  flex: 1;
-}
+.stop-row .color-input { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; min-width: 0; width: 100%; gap: 4px; }
+.stop-row .color-input > input[type="color"] { width: 18px; height: 18px; min-width: 0; padding: 0; }
+.stop-row .color-readout { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stop-row .number-field { grid-column: 1; min-width: 0; width: 100%; }
+.stop-row > button { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .gradient-preview {
   height: 22px;
   border-radius: 4px;
@@ -2561,6 +2564,12 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-hex input[data-hex-mask="true"] { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-indent: -1ch; text-transform: uppercase; }
 .paint-color-row { flex-wrap: nowrap; }
 .paint-color-row .paint-hex { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paint-color-row[data-gradient] .color-swatch-trigger { width: 16px; height: 16px; flex: none; }
+.popover-gradient-tools { display: flex; align-items: center; gap: 4px; }
+.popover-gradient-tools .gradient-stop-bar { flex: 1; height: 18px; margin: 0; }
+.popover-gradient-tools > button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: #f3f3f3; }
+.properties-content .stop-row .number-field { overflow: hidden; min-width: 0; }
+.properties-content .stop-row .number-field input { min-width: 0; width: 0; flex: 1 1 auto; }
 .property-color-raw { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .property-color-alpha input { text-align: right; }
 .property-color-libraries { display: grid; gap: 6px; }

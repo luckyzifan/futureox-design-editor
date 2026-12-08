@@ -37,6 +37,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "填充选项": "Fill options",
   "描边选项": "Stroke options",
   "渐变角度": "Gradient angle",
+  "翻转渐变": "Reverse gradient",
+  "旋转渐变 90°": "Rotate gradient 90°",
   "位置 %": "Position %",
   "删除色标": "Remove color stop",
   "＋ 添加色标": "＋ Add color stop",
