@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto'
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
 import {createRequire} from 'node:module'
 import path from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {electronAppDirectory} from '../scripts/lib/electron-app-path.mjs'
 import {closeTestElectron,createTestScratch} from '../../../scripts/lib/test-scratch.mjs'
 import {exportSketch} from './sketch-overlay-drag.mjs'
 import * as builds from '../scripts/build-inputs.mjs'
@@ -16,7 +16,7 @@ assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(2384
 const control=nativeOrder(tool)
 console.log('PASS detached native automatic-link controls',control)
 if(process.argv.includes('--native-only'))process.exit(0)
-const desktop=fileURLToPath(new URL('..',import.meta.url))
+const desktop=electronAppDirectory(import.meta.url)
 const manifest=await readFile(path.join(desktop,'dist/build-manifest.json'))
 if(builds.assertCurrentDesktopBuild) await builds.assertCurrentDesktopBuild(desktop)
 else assert.deepEqual(JSON.parse(manifest).sources,await builds.buildInputs(path.resolve(desktop,'../..')))
