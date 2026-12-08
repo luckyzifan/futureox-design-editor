@@ -468,7 +468,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
-  const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
+  const componentSelection = componentChromeSelection(uiMode, state.selection, id => state.doc.nodes[id])
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
@@ -4665,6 +4665,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     componentDrag.documentId === state.doc.id && componentDrag.page === state.page &&
     state.doc.nodes[componentDrag.componentId]?.component
     ? state.doc.nodes[componentDrag.componentId] : undefined
+  const dropId = componentDrop?.id
+  const dropShapes = useMemo(() => dropId ? componentPreviewShapes(state.doc, dropId, editor.parentMap(state.doc)) : [],
+    [dropId, editor, state.doc])
   const wasObjectDragging = useRef(false)
   const activeObjectDragging = ownedDrag?.kind === 'move' && ownedDrag.moved && !ownedDrag.duplicating
   const holdObjectDragging = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
@@ -6090,7 +6093,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         </g>
         {componentDrop && componentDrag?.point && <g data-testid="component-drop-preview" transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`} pointerEvents="none">
           <g transform={`translate(${componentDrag.point.x} ${componentDrag.point.y})`}>
-            {componentPreviewShapes(state.doc, componentDrop.id).map((shape, index) => <g key={index} transform={`matrix(${shape.matrix.join(' ')})`}>
+            {dropShapes.map((shape, index) => <g key={index} transform={`matrix(${shape.matrix.join(' ')})`}>
               {shape.kind === 'ellipse'
                 ? <ellipse cx={shape.width / 2} cy={shape.height / 2} rx={Math.max(shape.width, 0.01) / 2} ry={Math.max(shape.height, 0.01) / 2}
                   fill={shape.fill} fillOpacity={shape.opacity} stroke={shape.stroke} strokeWidth={shape.strokeWidth} />

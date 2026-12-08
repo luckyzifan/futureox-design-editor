@@ -1,4 +1,4 @@
-import { inverse, multiply, worldMatrix } from './geometry'
+import { allParents, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import type { UiMode } from './interface-preference'
 import type { DesignDocument, DesignNode, Matrix } from './model'
 
@@ -6,8 +6,8 @@ export function componentChromeNode(node: DesignNode | undefined): boolean {
   return !!node && !!(node.component || node.instance || node.componentSet)
 }
 
-export function componentChromeSelection(mode: UiMode, nodes: readonly (DesignNode | undefined)[]): boolean {
-  return mode === 'figma' && nodes.length > 0 && nodes.every(componentChromeNode)
+export function componentChromeSelection<T>(mode: UiMode, selection: readonly T[], nodeFor: (item: T) => DesignNode | undefined): boolean {
+  return mode === 'figma' && selection.length > 0 && selection.every(item => componentChromeNode(nodeFor(item)))
 }
 
 export type AssetPreviewShape = {
@@ -38,18 +38,19 @@ function solidStroke(node: DesignNode): { color: string; width: number } | undef
 }
 
 /** Local-space paints of a component subtree. No placeholder stroke is invented. */
-export function componentPreviewShapes(doc: DesignDocument, rootId: string): AssetPreviewShape[] {
+export function componentPreviewShapes(doc: DesignDocument, rootId: string, knownParents?: ParentMap): AssetPreviewShape[] {
   const root = doc.nodes[rootId]
   if (!root) return []
+  const parents = knownParents ?? allParents(doc)
   let inverseRoot: Matrix
-  try { inverseRoot = inverse(worldMatrix(doc, rootId)) } catch { return [] }
+  try { inverseRoot = inverse(worldMatrix(doc, rootId, parents)) } catch { return [] }
   const shapes: AssetPreviewShape[] = []
   const visit = (id: string, depth: number) => {
     if (shapes.length >= PREVIEW_SHAPES || depth > PREVIEW_DEPTH) return
     const node = doc.nodes[id]
     if (!node?.visible) return
     let matrix: Matrix
-    try { matrix = multiply(inverseRoot, worldMatrix(doc, id)) } catch { return }
+    try { matrix = multiply(inverseRoot, worldMatrix(doc, id, parents)) } catch { return }
     if (!matrix.every(Number.isFinite) || !(node.width > 0) || !(node.height > 0)) return
     const fill = solidFill(node)
     const stroke = solidStroke(node)

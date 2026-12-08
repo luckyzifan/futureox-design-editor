@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, LibraryBig, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
@@ -11,6 +11,7 @@ import { beginComponentDrag, endComponentDrag } from './component-drag'
 import { componentPreviewShapes } from './component-chrome'
 import { activateTool } from './tool-activation'
 import { hasPendingEdits } from './pending-edits'
+import type { ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
 type AssetGroup = {
@@ -19,8 +20,8 @@ type AssetGroup = {
   items: DesignNode[]
 }
 
-function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: DesignNode }) {
-  const shapes = componentPreviewShapes(doc, item.id)
+const ComponentMiniPreview = memo(function ComponentMiniPreview({ doc, item, parents }: { doc: DesignDocument; item: DesignNode; parents: ParentMap }) {
+  const shapes = componentPreviewShapes(doc, item.id, parents)
   const fills = shapes.map(shape => shape.fill).filter(color => color !== 'none').join(' ')
   return (
     <span className="component-asset-preview" data-testid="component-asset-preview" data-preview-fills={fills} aria-hidden="true">
@@ -35,7 +36,7 @@ function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: Design
       </svg>
     </span>
   )
-}
+})
 
 export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpenLibraries?: () => void }) {
   const { tr } = usePropertyText()
@@ -46,11 +47,12 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     id: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
   } | null>(null)
-  const doc = editor.state.doc
-  const items = componentSources(doc).filter(
-    (n) =>
-      `${n.name} ${family(doc, n.id)?.name || ''}`.toLowerCase().includes(search.toLowerCase()),
-  )
+  const doc = editor.authoredDocument
+  const parents = useMemo(() => editor.parentMap(doc), [doc, editor])
+  const items = useMemo(() => {
+    const query = search.toLowerCase()
+    return componentSources(doc).filter(n => `${n.name} ${family(doc, n.id)?.name || ''}`.toLowerCase().includes(query))
+  }, [doc, search])
   const { groups, singles } = useMemo(() => {
     const bySet = new Map<string, AssetGroup>()
     const prefixBuckets = new Map<string, DesignNode[]>()
@@ -137,7 +139,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       onDragEnd={() => endComponentDrag()}
       onClick={() => editor.insertComponent(n.id)}
     >
-      <ComponentMiniPreview doc={doc} item={n} />
+      <ComponentMiniPreview doc={doc} item={n} parents={parents} />
       <span className="component-asset-meta">
         <strong title={n.name} data-component-icon="main">❖ {shortName}</strong>
         <small title={family(doc, n.id)?.name || tr('本地组件')}>

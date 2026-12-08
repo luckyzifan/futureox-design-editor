@@ -67,7 +67,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   })
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
   const uiMode = input.uiMode ?? 'figma'
-  const componentSelection = componentChromeSelection(uiMode, selected.map(entry => document.nodes[entry.id]))
+  const componentSelection = componentChromeSelection(uiMode, selected, entry => document.nodes[entry.id])
   const selectionIdentity = showSelection ? [owners, input.canTransform, uiMode, componentSelection ? 'component' : 'shape'] : null
   const single = showSelection && selected.length === 1 ? document.nodes[selected[0].id] : undefined
   const selectionName = single?.name ?? ''
