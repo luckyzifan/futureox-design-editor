@@ -29,6 +29,7 @@ mod sketch_inspect;
 mod sketch_preview;
 mod sketch_save;
 mod sketch_session;
+mod file_session;
 mod storage;
 pub mod workspace;
 mod workspace_path;
@@ -39,7 +40,7 @@ use futureox_design_kernel::scene::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::Path};
+use std::{io::Write, path::Path, sync::Mutex};
 
 pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
 pub use storage::{OpenedDocument, SavedDocument, TargetState};
@@ -209,6 +210,7 @@ pub struct Backend {
     fonts: fonts::FontCatalog,
     sketch_sessions: sketch_session::Sessions,
     large_documents: large_document::Sessions,
+    files: Mutex<file_session::FileSessions>,
 }
 
 impl Backend {
@@ -223,6 +225,7 @@ impl Backend {
             fonts: fonts::FontCatalog::system(),
             sketch_sessions: sketch_session::Sessions::default(),
             large_documents: large_document::Sessions::new(recovery_dir.join("large-documents")),
+            files: Mutex::new(file_session::FileSessions::new()),
         })
     }
 
@@ -326,7 +329,39 @@ impl Backend {
     }
 
     pub fn open(&self, path: &Path) -> Result<OpenedDocument> {
-        storage::open(path)
+        let opened = storage::open(path)?;
+        self.files
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .admit(opened)
+    }
+
+    pub fn file_write_gate(&self, path: &Path) -> Result<()> {
+        self.files
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .write_gate(path)
+    }
+
+    pub fn note_file_saved(&self, path: &Path, hash: &str) -> Result<()> {
+        self.files
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .note_saved(path, hash)
+    }
+
+    pub fn release_file(&self, path: &Path) -> Result<()> {
+        self.files
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .release(path)
+    }
+
+    pub fn poll_file(&self, path: &Path) -> Result<file_session::FileAccess> {
+        self.files
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .poll(path)
     }
 
     pub fn stat(&self, path: &Path) -> Result<TargetState> {
@@ -339,7 +374,10 @@ impl Backend {
         document: &Value,
         expected_hash: Option<&str>,
     ) -> Result<SavedDocument> {
-        storage::save(path, document, expected_hash)
+        self.file_write_gate(path)?;
+        let saved = storage::save(path, document, expected_hash)?;
+        self.note_file_saved(&saved.path, &saved.hash)?;
+        Ok(saved)
     }
 
     pub fn recovery_write(

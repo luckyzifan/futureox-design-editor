@@ -188,6 +188,20 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                 .observe(request.control, request.presence)
                 .await
         }
+        "workspace.claimWrite" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Claim {
+                id: String,
+                document_id: String,
+            }
+            let request = parse_params::<Claim>(params)?;
+            let writable = backend
+                .workspace()?
+                .claim_write(&request.document_id, &request.id)
+                .await?;
+            Ok(json!({"writable": writable}))
+        }
         "workspace.leave" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -272,8 +286,14 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                 expected_revision: i64,
                 mutation_id: String,
                 delta: crate::workspace::WorkspaceDelta,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<CommitDelta>(params)?;
+            backend
+                .workspace()?
+                .authorize_document_write(&request.id, request.session_id.as_deref())
+                .await?;
             output(backend.workspace()?.commit_delta(
                 &request.id, request.expected_revision, &request.mutation_id, request.delta,
             ).await?)
@@ -285,8 +305,16 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                 document: Value,
                 expected_revision: Value,
                 mutation_id: String,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<Commit>(params)?;
+            if let Some(id) = request.document.get("id").and_then(Value::as_str) {
+                backend
+                    .workspace()?
+                    .authorize_document_write(id, request.session_id.as_deref())
+                    .await?;
+            }
             let expected = if request.expected_revision.is_null() {
                 None
             } else {
@@ -312,8 +340,14 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                 expected_revision: i64,
                 mutation_id: String,
                 deleted: Option<bool>,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<Trash>(params)?;
+            backend
+                .workspace()?
+                .authorize_document_write(&request.id, request.session_id.as_deref())
+                .await?;
             output(
                 backend
                     .workspace()?
@@ -347,8 +381,14 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                 revision: i64,
                 expected_revision: i64,
                 mutation_id: String,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<Restore>(params)?;
+            backend
+                .workspace()?
+                .authorize_document_write(&request.id, request.session_id.as_deref())
+                .await?;
             output(
                 backend
                     .workspace()?
@@ -566,6 +606,15 @@ fn dispatch(
                 json!({"protocolVersion":1,"documentTransferVersion":1,"documentCapacity":{"memoryBytes":futureox_design_kernel::capacity::memory_budget_bytes()},"maxDocumentBytes":document_byte_limit(),"maxFrameBytes":MAX_FRAME_BYTES,"maxRecoveries":MAX_RECOVERIES,"catalogVersion":1,"catalogAvailable":backend.catalog.is_some(),"catalogError":if backend.catalog.is_none(){Some(backend.catalog_unavailable())}else{None},"workspaceVersion":crate::workspace::SCHEMA_VERSION,"workspaceAvailable":backend.workspace.is_some(),"workspaceError":if backend.workspace.is_none(){Some(backend.workspace_unavailable())}else{None},"fileRecoveryAvailable":true,"maxPendingRequests":crate::runtime::MAX_PENDING,"maxPendingBytes":crate::runtime::max_pending_bytes()}),
             )
         }
+        "file.poll" => {
+            let request = parse_params::<PathParams>(params)?;
+            output(backend.poll_file(&request.path)?)
+        }
+        "file.release" => {
+            let request = parse_params::<PathParams>(params)?;
+            backend.release_file(&request.path)?;
+            Ok(json!({"released": true}))
+        }
         "open" | "stat" => {
             let request = parse_params::<PathParams>(params)?;
             check_directory(backend, request.directory_id.as_deref(), &request.path)?;
@@ -594,6 +643,7 @@ fn dispatch(
                 ));
             }
             check_directory(backend, request.directory_id.as_deref(), &request.path)?;
+            backend.file_write_gate(&request.path)?;
             let mut saved = crate::storage::save_guarded(
                 &request.path,
                 &request.document,
@@ -604,6 +654,13 @@ fn dispatch(
                 check_directory(backend, request.directory_id.as_deref(), &request.path)
             {
                 let warning = format!("File commit completed; directory grant changed: {error}");
+                saved.warning = Some(match saved.warning {
+                    Some(old) => format!("{old}; {warning}"),
+                    None => warning,
+                });
+            }
+            if let Err(error) = backend.note_file_saved(&saved.path, &saved.hash) {
+                let warning = format!("File saved; the edit lock could not be refreshed: {error}");
                 saved.warning = Some(match saved.warning {
                     Some(old) => format!("{old}; {warning}"),
                     None => warning,

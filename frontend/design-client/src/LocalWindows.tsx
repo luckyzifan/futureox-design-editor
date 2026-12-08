@@ -74,6 +74,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         if (result.documents) heads = result.documents
         if (editor.state.doc.id !== s.doc.id) return
         setPeers(result.peers)
+        if (typeof result.writable === 'boolean') session.noteWorkspaceLease(result.writable)
         setError('')
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)

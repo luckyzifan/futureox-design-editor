@@ -606,3 +606,59 @@ fn document_above_former_32_mib_cap_roundtrips_fd_and_recovery_without_losing_au
         .unwrap();
     assert_eq!(saved.hash, next.hash);
 }
+
+#[test]
+fn open_file_keeps_an_exclusive_lock_and_reports_external_edits() {
+    let first = Fixture::new();
+    let path = first.path();
+    first.backend.save(&path, &document(), None).unwrap();
+    let opened = first.backend.open(&path).unwrap();
+    assert!(!opened.readonly && !opened.external_lock && !opened.immutable);
+    let second = Backend::new(&first.root.join("recovery-2")).unwrap();
+    let blocked = second.open(&path).unwrap();
+    assert!(blocked.readonly && blocked.external_lock);
+    assert_eq!(
+        second
+            .save(&path, &document(), Some(&opened.hash))
+            .unwrap_err()
+            .code,
+        "FILE_LOCKED"
+    );
+    let mut edited = document();
+    edited["name"] = json!("external");
+    fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let polled = first.backend.poll_file(&path).unwrap();
+    assert!(polled.changed);
+    assert_ne!(polled.hash, opened.hash);
+    let saved = first
+        .backend
+        .save(&path, &document(), Some(&polled.hash))
+        .unwrap();
+    let quiet = first.backend.poll_file(&path).unwrap();
+    assert!(!quiet.changed);
+    assert_eq!(quiet.hash, saved.hash);
+    first.backend.release_file(&path).unwrap();
+    let acquired = second.open(&path).unwrap();
+    assert!(!acquired.external_lock && !acquired.readonly);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_reports_mode_readonly_without_waiting_for_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let path = f.path();
+    f.backend.save(&path, &document(), None).unwrap();
+    f.backend.release_file(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let opened = f.backend.open(&path).unwrap();
+    assert!(opened.readonly);
+    assert!(!opened.external_lock);
+    assert_eq!(
+        f.backend
+            .save(&path, &document(), Some(&opened.hash))
+            .unwrap_err()
+            .code,
+        "READ_ONLY"
+    );
+}

@@ -1725,6 +1725,13 @@ pub struct LocalPresence {
     pub view: [f64; 3],
     pub cursor: Option<[f64; 2]>,
     pub selection: Vec<String>,
+    /// Set only by the workspace store. Callers cannot grant themselves the lease.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub writing: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 impl WorkspaceStore {
     /// A local subscription: no cloud endpoint, credentials or shared global DB.
@@ -1769,9 +1776,10 @@ impl WorkspaceStore {
         );
         // Presence is not a document revision. When a crash could not replay a
         // new WAL frame, keep the document list readable and skip the write.
-        let peers = if self.require_reopen_reserve().await.is_ok() {
+        let mut presence = presence;
+        presence.writing = false;
+        let (peers, writable) = if self.require_reopen_reserve().await.is_ok() {
             let time = now()?;
-            let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
             let mut tx = self.begin_immediate().await?;
         sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
             .bind(time - 15000)
@@ -1786,6 +1794,27 @@ impl WorkspaceStore {
         if count >= 64 {
             return Err(invalid("Local window limit reached"));
         }
+        let others = sqlx::query(
+            "SELECT payload FROM local_sessions WHERE id!=? AND document_id=?",
+        )
+        .bind(&presence.id)
+        .bind(&presence.document_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut other_writer = false;
+        for row in &others {
+            let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
+            let peer = serde_json::from_slice::<LocalPresence>(&bytes)
+                .map_err(|_| corrupt("Invalid local session"))?;
+            if peer.writing {
+                other_writer = true;
+            }
+        }
+        if !other_writer {
+            presence.writing = true;
+        }
+        let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
         sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
         let rows = sqlx::query(
             "SELECT payload FROM local_sessions WHERE id!=? AND document_id=? ORDER BY id",
@@ -1804,9 +1833,9 @@ impl WorkspaceStore {
             })
             .collect::<Result<Vec<_>>>()?;
             tx.commit().await.map_err(db)?;
-            peers
+            (peers, presence.writing)
         } else {
-            Vec::new()
+            (Vec::new(), true)
         };
         let entries = self.list_entries(false, 10_000).await?;
         #[cfg(test)]
@@ -1818,8 +1847,110 @@ impl WorkspaceStore {
         let changed = hash != view_hash;
         // Bind the existing presence/control envelope vocabulary to actual local data.
         Ok(
-            json!({"viewHash":hash,"changed":changed,"control":Envelope::ViewLoaded{view_name},"presenceControl":Envelope::Presence{session},"peers":peers,"documents":documents}),
+            json!({"viewHash":hash,"changed":changed,"control":Envelope::ViewLoaded{view_name},"presenceControl":Envelope::Presence{session},"peers":peers,"documents":documents,"writable":writable}),
         )
+    }
+
+    /// Reject a write when another live window holds this document.
+    /// The editing window passes its host session id. A missing session is
+    /// allowed only while no other window has published a presence row.
+    pub async fn authorize_document_write(&self, id: &str, session: Option<&str>) -> Result<()> {
+        validate_id(id)?;
+        if let Some(session) = session {
+            validate_id(session)?;
+        }
+        let time = now()?;
+        let rows = sqlx::query("SELECT id, payload FROM local_sessions WHERE document_id=? AND updated_at>=?")
+            .bind(id)
+            .bind(time - 15000)
+            .fetch_all(&self.sqlite().await)
+            .await
+            .map_err(db)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut writer = None;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let sid: String = row.try_get("id").map_err(db)?;
+            let payload: Vec<u8> = row.try_get("payload").map_err(db)?;
+            let presence = serde_json::from_slice::<LocalPresence>(&payload)
+                .map_err(|_| corrupt("Invalid local session"))?;
+            if presence.writing {
+                writer = Some(sid.clone());
+            }
+            ids.push(sid);
+        }
+        let allowed = match (writer.as_deref(), session) {
+            (Some(writer), Some(session)) if writer == session => true,
+            (None, Some(session)) if ids.len() == 1 && ids[0] == session => true,
+            _ => false,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(BackendError::new(
+                "WORKSPACE_LOCKED",
+                "Another local window has this design open. Close it, reload, or take over editing before writing.",
+            ))
+        }
+    }
+
+    /// Move the write lease to the window that already has this document open.
+    pub async fn claim_write(&self, document_id: &str, session_id: &str) -> Result<bool> {
+        validate_id(document_id)?;
+        validate_id(session_id)?;
+        let time = now()?;
+        let mut tx = self.begin_immediate().await?;
+        let row = sqlx::query(
+            "SELECT payload FROM local_sessions WHERE id=? AND document_id=? AND updated_at>=?",
+        )
+        .bind(session_id)
+        .bind(document_id)
+        .bind(time - 15000)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(row) = row else {
+            return Err(invalid("This window is not viewing that design"));
+        };
+        let payload: Vec<u8> = row.try_get("payload").map_err(db)?;
+        let mut presence = serde_json::from_slice::<LocalPresence>(&payload)
+            .map_err(|_| corrupt("Invalid local session"))?;
+        let others = sqlx::query("SELECT id, payload FROM local_sessions WHERE document_id=? AND id!=?")
+            .bind(document_id)
+            .bind(session_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+        for other in &others {
+            let id: String = other.try_get("id").map_err(db)?;
+            let bytes: Vec<u8> = other.try_get("payload").map_err(db)?;
+            let mut peer = serde_json::from_slice::<LocalPresence>(&bytes)
+                .map_err(|_| corrupt("Invalid local session"))?;
+            if !peer.writing {
+                continue;
+            }
+            peer.writing = false;
+            let updated = crate::bounded_json(&peer, 256 * 1024, "INVALID_REQUEST")?;
+            sqlx::query("UPDATE local_sessions SET payload=? WHERE id=?")
+                .bind(updated)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        presence.writing = true;
+        let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
+        sqlx::query("UPDATE local_sessions SET payload=?, updated_at=? WHERE id=?")
+            .bind(bytes)
+            .bind(time)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
     pub async fn leave_session(&self, id: &str) -> Result<()> {
         validate_id(id)?;

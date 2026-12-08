@@ -11,11 +11,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn skip_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Serialize)]
 pub struct OpenedDocument {
     pub document: Value,
     pub hash: String,
     pub path: PathBuf,
+    /// Host file mode or an immutable/locked flag. Not a field of the document.
+    #[serde(default, skip_serializing_if = "skip_false")]
+    pub readonly: bool,
+    /// Write was denied while the mode bit still looks writable.
+    #[serde(default, skip_serializing_if = "skip_false")]
+    pub immutable: bool,
+    /// Another process holds this file's advisory lock.
+    #[serde(default, rename = "externalLock", skip_serializing_if = "skip_false")]
+    pub external_lock: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +62,9 @@ pub fn open(path: &Path) -> Result<OpenedDocument> {
         document,
         hash: hash(&bytes),
         path,
+        readonly: false,
+        immutable: false,
+        external_lock: false,
     })
 }
 
@@ -100,7 +116,7 @@ pub(crate) fn save_guarded(
     })
 }
 
-fn document_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn document_path(path: &Path) -> Result<PathBuf> {
     if path
         .extension()
         .and_then(|s| s.to_str())
