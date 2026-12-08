@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { certifiedPixels } from './desktop-review/window.mjs'
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const requireClient = createRequire(path.join(desktopDir, '../design-client/package.json'))
@@ -87,6 +88,8 @@ try {
         vertexCount: node.network?.vertices.length ?? null,
         filledFaces: node.network?.filledFaces?.length ?? null,
         curveModes: node.network?.curveModes || null,
+        radii: node.radii,
+        vectorGeometry: node.vectorGeometry ?? null,
       })),
     }
   })
@@ -271,6 +274,73 @@ try {
   await undo()
   await expect.poll(async () => (await state()).pageChildren.length).toBe(beforeIds.length)
   console.log('[PASS] rotate copies preview follows the center and commits one undo step')
+
+  await drawRect([475, 405], [604, 497])
+  const cornerShape = (await state()).selection[0]
+  const currentShape = async () => (await state()).nodes.find(node => node.id === cornerShape)
+  await canvas.focus()
+  await page.keyboard.press('Enter')
+  const anchors = page.getByTestId('vector-anchor')
+  await expect(anchors).toHaveCount(4)
+  await anchors.first().click()
+  const radius = page.getByLabel('顶点圆角', { exact: true })
+  await expect(radius).toHaveValue('0')
+  const originalPixels = webgpu ? (await certifiedPixels(canvas, page)).hash : undefined
+  async function setRadius(value) {
+    await radius.fill(String(value))
+    await radius.press('Enter')
+  }
+  await setRadius(14)
+  await expect.poll(async () => (await currentShape()).radii.filter(value => value > 0)).toEqual([14])
+  assert.equal((await currentShape()).kind, 'rectangle')
+  assert.equal((await currentShape()).vectorGeometry, null)
+  if (originalPixels) await expect.poll(async () => (await certifiedPixels(canvas, page)).hash).not.toBe(originalPixels)
+  await undo()
+  await expect.poll(async () => (await currentShape()).radii).toEqual([0, 0, 0, 0])
+
+  await canvas.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(async () => (await currentShape()).kind).toBe('vector')
+  await anchors.first().click()
+  await setRadius(18)
+  await expect.poll(async () => (await currentShape()).vectorGeometry?.cornerSource.radii.filter(value => value > 0)).toEqual([18])
+  await expect(anchors).toHaveCount(4)
+  await anchors.nth(1).click()
+  await setRadius(7)
+  await expect.poll(async () => (await currentShape()).vectorGeometry?.cornerSource.radii.filter(value => value > 0).sort((a, b) => a - b)).toEqual([7, 18])
+  await undo()
+  await expect.poll(async () => (await currentShape()).vectorGeometry?.cornerSource.radii.filter(value => value > 0)).toEqual([18])
+  const beforeMove = (await currentShape()).vectorGeometry
+  await canvas.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(async () => (await currentShape()).vectorGeometry.fill).not.toEqual(beforeMove.fill)
+  assert.deepEqual((await currentShape()).vectorGeometry.cornerSource.radii, beforeMove.cornerSource.radii)
+  await undo()
+  await expect.poll(async () => (await currentShape()).vectorGeometry).toEqual(beforeMove)
+  console.log('[PASS] individual corners render on rectangles and new contours, preserve radii on nudge, and undo')
+
+  const rightEdge = await anchors.evaluateAll(elements => {
+    const points = elements.map(anchor => {
+      const box = anchor.getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    }).sort((a, b) => b.x - a.x)
+    return { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }
+  })
+  await canvas.focus()
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => (await state()).tool).toBe('select')
+  await page.keyboard.press('x')
+  await expect.poll(async () => (await state()).tool).toBe('select')
+  await clickMenu(['图层', '路径', '剪刀'])
+  await expect(canvas).toHaveClass(/canvas-cut/)
+  await page.mouse.move(rightEdge.x - 1, rightEdge.y)
+  await expect(page.getByTestId('scissors-hover-edge')).toBeVisible()
+  await page.mouse.click(rightEdge.x - 1, rightEdge.y)
+  await expect.poll(async () => (await currentShape()).vectorGeometry).toBe(null)
+  assert.ok((await currentShape()).edgeCount > 4)
+  await undo()
+  await expect.poll(async () => (await currentShape()).vectorGeometry).toEqual(beforeMove)
+  console.log('[PASS] Sketch Path menu activates scissors from selection and the cut can be undone')
   assert.deepEqual(pageErrors, [])
   if (artifactDirectory) await page.screenshot({ path: path.join(artifactDirectory, 'vector-edit-depth-1928.png') })
 } catch (error) {

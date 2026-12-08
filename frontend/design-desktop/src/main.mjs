@@ -2068,6 +2068,7 @@ async function buildWindow() {
             { label: 'Join', click: () => sendCommand('join-paths') },
             { type: 'separator' },
             { label: 'Close Path', click: () => sendCommand('close-path') },
+            { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
             { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
             { type: 'separator' },
             { label: 'Rotate Copies…', click: () => sendCommand('rotate-copies') },

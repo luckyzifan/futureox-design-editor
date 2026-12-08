@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network } from './model'
 import { apply, inverse, multiply, worldMatrix } from './geometry'
-import { editableNetwork, applyEditableNetwork } from './editable-network'
+import { editablePointNetwork } from './editable-network'
 import { changeCurveModes, explicitCurveMode, SKETCH_CURVE_MODES, anchorModeLabels } from './pen-geometry'
 import { NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
@@ -11,7 +11,7 @@ import { commitPendingEdits } from './pending-edits'
 import { sketchFrameDistance } from './sketch-frame-distance'
 import { usePropertyText } from './property-interface-messages'
 import { vectorNetworkStats, vertexDegree } from './vector-editing-depth'
-import { edit_vector_corners_json } from './generated/design-kernel/design_kernel'
+import { editablePointCorner, pointNetworkPatch, setEditablePointCorner } from './vector-point-corners'
 
 function PointGlyph({ mode }: { mode: CurveMode }) {
   return <svg width="21" height="19" viewBox="0 0 22 20" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden>
@@ -28,8 +28,11 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const en = locale === 'en'
   const { doc, editingVertex, editingVertices, sketchPointSnap, snapPixels } = editor.state
   const network = useMemo(() => {
-    try { return editableNetwork(node,true) } catch { return undefined }
+    try { return editablePointNetwork(node, true) } catch { return undefined }
   }, [node])
+  const selectedId = editingVertices?.length === 1 ? editingVertices[0] : !editingVertices?.length ? editingVertex : null
+  const corner = useMemo(() => network && selectedId ? editablePointCorner(node, network, selectedId) : undefined,
+    [node, network, selectedId])
   if (!network) return null
   const ids = new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])
   const points = network.vertices.filter(point => ids.has(point.id))
@@ -40,18 +43,15 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive
   const snap = sketchPointSnap ?? (snapPixels ? 1 : 0)
   const session = editor.sessionGeneration
+  const ownsPoints = () => enabled && editor.state.doc === doc && editor.sessionGeneration === session &&
+    editor.state.tool === 'vector' && editor.topSelection()[0] === node.id
   function edit(label:string, applyEdit:(net:Network) => Network | undefined) {
-    if (!enabled || editor.state.doc !== doc || editor.sessionGeneration !== session ||
-        editor.state.tool !== 'vector' || editor.topSelection()[0] !== node.id) return
+    if (!ownsPoints()) return
     const next = applyEdit(structuredClone(network!))
-    if (next) editor.update([node.id], n => applyEditableNetwork(n,next), label)
+    if (next) editor.update([node.id], n => Object.assign(n, pointNetworkPatch(n, next)), label)
   }
   const stats = vectorNetworkStats(network)
   const singleDegree = points.length === 1 ? vertexDegree(network, points[0].id) : 0
-  const cornerSource = node.vectorGeometry?.cornerSource
-  const cornerIndex = points.length === 1 && cornerSource
-    ? cornerSource.network.vertices.findIndex(vertex => vertex.id === points[0].id) : -1
-  const cornerScale = cornerIndex >= 0 && cornerSource ? Math.min(...cornerSource.scale) : 1
   return <section className="sketch-point-controls" data-testid="sketch-point-controls">
     <div className="vector-network-summary" data-testid="vector-network-summary">
       <span>{en ? `${stats.vertexCount} vertices · ${stats.edgeCount} edges` : `${stats.vertexCount} 顶点 · ${stats.edgeCount} 边`}</span>
@@ -92,20 +92,12 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         </button>
       })}
     </div>
-    {cornerIndex >= 0 && cornerSource && cornerScale > 0 && (
+    {corner && corner.scale > 0 && (
       <UnitNumberField label={en ? 'Corner radius' : '顶点圆角'} historyLabel="顶点圆角" diagnosticFamily={2}
-        unit="length" unitScale={cornerScale} value={cornerSource.radii[cornerIndex]} min={0} max={1e7}
+        unit="length" unitScale={corner.scale} value={corner.radius} min={0} max={1e7}
         onChange={value => {
-          if (!enabled) return
-          editor.update([node.id], target => {
-            const geometry = target.vectorGeometry
-            const current = geometry?.cornerSource
-            if (!geometry || !current || cornerIndex >= current.radii.length) return
-            const radii = current.radii.map((old, index) => index === cornerIndex ? value : old)
-            target.vectorGeometry = JSON.parse(edit_vector_corners_json(
-              JSON.stringify(geometry), Float64Array.from(radii), current.smoothing,
-            ))
-          }, '修改矢量圆角')
+          if (!ownsPoints() || value === corner.radius) return
+          editor.update([node.id], target => setEditablePointCorner(target, corner, value), '修改矢量圆角')
         }} />
     )}
     <div className="vector-quick-tools">
