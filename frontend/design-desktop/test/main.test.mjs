@@ -2184,6 +2184,7 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.ok(!('path' in fdResult))
     assert.equal(dialogCalls.at(-1).title, '打开 Futureox Design 设计')
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
+    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('heic') && filter.extensions.includes('heif')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
 
     nextPath = svgPath

@@ -1146,9 +1146,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (desktopSession) {
       void initializePicking().then(async () => {
         if (!active) return
-        await desktopSession.start(() => {
-          if (active) setShowHome(false)
-        }, { deferLatest: true })
+        await desktopSession.start(undefined, { deferLatest: true, deferPending: true })
         if (active) setReady(true)
       }).catch((e) => {
         if (active) { setStartupError(`设计内核载入失败：${String(e)}`); const detail = String(e); editor.notify(`设计内核载入失败：${detail}`, { key: 'kernelStartupFailed', error: detail }) }
@@ -1190,6 +1188,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       active = false
     }
   }, [editor, desktopSession, saver])
+  useEffect(() => {
+    if (!ready || !desktopSession) return
+    let active = true
+    void desktopSession.openPending(async payload => {
+      if (active) await handlePendingImport(payload)
+    }).then(opened => {
+      if (active && opened) resumeEditor()
+    }).catch(error => {
+      if (active) editor.notify(String(error))
+    })
+    return () => { active = false }
+  }, [ready, desktopSession])
   useEffect(() => {
     if (!ready || desktopSession || source) return
     const editing = () => hasPendingEdits(editor) || editor.interactionActive || editor.state.busy
@@ -1656,25 +1666,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
-      if (name === 'export-png') {
+      if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
           setMenu(false)
-          void generateExport('png')
-        }
-        return
-      }
-      if (name === 'export-fig') {
-        if (ready && !showHome && exportAsset === null && !modalOwnsKeyboard(document.activeElement)) {
-          setMenu(false)
-          void generateFigExport()
-        }
-        return
-      }
-      if (name === 'export-sketch') {
-        if (ready && !showHome && exportAsset === null && !modalOwnsKeyboard(document.activeElement)) {
-          setMenu(false)
-          void generateSketchExport()
+          if (name === 'export-png') void generateExport('png')
+          else if (name === 'export-fig') void generateFigExport()
+          else void generateSketchExport()
         }
         return
       }
@@ -1685,15 +1683,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           void dispatchEditorCommand(editor, 'place-image')
         }
         return
-      }
-      const handlePendingImport = async (payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) => {
-        if (payload.kind === 'large') {
-          setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
-          return
-        }
-        const bytes = new Uint8Array(payload.bytes.byteLength)
-        bytes.set(payload.bytes)
-        await importDesignFile(new File([bytes], payload.displayName), 'open')
       }
       if (showHome) {
         if (!admitHomeDocumentCommand(name, { ready, switching, busy: desktopStatus.busy,
@@ -1854,6 +1843,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, saveCurrentDesign, germanFigmaKeyboard])
+  async function handlePendingImport(payload: Exclude<DesktopPendingFile, import('./desktop').DesktopFile>) {
+    if (payload.kind === 'large') {
+      setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
+      return
+    }
+    const bytes = new Uint8Array(payload.bytes.byteLength)
+    bytes.set(payload.bytes)
+    await importDesignFile(new File([bytes], payload.displayName), 'open')
+  }
+
   function resumeEditor() {
     if (!ready) return
     setShowHome(false)

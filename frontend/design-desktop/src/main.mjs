@@ -303,14 +303,14 @@ const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
 const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.sketch', '.pdf'])
-const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff'])
+const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.tif', '.tiff', '.heic', '.heif'])
 const RASTER_IMPORT_BYTE_LIMIT = 64 * 1024 * 1024
 const LARGE_DOCUMENT_BYTES = 64 * 1024 * 1024
 const openFileFilters = () => [
   { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
   ...fileFilters(),
   { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'svg', 'svgz', 'pdf', 'json'] },
-  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'bmp', 'tif', 'tiff'] },
+  { name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) },
   { name: desktopText[interfaceLocale].allFilesFilter, extensions: ['*'] },
 ]
 let sketchInspectionEpoch = 0
@@ -341,7 +341,6 @@ function requireFd(filePath) {
   return filePath
 }
 const NATIVE_PENDING_IMPORT_EXTENSIONS = new Set(['.sketch', '.fig'])
-const NATIVE_LARGE_SKETCH_BYTES = 64 * 1024 * 1024
 function isNativeOpenablePath(filePath) {
   if (typeof filePath !== 'string' || filePath.length > 32 * 1024 || filePath.includes('\0') || !path.isAbsolute(filePath)) return false
   const ext = path.extname(filePath).toLowerCase()
@@ -1120,6 +1119,10 @@ register('open-file-dialog', async (value) => {
     const opened = await readPortableDesign(selected)
     return { ...opened, kind: 'fd' }
   }
+  return readNativeImport(selected, extension)
+})
+
+async function readNativeImport(selected, extension) {
   const isImage = IMPORT_IMAGE_EXTENSIONS.has(extension)
   if (!isImage && !IMPORT_DESIGN_EXTENSIONS.has(extension)) {
     throw Object.assign(new Error('Unsupported native file format'), { code: 'UNSUPPORTED_FORMAT' })
@@ -1160,7 +1163,7 @@ register('open-file-dialog', async (value) => {
   } finally {
     await file.close()
   }
-})
+}
 register('open-picked-fd', (value) => readPortableDesign(record(value, ['path']).path))
 register('open-pending', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
@@ -1168,28 +1171,12 @@ register('open-pending', async (value) => {
   if (!selected) return cancelled()
   const ext = path.extname(selected).toLowerCase()
   if (NATIVE_PENDING_IMPORT_EXTENSIONS.has(ext)) {
-    let info
     try {
-      info = await stat(selected)
-      if (!info.isFile()) throw Object.assign(new Error('Selected path is not a regular file'), { code: 'INVALID_PATH' })
-      if (ext === '.sketch' && info.size > NATIVE_LARGE_SKETCH_BYTES) {
-        const opened = await largeDocuments.open(undefined, selected)
-        if (pendingFiles[0] === selected) pendingFiles.shift()
-        if (opened?.status === 'ok') return { status: 'ok', kind: 'large', displayName: path.basename(selected), large: opened, pendingCount: pendingFiles.length }
-        return opened
-      }
-      if (info.size > DOCUMENT_BYTE_LIMIT) throw Object.assign(new Error('Selected file exceeds document allowance'), { code: 'DOCUMENT_TOO_LARGE' })
-      const bytes = await readFile(selected)
-      if (bytes.byteLength > DOCUMENT_BYTE_LIMIT) throw Object.assign(new Error('Selected file exceeds document allowance'), { code: 'DOCUMENT_TOO_LARGE' })
+      const imported = await readNativeImport(selected, ext)
+      if (imported.status !== 'ok') return imported
       if (pendingFiles[0] === selected) pendingFiles.shift()
       noteRecent(selected)
-      return {
-        status: 'ok',
-        kind: 'import',
-        displayName: path.basename(selected),
-        bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-        pendingCount: pendingFiles.length,
-      }
+      return { ...imported, pendingCount: pendingFiles.length }
     } catch (error) {
       if (['ENOENT', 'NOT_FOUND', 'INVALID_PATH', 'DOCUMENT_TOO_LARGE'].includes(error?.code) && pendingFiles[0] === selected) pendingFiles.shift()
       throw error

@@ -746,7 +746,7 @@ export class DesktopSession {
     return id ? this.openWorkspace(id) : true
   }
 
-  async start(onPendingOpened?: () => void, { deferLatest = false } = {}) {
+  async start(onPendingOpened?: () => void, { deferLatest = false, deferPending = false } = {}) {
     this.publish()
     const result = await this.run('recover', async () => {
       if(this.bridge.live){
@@ -779,7 +779,7 @@ export class DesktopSession {
       return true
     })
     this.started = true
-    if (this.bridge.openPendingDocument && await this.openPending()) onPendingOpened?.()
+    if (!deferPending && this.bridge.openPendingDocument && await this.openPending()) onPendingOpened?.()
     if (this.editor.state.version !== 0 && this.dirty) await this.updateRecovery()
     return result
   }
@@ -965,7 +965,7 @@ export class DesktopSession {
       if (delegated && onDelegated) {
         await onDelegated(delegated)
         if (remaining > 0 && !this.disposed) void this.openPending(onDelegated)
-        return true
+        return false
       }
       if (opened && remaining > 0 && !this.disposed) void this.openPending(onDelegated)
       return opened

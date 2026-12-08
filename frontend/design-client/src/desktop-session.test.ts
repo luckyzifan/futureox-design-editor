@@ -56,6 +56,19 @@ afterEach(() => {
 })
 
 describe('import adoption ownership', () => {
+  test('a Finder import remains pending until the editor supplies its import handler', async () => {
+    const f = fixture()
+    const picked = { ...ok, kind: 'import', displayName: 'Layout.fig', bytes: new Uint8Array([1, 2, 3]), pendingCount: 0 } as const
+    const read = vi.fn().mockResolvedValue(picked)
+    Object.assign(f.bridge, { openPendingDocument: read })
+    await f.session.start(undefined, { deferPending: true })
+    expect(read).not.toHaveBeenCalled()
+    const adopt = vi.fn()
+    expect(await f.session.openPending(adopt)).toBe(false)
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(picked)
+    expect(f.editor.state.doc.name).toBe('Original')
+  })
+
   test('a retired import is rejected before preparation or a discard prompt', async () => {
     const f = fixture(); await f.session.start()
     const before = f.editor.state.doc, message = f.editor.state.message

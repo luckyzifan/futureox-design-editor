@@ -4,7 +4,7 @@
 // carry a validated HTML/CSS manifest or a verified preset asset manifest.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
@@ -122,7 +122,7 @@ export function isSafeRelativeAssetPath(value) {
   if (typeof value !== 'string' || !value || value.length > 200) return false
   if (/[\u0000-\u001f\u007f\\:*?"<>|]/.test(value) || value.startsWith('/') || value.endsWith('/')) return false
   const parts = value.split('/')
-  if (parts.some(part => !part || part === '.' || part === '..')) return false
+  if (parts.some(part => !part || /[. ]$/.test(part))) return false
   return ALLOWED_DIRECTORY_EXTENSIONS.has(path.extname(parts.at(-1)).toLowerCase())
 }
 
@@ -277,7 +277,7 @@ export function normalizeExportChoice(kind, filePath) {
   return { directory: path.dirname(selected), basename, appended }
 }
 
-async function writeProductExportFile(target, bytes) {
+async function stageProductExportFile(target, bytes) {
   const payload = Buffer.from(bytes)
   const temporary = path.join(path.dirname(target), `.futureox-export-${randomUUID()}.tmp`)
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
@@ -285,12 +285,17 @@ async function writeProductExportFile(target, bytes) {
   try {
     await handle.writeFile(payload)
     await handle.sync()
+    await handle.close()
   } catch (error) {
     await handle.close().catch(() => {})
     await rm(temporary, { force: true }).catch(() => {})
     throw error
   }
-  await handle.close()
+  return { temporary, payload }
+}
+
+async function writeProductExportFile(target, bytes) {
+  const { temporary, payload } = await stageProductExportFile(target, bytes)
   try { await rename(temporary, target) }
   catch (error) {
     await rm(temporary, { force: true }).catch(() => {})
@@ -326,7 +331,7 @@ export function validateAssetDirectoryEntries(entries, limit = ASSET_ZIP_BYTE_LI
   let totalBytes = 0
   const validated = []
   for (const item of entries) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) reject('entries')
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => key !== 'path' && key !== 'bytes')) reject('entries')
     if (!isSafeRelativeAssetPath(item.path)) reject('name')
     const key = item.path.normalize('NFC').toLowerCase()
     if (seen.has(key)) reject('entries')
@@ -336,7 +341,23 @@ export function validateAssetDirectoryEntries(entries, limit = ASSET_ZIP_BYTE_LI
     if (totalBytes > limit) reject('size')
     validated.push({ path: item.path, bytes: buffer })
   }
+  for (const name of seen) {
+    for (let slash = name.indexOf('/'); slash !== -1; slash = name.indexOf('/', slash + 1)) {
+      if (seen.has(name.slice(0, slash))) reject('entries')
+    }
+  }
   return validated
+}
+
+async function optionalFileInfo(filename) {
+  try { return await lstat(filename) }
+  catch (error) { if (error?.code !== 'ENOENT') throw error }
+}
+
+function sameExportFile(actual, expected) {
+  if (!actual || !expected) return actual === expected
+  return actual.isFile() && actual.dev === expected.dev && actual.ino === expected.ino &&
+    actual.size === expected.size && actual.mtimeMs === expected.mtimeMs
 }
 
 export async function publishAssetsDirectory(rootDirectory, entries) {
@@ -344,22 +365,82 @@ export async function publishAssetsDirectory(rootDirectory, entries) {
   const rootInfo = await lstat(root)
   if (!rootInfo.isDirectory()) reject('path')
   const validated = validateAssetDirectoryEntries(entries)
+  const directories = new Map([[root, true]])
+  const assets = []
   for (const entry of validated) {
     const parts = entry.path.split('/')
     const basename = parts.pop()
-    const targetDir = parts.length ? path.resolve(root, ...parts) : root
-    const relDir = path.relative(root, targetDir)
-    if (relDir === '..' || relDir.startsWith(`..${path.sep}`) || path.isAbsolute(relDir)) reject('path')
-    if (parts.length) await mkdir(targetDir, { recursive: true })
-    const realTargetDir = await realpath(targetDir)
-    const realRel = path.relative(root, realTargetDir)
-    if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) reject('path')
-    const target = path.join(realTargetDir, basename)
-    let existing = null
-    try { existing = await lstat(target) }
-    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    let directory = root
+    for (const part of parts) {
+      const parent = directory
+      directory = path.join(directory, part)
+      if (directories.has(directory)) continue
+      const info = directories.get(parent) ? await optionalFileInfo(directory) : undefined
+      if (info && !info.isDirectory()) reject('path')
+      directories.set(directory, !!info)
+    }
+    const target = path.join(directory, basename)
+    const existing = directories.get(directory) ? await optionalFileInfo(target) : undefined
     if (existing && !existing.isFile()) reject('path')
-    await writeProductExportFile(target, entry.bytes)
+    assets.push({ ...entry, target, directory, existing, published: false })
   }
-  return { count: validated.length, displayName: path.basename(root) }
+
+  const createdDirectories = []
+  let completed = false
+  try {
+    for (const [directory, existing] of directories) {
+      if (existing) continue
+      if (await realpath(path.dirname(directory)) !== path.dirname(directory)) reject('path')
+      await mkdir(directory)
+      createdDirectories.push(directory)
+    }
+    for (const asset of assets) {
+      if (await realpath(asset.directory) !== asset.directory) reject('path')
+      if (!sameExportFile(await optionalFileInfo(asset.target), asset.existing)) reject('path')
+      asset.temporary = (await stageProductExportFile(asset.target, asset.bytes)).temporary
+      asset.stagedInfo = await lstat(asset.temporary)
+      if (asset.existing) {
+        const backup = path.join(asset.directory, `.futureox-export-${randomUUID()}.bak`)
+        await copyFile(asset.target, backup, constants.COPYFILE_EXCL)
+        asset.backup = backup
+      }
+    }
+    for (const asset of assets) {
+      if (await realpath(asset.directory) !== asset.directory ||
+          !sameExportFile(await optionalFileInfo(asset.target), asset.existing)) reject('path')
+      await rename(asset.temporary, asset.target)
+      asset.published = true
+    }
+    completed = true
+    return { count: assets.length, displayName: path.basename(root) }
+  } catch (error) {
+    let rollbackFailed = false
+    for (const asset of [...assets].reverse()) {
+      if (!asset.published) continue
+      try {
+        if (await realpath(asset.directory) !== asset.directory ||
+            !sameExportFile(await optionalFileInfo(asset.target), asset.stagedInfo)) {
+          throw new Error('Export target changed before rollback')
+        }
+        if (asset.backup) await rename(asset.backup, asset.target)
+        else await rm(asset.target)
+        asset.published = false
+      } catch {
+        rollbackFailed = true
+      }
+    }
+    if (rollbackFailed) {
+      throw Object.assign(new Error('Export rollback was incomplete. Existing copies are retained.'), { code: 'PRODUCT_EXPORT_ROLLBACK_INCOMPLETE' })
+    }
+    throw error
+  } finally {
+    for (const asset of assets) {
+      if (await realpath(asset.directory).catch(() => '') !== asset.directory) continue
+      if (asset.temporary) await rm(asset.temporary, { force: true }).catch(() => {})
+      if (asset.backup && (completed || !asset.published)) await rm(asset.backup, { force: true }).catch(() => {})
+    }
+    if (!completed) {
+      for (const directory of createdDirectories.reverse()) await rmdir(directory).catch(() => {})
+    }
+  }
 }
