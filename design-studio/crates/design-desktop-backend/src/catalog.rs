@@ -4,7 +4,7 @@ use crate::{BackendError, MAX_PATH_BYTES, Result, hash};
 use serde_json::{Value, json};
 use sqlx::{
     Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{
     collections::HashMap,
@@ -160,7 +160,11 @@ fn prepare_database_file(path: &Path) -> Result<()> {
         create.mode(0o600);
     }
     match create.open(path) {
-        Ok(file) => drop(file),
+        // A crash after SQLite acknowledged a catalog write must not lose the
+        // file creation itself; SQLite's own durable syncs cover the contents.
+        Ok(file) => file
+            .sync_all()
+            .map_err(|e| BackendError::io("Cannot sync private catalog", e))?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(BackendError::io("Cannot create private catalog", e)),
     }
@@ -193,6 +197,9 @@ impl Catalog {
                 SqliteConnectOptions::new()
                     .filename(path)
                     .create_if_missing(false)
+                    // A commit that SQLite acknowledged survives a power loss.
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .synchronous(SqliteSynchronous::Full)
                     .foreign_keys(true)
                     .busy_timeout(Duration::from_secs(2)),
             )

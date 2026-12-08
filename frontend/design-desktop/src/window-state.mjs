@@ -1,6 +1,7 @@
-import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { open, rename, unlink } from 'node:fs/promises'
+import { closeSync, fsyncSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { open, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { renameWithRetry, renameWithRetrySync } from './atomic-replace.mjs'
 
 const finite = value => Number.isFinite(value) && Math.abs(value) <= 1_000_000
 const rect = value => value && [value.x, value.y, value.width, value.height].every(finite) && value.width > 0 && value.height > 0
@@ -80,7 +81,7 @@ export async function writeWindowState(filename, state) {
       ...layoutPreferences(state),
     }))
     await file.sync(); await file.close(); file = undefined
-    await rename(temporary, filename)
+    await renameWithRetry(temporary, filename)
   } finally {
     await file?.close()
     if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error })
@@ -104,7 +105,7 @@ export function writeWindowStateSync(filename, state) {
     }))
     fsyncSync(descriptor)
     closeSync(descriptor); descriptor = undefined
-    renameSync(temporary, filename)
+    renameWithRetrySync(temporary, filename)
   } finally {
     if (descriptor !== undefined) closeSync(descriptor)
     if (created) {
