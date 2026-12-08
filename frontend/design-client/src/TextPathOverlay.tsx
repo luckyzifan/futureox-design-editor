@@ -84,6 +84,7 @@ export function TextPathHandlesSvg({
         stroke="#ffffff"
         strokeWidth={1.25 / zoom}
         style={{ cursor: 'ew-resize' }}
+        pointerEvents="all"
         onPointerDown={e => {
           e.stopPropagation()
           onDragStartOffset(e)
@@ -100,6 +101,7 @@ export function TextPathHandlesSvg({
         stroke="#0d99ff"
         strokeWidth={1.5 / zoom}
         style={{ cursor: 'ns-resize' }}
+        pointerEvents="all"
         onPointerDown={e => {
           e.stopPropagation()
           onDragNormalOffset(e)
@@ -111,6 +113,7 @@ export function TextPathHandlesSvg({
         data-testid="text-path-flip-btn"
         transform={`translate(${flipPos.x} ${flipPos.y})`}
         style={{ cursor: 'pointer' }}
+        pointerEvents="all"
         onPointerDown={e => e.stopPropagation()}
         onClick={e => {
           e.stopPropagation()
