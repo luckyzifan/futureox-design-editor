@@ -7099,6 +7099,15 @@ export class GpuRenderer {
         if (!paints.length || n.effects.length || !region.w || !region.h) continue
         const admitted = paints.every(paint => {
           if (!paint.image) return false
+          // Display-only accumulation must leave a native source that cannot
+          // fit a full texture to the exact level-zero window path.
+          if (present && !readback) {
+            const source = sourceBitmap(paint.image)
+            const limit = this.driver.sourceImageLimit || 16384
+            if (source?.samples && !this.images.has(this.imageKey(paint.image, 0, false, paint.adjust)) &&
+                (source.width > limit || source.height > limit || source.width * source.height * 16 > this.frameBudget))
+              return false
+          }
           const image = this.imageFor(paint.image, 0, false, paint.adjust)
           const range = this.driver.imageTableRange!(image.texture)
           const proven = !!range && range.pixels === image.rect.w * image.rect.h && range.opaqueAlpha === true &&
