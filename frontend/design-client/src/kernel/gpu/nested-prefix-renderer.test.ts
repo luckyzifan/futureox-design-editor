@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { GpuRenderer, type Surface } from './renderer'
-import { planNestedPrefix } from './nested-prefix-plan'
+import { movingSubtreeSignature, planAnalyticSlab, planDeferredForeground, planNestedPrefix } from './nested-prefix-plan'
 import type { Driver, GpuNode, GpuScene, Rect, Texture } from './types'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -322,4 +322,170 @@ test('a budget refusal during the second optional copy releases the partial cach
     expect(f.pixels.get(target.texture)).toEqual(originals[i])
     expect([...renderer.free.values()].flat()).not.toContain(target.texture)
   })
+})
+
+test('planAnalyticSlab groups contiguous isolated normal-blend siblings and stops at backdrop, blend, mask, and moving barriers', () => {
+  const extent = { x: 0, y: 0, w: 200, h: 100 }
+  const mk = (id: string, x: number, extra: Partial<GpuNode> = {}): GpuNode => ({
+    id, rect: { x, y: 10, w: 30, h: 20 }, matrix: [1, 0, 0, 1, x, 10], inverse: [1, 0, 0, 1, -x, -10],
+    size: [30, 20], fill: { rect: { x, y: 10, w: 30, h: 20 }, first: 0, count: 0, rule: 'nonzero' },
+    children: [], fills: [], strokes: [], effects: [], opacity: 1, blend: 'normal', mask: false, clip: false,
+    ...extra,
+  })
+  const lease = {}
+  const nodes: Record<string, GpuNode> = {
+    board: mk('board', 0, { rect: extent, size: [200, 100], children: ['mv', 's1', 's2', 'bgBlur', 's3', 's4', 'mul', 's5'], previewDynamic: true }),
+    mv: mk('mv', 0, { previewDynamic: true }),
+    s1: mk('s1', 10),
+    s2: mk('s2', 50),
+    bgBlur: mk('bgBlur', 80, { children: ['bgChild'] }),
+    bgChild: mk('bgChild', 80, { effects: [{ kind: 'background-blur', visible: true, radius: 12, sketchBackdrop: true }] as GpuNode['effects'] }),
+    s3: mk('s3', 100),
+    s4: mk('s4', 140),
+    mul: mk('mul', 150, { blend: 'multiply' }),
+    s5: mk('s5', 160),
+  }
+  const scene: GpuScene = {
+    version: 8, width: 200, height: 100, output: extent, extent, view: { x: 0, y: 0, zoom: 1 },
+    roots: ['board'], nodes, vertices: [], curves: [], background: '#ffffff', transparent: false, grid: false,
+    interactionRetained: true, nativeInteraction: true, interactionLease: lease, interactionSelection: ['mv'],
+  }
+  const changing = new Set(['board', 'mv'])
+  const slab1 = planAnalyticSlab(scene, nodes.board, nodes.board.children, 1, nodes.board.children.length, changing, new Set(), () => false, extent)
+  expect(slab1?.start).toBe(1)
+  expect(slab1?.end).toBe(3)
+  expect(slab1?.rect).toEqual({ x: 10, y: 10, w: 70, h: 20 })
+  // Must stop at nested background-blur descendant (bgBlur -> bgChild)
+  const atBackdrop = planAnalyticSlab(scene, nodes.board, nodes.board.children, 3, nodes.board.children.length, changing, new Set(), () => false, extent)
+  expect(atBackdrop).toBeUndefined()
+  // Second stationary run between bgBlur and multiply barrier
+  const slab2 = planAnalyticSlab(scene, nodes.board, nodes.board.children, 4, nodes.board.children.length, changing, new Set(), () => false, extent)
+  expect(slab2?.start).toBe(4)
+  expect(slab2?.end).toBe(6)
+  expect(slab2?.rect).toEqual({ x: 100, y: 10, w: 70, h: 20 })
+  // Single node after multiply is not worth a slab
+  const single = planAnalyticSlab(scene, nodes.board, nodes.board.children, 7, nodes.board.children.length, changing, new Set(), () => false, extent)
+  expect(single).toBeUndefined()
+})
+
+test('movingSubtreeSignature accepts self-contained subtrees with relative offsets and rejects backdrop descendants', () => {
+  const extent = { x: 0, y: 0, w: 200, h: 100 }
+  const mk = (id: string, tx: number, ty: number, extra: Partial<GpuNode> = {}): GpuNode => ({
+    id, rect: { x: tx, y: ty, w: 40, h: 30 }, matrix: [1, 0, 0, 1, tx, ty], inverse: [1, 0, 0, 1, -tx, -ty],
+    size: [40, 30], fill: { rect: { x: tx, y: ty, w: 40, h: 30 }, first: 0, count: 0, rule: 'nonzero' },
+    children: [], fills: [], strokes: [], effects: [], opacity: 1, blend: 'normal', mask: false, clip: false,
+    ...extra,
+  })
+  const makeScene = (dx: number, dy: number, backdrop = false): GpuScene => ({
+    version: 8, width: 200, height: 100, output: extent, extent, view: { x: 0, y: 0, zoom: 1 },
+    roots: ['hero'],
+    nodes: {
+      hero: mk('hero', 20 + dx, 10 + dy, { children: ['child'] }),
+      child: mk('child', 25 + dx, 15 + dy, backdrop
+        ? { effects: [{ kind: 'background-blur', visible: true, radius: 10 }] as GpuNode['effects'] }
+        : { effects: [{ kind: 'gaussian-blur', visible: true, radius: 4 }] as GpuNode['effects'] }),
+    },
+    vertices: [], curves: [], background: '#ffffff', transparent: false, grid: false,
+  })
+  const a = movingSubtreeSignature(makeScene(0, 0), 'hero', new Set())
+  const b = movingSubtreeSignature(makeScene(14, -6), 'hero', new Set())
+  expect(a).toBeDefined()
+  expect(b).toBeDefined()
+  expect(a!.fingerprint).toBe(b!.fingerprint)
+  expect(b!.tx - a!.tx).toBe(14)
+  expect(b!.ty - a!.ty).toBe(-6)
+  expect(a!.halo).toBeGreaterThan(0)
+  expect(a!.childFingerprints).toBeUndefined()
+  expect(movingSubtreeSignature(makeScene(0, 0, true), 'hero', new Set())).toBeUndefined()
+})
+
+test('planDeferredForeground consolidates disjoint layers across backdrop barriers and preserves transitive overlap closure', () => {
+  const extent = { x: 0, y: 0, w: 1000, h: 500 }
+  const mk = (id: string, x: number, y: number, w: number, h: number, extra: Partial<GpuNode> = {}): GpuNode => ({
+    id, rect: { x, y, w, h }, matrix: [1, 0, 0, 1, x, y], inverse: [1, 0, 0, 1, -x, -y],
+    size: [w, h], fill: { rect: { x, y, w, h }, first: 0, count: 0, rule: 'nonzero' },
+    children: [], fills: [], strokes: [], effects: [], opacity: 1, blend: 'normal', mask: false, clip: false,
+    ...extra,
+  })
+  const lease = {}
+  const nodes: Record<string, GpuNode> = {
+    board: mk('board', 0, 0, 1000, 500, {
+      children: ['mv', 'transA', 'pinB', 'disj1', 'blur1', 'disj2', 'blur2', 'tail1'],
+      previewDynamic: true,
+    }),
+    mv: mk('mv', 0, 0, 100, 100, { previewDynamic: true }),
+    // transA overlaps pinB (x=250..320 vs 300..420), NOT blur1's backdropBox (380..520) -> MUST stay pinned via transitive closure!
+    transA: mk('transA', 250, 20, 70, 40),
+    // pinB overlaps blur1's backdropBox (380..520) -> MUST stay pinned!
+    pinB: mk('pinB', 300, 20, 120, 40),
+    // disj1 sits far left (x=10..90), disjoint from blur1, blur2, pinB, transA -> MUST defer!
+    disj1: mk('disj1', 10, 200, 80, 40),
+    blur1: mk('blur1', 400, 20, 100, 100, {
+      backdropBox: [380, 0, 140, 140],
+      effects: [{ kind: 'background-blur', visible: true, radius: 16, sketchBackdrop: true }] as GpuNode['effects'],
+    }),
+    // disj2 sits far right (x=800..900), disjoint from blur2 (600..700, box 580..720) -> MUST defer!
+    disj2: mk('disj2', 800, 200, 100, 40),
+    blur2: mk('blur2', 600, 20, 100, 100, {
+      backdropBox: [580, 0, 140, 140],
+      effects: [{ kind: 'background-blur', visible: true, radius: 16, sketchBackdrop: true }] as GpuNode['effects'],
+    }),
+    // tail1 after last barrier merges into the same single deferred slab
+    tail1: mk('tail1', 410, 30, 50, 50),
+  }
+  const scene: GpuScene = {
+    version: 8, width: 1000, height: 500, output: extent, extent, view: { x: 0, y: 0, zoom: 1 },
+    roots: ['board'], nodes, vertices: [], curves: [], background: '#ffffff', transparent: false, grid: false,
+    interactionRetained: true, nativeInteraction: true, interactionLease: lease, interactionSelection: ['mv'],
+  }
+  const changing = new Set(['board', 'mv'])
+  const plan = planDeferredForeground(scene, nodes.board, nodes.board.children, 1, changing, new Set(), () => false, extent)
+  expect(plan).toBeDefined()
+  expect(plan!.pinnedIds).toEqual(['transA', 'pinB', 'blur1', 'blur2'])
+  expect(plan!.deferredSlab.childIds).toEqual(['disj1', 'disj2', 'tail1'])
+  // Tight union of disj1(10,200,80,40), disj2(800,200,100,40), tail1(410,30,50,50)
+  expect(plan!.deferredSlab.rect).toEqual({ x: 10, y: 30, w: 890, h: 210 })
+
+  // Fail closed when a glass barrier is present: nothing before glass may defer past it
+  const glassScene: GpuScene = {
+    ...scene,
+    nodes: {
+      ...nodes,
+      blur2: { ...nodes.blur2, effects: [{ kind: 'glass', visible: true, radius: 12 }] as GpuNode['effects'] },
+    },
+  }
+  expect(planDeferredForeground(glassScene, glassScene.nodes.board, glassScene.nodes.board.children, 1, changing, new Set(), () => false, extent)).toBeUndefined()
+})
+
+test('movingSubtreeSignature supports large neutral vector groups up to 512 nodes with per-child fingerprints', () => {
+  const extent = { x: 0, y: 0, w: 500, h: 500 }
+  const mk = (id: string, x: number, y: number, extra: Partial<GpuNode> = {}): GpuNode => ({
+    id, rect: { x, y, w: 10, h: 10 }, matrix: [1, 0, 0, 1, x, y], inverse: [1, 0, 0, 1, -x, -y],
+    size: [10, 10], fill: { rect: { x, y, w: 10, h: 10 }, first: 0, count: 0, rule: 'nonzero' },
+    children: [], fills: [], strokes: [], effects: [], opacity: 1, blend: 'normal', mask: false, clip: false,
+    ...extra,
+  })
+  const childIds = Array.from({ length: 375 }, (_, i) => `c${i}`)
+  const makeScene = (dx: number, dy: number, omitFirst: boolean): GpuScene => {
+    const nodes: Record<string, GpuNode> = {
+      grid: mk('grid', dx, dy, { rect: extent, size: [500, 500], children: childIds }),
+    }
+    for (let i = omitFirst ? 1 : 0; i < childIds.length; i++) {
+      nodes[childIds[i]] = mk(childIds[i], (i % 25) * 20 + dx, Math.floor(i / 25) * 20 + dy)
+    }
+    return {
+      version: 8, width: 500, height: 500, output: extent, extent, view: { x: 0, y: 0, zoom: 1 },
+      roots: ['grid'], nodes, vertices: [], curves: [], background: '#ffffff', transparent: false, grid: false,
+    }
+  }
+  const s1 = movingSubtreeSignature(makeScene(0, 0, true), 'grid', new Set())
+  const s2 = movingSubtreeSignature(makeScene(20, 0, false), 'grid', new Set())
+  expect(s1).toBeDefined()
+  expect(s2).toBeDefined()
+  expect(s1!.halo).toBe(0)
+  expect(s1!.rootFingerprint).toBe(s2!.rootFingerprint)
+  expect(s1!.childFingerprints?.size).toBe(374)
+  expect(s2!.childFingerprints?.size).toBe(375)
+  // Every overlapping child retains an identical relative fingerprint despite c0 entering viewport culling
+  expect(s1!.childFingerprints!.get('c10')?.fingerprint).toBe(s2!.childFingerprints!.get('c10')?.fingerprint)
 })

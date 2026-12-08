@@ -83,3 +83,32 @@ test('analytic native poses can share complete coverage across a new receipt onl
     kernel.free()
   }
 })
+
+test('toggling gestureSoftEffects on a native retained lease preserves stationary sources without reusing moving nodes', () => {
+  const doc = blank(), moving = node('rectangle', 8, 8, 24, 24), stationary = node('rectangle', 48, 8, 24, 24)
+  moving.fills = [paint('#dd3344')]; stationary.fills = [paint('#3388cc')]
+  doc.nodes[moving.id] = moving; doc.nodes[stationary.id] = stationary; doc.pages[0].children = [moving.id, stationary.id]
+  const kernel = new VectorEngine(), lease = {}
+  const options = JSON.stringify({ pageId: doc.pages[0].id, width: 96, height: 64, view: { x: 0, y: 0, zoom: 1 } })
+  try {
+    kernel.load_document(JSON.stringify(doc))
+    const base = {
+      ...preparePreviewSelection(decodeScenePacket(kernel.compile_gpu_packet(options)), [moving.id]),
+      nativeInteraction: true, interactionRetained: true, interactionLease: lease, interactionSelection: [moving.id],
+      gestureSoftEffects: false, skipInteractionCacheFill: false,
+    }
+    const next = {
+      ...preparePreviewSelection(decodeScenePacket(kernel.compile_gpu_packet(options)), [moving.id]),
+      nativeInteraction: true, interactionRetained: true, interactionLease: lease, interactionSelection: [moving.id],
+      gestureSoftEffects: true, skipInteractionCacheFill: true,
+    }
+    const reused = reuseExactSceneSources(base, next)
+    expect(reused.nodes[stationary.id].previewSource).toBe(base.nodes[stationary.id])
+    expect(reused.nodes[moving.id].previewSource).toBeUndefined()
+    // Non-retained scenes still enforce exact policy equality on gestureSoftEffects.
+    const nonRetained = reuseExactSceneSources({ ...base, interactionRetained: false }, { ...next, interactionRetained: false })
+    expect(nonRetained.nodes[stationary.id].previewSource).toBeUndefined()
+  } finally {
+    kernel.free()
+  }
+})

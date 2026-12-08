@@ -303,3 +303,31 @@ test('soft trim releases completed pool bytes while a separate coordinate batch 
   await f.renderer.reclaimScratch()
   expect(f.driver.destroy).toHaveBeenLastCalledWith(f.coordinate)
 })
+
+test('soft pool trim after a fence drains back to 65% hysteresis headroom in one checkpoint', async () => {
+  const { renderer, driver, coordinate } = fixture()
+  renderer.coordinateMaps.delete(coordinate)
+  renderer.residentImageRequest = true
+  renderer.frameBudget = 1024 * MiB
+  renderer.bytes = 930 * MiB
+  renderer.free.clear()
+  const surfaces = Array.from({ length: 12 }, () => ({
+    width: 1920, height: 1080, bytes: 32 * MiB, resource: {},
+  } as Texture))
+  renderer.free.setOwned('1920:1080', surfaces.slice())
+  for (const texture of surfaces) {
+    renderer.free.added(texture)
+    renderer.touch(texture)
+    renderer.poolReleaseEpoch.set(texture, 12)
+  }
+
+  await renderer.reclaimScratch()
+
+  expect(driver.checkpoint).toHaveBeenCalledOnce()
+  // Drains >= 930 - floor(0.65 * 1024) = 265 MiB (9 * 32 = 288 MiB) in one fence
+  // while keeping the newest active survivors instead of stopping at one 48 MiB batch.
+  expect(driver.destroy).toHaveBeenCalledTimes(9)
+  expect(renderer.bytes).toBe(930 * MiB - 9 * 32 * MiB)
+  expect(renderer.bytes).toBeLessThanOrEqual(Math.floor(1024 * MiB * 0.65))
+  expect(renderer.free.get('1920:1080')).toEqual(surfaces.slice(9))
+})

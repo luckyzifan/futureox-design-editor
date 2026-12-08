@@ -3159,10 +3159,10 @@ impl Engine {
             crate::preparation::native_packet_scope() && options.raster_profile == crate::fidelity::RasterProfile::Analytic &&
             analytic_regions && !painter_support && !gaussian_regions &&
             options.animation.is_none() && options.pixel_preview.is_none() && !options.interactive_effects;
-        if pose_leaf.is_some() && (!crate::preparation::native_packet_scope() || capture.is_none() ||
+        if pose_leaf.is_some() && (!crate::preparation::native_packet_scope() || (capture.is_none() && region.is_some()) ||
             options.raster_profile != crate::fidelity::RasterProfile::Analytic ||
             options.animation.is_some() || options.pixel_preview.is_some() || options.interactive_effects ||
-            painter_support || gaussian_regions || source_filter_fields || analytic_regions ||
+            painter_support || gaussian_regions || source_filter_fields ||
             tile_demand.is_some() || self.source_compile_context.is_some())
         {
             return Err("POSE_LEAF_UNAVAILABLE".into());
@@ -3191,7 +3191,12 @@ impl Engine {
             self.compile_gpu_region_impl(&options,capture,prepare.or(Some(capture)),true,painter_support,capture_reads,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,false,None,cull_empty_gaussian,pose_leaf.as_deref())?
         } else { match region {
             Some(region) => self.compile_gpu_region_impl(&options, region, prepare.or(Some(region)), false, painter_support, capture_reads,gaussian_regions,gaussian_reduction,source_filter_fields,analytic_regions,retain_tile_fragments,tile_demand,false,None),
-            None => self.compile_gpu(&options),
+            None => if pose_leaf.is_some() {
+                self.prepare_frame(&options)?;
+                self.compile_gpu_scene(&options, None, None, false, false, false, 0, false, false, false, None, false, pose_leaf.as_deref())
+            } else {
+                self.compile_gpu(&options)
+            },
         }? };
         if tile_demand.is_none() && page_background && !scene.transparent && !scene.grid && !scene.checkerboard &&
             !scene.software_raster && scene.resolve.is_none() && scene.presentation.is_none() && options.animation.is_none() {
@@ -4022,11 +4027,29 @@ impl Engine {
             let Some(leaf_node) = doc.nodes.get(leaf_id) else {
                 return Err("POSE_LEAF_UNAVAILABLE".into());
             };
-            if !leaf_node.visible || !leaf_node.render_children().is_empty() || leaf_node.mask
-                || doc.mask_child(leaf_node).is_some() || leaf_node.outline_mask_node(false).is_some()
+            if !leaf_node.visible || leaf_node.mask
+                || leaf_node.outline_mask_node(false).is_some()
                 || crate::scene::selected_backdrop(&leaf_node.effects).is_some()
             {
                 return Err("POSE_LEAF_UNAVAILABLE".into());
+            }
+            // Validate a bounded, self-contained subtree: no internal node may
+            // depend on outside siblings (backdrop reads or outline projections).
+            let mut sub_stack: Vec<&str> = leaf_node.render_children().iter().map(String::as_str).collect();
+            let mut sub_seen = std::collections::HashSet::from([leaf_id]);
+            while let Some(sub_id) = sub_stack.pop() {
+                if sub_seen.len() >= 512 || !sub_seen.insert(sub_id) {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                let Some(sub) = doc.nodes.get(sub_id) else {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                };
+                if sub.outline_mask_node(false).is_some()
+                    || crate::scene::selected_backdrop(&sub.effects).is_some()
+                {
+                    return Err("POSE_LEAF_UNAVAILABLE".into());
+                }
+                sub_stack.extend(sub.render_children().iter().map(String::as_str));
             }
             fn find_ancestors<'a>(doc: &'a Document, children: &'a [String], target: &str, out: &mut Vec<&'a str>) -> bool {
                 for id in children {
@@ -4068,7 +4091,7 @@ impl Engine {
         // before the painter-order walk emits the surviving roots. Regions,
         // painter stages, backdrop/shadow outputs, fragment replay and
         // Gaussian field sources keep the unchanged single-threaded walk.
-        let survivors: Option<Vec<usize>> = if page.children.len() >= PARALLEL_ROOTS
+        let survivors: Option<Vec<usize>> = if pose_leaf_plan.is_none() && page.children.len() >= PARALLEL_ROOTS
             && std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) >= 2
             && !regional_foreground
             && analytic.is_none() && stages.is_none()
@@ -4143,8 +4166,17 @@ impl Engine {
         };
         if let Some((leaf_id, parent_matrix, _)) = &pose_leaf_plan {
             compiler.compile_node(leaf_id, *parent_matrix, regional_foreground.then_some(viewport), false)?;
-            if compiler.nodes.len() != 1 || !compiler.nodes.contains_key(leaf_id.as_str())
-                || !compiler.vertices.is_empty() || !compiler.shadow_spread_paths.is_empty()
+            if compiler.nodes.is_empty()
+                || compiler.nodes.len() > 512
+                || !compiler.nodes.contains_key(leaf_id.as_str())
+                || !compiler.vertices.is_empty()
+                || !compiler.shadow_spread_paths.is_empty()
+                || compiler.nodes.values().any(|n| {
+                    n.source_filter_field.is_some()
+                        || n.capture_replay.is_some()
+                        || n.texture_replay.is_some()
+                        || n.analytic_region.is_some()
+                })
             {
                 if cache_key.is_some() && let Some(cache) = self.camera_prepare.as_mut() {
                     cache.programs = compiler.programs;
@@ -4977,6 +5009,107 @@ mod incremental_prepare_tests {
             &moved_full.curves[ba.first as usize * 4..(ba.first + ba.count) as usize * 4],
         );
         assert!(leaf.curves.len() < full.curves.len());
+    }
+
+    #[test]
+    fn sketch_mask_owner_group_retains_pose_and_matches_full_compile_and_pixels() {
+        let make_doc = |tx: f64, ty: f64| serde_json::json!({
+            "schemaVersion":18,"id":"mask-owner","name":"mask-owner",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
+            "nodes":{
+                "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["bg","hero","top"]},
+                "bg":{"id":"bg","kind":"rectangle","width":160,"height":120,"fills":[{"kind":"solid","color":"#eeeeee"}]},
+                "hero":{"id":"hero","kind":"group","width":60,"height":40,"transform":[1,0,0,1,tx,ty],"children":["shape","fill"]},
+                "shape":{"id":"shape","kind":"ellipse","width":60,"height":40,"mask":true,"maskType":"shape",
+                    "fills":[{"kind":"solid","color":"#224488"}]},
+                "fill":{"id":"fill","kind":"rectangle","width":60,"height":40,
+                    "fills":[{"kind":"solid","color":"#cc4422"}]},
+                "top":{"id":"top","kind":"rectangle","width":20,"height":20,"transform":[1,0,0,1,120,10],
+                    "fills":[{"kind":"solid","color":"#11aa55"}]}
+            }
+        }).to_string();
+        let mut live = Engine::new();
+        live.load_document(&make_doc(10.0, 12.0)).unwrap();
+        let options = live.parse_options(serde_json::json!({
+            "pageId":"p","width":160,"height":120,"view":{"x":0,"y":0,"zoom":1},
+            "rasterProfile":"analytic"
+        })).unwrap();
+        let viewport = Rect::new(0, 0, 160, 120);
+        let _initial = live.compile_gpu_region_impl(&options, viewport, Some(viewport), true, false, false,
+            false, 0, false, false, false, None, false, None).unwrap();
+        let pose = std::collections::BTreeMap::from([("hero".to_owned(), crate::math::Transform([1., 0., 0., 1., 34.5, 27.25]))]);
+        assert!(live.apply_interaction_transforms(&pose).unwrap());
+        let subtree = live.compile_gpu_region_impl(&options, viewport, Some(viewport), true, false, false,
+            false, 0, false, true, false, None, false, Some("hero")).unwrap();
+        let moved_full = live.compile_gpu_region_impl(&options, viewport, Some(viewport), true, false, false,
+            false, 0, false, true, false, None, false, None).unwrap();
+        let mut fresh = Engine::new();
+        fresh.load_document(&make_doc(34.5, 27.25)).unwrap();
+        let live_rgba = live.render(&options).unwrap();
+        let fresh_rgba = fresh.render(&options).unwrap();
+        assert_eq!(live_rgba, fresh_rgba, "retained mask-owner pose must match fresh render bit-for-bit");
+        assert!(subtree.nodes.len() > 1 && subtree.nodes.contains_key("hero"));
+        assert!(subtree.nodes.len() < moved_full.nodes.len());
+        assert_eq!(subtree.extent, moved_full.extent);
+        let anc = subtree.pose_leaf_ancestors.as_ref().unwrap();
+        assert_eq!(anc.len(), 1);
+        assert_eq!(anc[0], ("board".to_owned(), moved_full.nodes["board"].rect));
+        for (id, a) in &subtree.nodes {
+            let b = &moved_full.nodes[id];
+            assert_eq!(a.rect, b.rect);
+            assert_eq!(a.matrix, b.matrix);
+            if let (Some(aa), Some(ba)) = (&a.fill.area, &b.fill.area) {
+                assert_eq!(aa.count, ba.count);
+                assert_eq!(
+                    &subtree.curves[aa.first as usize * 4..(aa.first + aa.count) as usize * 4],
+                    &moved_full.curves[ba.first as usize * 4..(ba.first + ba.count) as usize * 4],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sketch_mask_owner_pose_rejects_outer_mask_ancestor_and_backdrop_subtree() {
+        let mut nested = Engine::new();
+        nested.load_document(&serde_json::json!({
+            "schemaVersion":18,"id":"nested-mask","name":"nested-mask",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["outer"]}],
+            "nodes":{
+                "outer":{"id":"outer","kind":"group","width":160,"height":120,"children":["outer_mask","hero"]},
+                "outer_mask":{"id":"outer_mask","kind":"rectangle","width":160,"height":120,"mask":true,"maskType":"shape",
+                    "fills":[{"kind":"solid","color":"#eeeeee"}]},
+                "hero":{"id":"hero","kind":"group","width":60,"height":40,"children":["shape","fill"]},
+                "shape":{"id":"shape","kind":"ellipse","width":60,"height":40,"mask":true,"maskType":"shape",
+                    "fills":[{"kind":"solid","color":"#224488"}]},
+                "fill":{"id":"fill","kind":"rectangle","width":60,"height":40,
+                    "fills":[{"kind":"solid","color":"#cc4422"}]}
+            }
+        }).to_string()).unwrap();
+        let pose = std::collections::BTreeMap::from([("hero".to_owned(), crate::math::Transform([1., 0., 0., 1., 12., 8.]))]);
+        assert!(!nested.apply_interaction_transforms(&pose).unwrap());
+
+        let mut with_backdrop = Engine::new();
+        with_backdrop.load_document(&serde_json::json!({
+            "schemaVersion":18,"id":"backdrop-sub","name":"backdrop-sub",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
+            "nodes":{
+                "board":{"id":"board","kind":"frame","width":160,"height":120,"clip":true,"children":["grp"]},
+                "grp":{"id":"grp","kind":"group","width":60,"height":40,"children":["glass"]},
+                "glass":{"id":"glass","kind":"rectangle","width":60,"height":40,
+                    "effects":[{"id":"fx1","kind":"background-blur","radius":8,"color":"#000000","opacity":1,"x":0,"y":0,"spread":0,"visible":true}]}
+            }
+        }).to_string()).unwrap();
+        let options = with_backdrop.parse_options(serde_json::json!({
+            "pageId":"p","width":160,"height":120,"view":{"x":0,"y":0,"zoom":1},
+            "rasterProfile":"analytic"
+        })).unwrap();
+        let err = match with_backdrop.compile_gpu_region_impl(&options, Rect::new(0, 0, 160, 120),
+            Some(Rect::new(0, 0, 160, 120)), true, false, false, false, 0, false, false, false, None, false, Some("grp"))
+        {
+            Err(err) => err,
+            Ok(_) => panic!("expected POSE_LEAF_UNAVAILABLE"),
+        };
+        assert_eq!(err, "POSE_LEAF_UNAVAILABLE");
     }
 
     use super::*;

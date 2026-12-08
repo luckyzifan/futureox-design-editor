@@ -237,8 +237,19 @@ const sameRect = (a?: Rect, b?: Rect) => !!a && !!b && a.x === b.x && a.y === b.
 function poseLeafCandidate(scene: GpuScene, leafId: string): boolean {
   if (scene.vertices.length !== 0 || !(scene.curves instanceof Float32Array) || (scene.curves.length & 3) !== 0) return false
   const leaf = scene.nodes[leafId]
-  if (!leaf || leaf.children.length || leaf.mask || leaf.maskId || backdropEffect(leaf.effects) ||
-      leaf.captureReplay || leaf.textureReplay || leaf.analyticRegion || leaf.sourceFilterField) return false
+  if (!leaf || leaf.mask || leaf.maskId) return false
+  const stack = [leafId], seen = new Set<string>()
+  while (stack.length) {
+    const subId = stack.pop()!
+    if (seen.has(subId) || seen.size >= 512) return false
+    seen.add(subId)
+    const sub = scene.nodes[subId]
+    if (!sub) continue
+    if (backdropEffect(sub.effects) || sub.captureReplay || sub.textureReplay ||
+        sub.analyticRegion || sub.sourceFilterField) return false
+    stack.push(...sub.children)
+    if (sub.maskId && !sub.children.includes(sub.maskId)) stack.push(sub.maskId)
+  }
   const parents = sceneIndex(scene).parents
   let cur = parents.get(leafId), depth = 0
   while (cur) {
@@ -250,21 +261,50 @@ function poseLeafCandidate(scene: GpuScene, leafId: string): boolean {
   }
   return true
 }
-function splicePoseLeafScene(base: GpuScene, leafScene: GpuScene, leafId: string, arena: CurveArenaSlot): GpuScene | undefined {
+function splicePoseLeafScene(
+  base: GpuScene,
+  leafScene: GpuScene,
+  leafId: string,
+  arena: CurveArenaSlot,
+  baseCurves?: Float32Array<ArrayBuffer>,
+): GpuScene | undefined {
   const ancestors = leafScene.poseLeafAncestors
   const rustLeaf = leafScene.nodes[leafId]
-  if (!ancestors || !rustLeaf || rustLeaf.sourceFilterField ||
+  const rawAnchor = baseCurves ?? (base.curves instanceof Float32Array ? base.curves : undefined)
+  const anchorCurves = rawAnchor && rawAnchor.buffer instanceof ArrayBuffer ? (rawAnchor as Float32Array<ArrayBuffer>) : undefined
+  if (!ancestors || !rustLeaf || !anchorCurves ||
       leafScene.vertices.length !== 0 || !(leafScene.curves instanceof Float32Array) ||
-      !(base.curves instanceof Float32Array) || (base.curves.length & 3) !== 0 ||
+      (anchorCurves.length & 3) !== 0 ||
       !sameRect(leafScene.extent, base.extent) || (base.output ? !sameRect(leafScene.output, base.output) : !!leafScene.output) ||
       leafScene.shadowSpreadPaths && Object.keys(leafScene.shadowSpreadPaths).length > 0) return undefined
-  const baseWords = base.curves.length, leafWords = leafScene.curves.length
+  const leafEntries = Object.entries(leafScene.nodes)
+  if (!leafEntries.length || leafEntries.length > 512) return undefined
+  for (const [, sub] of leafEntries) {
+    if (sub.sourceFilterField || sub.captureReplay || sub.textureReplay || sub.analyticRegion) return undefined
+  }
+  const oldSubtree = new Set<string>()
+  const walk = [leafId]
+  while (walk.length) {
+    const id = walk.pop()!
+    if (oldSubtree.has(id)) continue
+    oldSubtree.add(id)
+    const node = base.nodes[id]
+    if (!node) continue
+    walk.push(...node.children)
+    if (node.maskId && !node.children.includes(node.maskId)) walk.push(node.maskId)
+  }
+  // If a previously culled descendant appeared, fall back to full compile so
+  // sceneIndex parents/images/features stay authoritative.
+  for (const [subId] of leafEntries) {
+    if (!oldSubtree.has(subId) || !base.nodes[subId]) return undefined
+  }
+  const baseWords = anchorCurves.length, leafWords = leafScene.curves.length
   const baseBytes = baseWords * 4, leafBytes = leafWords * 4, totalBytes = baseBytes + leafBytes
   if (totalBytes > 24 * 1024 * 1024) return undefined
-  if (arena.baseCurves !== base.curves || arena.buffer.byteLength < totalBytes) {
+  if (arena.baseCurves !== anchorCurves || arena.buffer.byteLength < totalBytes) {
     arena.buffer = new Uint8Array(Math.min(24 * 1024 * 1024, Math.max(totalBytes, totalBytes + 65536)))
-    arena.buffer.set(new Uint8Array(base.curves.buffer, base.curves.byteOffset, baseBytes), 0)
-    arena.baseCurves = base.curves
+    arena.buffer.set(new Uint8Array(anchorCurves.buffer, anchorCurves.byteOffset, baseBytes), 0)
+    arena.baseCurves = anchorCurves
     arena.scope = ''
   }
   if (leafBytes > 0) {
@@ -276,13 +316,33 @@ function splicePoseLeafScene(base: GpuScene, leafScene: GpuScene, leafId: string
     if (p.analytic) return { ...p, analytic: { ...p.analytic, first: p.analytic.first + deltaVec4 } }
     return p
   }
-  const patchedLeaf: GpuNode = {
-    ...rustLeaf,
-    fill: shiftPath(rustLeaf.fill),
-    strokes: rustLeaf.strokes.map(s => ({ ...s, path: shiftPath(s.path) })),
-  }
   const nodes: Record<string, GpuNode> = { ...base.nodes }
-  nodes[leafId] = patchedLeaf
+  for (const oldId of oldSubtree) delete nodes[oldId]
+  const restoreImage = (paint: GpuNode['fills'][number], prior?: GpuNode['fills'][number]) => {
+    if (paint.image !== '__pose_leaf_img__') return paint
+    if (!prior?.image || prior.image === '__pose_leaf_img__') return undefined
+    return { ...paint, image: prior.image }
+  }
+  for (const [subId, subNode] of leafEntries) {
+    const prior = base.nodes[subId]
+    const fills = subNode.fills.map((p, idx) => restoreImage(p, prior?.fills[idx]))
+    if (fills.some(p => !p)) return undefined
+    const strokes: GpuNode['strokes'] = []
+    for (let idx = 0; idx < subNode.strokes.length; idx++) {
+      const s = subNode.strokes[idx]
+      const paint = restoreImage(s.paint, prior?.strokes[idx]?.paint)
+      if (!paint) return undefined
+      strokes.push({ ...s, paint, path: shiftPath(s.path) })
+    }
+    nodes[subId] = {
+      ...subNode,
+      fills: fills as GpuNode['fills'],
+      fill: shiftPath(subNode.fill),
+      strokes,
+      previewDynamic: true,
+      previewSource: undefined,
+    }
+  }
   for (const [ancId, ancRect] of ancestors) {
     const anc = base.nodes[ancId]
     if (!anc) return undefined
@@ -515,7 +575,7 @@ type CapturedClippedRelease = {
   slot:number; texture:object; driver:Driver; frame:NonNullable<typeof displayFrame>;
   document:DesignDocument; contract:string; input: ResidentPose['input'];
 }
-type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;
+type PoseSession={pageId:string;firstInputWithoutCache?:boolean;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;poseLeafBaseCurves?:Float32Array<ArrayBuffer>;
   origins:ReadonlyMap<string,readonly[number,number]>;
   vectorTranslationBasis?: ReturnType<typeof captureTranslationBasis>;
   patch?:TranslationPatchSession;native?:boolean;affine?:boolean;fixedWindow?:boolean;clippedBoard?:boolean;boundedLeaf?:boolean;window:import('./gpu/types').Rect;options:string;terminalOptions?:string;stopped:boolean;input?:ResidentPose['input'] & {owner?:string};bounds?:{x:number;y:number;width:number;height:number};
@@ -1312,14 +1372,17 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
         const translationStarted=performance.now()
         let poseCompileMs=0, sceneUpdateBytes=0
         let sceneMetadataBytes=0, sceneResourceBytes=0, preparedDuringRaster=false
-        let patchedPose=false, clippedBitmapPose=false
+        let patchedPose=false, clippedBitmapPose=false, splicedLeaf=false
         let poseArena: CurveArenaSlot | undefined
         let bitmapRepairScene: GpuScene | undefined
+        const poseSubtreeEligible = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+          session.native && ownsSelection && !session.affine && !session.bitmapPreviewOnly &&
+          ids.length === 1 && !session.scene.softwareRaster && !session.scene.colorManagement &&
+          !session.scene.displayFilters && !session.scene.displayMaterialSource && !session.scene.displayImageSource &&
+          !session.scene.displayTentRadius && session.scene.coherentSamples === false
+        const poseLeafId = poseSubtreeEligible && poseLeafCandidate(session.scene, ids[0]) ? ids[0] : undefined
         const canReusePoseArena = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-          !session.bitmapPreviewOnly && (queuedLeaf || fullNativePose)
-        const poseLeafId = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-          queuedLeaf && !session.bitmapPreviewOnly && ids.length === 1 &&
-          poseLeafCandidate(session.scene, ids[0]) ? ids[0] : undefined
+          !session.bitmapPreviewOnly && (queuedLeaf || fullNativePose || !!poseLeafId)
         try {
         let compileStats:Record<string,unknown>|undefined
         let next: GpuScene | null, poseKernel: RenderKernel | undefined
@@ -1421,7 +1484,7 @@ const compileStarted=performance.now()
             }
 const terminal = pose.terminal && terminalOptions
             const poseOptions = pose.terminal || prepareMotionAhead ? terminalOptions ?? session.options : session.options
-            const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !terminal
+            const usePoseLeaf = !!poseLeafId && !clippedBitmapPose && !pose.terminal && !terminal
             if (canReusePoseArena && !clippedBitmapPose) poseArena = acquirePoseArena()
             const compile = async () => {
               if (usePoseLeaf) {
@@ -1450,9 +1513,10 @@ const terminal = pose.terminal && terminalOptions
           sceneMetadataBytes=packet.transport.scenePacketMetadataBytes
           sceneResourceBytes=packet.transport.scenePacketResourceBytes
           let compiled=decodeScenePacket(packet)
-          let splicedLeaf = false
           if (compiled.poseLeafAncestors !== undefined) {
-            const spliced = poseLeafId && poseArena ? splicePoseLeafScene(session.scene, compiled, poseLeafId, poseArena) : undefined
+            const spliced = poseLeafId && poseArena
+              ? splicePoseLeafScene(session.scene, compiled, poseLeafId, poseArena, session.poseLeafBaseCurves)
+              : undefined
             if (spliced) {
               compiled = spliced
               splicedLeaf = true
@@ -1576,7 +1640,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                   const at=performance.now()
                   const aheadOptions = terminalOptions ?? session.options
                   const packet = await journalCompile(async () => {
-                    if (poseLeafId && !terminalOptions) {
+                    if (poseLeafId && !work.pose.terminal) {
                       try {
                         return await kernel.prepare_gpu_scene(withPoseLeafOption(aheadOptions, poseLeafId), signal, false)
                       } catch (err) {
@@ -1671,6 +1735,9 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
             if(!session.patch&&!document)document=authoredPose()
           }
           session.scene=next
+          if (session.native && !splicedLeaf && next.curves instanceof Float32Array && next.curves.buffer instanceof ArrayBuffer) {
+            session.poseLeafBaseCurves = next.curves as Float32Array<ArrayBuffer>
+          }
           session.firstInputWithoutCache = false
 session.bitmapPreviewOnly=!!bitmapRepairScene&&!pose.terminal
           if (session.native) session.nativePosePending = !!advance?.motion
@@ -4183,7 +4250,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   ? affineContentRoot(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? []) : undefined,
                 retainedBoardStandby:interactionRetainedBoardStandby === true,
                 firstInputWithoutCache:import.meta.env.VITE_DESIGN_FIRST_INPUT_NATIVE_RASTER !== '0' && interactionColdBootstrap === true,
-                baseFill:interactionBaseFill,softEffectPreview,scene:scene!,native:interactionNative===true,affine:interactionAffine===true,window:interactionWindow,fixedWindow:interactionWindowFixed===true,options,terminalOptions,stopped:false,
+                baseFill:interactionBaseFill,softEffectPreview,scene:scene!,
+                poseLeafBaseCurves:scene!.curves instanceof Float32Array && scene!.curves.buffer instanceof ArrayBuffer
+                  ? (scene!.curves as Float32Array<ArrayBuffer>) : undefined,
+                native:interactionNative===true,affine:interactionAffine===true,window:interactionWindow,fixedWindow:interactionWindowFixed===true,options,terminalOptions,stopped:false,
                 boundedLeaf:boundedAnalyticLeaf,
                  patch:boundedAnalyticLeaf && interactionSelection?.length === 1 &&
                     laneState.interactionDocument.nodes[interactionSelection[0]]?.kind === 'text' &&

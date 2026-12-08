@@ -22,7 +22,12 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
   if(previous.interactionLease!==next.interactionLease)return next
   const policy = (s: GpuScene) => {
     const { nodes: _nodes, vertices: _vertices, curves: _curves, interactionWindow: _window,
-      interactionContentWindow, queuedClippedMotion, ...rest } = s
+      interactionContentWindow, queuedClippedMotion, gestureSoftEffects, skipInteractionCacheFill, ...rest } = s
+    // Stationary isolated sources never depend on moving-selection soft-effect
+    // toggles or cache-fill hints. Moving nodes are already marked previewDynamic.
+    if (!(s.nativeInteraction && s.interactionRetained)) {
+      Object.assign(rest, { gestureSoftEffects, skipInteractionCacheFill })
+    }
     // The cached source is rendered across its complete compiled rect.
     // The presentation demand and submission pacing are not paint inputs.
     const sourceDemand = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && s.coherentSamples === false &&
@@ -39,11 +44,14 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
   const comparePrograms = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' &&
     previous.nativeInteraction && next.nativeInteraction && previous.interactionLocalFootprint &&
     next.interactionLocalFootprint && next.coherentSamples === false
+  const softEffectsChanged = Boolean(previous.gestureSoftEffects) !== Boolean(next.gestureSoftEffects)
+  const softSelection = softEffectsChanged && next.interactionSelection?.length
+    ? new Set(next.interactionSelection) : undefined
   let nodes=next.nodes
   for (const [id,n] of Object.entries(next.nodes)) {
     const before = previous.nodes[id]
     // The frame context already shared this exact immutable compiled node.
-    if (!before || n.previewDynamic || n.captureReplay || n.textureReplay) continue
+    if (!before || n.previewDynamic || n.captureReplay || n.textureReplay || softSelection?.has(id)) continue
     const source=before.previewSource||before
     if(n===source)continue
     const certified=sameCompiledSource(source,n,previous,next)

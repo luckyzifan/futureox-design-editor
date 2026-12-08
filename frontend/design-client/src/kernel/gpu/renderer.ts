@@ -40,11 +40,11 @@ import { prefixSamplingGeometry } from './prefix-sampling-geometry'
 import { imageLoaderResidencyOwner, imageResidencyOwnerCurrent, type ImageResidencyOwner } from '../scene-image-hydration'
 import type { ByteTentPlan } from './byte-tent-prefix-plan'
 import { IMAGE_RESOLVE_STEP_MODE } from './image-resolve-step'
-import { exactFilterKey, fullAnalyticCoverage, fullSampleCoverage, HorizontalFilterCache, HORIZONTAL_FILTER_CACHE_BYTES } from './horizontal-filter-cache'
+import { binaryAnalyticRectCoverage, exactFilterKey, fullAnalyticCoverage, fullSampleCoverage, HorizontalFilterCache, HORIZONTAL_FILTER_CACHE_BYTES } from './horizontal-filter-cache'
 import { StaticImageBlurCache, largeStaticImageBlurWindow, type StaticImageBlurSource } from './static-image-blur-cache'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, ZOOM_UNIFORM_BLOCK, ZOOM_UNIFORM_LEAF } from './zoom-focus-mask'
 import { focusClipCovers, focusPrefixWitness, sameFocusPrefix, snapshotFocusPrefix, type FocusPrefixWitness } from './zoom-focus-prefix'
-import { planAnalyticPrefix, planNestedPrefix, type NestedPrefixPlan } from './nested-prefix-plan'
+import { movingSubtreeSignature, planAnalyticPrefix, planAnalyticSlab, planDeferredForeground, planNestedPrefix, sameAnalyticSlabPlan, type AnalyticSlabPlan, type MovingSubtreeSignature, type NestedPrefixPlan } from './nested-prefix-plan'
 import { planDisplayMaterialSource } from './display-material-source'
 import { planSequentialDisplay, type SequentialDisplayPlan } from './sequential-display-plan'
 import { isRecoverablePreviewBudget } from '../preview-budget-recovery'
@@ -684,11 +684,51 @@ export class GpuRenderer {
   private analyticPrefixes = new Map<string, { plan: NestedPrefixPlan; policy: string; input: object; pixels: Surface }>()
   private analyticPrefixInput?: { node: string; target: Surface; witness: object }
   private readonly transparentPrefixInput = {}
+  private analyticSlabs = new Map<string, { plan: AnalyticSlabPlan; policy: string; pixels: Surface }>()
+  private analyticSlabBytes = 0
+  private analyticBackdrops = new Map<GpuNode, { lease: object; policy: string; capture: Rect; outRect: Rect; pixels: Surface }>()
+  private analyticBackdropBytes = 0
+  private dirtyBackdropRects: Rect[] = []
+  private movingNodeSource?: {
+    lease: object
+    policy: string
+    sig: MovingSubtreeSignature
+    surface: Surface
+    clippedLeft: boolean
+    clippedTop: boolean
+    clippedRight: boolean
+    clippedBottom: boolean
+  }
   private retireAnalyticPrefixes(reason = 0) {
     if (this.analyticPrefixes.size)
       recordGpuDiagnostic('cache', { reasonCode: reason, nestedPrefixBytes: this.nestedPrefixBytes })
     for (const { pixels } of this.analyticPrefixes.values()) this.releaseAnalyticPrefix(pixels)
     this.analyticPrefixes.clear()
+  }
+  private retireAnalyticSlabs() {
+    for (const { pixels } of this.analyticSlabs.values()) {
+      this.analyticSlabBytes -= pixels.texture.bytes
+      this.releaseAnalyticRetained(pixels)
+    }
+    this.analyticSlabs.clear()
+  }
+  private retireAnalyticBackdrops() {
+    for (const { pixels } of this.analyticBackdrops.values()) {
+      this.analyticBackdropBytes -= pixels.texture.bytes
+      this.releaseAnalyticRetained(pixels)
+    }
+    this.analyticBackdrops.clear()
+  }
+  private retireMovingNodeSource() {
+    const entry = this.movingNodeSource
+    if (!entry) return
+    this.movingNodeSource = undefined
+    this.releaseAnalyticRetained(entry.surface)
+  }
+  private releaseAnalyticRetained(pixels: Surface) {
+    this.interactionTextures.delete(pixels.texture)
+    this.interactionBytes -= pixels.texture.bytes
+    this.release(pixels)
   }
   private releaseAnalyticPrefix(pixels: Surface) {
     this.interactionTextures.delete(pixels.texture)
@@ -703,6 +743,82 @@ export class GpuRenderer {
       return out
     } catch (error) { this.release(out); throw error }
   }
+  private canDirectRetainAnalytic(source: Surface) {
+    return (this.ledger.aliasesFor(source.texture) || 1) === 1 && !this.interactionTextures.has(source.texture)
+  }
+  private async compositeAnalyticSlab(
+    slabPlan: AnalyticSlabPlan,
+    slabKey: string,
+    target: Surface,
+    clip: Surface | undefined,
+    previousCapturing: boolean,
+  ): Promise<Surface | undefined> {
+    const slabPolicy = this.nestedPrefixPolicy(slabKey, [{ rect: slabPlan.rect } as Surface])
+    if (!slabPolicy) return
+    let slabHit = this.analyticSlabs.get(slabKey)
+    if (slabHit && (slabHit.policy !== slabPolicy || !sameAnalyticSlabPlan(slabHit.plan, slabPlan))) {
+      this.analyticSlabs.delete(slabKey)
+      this.analyticSlabBytes -= slabHit.pixels.texture.bytes
+      this.releaseAnalyticRetained(slabHit.pixels)
+      slabHit = undefined
+    }
+    if (slabHit) {
+      this.used.add(slabHit.pixels.texture)
+      if (this.driver.managed) await this.reclaimForSurface(target.rect)
+      const next = this.merge(slabHit.pixels, target, 'normal', 1, clip)
+      this.prefixHits++
+      return next
+    }
+    const slabWanted = slabPlan.rect.w * slabPlan.rect.h * 16
+    const maxSlabBytes = Math.min(192 * 1024 * 1024, Math.floor(this.interactionBudget / 2))
+    if (this.nestedPrefixPressure || this.analyticSlabs.size >= 16 ||
+        this.analyticSlabBytes + slabWanted > maxSlabBytes ||
+        this.interactionBytes + slabWanted > this.interactionBudget ||
+        this.overBudget(slabWanted)) return
+    let slabSurface: Surface | undefined
+    this.interactionCapturing = true
+    try {
+      slabSurface = this.empty(slabPlan.rect)
+      slabSurface = await this.drawList([...slabPlan.childIds], slabSurface, undefined, undefined, undefined, undefined, false)
+    } catch (error) {
+      if (slabSurface) this.release(slabSurface)
+      throw error
+    } finally {
+      this.interactionCapturing = previousCapturing
+    }
+    if (!slabSurface) return
+    try {
+      const direct = this.canDirectRetainAnalytic(slabSurface)
+      if (!this.nestedPrefixPressure && !slabSurface.logicalBounds &&
+          !slabSurface.texture.uniformColor && !slabSurface.texture.transparentZero &&
+          !slabSurface.texture.scalarCoverage && !slabSurface.texture.binaryCoverage &&
+          slabSurface.texture.width === slabSurface.rect.w && slabSurface.texture.height === slabSurface.rect.h &&
+          this.analyticSlabBytes + slabSurface.texture.bytes <= maxSlabBytes &&
+          this.interactionBytes + slabSurface.texture.bytes <= this.interactionBudget &&
+          (direct || !this.overBudget(slabSurface.texture.bytes))) {
+        const saved = direct ? this.retain(slabSurface) : this.copyAnalyticPrefix(slabSurface)
+        this.analyticSlabs.set(slabKey, { plan: slabPlan, policy: slabPolicy, pixels: saved })
+        this.interactionTextures.add(saved.texture)
+        this.interactionBytes += saved.texture.bytes
+        this.analyticSlabBytes += saved.texture.bytes
+      }
+      if (this.driver.managed) await this.reclaimForSurface(target.rect)
+      return this.merge(slabSurface, target, 'normal', 1, clip)
+    } finally {
+      this.release(slabSurface)
+    }
+  }
+  private binaryRectClips = new WeakMap<GpuNode, boolean>()
+  private isBinaryRectClip(scope: GpuNode, clip?: Surface) {
+    if (!clip || clip.logicalBounds || !clip.opaqueInterior || !scope.fill.area || scope.strokes.length) return false
+    const key = scope.previewSource || scope
+    let known = this.binaryRectClips.get(key)
+    if (known === undefined) {
+      known = binaryAnalyticRectCoverage(scope.fill, this.scene.curves)
+      this.binaryRectClips.set(key, known)
+    }
+    return known
+  }
   private analyticPrefixEligible(target: Surface, clip?: Surface) {
     return import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && this.optimized &&
       this.driver.name === 'webgpu' && this.driver.managed && this.driver.copyColorRegion && this.outputFrame?.present &&
@@ -710,13 +826,30 @@ export class GpuRenderer {
       this.scene.interactionRetained && this.scene.nativeInteraction &&
       (this.scene.interactionLocalFootprint ||
         import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !!this.scene.interactionLease &&
-        !!this.scene.output && this.scene.output.w * this.scene.output.h <= 524288) &&
+        (!!this.scene.output && this.scene.output.w * this.scene.output.h <= 524288 ||
+          !!this.driver.captureDisplay && target.rect.w * target.rect.h <= 8_388_608)) &&
       this.scene.coherentSamples === false &&
-      !this.scene.colorManagement && !this.scene.gestureSoftEffects && !this.scene.displayFilters &&
+      !this.scene.colorManagement && !this.scene.displayFilters &&
       !this.scene.displayImageSource && !this.scene.displayMaterialSource && !this.scene.softwareRaster &&
       !this.scene.resolve && !this.scene.presentation && !this.painterStagesEnabled() && !this.interactionCapturing &&
       !target.logicalBounds && exactBlendLattice([target.rect]) &&
-      (!clip || containsRect(clip.rect,target.rect) && containsRect(clip.opaqueInterior,target.rect) && !clip.logicalBounds)
+      (!clip || !clip.logicalBounds)
+  }
+  private analyticInteractionDisplayActive() {
+    return this.optimized && this.driver.name === 'webgpu' && this.driver.managed && !!this.driver.copyColorRegion &&
+      !!this.outputFrame?.present && !this.outputFrame.readback && !this.driver.hdr && !this.driver.displayMath &&
+      this.sampleIndex === undefined && this.scene.interactionRetained === true && this.scene.nativeInteraction === true &&
+      !!this.scene.interactionLease && this.scene.coherentSamples === false && !this.interactionCapturing &&
+      !this.scene.colorManagement && !this.scene.displayFilters && !this.scene.displayImageSource &&
+      !this.scene.displayMaterialSource && !this.scene.softwareRaster && !this.scene.resolve &&
+      !this.scene.presentation && !this.painterStagesEnabled()
+  }
+  private intersectsDirtyBackdrop(region: Rect) {
+    for (const dirty of this.dirtyBackdropRects) {
+      const hit = intersect(dirty, region)
+      if (hit.w > 0 && hit.h > 0) return true
+    }
+    return false
   }
   private retireNestedPrefix() {
     const old = this.nestedPrefix
@@ -731,8 +864,8 @@ export class GpuRenderer {
     // reclaimScratch still requires its real completion proof before destroy.
     this.release(...old.planes)
   }
-  private nestedPrefixPolicy(scopeId: string, targets: Surface[]) {
-    return exactFilterKey([scopeId, targets.map(p => p.rect), this.scene.view,
+  private nestedPrefixPolicy(scopeId: string, targets: Surface[], clipExtra?: unknown) {
+    return exactFilterKey([scopeId, targets.map(p => p.rect), clipExtra ?? null, this.scene.view,
       this.scene.width, this.scene.height, this.scene.extent, this.scene.output,
       this.scene.resolve, this.scene.presentation, this.scene.colorManagement,
       this.scene.floatCompositing, this.scene.coherentSamples, this.scene.integratedBlur,
@@ -946,18 +1079,71 @@ export class GpuRenderer {
     if (effect?.sketchBackdrop || effect?.gradientBlur?.sketch) {
       const [x, y, w, h] = n.backdropBox ?? [n.rect.x, n.rect.y, n.rect.w, n.rect.h]
       const capture = rect(x, y, w, h)
+      const cacheEligible = effect.sketchBackdrop && !effect.gradientBlur?.sketch && !n.rotatedBackdropBounds &&
+        !this.scene.skipInteractionCacheFill && !this.nativeChanging.has(n.id) && !n.previewDynamic &&
+        this.analyticInteractionDisplayActive() && exactBlendLattice([n.rect]) &&
+        Number.isFinite(capture.x) && Number.isFinite(capture.y) &&
+        Number.isSafeInteger(capture.w) && Number.isSafeInteger(capture.h) && capture.w > 0 && capture.h > 0
+      const dirtyBackdrop = this.dirtyBackdropRects.length > 0 && this.intersectsDirtyBackdrop(capture)
+      if (dirtyBackdrop) this.dirtyBackdropRects.push(n.rect)
+      const backdropKey = cacheEligible && !dirtyBackdrop ? (n.previewSource || n) : undefined
+      const backdropPolicy = backdropKey ? this.nestedPrefixPolicy(n.id, [{ rect: n.rect } as Surface]) : undefined
+      if (backdropKey && backdropPolicy) {
+        const hit = this.analyticBackdrops.get(backdropKey)
+        if (hit && hit.lease === this.scene.interactionLease && hit.policy === backdropPolicy &&
+            hit.capture.x === capture.x && hit.capture.y === capture.y && hit.capture.w === capture.w && hit.capture.h === capture.h &&
+            hit.outRect.x === n.rect.x && hit.outRect.y === n.rect.y && hit.outRect.w === n.rect.w && hit.outRect.h === n.rect.h) {
+          this.used.add(hit.pixels.texture)
+          this.interactionHits++
+          return this.retain(hit.pixels)
+        }
+      }
       await this.reclaimForSurface(capture)
       this.checkFrameCurrent()
       const source = n.rotatedBackdropBounds
         ? this.run(26, capture, [backdrop], u => this.setBackdropCapture(n, true, u))
         : this.copy(backdrop, capture)
       let filtered: Surface | undefined
+      const prevCapture = this.interactionCapturing
       try {
+        if (effect.sketchBackdrop && !effect.gradientBlur?.sketch) this.interactionCapturing = true
         filtered = await this.blurBackdropRegion(source, sigma, n)
+        this.interactionCapturing = prevCapture
         await this.reclaimForSurface(n.rect)
         this.checkFrameCurrent()
-        return this.run(27, n.rect, [filtered])
+        const out = this.run(27, n.rect, [filtered])
+        if (backdropKey && backdropPolicy && !this.nestedPrefixPressure &&
+            !out.logicalBounds && !out.texture.uniformColor && !out.texture.transparentZero &&
+            !out.texture.scalarCoverage && !out.texture.binaryCoverage &&
+            out.texture.width === out.rect.w && out.texture.height === out.rect.h) {
+          const wanted = out.texture.bytes
+          const existing = this.analyticBackdrops.get(backdropKey)
+          if (existing) {
+            this.analyticBackdrops.delete(backdropKey)
+            this.analyticBackdropBytes -= existing.pixels.texture.bytes
+            this.releaseAnalyticRetained(existing.pixels)
+          }
+          const direct = this.canDirectRetainAnalytic(out)
+          if (this.analyticBackdrops.size < 16 &&
+              this.analyticBackdropBytes + wanted <= 64 * 1024 * 1024 &&
+              this.interactionBytes + wanted <= this.interactionBudget &&
+              (direct || !this.overBudget(wanted))) {
+            const saved = direct ? this.retain(out) : this.copyAnalyticPrefix(out)
+            this.analyticBackdrops.set(backdropKey, {
+              lease: this.scene.interactionLease!,
+              policy: backdropPolicy,
+              capture: { ...capture },
+              outRect: { ...n.rect },
+              pixels: saved,
+            })
+            this.interactionTextures.add(saved.texture)
+            this.interactionBytes += saved.texture.bytes
+            this.analyticBackdropBytes += saved.texture.bytes
+          }
+        }
+        return out
       } finally {
+        this.interactionCapturing = prevCapture
         this.release(source, filtered === source ? undefined : filtered)
       }
     }
@@ -965,11 +1151,13 @@ export class GpuRenderer {
       const support = this.scene.integratedBlur ? Math.ceil(sigma * 2) + 2 : gaussianRadii(sigma).reduce((sum, radius) => sum + radius, 2)
       const capture = import.meta.env.VITE_DESIGN_EFFECT_REGIONS !== '0' && !this.interactionCapturing
         ? interactionEffectRegion(this.scene, n.rect, support) : n.rect
+      if (this.dirtyBackdropRects.length > 0 && this.intersectsDirtyBackdrop(capture)) this.dirtyBackdropRects.push(n.rect)
       await this.reclaimForSurface(capture)
       this.checkFrameCurrent()
       const sharp = this.copy(backdrop, capture)
       return this.filterBackdropEffect(sharp, n, effect, false)
     }
+    if (this.dirtyBackdropRects.length > 0 && this.intersectsDirtyBackdrop(n.rect)) this.dirtyBackdropRects.push(n.rect)
     if (!this.wideDisplayBackdropEligible(n, sigma * 2)) return this.interactionBackdrop(n, backdrop, sigma)
     const support = Math.ceil(sigma * 2) + 2
     const capture = import.meta.env.VITE_DESIGN_EFFECT_REGIONS !== '0' && !this.interactionCapturing
@@ -1496,7 +1684,7 @@ export class GpuRenderer {
   /** Completed free-pool duplicates are physical residency, not a future read.
    * In-flight epochs and an unknown completion stay. Two survivors per size
    * remain so the next identical allocation can reuse them. */
-  private reapCompletedFreeTextures() {
+  private reapCompletedFreeTextures(upcomingSizes?: ReadonlySet<string>) {
     const completed = this.driver.completedResourceEpoch
     if (!Number.isSafeInteger(completed) || completed! < 0) return
     for (const [key, list] of [...this.free]) {
@@ -1526,6 +1714,32 @@ export class GpuRenderer {
         if ((this.free as SurfacePool<Texture>).setOwned) (this.free as SurfacePool<Texture>).setOwned(key, retained)
         else this.free.set(key, retained)
       } else this.free.delete(key)
+    }
+    // After a zoom or layout switch, or during a clipped display drag whose
+    // bounds shift dimensions each frame, stale completed free surfaces from
+    // old dimensions can push workingBytes above the soft trim watermark and
+    // cause mid-frame checkpoints. Reclaim completed stale-dimension surfaces
+    // first (zero GPU wait since epoch <= completed) while keeping active sizes.
+    if (this.workingBytes > this.frameBudget * .65) {
+      const targetBytes = Math.floor(this.frameBudget * .55)
+      const candidates: Texture[] = []
+      for (const list of this.free.values()) {
+        for (const texture of list) {
+          if (this.admissionPins.has(texture)) continue
+          const epoch = this.poolReleaseEpoch.get(texture)
+          if (epoch !== undefined && epoch <= completed!) candidates.push(texture)
+        }
+      }
+      candidates.sort((a, b) => {
+        const aNeeded = upcomingSizes?.has(`${a.width}:${a.height}`) ? 1 : 0
+        const bNeeded = upcomingSizes?.has(`${b.width}:${b.height}`) ? 1 : 0
+        if (aNeeded !== bNeeded) return aNeeded - bNeeded
+        return (this.lastUsed.get(a) || 0) - (this.lastUsed.get(b) || 0)
+      })
+      for (const texture of candidates) {
+        if (this.workingBytes <= targetBytes) break
+        if (this.destroyFree(texture)) this.ledger.noteCompletedFree(texture.bytes)
+      }
     }
   }
   /** Positive pool stamps still ahead of `completedResourceEpoch` are queued
@@ -1663,10 +1877,19 @@ export class GpuRenderer {
     }
     if (this.workingBytes + required > this.frameBudget && !this.driver.captureDisplay && !this.scene?.interactionRetained && this.interactionRoots.size)
       this.retireInteractionRoots()
-    if (this.workingBytes + required > this.frameBudget && this.analyticPrefixes.size) {
-      const textures = [...this.analyticPrefixes.values()].map(entry => entry.pixels.texture)
+    if (this.workingBytes + required > this.frameBudget &&
+        (this.analyticPrefixes.size || this.analyticSlabs.size || this.analyticBackdrops.size || this.movingNodeSource)) {
+      const textures = [
+        ...[...this.analyticPrefixes.values()].map(entry => entry.pixels.texture),
+        ...[...this.analyticSlabs.values()].map(entry => entry.pixels.texture),
+        ...[...this.analyticBackdrops.values()].map(entry => entry.pixels.texture),
+        ...(this.movingNodeSource ? [this.movingNodeSource.surface.texture] : []),
+      ]
       this.nestedPrefixPressure = true
       this.retireAnalyticPrefixes(21)
+      this.retireAnalyticSlabs()
+      this.retireAnalyticBackdrops()
+      this.retireMovingNodeSource()
       for (const texture of textures) {
         if (this.workingBytes + required <= this.frameBudget) break
         if (!this.used.has(texture) && !this.freePoolReleasePending(texture)) this.destroyFree(texture)
@@ -4401,7 +4624,7 @@ export class GpuRenderer {
     return surface
   }
   private async drawList(ids: string[], target: Surface, clip?: Surface, skip?: string, scope?: GpuNode,
-    inputWitness?: object): Promise<Surface> {
+    inputWitness?: object, allowDeferred = true, slabNamespace = ''): Promise<Surface> {
     if(import.meta.env.VITE_DESIGN_SOURCE_GROUPS!=='0'&&this.sourceTileOcclusion&&target.texture.transparentZero&&!skip&&!this.interactionCapturing&&
         !this.painterStagesEnabled()&&this.canFlattenWithClip(clip,target.rect))
       ids=sourcePainterOrder(this.scene,ids,target.rect)
@@ -4423,7 +4646,8 @@ export class GpuRenderer {
     const initial = inputWitness ?? (target.texture.transparentZero ? this.transparentPrefixInput : undefined)
     const prefix = scope && initial && !this.scene.skipInteractionCacheFill && this.analyticPrefixEligible(target,clip)
       ? planAnalyticPrefix(this.scene,scope,children,this.nativeChanging) : undefined
-    const policy = prefix && this.nestedPrefixPolicy(prefix.scopeId,[target])
+    const prefixClipKey = clip && scope ? [clip.rect, clip.opaqueInterior ?? null, scope.fill.rect, scope.fill.area?.fingerprint ?? null] : null
+    const policy = prefix && this.nestedPrefixPolicy(prefix.scopeId,[target],prefixClipKey)
     let cached = prefix && this.analyticPrefixes.get(prefix.scopeId)
     if (cached && prefix && (cached.policy !== policy || cached.input !== initial || !this.samePrefixPlan(cached.plan,prefix))) {
       recordGpuDiagnostic('cache', { reasonCode: cached.policy !== policy ? 22 : cached.input !== initial ? 23 : 24,
@@ -4513,8 +4737,11 @@ export class GpuRenderer {
       if (prefix) this.interactionCapturing = i < prefix.count || previousCapturing
       if (prefix && policy && initial && i === prefix.count && !cached) {
         const wanted = target.texture.bytes
+        const maxPrefixBytes = this.driver.captureDisplay
+          ? Math.min(144 * 1024 * 1024, Math.floor(this.interactionBudget / 3))
+          : 32 * 1024 * 1024
         if (this.analyticPrefixes.size < 4 && !this.nestedPrefixPressure && this.interactionBytes + wanted <= this.interactionBudget &&
-            wanted <= 32 * 1024 * 1024 && !target.texture.uniformColor && !target.texture.transparentZero &&
+            wanted <= maxPrefixBytes && !target.texture.uniformColor && !target.texture.transparentZero &&
             !target.texture.scalarCoverage && !target.texture.binaryCoverage && !target.logicalBounds &&
             target.texture.width === target.rect.w && target.texture.height === target.rect.h && !this.overBudget(wanted)) {
           const pixels = this.copyAnalyticPrefix(target)
@@ -4535,6 +4762,63 @@ export class GpuRenderer {
         let limit = i + 1
         while (limit < endOfPrefix && suffixRequired[limit]) limit++
         endOfPrefix = limit
+      }
+      if (scope && !skip && !repairPrefix && !focus && !previousCapturing &&
+          !this.scene.skipInteractionCacheFill && (!prefix || i >= prefix.count) &&
+          this.nativeChanging.has(scope.id) && !this.nativeChanging.has(children[i]) &&
+          this.analyticPrefixEligible(target, clip)) {
+        const binaryClip = this.isBinaryRectClip(scope, clip)
+        const slabBounds = binaryClip && clip?.opaqueInterior ? intersect(target.rect, clip.opaqueInterior) : target.rect
+        if (allowDeferred && slabBounds.w > 0 && slabBounds.h > 0) {
+          const deferredPlan = planDeferredForeground(
+            this.scene, scope, children, i,
+            this.nativeChanging, sceneIndex(this.scene).unknownEffectSubtrees,
+            node => this.hasBlendedOuterShadow(node), slabBounds,
+          )
+          if (deferredPlan && exactBlendLattice([deferredPlan.deferredSlab.rect]) &&
+              (!clip || binaryClip || containsRect(clip.rect, deferredPlan.deferredSlab.rect) &&
+                containsRect(clip.opaqueInterior, deferredPlan.deferredSlab.rect) && !clip.logicalBounds)) {
+            const deferredSlab = deferredPlan.deferredSlab
+            const deferredKey = `${deferredPlan.scopeId}:d:${deferredPlan.afterMoving}`
+            const deferredPolicy = this.nestedPrefixPolicy(deferredKey, [{ rect: deferredSlab.rect } as Surface])
+            const existing = deferredPolicy ? this.analyticSlabs.get(deferredKey) : undefined
+            const hasHit = !!existing && existing.policy === deferredPolicy && sameAnalyticSlabPlan(existing.plan, deferredSlab)
+            const deferredWanted = deferredSlab.rect.w * deferredSlab.rect.h * 16
+            const maxSlabBytes = Math.min(192 * 1024 * 1024, Math.floor(this.interactionBudget / 2))
+            const canBuild = !this.nestedPrefixPressure && this.analyticSlabs.size < 16 &&
+              this.analyticSlabBytes + deferredWanted <= maxSlabBytes &&
+              this.interactionBytes + deferredWanted <= this.interactionBudget &&
+              !this.overBudget(deferredWanted)
+            if (deferredPolicy && (hasHit || canBuild)) {
+              if (deferredPlan.pinnedIds.length > 0) {
+                target = await this.drawList([...deferredPlan.pinnedIds], target, clip, undefined, scope, undefined, false, 'p:')
+              }
+              const merged = await this.compositeAnalyticSlab(deferredSlab, deferredKey, target, clip, previousCapturing)
+              if (merged) {
+                target = merged
+              } else {
+                target = await this.drawList([...deferredSlab.childIds], target, clip, undefined, undefined, undefined, false)
+              }
+              i = children.length
+              continue
+            }
+          }
+        }
+        const slabPlan = slabBounds.w > 0 && slabBounds.h > 0 ? planAnalyticSlab(
+          this.scene, scope, children, i, endOfPrefix,
+          this.nativeChanging, sceneIndex(this.scene).unknownEffectSubtrees,
+          node => this.hasBlendedOuterShadow(node), slabBounds,
+        ) : undefined
+        if (slabPlan && exactBlendLattice([slabPlan.rect]) &&
+            (!clip || binaryClip || containsRect(clip.rect, slabPlan.rect) && containsRect(clip.opaqueInterior, slabPlan.rect) && !clip.logicalBounds)) {
+          const slabKey = `${slabPlan.scopeId}:${slabNamespace}${slabPlan.start}:${slabPlan.end}`
+          const merged = await this.compositeAnalyticSlab(slabPlan, slabKey, target, clip, previousCapturing)
+          if (merged) {
+            target = merged
+            i = slabPlan.end
+            continue
+          }
+        }
       }
       if (repairPrefix && i === repairIndex) this.stageFocusPrefix(repairPrefix,target)
       if (focus && i === focus.index) {
@@ -4594,6 +4878,9 @@ export class GpuRenderer {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const n = this.scene.nodes[id]
     if (!n || n.opacity <= 0 || this.outsidePoseDemand(n.rect)) return target
+    if (n.passthrough && this.dirtyBackdropRects.length > 0 && this.intersectsDirtyBackdrop(n.rect)) {
+      this.dirtyBackdropRects.push(n.rect)
+    }
 
     // The kernel already culls dependency-aware bounds in global raster
     // coordinates, including tile origins and filter halos. Do not compare
@@ -4717,6 +5004,197 @@ export class GpuRenderer {
     const n = this.scene.nodes[id]
     if (!n) return
     if (n.opacity <= 0) return this.empty(n.rect)
+    // Exact integer device-pixel translation of a self-contained moving subtree
+    // produces bit-identical isolated pixels inside the shifted unclipped rect.
+    if (this.scene.interactionSelection?.length === 1 && this.scene.interactionSelection[0] === id &&
+        this.nativeChanging.has(id) && !this.scene.skipInteractionCacheFill && !this.hasBlendedOuterShadow(n) &&
+        this.analyticInteractionDisplayActive() && !sceneIndex(this.scene).roots.has(id) &&
+        (n.children.length > 0 || n.fills.some(paint => paint.kind === 'image') || n.effects.some(effect => effect.visible))) {
+      const sig = movingSubtreeSignature(this.scene, id, sceneIndex(this.scene).unknownEffectSubtrees)
+      if (sig) {
+        const policy = this.nestedPrefixPolicy(id, [{ rect: this.scene.extent } as Surface]) + ':' + Number(!!this.scene.gestureSoftEffects)
+        const cached = this.movingNodeSource
+        if (cached && cached.lease === this.scene.interactionLease && cached.policy === policy &&
+            cached.sig.id === sig.id && cached.sig.linear.every((v, idx) => Object.is(v, sig.linear[idx]))) {
+          const rawDx = sig.tx - cached.sig.tx, rawDy = sig.ty - cached.sig.ty
+          const dx = Math.round(rawDx), dy = Math.round(rawDy)
+          if (Math.abs(rawDx - dx) <= 1e-5 && Math.abs(rawDy - dy) <= 1e-5) {
+            const shifted = rect(cached.surface.rect.x + dx, cached.surface.rect.y + dy, cached.surface.rect.w, cached.surface.rect.h)
+            if (cached.sig.fingerprint === sig.fingerprint) {
+              const h = sig.halo
+              const haloSafe = h === 0 || (
+                (!cached.clippedLeft || n.rect.x >= shifted.x + h || dx === 0 && n.rect.x === shifted.x) &&
+                (!cached.clippedTop || n.rect.y >= shifted.y + h || dy === 0 && n.rect.y === shifted.y) &&
+                (!cached.clippedRight || n.rect.x + n.rect.w <= shifted.x + shifted.w - h || dx === 0 && n.rect.x + n.rect.w === shifted.x + shifted.w) &&
+                (!cached.clippedBottom || n.rect.y + n.rect.h <= shifted.y + shifted.h - h || dy === 0 && n.rect.y + n.rect.h === shifted.y + shifted.h)
+              )
+              if (containsRect(shifted, n.rect) && haloSafe) {
+                this.used.add(cached.surface.texture)
+                this.interactionHits++
+                return this.retain({ ...cached.surface, rect: shifted })
+              }
+            }
+            // Viewport-clipped neutral zero-halo moving group: copy the exact
+            // unchanged overlap and rasterize only the thin newly exposed border strips.
+            if (sig.halo === 0 && sig.childFingerprints && cached.sig.childFingerprints &&
+                sig.childOrder && cached.sig.childOrder &&
+                cached.sig.rootFingerprint === sig.rootFingerprint && exactBlendLattice([n.rect, cached.surface.rect])) {
+              const valid = intersect(shifted, n.rect)
+              if (valid.w > 0 && valid.h > 0 && valid.w * valid.h * 2 >= n.rect.w * n.rect.h) {
+                const overlaps = (a: Rect, b: Rect) => {
+                  const o = intersect(a, b)
+                  return o.w > 0 && o.h > 0
+                }
+                let childrenMatch = true
+                const curOrderValid: string[] = []
+                for (const cid of sig.childOrder) {
+                  const cur = sig.childFingerprints.get(cid)!
+                  const cNode = this.scene.nodes[cid]
+                  if (cNode && this.hasBlendedOuterShadow(cNode)) { childrenMatch = false; break }
+                  if (overlaps(cur.rect, valid)) {
+                    if (cached.sig.childFingerprints.get(cid)?.fingerprint !== cur.fingerprint) {
+                      childrenMatch = false; break
+                    }
+                    curOrderValid.push(cid)
+                  }
+                }
+                if (childrenMatch) {
+                  let orderIdx = 0
+                  for (const cid of cached.sig.childOrder) {
+                    const prev = cached.sig.childFingerprints.get(cid)!
+                    const prevShifted = rect(prev.rect.x + dx, prev.rect.y + dy, prev.rect.w, prev.rect.h)
+                    if (overlaps(prevShifted, valid)) {
+                      if (curOrderValid[orderIdx++] !== cid || sig.childFingerprints.get(cid)?.fingerprint !== prev.fingerprint) {
+                        childrenMatch = false; break
+                      }
+                    }
+                  }
+                  if (orderIdx !== curOrderValid.length) childrenMatch = false
+                }
+                if (childrenMatch) {
+                  await this.reclaimForSurface(n.rect)
+                  this.checkFrameCurrent()
+                  const out = this.acquire(n.rect)
+                  this.driver.clear(out.texture)
+                  try {
+                    this.used.add(cached.surface.texture)
+                    this.driver.copyColorRegion!(
+                      out.texture,
+                      cached.surface.texture,
+                      rect(valid.x - shifted.x, valid.y - shifted.y, valid.w, valid.h),
+                      [valid.x - n.rect.x, valid.y - n.rect.y],
+                    )
+                    const strips = rectangleBorder(n.rect, valid)
+                    for (const strip of strips) {
+                      if (strip.w <= 0 || strip.h <= 0) continue
+                      const stripIds = n.children.filter(cid => {
+                        const c = this.scene.nodes[cid]
+                        return !!c && c.opacity > 0 && overlaps(c.rect, strip)
+                      })
+                      if (!stripIds.length) continue
+                      await this.reclaimForSurface(strip)
+                      this.checkFrameCurrent()
+                      let stripSurf: Surface | undefined
+                      const prevCap = this.interactionCapturing
+                      this.interactionCapturing = true
+                      try {
+                        stripSurf = this.empty(strip)
+                        stripSurf = await this.drawList(stripIds, stripSurf, undefined, undefined, undefined, undefined, false)
+                      } catch (error) {
+                        if (stripSurf) this.release(stripSurf)
+                        throw error
+                      } finally {
+                        this.interactionCapturing = prevCap
+                      }
+                      if (stripSurf) {
+                        try {
+                          if (!stripSurf.texture.transparentZero) {
+                            const materialized = stripSurf.texture.width === strip.w && stripSurf.texture.height === strip.h
+                              ? stripSurf
+                              : this.copy(stripSurf, strip)
+                            try {
+                              this.driver.copyColorRegion!(
+                                out.texture,
+                                materialized.texture,
+                                rect(0, 0, strip.w, strip.h),
+                                [strip.x - n.rect.x, strip.y - n.rect.y],
+                              )
+                            } finally {
+                              if (materialized !== stripSurf) this.release(materialized)
+                            }
+                          }
+                        } finally {
+                          this.release(stripSurf)
+                        }
+                      }
+                    }
+                    const wanted = out.texture.bytes
+                    const maxBytes = this.driver.captureDisplay
+                      ? Math.min(144 * 1024 * 1024, Math.floor(this.interactionBudget / 3))
+                      : 32 * 1024 * 1024
+                    this.retireMovingNodeSource()
+                    const direct = this.canDirectRetainAnalytic(out)
+                    if (!this.nestedPrefixPressure && wanted <= maxBytes &&
+                        this.interactionBytes + wanted <= this.interactionBudget &&
+                        (direct || !this.overBudget(wanted))) {
+                      const saved = direct ? this.retain(out) : this.copyAnalyticPrefix(out)
+                      const ext = this.scene.extent
+                      this.movingNodeSource = {
+                        lease: this.scene.interactionLease!,
+                        policy,
+                        sig,
+                        surface: saved,
+                        clippedLeft: out.rect.x <= ext.x,
+                        clippedTop: out.rect.y <= ext.y,
+                        clippedRight: out.rect.x + out.rect.w >= ext.x + ext.w,
+                        clippedBottom: out.rect.y + out.rect.h >= ext.y + ext.h,
+                      }
+                      this.interactionTextures.add(saved.texture)
+                      this.interactionBytes += saved.texture.bytes
+                    }
+                    this.interactionHits++
+                    return out
+                  } catch (error) {
+                    this.release(out)
+                    throw error
+                  }
+                }
+              }
+            }
+          }
+        }
+        const source = await this.node(id, backdrop, false, underShadows)
+        if (source && !this.nestedPrefixPressure && !source.logicalBounds &&
+            !source.texture.uniformColor && !source.texture.transparentZero &&
+            !source.texture.scalarCoverage && !source.texture.binaryCoverage &&
+            source.texture.width === source.rect.w && source.texture.height === source.rect.h) {
+          const wanted = source.texture.bytes
+          const maxBytes = this.driver.captureDisplay
+            ? Math.min(144 * 1024 * 1024, Math.floor(this.interactionBudget / 3))
+            : 32 * 1024 * 1024
+          this.retireMovingNodeSource()
+          const direct = this.canDirectRetainAnalytic(source)
+          if (wanted <= maxBytes && this.interactionBytes + wanted <= this.interactionBudget &&
+              (direct || !this.overBudget(wanted))) {
+            const saved = direct ? this.retain(source) : this.copyAnalyticPrefix(source)
+            const ext = this.scene.extent
+            this.movingNodeSource = {
+              lease: this.scene.interactionLease!,
+              policy,
+              sig,
+              surface: saved,
+              clippedLeft: source.rect.x <= ext.x,
+              clippedTop: source.rect.y <= ext.y,
+              clippedRight: source.rect.x + source.rect.w >= ext.x + ext.w,
+              clippedBottom: source.rect.y + source.rect.h >= ext.y + ext.h,
+            }
+            this.interactionTextures.add(saved.texture)
+            this.interactionBytes += saved.texture.bytes
+          }
+        }
+        return source
+      }
+    }
     // An externally blurred root must resample its backdrop, but its isolated
     // child groups need not repaint hundreds of paths. Cache raw child sources
     // before parent opacity/blend/clip, preserving those live dependencies.
@@ -5042,7 +5520,14 @@ export class GpuRenderer {
     // Most node completions need no maintenance. Enumerate reusable pool
     // storage only when a retirement/admission decision actually consumes it.
     // The pool remains fully charged and queue-ordered on the early return.
-    const indexedPool=(this.free as SurfacePool<Texture>).capture?.(this.admissionPins, pressure ? undefined : {bytes:RECLAIM_BATCH_BYTES,resources:RECLAIM_BATCH_RESOURCES})
+    // When soft pool trim triggers above 87.5% working budget, reclaim back to
+    // 65% in one pass instead of trimming one small batch and immediately
+    // re-entering another full GPU fence on the next draw.
+    const poolTrimTarget = poolTrim
+      ? Math.max(RECLAIM_BATCH_BYTES, this.workingBytes - Math.floor(this.frameBudget * .65))
+      : RECLAIM_BATCH_BYTES
+    const poolTrimResources = poolTrim ? 4096 : RECLAIM_BATCH_RESOURCES
+    const indexedPool=(this.free as SurfacePool<Texture>).capture?.(this.admissionPins, pressure ? undefined : {bytes:poolTrimTarget,resources:poolTrimResources})
     const pooled: Texture[] = indexedPool?.textures || []
     if(!indexedPool)for (const list of this.free.values()) for (const texture of list)
       if (!this.admissionPins.has(texture)) pooled.push(texture)
@@ -5097,8 +5582,8 @@ export class GpuRenderer {
       if (reason === 0) return
       if (reuseAdmission && reason === 5 && this.deferCoordinateMaintenance(coordinates)) return
     }
-    const batchLimit = pressure ? Math.max(RECLAIM_BATCH_BYTES, this.workingBytes + required - this.frameBudget) : RECLAIM_BATCH_BYTES
-    const resourceLimit = pressure ? 4096 : RECLAIM_BATCH_RESOURCES
+    const batchLimit = pressure ? Math.max(RECLAIM_BATCH_BYTES, this.workingBytes + required - this.frameBudget) : poolTrimTarget
+    const resourceLimit = pressure ? 4096 : poolTrimResources
     // Preserve the oldest-first order for both completed and fenced retirement.
     if(!indexedPool)pooled.sort((a, b) => (this.lastUsed.get(a) || 0) - (this.lastUsed.get(b) || 0))
     const completed = this.driver.completedResourceEpoch, current = this.driver.resourceEpoch
@@ -10336,10 +10821,29 @@ export class GpuRenderer {
         while(parent){this.nativeChanging.add(parent);parent=index.parents.get(parent)}}
     }
     const retainRoots = this.optimized && this.driver.managed && scene.interactionRetained === true && !scene.skipInteractionCacheFill
+    this.dirtyBackdropRects = []
+    if (retainRoots && scene.nativeInteraction && scene.interactionSelection?.length) {
+      for (const id of scene.interactionSelection) {
+        const node = scene.nodes[id]
+        if (node) this.dirtyBackdropRects.push(node.rect)
+        let ancId = index.parents.get(id)
+        while (ancId) {
+          const anc = scene.nodes[ancId]
+          if (anc && anc.effects.some(e => e.visible)) this.dirtyBackdropRects.push(anc.rect)
+          ancId = index.parents.get(ancId)
+        }
+      }
+    }
     // The analytic prefix records their own camera, arithmetic and input
     // witness. An intervening settled tile has no authority over that lease.
-    if (retainRoots && [...this.analyticPrefixes.values()].some(entry => entry.plan.lease !== scene.interactionLease))
+    if (this.interactionInvalid || retainRoots && [...this.analyticPrefixes.values()].some(entry => entry.plan.lease !== scene.interactionLease))
       this.retireAnalyticPrefixes(25)
+    if (this.interactionInvalid || retainRoots && [...this.analyticSlabs.values()].some(entry => entry.plan.lease !== scene.interactionLease))
+      this.retireAnalyticSlabs()
+    if (this.interactionInvalid || retainRoots && [...this.analyticBackdrops.values()].some(entry => entry.lease !== scene.interactionLease))
+      this.retireAnalyticBackdrops()
+    if (this.interactionInvalid || retainRoots && this.movingNodeSource && this.movingNodeSource.lease !== scene.interactionLease)
+      this.retireMovingNodeSource()
     const rootBatch = this.interactionRootBatch = retainRoots && scene.nativeInteraction && scene.interactionLease ? {} : undefined
     if (this.interactionInvalid || !retainRoots || this.nestedPrefix?.plan.lease !== scene.interactionLease)
       this.retireNestedPrefix()
@@ -10354,15 +10858,17 @@ export class GpuRenderer {
     if(this.interactionInvalid||retainRoots&&this.movingBackdrop?.lease!==scene.interactionLease)this.releaseMovingBackdrop()
     if(this.interactionInvalid||retainRoots&&this.stationaryBackdrop?.lease!==(scene.interactionLease||index))this.retireStationaryBackdrop()
     this.interactionInvalid = false; this.interactionHits = 0; this.prefixHits = 0
-    this.interactionWarm = !!retainRoots && this.interactionRoots.size > 0
+    this.interactionWarm = !!retainRoots && (this.interactionRoots.size > 0 ||
+      this.analyticPrefixes.size > 0 || this.analyticSlabs.size > 0 || !!this.movingNodeSource)
     this.imageAxisFields = this.imageFieldBytes = 0
     this.beginKernelFrame()
     const trimLarge=nativeDisplay&&scene.nativeInteraction&&import.meta.env.VITE_DESIGN_TRIM_LARGE_POOL==='1'
-    const upcomingLargeSizes=trimLarge?new Set([scene.extent,scene.output,workingTarget,...Object.values(scene.nodes).map(n=>n.rect)]
+    const collectUpcomingSizes=trimLarge||(nativeDisplay&&scene.nativeInteraction&&this.workingBytes>this.frameBudget*.65)
+    const upcomingLargeSizes=collectUpcomingSizes?new Set([scene.extent,scene.output,workingTarget,...Object.values(scene.nodes).map(n=>n.rect)]
       .filter((r):r is Rect=>!!r).map(r=>`${r.w}:${r.h}`)):undefined
     // Reclaim sizes no longer used after a resize/zoom. A pool stamp ahead of
     // device completion is still a queued read, including deferred presentation.
-    this.reapCompletedFreeTextures()
+    this.reapCompletedFreeTextures(upcomingLargeSizes)
     this.retireUnreferencedFreeTextures(trimLarge === true, upcomingLargeSizes)
     this.used.clear()
     this.coverage.begin(gpuDiagnosticsEnabled())
@@ -10686,6 +11192,12 @@ export class GpuRenderer {
         this.retireNestedPrefix(); this.retireCoherentSubtrees(); this.horizontalFilters.clear()
         if (scene.interactionLease && [...this.analyticPrefixes.values()].some(entry => entry.plan.lease === scene.interactionLease))
           this.retireAnalyticPrefixes(26)
+        if (scene.interactionLease && [...this.analyticSlabs.values()].some(entry => entry.plan.lease === scene.interactionLease))
+          this.retireAnalyticSlabs()
+        if (scene.interactionLease && [...this.analyticBackdrops.values()].some(entry => entry.lease === scene.interactionLease))
+          this.retireAnalyticBackdrops()
+        if (scene.interactionLease && this.movingNodeSource?.lease === scene.interactionLease)
+          this.retireMovingNodeSource()
         this.staticImageBlurs.finish(false, this.driver.completedResourceEpoch)
         if (cancelledUploadsComplete && rootBatch && scene.interactionFixedMask) this.coverage.discardFrame()
         else this.coverage.clear()
@@ -10751,6 +11263,10 @@ export class GpuRenderer {
     this.encodeYield.dispose()
     this.interactionPrefix = undefined
     this.nestedPrefix = undefined; this.nestedPrefixBytes = 0
+    this.analyticPrefixes.clear()
+    this.analyticSlabs.clear(); this.analyticSlabBytes = 0
+    this.analyticBackdrops.clear(); this.analyticBackdropBytes = 0
+    this.movingNodeSource = undefined; this.dirtyBackdropRects = []
     this.coherentSubtrees.clear();this.coherentSubtreeBytes=0;this.coherentProofNodes=0
     this.stationaryBackdrop = undefined
     this.interactionRoots.clear(); this.interactionTextures.clear(); this.interactionBytes = 0

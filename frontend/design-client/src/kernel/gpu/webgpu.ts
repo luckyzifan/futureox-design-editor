@@ -1497,7 +1497,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.fullDensityRegionalGaussian = true
         this.gaussianPrefixRequested = true
       }
-      if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&gaussianPrefixDemand(n))this.gaussianPrefixRequested=true
+      if(this.gaussianAutoEnabled&&this.canvasBlurRequested&&(gaussianPrefixDemand(n)||
+          n.rect.w*n.rect.h>=64&&n.effects.some(e=>
+            e.visible&&e.kind==='background-blur'&&e.sketchBackdrop&&!e.gradientBlur&&
+            Number.isFinite(e.radius)&&e.radius*Math.SQRT2*Math.max(Math.hypot(n.matrix[0],n.matrix[1]),Math.hypot(n.matrix[2],n.matrix[3]))>=16)))
+        this.gaussianPrefixRequested=true
       if (n.effects.some(effect => effect.visible && effect.kind === 'gaussian-blur')) this.requiresExactBoxFilters = true
       if (import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' && !scene.integratedBlur && this.canvasBlurRequested && n.effects.some(effect =>
           effect.visible && (effect.kind === 'blur' || effect.kind === 'shadow' || effect.kind === 'inner-shadow' || effect.kind === 'background-blur') && effect.radius > 0)) {
@@ -2143,13 +2147,25 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private boxPrefixEligible(target:Texture,u:Float32Array,inputs:Texture[],channels:number){
     const [source,kernel]=inputs,proof=kernel&&this.boxKernels?.get(kernel)
     const wideRegionalBox = this.fullDensityRegionalGaussian && u[36] > 512 && u[36] <= 1024
-    return !!(this.boxPrefix&&(import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||wideRegionalBox||this.gaussianAutoEnabled&&gaussianPrefixWorthwhile(u[36],u[37]===0?source?.width:source?.height,u[37]===0?target.width:target.height,target.width*target.height))&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&channels===15&&
-      u[16]===22&&u[39]===2&&u[38]===0&&[0,1].includes(u[37])&&u[36]>=32&&
+    const sourceLen = u[37] === 0 ? source?.width : source?.height
+    const targetLen = u[37] === 0 ? target.width : target.height
+    const targetPixels = target.width * target.height
+    const clampedWorthwhile = u[38] === 1 && Number.isInteger(u[36]) && u[36] >= 12 && u[36] <= 512 &&
+      Number.isSafeInteger(sourceLen) && sourceLen > 0 && sourceLen <= 16384 &&
+      Number.isSafeInteger(targetLen) && targetLen > 0 &&
+      targetPixels >= 64 && sourceLen <= targetLen * u[36]
+    return !!(this.boxPrefix&&(import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX==='1'||wideRegionalBox||
+      this.gaussianAutoEnabled&&(u[38]===0
+        ? gaussianPrefixWorthwhile(u[36],sourceLen,targetLen,targetPixels)
+        : clampedWorthwhile))&&this.canvasBlurRequested&&this.managed&&!this.hdr&&!this.displayMath&&channels===15&&
+      u[16]===22&&u[39]===2&&(u[38]===0||u[38]===1)&&[0,1].includes(u[37])&&u[36]>=(u[38]===1?12:32)&&
       proof&&proof.radius===u[36]&&proof.resource===kernel.resource&&proof.width===kernel.width&&proof.height===kernel.height&&
       this.textures.has(kernel)&&this.textures.has(source)&&this.textures.has(target)&&
       !source.uniformColor&&!source.transparentZero&&!source.scalarCoverage&&!source.binaryCoverage&&
       (source.resource as GPUTexture).format==='rgba32float'&&(target.resource as GPUTexture).format==='rgba32float'&&
-      u.subarray(0,8).every(v=>Number.isSafeInteger(v)&&Math.abs(v)<=1048576)&&
+      Number.isSafeInteger(u[2])&&Number.isSafeInteger(u[3])&&Number.isSafeInteger(u[6])&&Number.isSafeInteger(u[7])&&
+      u.subarray(0,8).every(v=>Number.isFinite(v)&&Math.abs(v)<=1048576)&&
+      Number.isSafeInteger(u[0]-u[4])&&Number.isSafeInteger(u[1]-u[5])&&
       source.width===u[6]&&source.height===u[7]&&target.width===u[2]&&target.height===u[3]&&
       source.width<=16384&&source.height<=16384&&target!==source)
   }
@@ -4151,9 +4167,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       // completion for cadence only; resource lifetimes keep their own fences.
       this.presentationSubmissions = 0
     }
+    const retainBoxScratch = !!captured && !readback && !timingRead && (this.residentFilterScratch || queuedPose)
     const waitReason: QueueWaitReason | undefined = readback ? 'readback' : timingRead ? 'timing' : transfer ? 'presentation-transfer' :
       this.byteTentLeases?.size ? 'prefix-scratch' :
-!retainFilterScratch && (this.prefix?.scratchBytes||this.boxPrefix?.scratchBytes) ? 'prefix-scratch' :
+      (!retainFilterScratch && this.prefix?.scratchBytes) || (!retainBoxScratch && this.boxPrefix?.scratchBytes) ? 'prefix-scratch' :
       !deferImageScratch && this.imageTables.size ? 'image-table-scratch' : this.interactionPresentation && !queuedPose &&
         (!this.nativeInteractionPresentation || import.meta.env.VITE_DESIGN_NATIVE_PIPELINE !== '1') ? 'interaction' :
         ++this.presentationSubmissions >= 4 ? 'periodic' : undefined
@@ -4175,7 +4192,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // Let the compositor enqueue its read while the periodically fenced work
     // drains. The next raster still waits, and no scratch is retired early.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
-      !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !prefixCounterBoundary && (!this.boxPrefix?.scratchBytes || retainBoxScratch) && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
       const completion = this.waitForQueue('periodic', undefined, true)
@@ -4222,7 +4239,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       if (!prefixCounterBoundary) this.prefixCounterDeferredFrames++
       else if (!retainFilterScratch) this.prefix.releaseScratch()
     }
-    if(waitReason&&!retainFilterScratch&&!deferRelease)this.boxPrefix?.release()
+    if(waitReason&&!retainBoxScratch&&!deferRelease)this.boxPrefix?.release()
     if (timingRead) {
       await timingRead.mapAsync(GPUMapMode.READ)
       const values = new BigUint64Array(timingRead.getMappedRange())

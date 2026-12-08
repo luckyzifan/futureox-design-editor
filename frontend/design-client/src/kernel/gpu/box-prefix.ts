@@ -25,10 +25,13 @@ var<workgroup> values:array<vec4<f32>,256>;
 var<workgroup> lineFlags:atomic<u32>;
 @compute @workgroup_size(128) fn scan(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) group:vec3<u32>){
  let horizontal=u(9u).y==0.;let length=u32(select(u(1u).w,u(1u).z,horizontal));
+ let edge=u(9u).z>0.5;
  let cross=i32(u(50u).x+f32(group.x)+select(u(0u).x-u(1u).x,u(0u).y-u(1u).y,horizontal));
- let crossLength=i32(select(u(1u).z,u(1u).w,horizontal));let validCross=cross>=0&&cross<crossLength;
+ let crossLength=i32(select(u(1u).z,u(1u).w,horizontal));
+ let sampleCross=select(cross,clamp(cross,0,max(0,crossLength-1)),edge);
+ let validCross=select(cross>=0&&cross<crossLength,crossLength>0,edge);
  let stride=length+3u;let start=group.x*stride;
- var first=vec4<f32>(0.);if(validCross){first=textureLoad(sourceA,select(vec2<i32>(cross,0),vec2<i32>(0,cross),horizontal),0);}
+ var first=vec4<f32>(0.);if(validCross&&length>0u){first=textureLoad(sourceA,select(vec2<i32>(sampleCross,0),vec2<i32>(0,sampleCross),horizontal),0);}
  first=select(first,vec4<f32>(0.),first==vec4<f32>(0.));
  if(lane==0u){atomicStore(&lineFlags,0u);prefix[start+1u]=first;prefix[start+2u]=vec4<f32>(0.);}
  workgroupBarrier();var carry=vec4<f32>(0.);
@@ -37,7 +40,7 @@ var<workgroup> lineFlags:atomic<u32>;
  var laneFlags=0u;
  for(var block=0u;block<length;block=block+128u){
   let at=block+lane;var value=vec4<f32>(0.);
-  if(at<length&&validCross){value=textureLoad(sourceA,select(vec2<i32>(cross,i32(at)),vec2<i32>(i32(at),cross),horizontal),0);}
+  if(at<length&&validCross){value=textureLoad(sourceA,select(vec2<i32>(sampleCross,i32(at)),vec2<i32>(i32(at),sampleCross),horizontal),0);}
   value=select(value,vec4<f32>(0.),value==vec4<f32>(0.));
   if(at<length){
    if(!(all(value>=vec4<f32>(0.))&&all(value<=vec4<f32>(1.)))){laneFlags=laneFlags|1u;}
@@ -65,18 +68,33 @@ const resolve=(canvasFallback=false)=>exactFilterWgsl(false,canvasFallback,canva
 @group(0) @binding(4) var<storage,read> prefix:array<vec4<f32>>;
 @fragment fn boxResolve(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
  let horizontal=u(9u).y==0.;let length=i32(select(u(1u).w,u(1u).z,horizontal));
+ let edge=u(9u).z>0.5;
  let line=u32(select(position.x,position.y,horizontal)-u(50u).x);
  let start=line*u32(length+3);let point=position.xy+u(0u).xy;
+ let rel=position.xy+(u(0u).xy-u(1u).xy);
  let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),horizontal);
  if(prefix[start].x!=0.){
   ${canvasFallback?'if(u(9u).x<=512.){return canvasBlurRgba(point,axis);}':''}
   return vec4<f32>(exactFilterChannel(point,axis,0u),exactFilterChannel(point,axis,1u),exactFilterChannel(point,axis,2u),exactFilterChannel(point,axis,3u));
  }
- let q=i32(floor(select(point.y-u(1u).y,point.x-u(1u).x,horizontal)));let r=i32(u(9u).x);
- let lo=clamp(q-r,0,length);let hi=clamp(q+r+1,0,length);
- if(prefix[start].y==0.&&(all(prefix[start+1u]==vec4<f32>(0.))||(lo==q-r&&hi==q+r+1))){return prefix[start+1u];}
- let a=prefix[start+2u+u32(hi)];let b=prefix[start+2u+u32(lo)];
- return clamp((a-b)/f32(2*r+1),vec4<f32>(0.),vec4<f32>(1.));
+ let q=i32(floor(select(rel.y,rel.x,horizontal)));let r=i32(u(9u).x);
+ let winLo=q-r;let winHi=q+r+1;
+ let lo=clamp(winLo,0,length);let hi=clamp(winHi,0,length);
+ if(prefix[start].y==0.&&(edge||all(prefix[start+1u]==vec4<f32>(0.))||(lo==winLo&&hi==winHi))){return prefix[start+1u];}
+ var sum=prefix[start+2u+u32(hi)]-prefix[start+2u+u32(lo)];
+ if(edge&&length>0){
+  let leftCount=max(0,min(winHi,0)-winLo);
+  let rightCount=max(0,winHi-max(winLo,length));
+  if(leftCount>0){sum=sum+f32(leftCount)*prefix[start+1u];}
+  if(rightCount>0){
+   let crossLength=i32(select(u(1u).z,u(1u).w,horizontal));
+   let crossCoord=clamp(i32(floor(select(rel.x,rel.y,horizontal))),0,max(0,crossLength-1));
+   var last=textureLoad(sourceA,select(vec2<i32>(crossCoord,length-1),vec2<i32>(length-1,crossCoord),horizontal),0);
+   last=select(last,vec4<f32>(0.),last==vec4<f32>(0.));
+   sum=sum+f32(rightCount)*last;
+  }
+ }
+ return clamp(sum/f32(2*r+1),vec4<f32>(0.),vec4<f32>(1.));
 }`
 
 /** Bounded per-line prefix sums. Every H/V boundary and original transparent

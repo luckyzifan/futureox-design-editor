@@ -133,3 +133,36 @@ test('pipeline rejection falls back once, and a completed pipeline cannot publis
     create.mockRestore()
   }
 })
+
+test('clamped sketchBackdrop Gaussian boxes reserve BoxPrefix on SDR display and reject readback/HDR/small/policy-1', () => {
+  const f = fixture()
+  f.u[36] = 15
+  f.u[38] = 1
+  f.u[39] = 2
+  f.raw.boxKernels.set(f.kernel, { radius: 15, resource: f.kernel.resource, width: f.kernel.width, height: f.kernel.height })
+  f.driver.prepareCanvasBoxPass(f.target, f.u, [f.source, f.kernel], 15, BOX_PREFIX_BYTES)
+  expect(f.reserve).toHaveBeenCalledOnce()
+  // Matched fractional origins (u[0] === u[4], u[1] === u[5] as produced by Sketch backdrop_box) align texel centers exactly
+  const frac = fixture()
+  frac.u[0] = 40.5; frac.u[4] = 40.5; frac.u[1] = 121.25; frac.u[5] = 121.25
+  frac.u[36] = 26; frac.u[38] = 1; frac.u[39] = 2
+  frac.raw.boxKernels.set(frac.kernel, { radius: 26, resource: frac.kernel.resource, width: frac.kernel.width, height: frac.kernel.height })
+  frac.driver.prepareCanvasBoxPass(frac.target, frac.u, [frac.source, frac.kernel], 15, BOX_PREFIX_BYTES)
+  expect(frac.reserve).toHaveBeenCalledOnce()
+  // Negative controls: radius < 12, readback/non-canvasBlur, HDR, displayMath, policy 1, mismatched fractional origin
+  for (const mutate of [
+    (x: any) => { x.u[36] = 11; x.raw.boxKernels.set(x.kernel, { radius: 11, resource: x.kernel.resource, width: x.kernel.width, height: x.kernel.height }) },
+    (x: any) => { x.raw.canvasBlurRequested = false },
+    (x: any) => { x.driver.hdr = true },
+    (x: any) => { x.driver.displayMath = true },
+    (x: any) => { x.u[39] = 1 },
+    (x: any) => { x.u[0] = 0.5 },
+  ]) {
+    const g = fixture()
+    g.u[36] = 15; g.u[38] = 1; g.u[39] = 2
+    g.raw.boxKernels.set(g.kernel, { radius: 15, resource: g.kernel.resource, width: g.kernel.width, height: g.kernel.height })
+    mutate(g)
+    g.driver.prepareCanvasBoxPass(g.target, g.u, [g.source, g.kernel], 15, BOX_PREFIX_BYTES)
+    expect(g.reserve).not.toHaveBeenCalled()
+  }
+})

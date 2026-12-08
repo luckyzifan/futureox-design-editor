@@ -58,6 +58,45 @@ export function fullAnalyticCoverage(path: PathMesh, curves: number[] | Float32A
   return true
 }
 
+/** Proves an analytic area program is an exact binary axis-aligned rectangle
+ * matching `path.opaqueRect`: coverage is 1.0 everywhere inside `opaqueRect`
+ * and 0.0 everywhere outside, with zero fractional AA border pixels. */
+export function binaryAnalyticRectCoverage(path: PathMesh, curves: number[] | Float32Array | undefined): boolean {
+  const { area, rect, opaqueRect } = path
+  if (!area || !curves || !path.count || !opaqueRect || !exactBlendLattice([rect, opaqueRect]) ||
+      opaqueRect.w <= 0 || opaqueRect.h <= 0 || opaqueRect.x < rect.x || opaqueRect.y < rect.y ||
+      opaqueRect.x + opaqueRect.w > rect.x + rect.w || opaqueRect.y + opaqueRect.h > rect.y + rect.h) return false
+  const start = area.first * 4, end = start + area.count * 4
+  if (!Number.isSafeInteger(area.first) || area.first < 0 || !Number.isSafeInteger(area.count) || end > curves.length ||
+      curves[start + 2] !== rect.w || curves[start + 3] !== rect.h) return false
+  const left = opaqueRect.x - rect.x, right = left + opaqueRect.w
+  const top = opaqueRect.y - rect.y, bottom = top + opaqueRect.h
+  // Format 1: compact axis-aligned rectangle [1, 0, w, h, lx, rx, lu, ru, ty, by, tu, bu, lb[4], rb[4], tb[4], bb[4]].
+  if (curves[start] === 1 && curves[start + 1] === 0 && area.count === 7) {
+    if (curves[start + 4] !== left || curves[start + 5] !== right ||
+        curves[start + 6] !== 0 || curves[start + 7] !== 0 ||
+        curves[start + 8] !== top || curves[start + 9] !== bottom ||
+        curves[start + 10] !== 0 || curves[start + 11] !== 0) return false
+    for (let word = 12; word < 28; word++) if (curves[start + word] !== 0) return false
+    return true
+  }
+  const rows = rect.h * 8, headers = 1 + rows
+  if (curves[start] !== 0 || curves[start + 1] !== 1 || area.count < headers) return false
+  const from = top * 8, to = bottom * 8
+  for (let row = 0; row < rows; row++) {
+    const header = start + 4 + row * 4
+    if (row < from || row >= to) {
+      if (curves[header + 1] !== 0) return false
+      continue
+    }
+    const span: number = curves[header], at = start + span * 4
+    if (curves[header + 1] !== 1 || !Number.isSafeInteger(span) || span < headers || at + 12 > end ||
+        curves[at] !== left || curves[at + 1] !== right) return false
+    for (let word = 2; word < 12; word++) if (curves[at + word] !== 0) return false
+  }
+  return true
+}
+
 /** Type-tag every value and encode numbers as their original binary64 words.
  * Neither -0 nor a string/object resembling an encoded number can collide. */
 export function exactFilterKey(values: unknown[]): string | undefined {
