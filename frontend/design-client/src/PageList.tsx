@@ -8,6 +8,7 @@ import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
 import { userPages } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
+import { clampContextMenu } from './canvas-menu-model'
 import { dispatchEditorCommand } from './editor-commands'
 import './design-ai/design-agent.css'
 
@@ -122,6 +123,13 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         return <div className="page-row" key={page.id} draggable data-layer-drop-page={page.id}
           data-layer-drop-target={layerDropPage === page.id || undefined}
           onMouseOver={() => setHoverPage(page.id)} onMouseLeave={() => setHoverPage(current => current === page.id ? null : current)}
+          onContextMenu={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!commitPendingEdits(editor)) return
+            const next = clampContextMenu({ x: event.clientX, y: event.clientY }, { width: 180, height: 220 }, { width: window.innerWidth, height: window.innerHeight })
+            setMenu({ id: page.id, session: editor.sessionGeneration, document: state.doc.id, x: next.x, y: next.y })
+          }}
           onDragStart={event => {
             if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
             dragging.current = { id: page.id, session: editor.sessionGeneration, document: editor.state.doc.id }

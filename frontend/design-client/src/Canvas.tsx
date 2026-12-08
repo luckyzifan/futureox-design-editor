@@ -4714,7 +4714,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (devInspect || drag.current || pencil.current || editor.interactionActive || !geometryReady || !displayedSnapshot) return
         if (!commitPendingEdits(editor)) return
         const displayedIndex = getDisplayedIndex()
-        if (!displayedIndex) return
+        if (!displayedIndex) {
+          const point = world(e)
+          if (uiMode === 'sketch' && editor.state.selection.length) editor.select([])
+          setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
+          return
+        }
         if (document.activeElement instanceof HTMLElement && document.activeElement !== host.current) {
           document.activeElement.blur()
         }
@@ -4742,7 +4747,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         const hit = (candidates[0]?.locked ? candidates[0].id : displayedHit(point)) || candidates[0]?.id
         if (hit && !editor.state.selection.includes(hit)) editor.select([hit])
-        else if (!hit && uiMode === 'sketch') editor.select([])
+        else if (!hit && uiMode === 'sketch' && editor.state.selection.length) editor.select([])
         setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates, origin: hit ? 'canvas' : 'empty-canvas' })
       }}
       onDoubleClick={(e) => {
@@ -4934,7 +4939,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         style={{left:cursor.x*zoom+displayView.x+18,top:cursor.y*zoom+displayView.y+18}}>
         {formatAngleDegrees(drag.current.rotationDegrees)}
       </div>}
-      {contextMenu && <CanvasContextMenu editor={editor} {...contextMenu} onEditText={editSelectedText}
+      {contextMenu && <CanvasContextMenu key={`${contextMenu.origin ?? ''}:${contextMenu.layerPickerOnly ? 1 : 0}:${contextMenu.x}:${contextMenu.y}`} editor={editor} {...contextMenu} onEditText={editSelectedText}
         onLayerPreview={uiMode === 'sketch' ? setLayerMenuPreview : undefined}
         onToggleUi={onToggleUi} onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
       {textEdit && state.doc.nodes[textEdit] && (
