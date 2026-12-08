@@ -35,6 +35,26 @@ export class RenderLaneStates {
     this.lanes.delete('interaction')
     return retired
   }
+  /** Drop JS mirrors of the largest loaded document. Engine promises stay so the
+   * next admitted document can replace the native source without a new worker. */
+  releaseRetainedSources(): Promise<RenderKernel | undefined>[] {
+    const pending: Promise<RenderKernel | undefined>[] = []
+    for (const lane of this.lanes.values()) {
+      lane.loadedDocument = ''
+      lane.loadedLocalFonts = undefined
+      lane.authoredSnapshot = undefined
+      lane.interactionDocument = undefined
+      lane.synchronizedInteractionDocument = undefined
+      lane.deferredInteractionDocument = undefined
+      lane.loadedRevision = -1
+      lane.compiledScene = undefined
+      lane.loadedDocumentId = ''
+      lane.loadedNodeCount = 0
+      lane.sourceSnapshotToken = undefined
+      if (lane.enginePromise) pending.push(lane.enginePromise.catch(() => undefined))
+    }
+    return pending
+  }
   get(name: RenderLaneName): RenderLaneState {
     let lane = this.lanes.get(name)
     if (!lane) { lane = new RenderLaneState(name); this.lanes.set(name, lane) }

@@ -255,6 +255,7 @@ contextBridge.exposeInMainWorld(
       encode: value => ipcRenderer.invoke('native-document:encode', value),
       encodeIncremental: value => ipcRenderer.invoke('native-document:encode-incremental', value),
       decode: value => ipcRenderer.invoke('native-document:decode', value),
+      reset: () => ipcRenderer.invoke('native-document:reset'),
     }),
     nativeRender: Object.freeze({
       load: (value) => ipcRenderer.invoke('native-render:load', value),

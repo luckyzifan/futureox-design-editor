@@ -132,11 +132,14 @@ test('Sketch component shortcuts use six local categories and preserve the canva
   await act(async () => { editor!.load(doc) })
   await act(async () => { editor!.set({ view }); canvas().focus() })
   const original = editor!.authoredDocument
+  const keptCanvas = canvas()
   await key('2', { code: 'Digit2', ctrlKey: true })
+  expect(canvas()).toBe(keptCanvas)
+  expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(true)
   const region = document.querySelector<HTMLElement>('section[aria-label="资源视图"]')!
   const search = region.querySelector<HTMLInputElement>('input[aria-label="搜索组件"]')!
   expect(document.activeElement).toBe(search)
-  expect(document.querySelector('[data-testid="canvas"]')).toBeNull()
+  expect(canvas()).toBe(keptCanvas)
   const press = (target: EventTarget, key: string, options: KeyboardEventInit) => act(async () =>
     target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })))
   for (const [i, [label, resource]] of [
@@ -160,9 +163,22 @@ test('Sketch component shortcuts use six local categories and preserve the canva
   })
   expect(region.querySelector('[role="tabpanel"]')?.textContent).toContain('暂无匹配的组件')
   await press(search, '1', { code: 'Digit1', ctrlKey: true })
-  expect(canvas()).not.toBeNull()
+  expect(canvas()).toBe(keptCanvas)
+  expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(false)
   expect(editor!.state.view).toEqual(view)
   expect(editor!.authoredDocument).toBe(original)
+  await key('2', { code: 'Digit2', ctrlKey: true })
+  expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(true)
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+  expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(false)
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  expect(document.querySelector('.editor-shell')?.hasAttribute('data-sketch-assets')).toBe(false)
+  expect(canvas()).toBe(keptCanvas)
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  await key('2', { code: 'Digit2', ctrlKey: true })
+  expect(document.querySelector('section[aria-label="资源视图"]')).not.toBeNull()
+  expect(canvas()).toBe(keptCanvas)
+  expect(editor!.state.view).toEqual(view)
 })
 
 test('Sketch Command-E marks only the missing selection presets and opens the selected presets on repeat', async () => {
