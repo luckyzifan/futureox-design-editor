@@ -21,6 +21,19 @@ import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
 import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
+import { commitPendingEdits } from './pending-edits'
+import {
+  applySketchExportPreset,
+  defaultLayerExportSetting,
+  readSketchExportSize,
+  setSketchExportSize,
+  type SketchExportPresetId,
+} from './export-metadata'
+import {
+  FIGMA_EXPORT_SCALE_PRESETS,
+  exportScalePresetId,
+  nextFigmaExportSuffix,
+} from './layer-export-choices'
 import { dispatchEditorCommand } from './editor-commands'
 import { LayoutTemplate } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -29,6 +42,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
+  const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
@@ -279,6 +293,61 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <button type="button" onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
         {nodes.every((node) => node.component) && <button type="button" onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
+      <section aria-label={tr('图层导出设置')} data-property-section="export">
+        <h3>{tr('导出')}</h3>
+        <div className="selection-actions">
+          {sketch && <select
+            aria-label={en ? 'Export presets for selection' : '所选图层导出预设'}
+            value=""
+            onChange={event => {
+              const preset = event.currentTarget.value as SketchExportPresetId | ''
+              if (!preset || !commitPendingEdits(editor)) return
+              editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, preset), '应用导出预设')
+            }}
+          >
+            <option value="">{en ? 'Presets…' : '预设…'}</option>
+            <option value="ios">iOS (@1x/@2x/@3x)</option>
+            <option value="android">Android (mdpi–xxxhdpi)</option>
+            <option value="web">Web (1x/2x)</option>
+          </select>}
+          <select
+            aria-label={en ? 'Export scale for selection' : '所选图层导出倍率'}
+            value=""
+            onChange={event => {
+              const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === event.currentTarget.value)
+              if (!preset || !commitPendingEdits(editor)) return
+              editor.updateProperties(ids, (node, doc) => {
+                node.exportSettings ??= []
+                if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
+                const previous = readSketchExportSize(doc, node, 0)
+                setSketchExportSize(doc, node, 0, preset)
+                if (!sketch) {
+                  const item = node.exportSettings[0]
+                  if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+                }
+              }, '修改图层导出设置')
+            }}
+          >
+            <option value="">{en ? 'Scale…' : '倍率…'}</option>
+            {FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
+              const id = exportScalePresetId(preset)
+              return <option key={id} value={id}>{id}</option>
+            })}
+          </select>
+          <button
+            type="button"
+            aria-label={en ? 'Add export setting to selection' : '为所选图层添加导出设置'}
+            disabled={!nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
+            onClick={() => {
+              if (!commitPendingEdits(editor)) return
+              editor.updateProperties(ids, node => {
+                node.exportSettings ??= []
+                if (node.exportSettings.length < 16) node.exportSettings.push(defaultLayerExportSetting())
+              }, '添加图层导出设置')
+            }}
+          >＋</button>
+        </div>
+      </section>
     </div>
   </aside>
 }
