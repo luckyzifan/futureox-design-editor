@@ -63,14 +63,14 @@ jobs:
       - name: Build the current source into a release package
         shell: pwsh
         run: |
-          node frontend/design-desktop/scripts/build.mjs --release
+          npm exec --yes --package=bun@1.4.0 -- node frontend/design-desktop/scripts/build.mjs --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node frontend/design-desktop/scripts/package.mjs --build-tag=ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Sign the packaged binaries when this workflow is given a certificate
         # Without a certificate the package stays explicitly unsigned; the script
         # never reports a signature it did not verify.
-        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+        if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
@@ -133,7 +133,7 @@ jobs:
         # setup executable afterwards, so it needs its own signature and its own
         # verify. Without a certificate nothing here runs and the retained report
         # stays explicitly unsigned.
-        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+        if: ${{ env.WINDOWS_CERT_PFX_BASE64 != '' }}
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
