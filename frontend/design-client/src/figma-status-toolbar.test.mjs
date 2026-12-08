@@ -35,7 +35,7 @@ test('status clearance follows the rendered pill and does not invent a pill size
   assert.match(footer, /var\(--editor-bottom-chrome, 0px\)/)
   const shellFooter = styles.match(/\.editor-shell > footer \{[^}]+\}/)?.[0]
   assert.match(shellFooter, /var\(--editor-bottom-chrome, 0px\)/)
-  assert.match(chromeSource, /figmaStatusClearance\(bottom, height\)/)
+  assert.match(chromeSource, /figmaStatusClearance\([^\n]+, toolBox\.height\)/)
   const sketch = styles.match(/\.editor-shell\[data-ui-mode="sketch"\] \.floating-toolbar \{\s*position:[^}]+\}/)?.[0]
   assert.match(sketch, /position: relative/)
   assert.match(sketch, /flex-wrap: nowrap/)
