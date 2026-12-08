@@ -76,7 +76,7 @@ export class CameraReprojection {
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
 
-  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false) {
+  update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, background='#f5f5f5') {
     const size=`${width}/${height}`
     const sameSize = size===this.size
     if(!allowed||!backing||!sameSize){clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
@@ -157,7 +157,8 @@ export class CameraReprojection {
     const wantHeight = `${active && backing ? backing.height : height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
-    const key = `${active ? 1 : 0}|${transform ? `${transform.x},${transform.y},${transform.scale}` : ''}|${width}|${height}|${backing?.width ?? ''}|${backing?.height ?? ''}|${shown.x}|${shown.y}|${shown.zoom}|${hasUnderlay ? 1 : 0}`
+    const gapColor = background || '#f5f5f5'
+    const key = `${active ? 1 : 0}|${transform ? `${transform.x},${transform.y},${transform.scale}` : ''}|${width}|${height}|${backing?.width ?? ''}|${backing?.height ?? ''}|${shown.x}|${shown.y}|${shown.zoom}|${hasUnderlay ? 1 : 0}|${gapColor}`
     const changed = key !== this.key
     if (changed) {
       this.canvas.style.transformOrigin = '0 0'
@@ -188,9 +189,12 @@ export class CameraReprojection {
         if (!gap) {
           gap = this.gaps[i] = this.host.insertBefore(document.createElement('div'), this.canvas)
           gap.setAttribute('aria-hidden', 'true')
-          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none', background: '#f5f5f5' })
+          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none' })
         }
-        Object.assign(gap.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
+        Object.assign(gap.style, {
+          display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
+          backgroundColor: gapColor,
+        })
       }
       this.key = key
     }
