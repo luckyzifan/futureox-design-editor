@@ -24,6 +24,23 @@ function sceneTransport(transport: boolean | ScenePacketTransport | undefined): 
   return 'exact'
 }
 
+/** Host platform fallback faces are a renderer-session transfer, not a
+ * per-document one. The native preparation resolves them once from its trusted
+ * directories; every lane installs the same payload into its own WASM engine,
+ * and `load_local_fonts` keeps those faces across later document payloads. */
+const hostPlatformFontPayloads = new WeakMap<PreparationChannel, Promise<string | undefined>>()
+function hostPlatformFontPayload(preparation: PreparationChannel): Promise<string | undefined> {
+  let payload = hostPlatformFontPayloads.get(preparation)
+  if (!payload) {
+    payload = preparation.request('canvas', 'host_platform_fonts_v1').then(reply => {
+      const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value) : undefined
+      return json === undefined || json === '[]' ? undefined : json
+    }, () => undefined)
+    hostPlatformFontPayloads.set(preparation, payload)
+  }
+  return payload
+}
+
 /** The GPU worker keeps only the image decoder on its synchronous boundary.
  * Document/layout/geometry work lives in the preparation worker. CPU-only hosts
  * keep their existing local engine; the same async facade serves both paths. */
@@ -76,6 +93,8 @@ export class RenderKernel {
   get frameResourceBytes() { return this.resources.bytes }
   private localFontsInstalled = false
   private remoteLocalFontsInstalled = false
+  /** Set once this lane's engine received the host platform fallback set. */
+  private platformFontsInstalled = false
   constructor(private assets: VectorEngine, private lane: string, private preparation?: PreparationChannel, private hostFonts?: HostFontSource) {
     if(!preparation)assets.bind_frame_scene_scope(crypto.randomUUID())
   }
@@ -156,7 +175,8 @@ export class RenderKernel {
       }
       return reply.value as T
     }
-    if (method === 'load_source_snapshot' || method === 'source_hit' || method === 'host_fonts_v1') throw Error('NATIVE_SOURCE_UNSUPPORTED')
+    if (method === 'load_source_snapshot' || method === 'source_hit' || method === 'host_fonts_v1' ||
+        method === 'host_platform_fonts_v1') throw Error('NATIVE_SOURCE_UNSUPPORTED')
     if (method === 'derive_document_v1' || method === 'preparation_capabilities_v1') throw Error('DERIVATION_UNSUPPORTED')
     if (method === 'render_cpu_frame') return renderCpuFrame(this.assets, args[0] as string, args[1] as PaintDamage | undefined) as T
     if (method === 'initialize') return undefined as T
@@ -214,6 +234,14 @@ export class RenderKernel {
     }
     if (!this.preparation.hostFonts) return
     try {
+      if (!this.platformFontsInstalled) {
+        const platform = await hostPlatformFontPayload(this.preparation)
+        if (this.revision !== revision || this.contentOwner !== owner) return
+        this.platformFontsInstalled = true
+        // Install before the document payload; the kernel retains these faces
+        // when the next payload replaces the document-scoped faces.
+        if (platform !== undefined) this.applyLocalFontsToAssets(platform)
+      }
       const reply = await this.preparation.request(this.lane, 'host_fonts_v1')
       if (this.revision !== revision || this.contentOwner !== owner) return
       const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value) : undefined

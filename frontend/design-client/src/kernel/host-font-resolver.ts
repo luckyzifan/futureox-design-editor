@@ -9,7 +9,10 @@ export type HostFontSource = (
 const MAX_HOST_FONT_BYTES = 20 * 1024 * 1024
 const MAX_HOST_FONT_PAYLOAD_BYTES = 24 * 1024 * 1024
 const MAX_HOST_FONTS = 16
-const MAX_WIRE_HOST_FONT_BYTES = 48 * 1024 * 1024
+// Host platform fallback faces arrive once per renderer session as base64
+// JSON. The kernel budget is 64 MiB of faces (~85 MiB on the wire), so the
+// decode bound covers that transfer plus JSON overhead.
+const MAX_WIRE_HOST_FONT_BYTES = 96 * 1024 * 1024
 
 type RawSourceNames = {
   style?: unknown

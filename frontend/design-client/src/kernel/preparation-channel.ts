@@ -2,7 +2,8 @@ import type { PreparationStateReceiptV1 } from './preparation-state'
 import { preparationProtocol, type PreparationMethod } from '../../../design-desktop/src/preparation-methods-v1'
 export type { PreparationMethod }
 export type PreparationProgress = { backendCode: 1 | 2; boundaryCode: number; boundaryDurationMs?: number; bridgeBoundaryAt?: number }
-export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; stateReceipt?: PreparationStateReceiptV1 | null }
+export type PreparationFontPayloadReport = { faces?: unknown; dropped?: unknown; bytes?: unknown }
+export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; fontPayload?:PreparationFontPayloadReport; stateReceipt?: PreparationStateReceiptV1 | null }
 
 const methods: PreparationMethod[] = preparationProtocol.methods.map(method => method.name)
 type Diagnostics = { enabled: () => boolean; owner: () => number; record: (event: string, fields: Record<string, number | boolean>) => void }
@@ -130,6 +131,13 @@ export class PreparationChannel {
         return
       }
       clearTimeout(job.diagnosticTimer)
+      // Bounded, content-free host font transfer accounting. A dropped face
+      // means the host fallback set did not fit its byte budget.
+      const fontPayload = reply.fontPayload
+      if (fontPayload && Number.isSafeInteger(fontPayload.faces) && Number.isSafeInteger(fontPayload.dropped) &&
+          (fontPayload.faces as number) >= 0 && (fontPayload.faces as number) <= 64 &&
+          (fontPayload.dropped as number) >= 0 && (fontPayload.dropped as number) <= 64)
+        this.diagnostics?.record('preparation', { count: fontPayload.faces as number, dropped: fontPayload.dropped as number })
       const geometry = reply.compileStats?.nativeGeometryMs, encode = reply.compileStats?.nativeEncodeMs
       this.trace(job, 4, {
         ...bridgeTiming(reply.bridgeBoundaryAt),

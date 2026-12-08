@@ -436,7 +436,46 @@ test('each document load requests host fonts again instead of reusing a complete
   try {
     await kernel.load_document('{"id":"abeezee"}')
     await kernel.load_document('{"id":"helvetica"}')
-    expect(requests).toEqual(['load_document', 'host_fonts_v1', 'load_document', 'host_fonts_v1'])
+    // The host platform set is a session transfer; document faces stay per load.
+    expect(requests).toEqual(['load_document', 'host_platform_fonts_v1', 'host_fonts_v1', 'load_document', 'host_fonts_v1'])
     expect(installed).toEqual(['[{"family":"ABeeZee"}]', '[{"family":"Helvetica"}]'])
+  } finally { channel.close(); ports.port2.close() }
+})
+
+test('the host platform fallback set transfers once and installs before document faces', async () => {
+  const ports = new MessageChannel()
+  const installed: string[] = []
+  const assets = {
+    color_settings: () => 'null',
+    load_local_fonts(value: string) { installed.push(value); return 1 },
+    free() {},
+  }
+  const channel = new PreparationChannel(ports.port1, undefined, true)
+  const kernel = new RenderKernel(assets as unknown as VectorEngine, 'canvas', channel)
+  const requests: string[] = []
+  ports.port2.onmessage = event => {
+    const { id, method } = event.data as { id: number; method: string }
+    requests.push(method)
+    if (method === 'host_platform_fonts_v1') {
+      const value = new TextEncoder().encode('[{"family":"Microsoft YaHei UI","platformFallback":true}]')
+      ports.port2.postMessage({ id, value, settings: 'null', fontPayload: { faces: 1, dropped: 1, bytes: 19701556 } })
+      return
+    }
+    if (method === 'host_fonts_v1') {
+      ports.port2.postMessage({ id, value: new TextEncoder().encode('[{"family":"ABeeZee"}]'), settings: 'null' })
+      return
+    }
+    ports.port2.postMessage({ id, value: null, settings: 'null', stateReceipt: { protocol: 1, nonce: 'doc' } })
+  }
+  try {
+    await kernel.load_document('{"id":"doc-1"}')
+    await kernel.load_document('{"id":"doc-2"}')
+    expect(requests.filter(method => method === 'host_platform_fonts_v1')).toHaveLength(1)
+    expect(requests.filter(method => method === 'host_fonts_v1')).toHaveLength(2)
+    expect(installed).toEqual([
+      '[{"family":"Microsoft YaHei UI","platformFallback":true}]',
+      '[{"family":"ABeeZee"}]',
+      '[{"family":"ABeeZee"}]',
+    ])
   } finally { channel.close(); ports.port2.close() }
 })
