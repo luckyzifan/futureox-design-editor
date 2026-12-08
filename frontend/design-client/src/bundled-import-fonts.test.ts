@@ -198,3 +198,103 @@ test('expanded Figma/Sketch variable font families match natively without false 
     expect(matched.families).toContain(item.expectedFamily)
   }
 })
+
+test('26 additional bundled OFL families match natively (including Sketch/FIG PostScript names) while protecting CJK and condensed prefixes', async () => {
+  // Prefix protection: CJK Noto families and condensed families must never be hijacked by Latin/normal cuts
+  for (const protectedName of [
+    'Noto Sans SC',
+    'Noto Sans SC Bold',
+    'Noto Sans CJK SC',
+    'Noto Serif SC Regular',
+    'Noto Sans JP Medium',
+    'Noto Sans Mono',
+    'Barlow Condensed Bold',
+    'PT Sans Narrow',
+    'Inter Tight Medium',
+  ]) {
+    expect(selectBundledImportFace(protectedName), protectedName).toBeUndefined()
+  }
+
+  const batch1 = [
+    { source: 'Barlow-Medium', expectedFamily: 'Barlow', expectedPostscript: 'Barlow-Medium' },
+    { source: 'IBMPlexSans-BoldItalic', expectedFamily: 'IBM Plex Sans', expectedPostscript: 'IBMPlexSans-Italic' },
+    { source: 'IBM Plex Serif Light', expectedFamily: 'IBM Plex Serif', expectedPostscript: 'IBMPlexSerif-Light' },
+    { source: 'IBMPlexSerif-Regular', expectedFamily: 'IBM Plex Serif', expectedPostscript: 'IBMPlexSerif-Regular' },
+    { source: 'Schibsted Grotesk Medium', expectedFamily: 'Schibsted Grotesk', expectedPostscript: 'SchibstedGrotesk-Regular' },
+    { source: 'Cinzel-Regular', expectedFamily: 'Cinzel', expectedPostscript: 'Cinzel-Regular' },
+    { source: 'Lato Bold', expectedFamily: 'Lato', expectedPostscript: 'Lato-Bold' },
+    { source: 'Rubik SemiBold', expectedFamily: 'Rubik', expectedPostscript: 'Rubik-Light' },
+    { source: 'Mulish Medium', expectedFamily: 'Mulish', expectedPostscript: 'Mulish-ExtraLight' },
+    { source: 'Karla Bold Italic', expectedFamily: 'Karla', expectedPostscript: 'Karla-Italic' },
+    { source: 'Fira Sans SemiBold', expectedFamily: 'Fira Sans', expectedPostscript: 'FiraSans-SemiBold' },
+    { source: 'SourceCodePro-Medium', expectedFamily: 'Source Code Pro', expectedPostscript: 'SourceCodePro-ExtraLight' },
+    { source: 'Space Grotesk Bold', expectedFamily: 'Space Grotesk', expectedPostscript: 'SpaceGrotesk-Light' },
+    { source: 'Outfit SemiBold', expectedFamily: 'Outfit', expectedPostscript: 'Outfit-Thin' },
+  ]
+  const batch2 = [
+    { source: 'Figtree Medium', expectedFamily: 'Figtree', expectedPostscript: 'Figtree-Light' },
+    { source: 'Sora Bold', expectedFamily: 'Sora', expectedPostscript: 'Sora-Regular' },
+    { source: 'Lexend Medium', expectedFamily: 'Lexend', expectedPostscript: 'Lexend-Regular' },
+    { source: 'Archivo SemiBold', expectedFamily: 'Archivo', expectedPostscript: 'Archivo-SemiBold' },
+    { source: 'Public Sans Bold', expectedFamily: 'Public Sans', expectedPostscript: 'PublicSans-Thin' },
+    { source: 'PT Sans Bold', expectedFamily: 'PT Sans', expectedPostscript: 'PTSans-Bold' },
+    { source: 'PT Serif Italic', expectedFamily: 'PT Serif', expectedPostscript: 'PTSerif-Italic' },
+    { source: 'Arimo Bold', expectedFamily: 'Arimo', expectedPostscript: 'Arimo-Regular' },
+    { source: 'Cousine Bold Italic', expectedFamily: 'Cousine', expectedPostscript: 'Cousine-BoldItalic' },
+    { source: 'Bebas Neue', expectedFamily: 'Bebas Neue', expectedPostscript: 'BebasNeue-Regular' },
+    { source: 'DM Mono Medium', expectedFamily: 'DM Mono', expectedPostscript: 'DMMono-Medium' },
+    { source: 'Noto Sans Medium', expectedFamily: 'Noto Sans', expectedPostscript: 'NotoSans-Regular' },
+    { source: 'Noto Serif Bold', expectedFamily: 'Noto Serif', expectedPostscript: 'NotoSerif-Regular' },
+  ]
+
+  for (const batch of [batch1, batch2]) {
+    const doc = blank('Additional Built-in Fonts')
+    const fontSources: NonNullable<ReturnType<typeof emptySystem>['fontSources']> = {}
+    const nodesBySource = new Map<string, ReturnType<typeof node>>()
+    for (let i = 0; i < batch.length; i++) {
+      const t = node('text', 0, i * 28, 180, 24)
+      t.text = batch[i].source
+      t.textStyle = defaultTextStyle()
+      doc.nodes[t.id] = t
+      fontSources[t.id] = { style: batch[i].source }
+      nodesBySource.set(batch[i].source, t)
+    }
+    doc.designSystem = { ...emptySystem(), fontSources }
+    const matched = await matchBundledImportFonts(doc)
+    expect(matched.missing).toEqual([])
+    expect(matched.substitutions).toEqual([])
+    for (const item of batch) {
+      const t = nodesBySource.get(item.source)!
+      const fontId = t.textStyle!.fontId
+      expect(fontId, item.source).toMatch(/^[0-9a-f]{64}-0$/)
+      expect(doc.fonts?.[fontId]?.postscript, item.source).toBe(item.expectedPostscript)
+      expect(matched.families).toContain(item.expectedFamily)
+    }
+  }
+})
+
+test('Sketch metadata sketchSourceFonts attaches bundled fonts while preserving unbundled host fonts', async () => {
+  const doc = blank('Sketch Bundled Matching')
+  const barlow = node('text', 0, 0, 180, 24)
+  barlow.text = '117 Metrics'
+  barlow.textStyle = defaultTextStyle()
+  const alibaba = node('text', 0, 32, 180, 24)
+  alibaba.text = '阿里巴巴普惠体'
+  alibaba.textStyle = defaultTextStyle()
+  doc.nodes = { [barlow.id]: barlow, [alibaba.id]: alibaba }
+  doc.designSystem = {
+    ...emptySystem(),
+    sketchContainers: {
+      nodeMetadata: {
+        [barlow.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Barlow-Medium' }) } },
+        [alibaba.id]: { bindings: { sketchSourceFonts: JSON.stringify({ style: 'Alibaba PuHuiTi-Bold' }) } },
+      },
+    },
+  }
+  const matched = await matchBundledImportFonts(doc)
+  expect(matched.changed).toBe(1)
+  expect(matched.families).toEqual(['Barlow'])
+  expect(doc.fonts?.[barlow.textStyle.fontId!]?.postscript).toBe('Barlow-Medium')
+  expect(alibaba.textStyle.fontId).toBe('default')
+  expect(matched.missing).toEqual(['Alibaba PuHuiTi-Bold'])
+})
