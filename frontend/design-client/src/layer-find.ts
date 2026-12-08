@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
+import { isEffectivelyLocked } from './layer-lock'
 import { replaceTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
 
@@ -175,15 +176,6 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
     && editor.revealSnapshot()?.ids.includes(result.id) === true
 }
 
-function ancestorLocked(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
-  let at: string | undefined = id
-  while (at && doc.nodes[at]) {
-    if (doc.nodes[at].locked) return true
-    at = parents.get(at)
-  }
-  return false
-}
-
 /**
  * Replace the first selected occurrence or every match in one undoable edit.
  * Locked layers are skipped. A grapheme-unsafe edit rejects the whole change.
@@ -198,7 +190,7 @@ export function replaceLayerFindText(editor: Editor, targets: readonly { id: str
   const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
-    if (node?.kind === 'text' && !ancestorLocked(before, id, parents)) {
+    if (node?.kind === 'text' && !isEffectivelyLocked(before, id, parents)) {
       const spans = layerFindTextSpans(node.text, needle, matchCase, wholeWords)
       if (!spans.length) continue
       replacements.set(id, mode === 'one' ? spans.slice(0, 1) : spans)
