@@ -16,9 +16,6 @@ export const WINDOWS_CI_EXCLUSIONS = {
   'ffmpeg-encode.test.mjs': {
     reason: 'Requires the vendored FFmpeg binary plus a Rust/Electron product build artifact; the runner image has neither',
   },
-  'install-sidecar.test.mjs': {
-    reason: 'Asserts that replacing a sidecar preserves an already open inode; Windows cannot replace a mapped executable the same way',
-  },
   'large-document.test.mjs': {
     reason: 'Allocates multi-hundred-megabyte documents and expects POSIX memory accounting; excluded to keep the shared runner bounded',
   },
