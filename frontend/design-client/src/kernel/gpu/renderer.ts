@@ -10083,7 +10083,9 @@ export class GpuRenderer {
       for (let i = n.effects.length - 1; i >= 0; i--) if (n.effects[i].visible) return i
       return -1
     })()
-    const consumedOutput = !this.interactionCapturing && !n.mask && !n.passthrough && !skipEffects &&
+    const boundedDisplay = this.outputFrame?.present === true && !this.outputFrame.readback &&
+      !this.scene.colorManagement && !this.scene.softwareRaster
+    const consumedOutput = boundedDisplay && !this.interactionCapturing && !n.mask && !n.passthrough && !skipEffects &&
       backdrop.rect.w > 0 && backdrop.rect.h > 0
       ? intersect(n.rect, rect(backdrop.rect.x - 2, backdrop.rect.y - 2, backdrop.rect.w + 4, backdrop.rect.h + 4))
       : undefined
