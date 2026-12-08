@@ -12,7 +12,7 @@ import { requestSketchSelectionReplacement, sketchReplaceCommands } from './sket
 import { requestSketchSymbolDialog } from './sketch-symbol'
 import { requestMakeGrid } from './sketch-make-grid'
 import { requestRotateCopies } from './sketch-rotate-copies'
-import { requestPlaceImagePicker } from './image-editing'
+import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { convertSelectionToHotspot, removePrototypeLinks, setSketchNavigation, sketchWireSources, setPrototypeStart } from './sketch-prototype-actions'
 import { fitSelectionToPixelBounds, roundSelectionToPixels } from './sketch-pixel-alignment'
 import type { Editor } from './engine'
@@ -534,6 +534,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (interfacePreference.getSnapshot().uiMode === 'sketch') requestRotateCopies(editor)
         break
       case 'place-image':
+        finishImageCropEdit(editor)
         requestPlaceImagePicker()
         break
       case 'sketch-create-interaction':

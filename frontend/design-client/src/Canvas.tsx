@@ -147,13 +147,18 @@ import { splitEdge } from './vector'
 import { imageData } from './persistence'
 import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
-import { cropImageNode, imageNaturalSize } from './image-crop'
+import { cropImageNode, imageFrameSize, imageNaturalSize, materializedImageTransform } from './image-crop'
 import {
+  cancelImageCropEdit,
+  cancelImageCropSession,
   clearPlaceImageQueue,
-  closeImageCrop,
+  commitImageCropEdit,
+  finishImageCropEdit,
+  imageCropEditOwned,
   imageCropSnapshot,
   isPlaceQueueCurrent,
   placeImageSnapshot,
+  previewImageCrop,
   requestImageCrop,
   subscribeImageCrop,
   subscribePlaceImage,
@@ -1299,33 +1304,61 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     state.selection.length === 1 && state.selection[0] === cropTarget.nodeId &&
     state.doc.nodes[cropTarget.nodeId]?.fills.some(f => f.id === cropTarget.paintId && f.kind === 'image' && f.visible && f.image)
     ? state.doc.nodes[cropTarget.nodeId] : undefined
-  const [interactiveCropBox, setInteractiveCropBox] = useState<Bounds | null>(null)
+  const cropSessionOpen = !!activeCropNode
+  const cropFill = activeCropNode?.fills.find(fill => fill.id === cropTarget?.paintId && fill.kind === 'image' && fill.visible && !!fill.image)
+  const [cropNatural, setCropNatural] = useState<{ width: number; height: number } | null>(null)
   useEffect(() => {
-    if (!activeCropNode || activeCropNode.network || !activeCropNode.fills.some(f => f.kind === 'image' && f.visible && f.image)) {
-      setInteractiveCropBox(null)
-      if (cropTarget) closeImageCrop()
+    if (cropSessionOpen) return
+    cancelImageCropEdit(editor)
+  }, [cropSessionOpen, editor])
+  useEffect(() => () => { cancelImageCropEdit(editor) }, [editor])
+  useEffect(() => {
+    if (!cropFill?.image || cropFill.transform || cropFill.fit === 'stretch') {
+      setCropNatural(null)
       return
     }
-    setInteractiveCropBox({ x: 0, y: 0, width: activeCropNode.width, height: activeCropNode.height })
-  }, [activeCropNode?.id, activeCropNode?.width, activeCropNode?.height, cropTarget?.paintId])
+    let cancelled = false
+    const uri = cropFill.image
+    setCropNatural(null)
+    imageNaturalSize(uri).then(
+      size => { if (!cancelled) setCropNatural(size) },
+      error => { if (!cancelled) editor.notify(error instanceof Error ? error.message : String(error)) },
+    )
+    return () => { cancelled = true }
+  }, [activeCropNode?.id, cropTarget?.paintId, cropFill?.image, cropFill?.fit, editor])
+  const cropImageTransform = (() => {
+    if (!activeCropNode || !cropFill || !(activeCropNode.width > 0) || !(activeCropNode.height > 0)) return null
+    try {
+      return materializedImageTransform(cropFill, activeCropNode.width, activeCropNode.height, cropNatural ?? undefined)
+    } catch {
+      return null
+    }
+  })()
   useEffect(() => {
-    if (!activeCropNode || !interactiveCropBox) return
+    if (!activeCropNode) return
     const onKey = (event: KeyboardEvent) => {
+      const field = (event.target as Element | null)?.closest?.('input,select,textarea')
       if (event.key === 'Escape') {
+        if (field) return
         event.preventDefault()
         event.stopPropagation()
-        closeImageCrop()
-      } else if (event.key === 'Enter' && !(event.target as Element)?.closest('input,select,textarea,button')) {
+        cancelImageCropSession(editor)
+        return
+      }
+      if (event.key === 'Enter' && !field && !(event.target as Element | null)?.closest?.('button')) {
         event.preventDefault()
         event.stopPropagation()
-        const box = interactiveCropBox
-        closeImageCrop()
-        if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box, cropTarget?.paintId)
+        finishImageCropEdit(editor)
+        return
+      }
+      if (imageCropEditOwned() && !field) {
+        event.preventDefault()
+        event.stopPropagation()
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [activeCropNode, cropTarget?.paintId, interactiveCropBox])
+  }, [cropSessionOpen, editor])
   useEffect(() => {
     if (placeImageState.items.length && !isPlaceQueueCurrent(editor, placeImageState)) clearPlaceImageQueue()
   }, [editor, placeImageState, state.page, state.doc.id])
@@ -5090,17 +5123,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           />
         )
       })()}
-      {activeCropNode && interactiveCropBox && (
+      {activeCropNode && (
         <Suspense fallback={null}>
           <InteractiveCropBar
-            box={interactiveCropBox}
+            box={cropImageTransform
+              ? { x: 0, y: 0, ...imageFrameSize(cropImageTransform, activeCropNode.width, activeCropNode.height) }
+              : { x: 0, y: 0, width: activeCropNode.width, height: activeCropNode.height }}
             locale={locale}
-            onApply={() => {
-              const box = interactiveCropBox
-              closeImageCrop()
-              if (box.width >= 1 && box.height >= 1) void applyCrop(activeCropNode.id, box, cropTarget?.paintId)
-            }}
-            onCancel={() => closeImageCrop()}
+            onApply={() => finishImageCropEdit(editor)}
+            onCancel={() => cancelImageCropSession(editor)}
           />
         </Suspense>
       )}
@@ -6137,14 +6168,22 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               })}
             </g>
           )}
-          {activeCropNode && interactiveCropBox && (
+          {activeCropNode && cropFill?.image && cropImageTransform && (
             <Suspense fallback={null}>
               <InteractiveCropSvg
                 node={activeCropNode}
                 world={worldMatrix(state.doc, activeCropNode.id)}
                 zoom={zoom}
-                box={interactiveCropBox}
-                onChange={setInteractiveCropBox}
+                imageHref={cropFill.image}
+                transform={cropImageTransform}
+                viewport={{
+                  x: -displayView.x / zoom,
+                  y: -displayView.y / zoom,
+                  width: size.width / zoom,
+                  height: size.height / zoom,
+                }}
+                onTransform={next => { previewImageCrop(editor, activeCropNode.id, cropFill.id, next) }}
+                onGestureEnd={() => { commitImageCropEdit(editor) }}
                 screenToWorldPoint={(clientX, clientY) => {
                   const r = host.current?.getBoundingClientRect()
                   return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
