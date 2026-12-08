@@ -531,14 +531,70 @@ function boundedCellRange(b: Bounds, limit: number) {
     return null
   return { x, y, width, height }
 }
+const CELL_KEY_BIAS = 33554432
+const CELL_KEY_STRIDE = 67108864
+const MAX_OVERLAY_DEPTH = 16
+
+/** Pack integer grid cell coordinates into an exact IEEE-754 integer key
+ * (avoids per-cell template string allocation on every drag & hit-test query). */
+function spatialCellKey(cx: number, cy: number): number | string {
+  const bx = cx + CELL_KEY_BIAS
+  const by = cy + CELL_KEY_BIAS
+  if (bx >= 0 && bx < CELL_KEY_STRIDE && by >= 0 && by < CELL_KEY_STRIDE) {
+    return bx * CELL_KEY_STRIDE + by
+  }
+  return `${cx},${cy}`
+}
+
+type SpatialGrid<T> = {
+  cells: Map<number | string, T[]>
+  depth: number
+  parent?: SpatialGrid<T>
+}
+
 export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> = SceneEntry> {
-  private cells = new Map<string, T[]>()
+  private grid: SpatialGrid<T> = { cells: new Map(), depth: 0 }
   private large: T[] = []
   private ranks = new Map<string, number>()
+
+  private lookupCell(key: number | string): T[] | undefined {
+    let cur: SpatialGrid<T> | undefined = this.grid
+    while (cur) {
+      const hit = cur.cells.get(key)
+      if (hit !== undefined) return hit.length ? hit : undefined
+      cur = cur.parent
+    }
+    return undefined
+  }
+
+  private materializeCells(): Map<number | string, T[]> {
+    if (!this.grid.parent) return new Map(this.grid.cells)
+    const chain: SpatialGrid<T>[] = []
+    let cur: SpatialGrid<T> | undefined = this.grid
+    while (cur) {
+      chain.push(cur)
+      cur = cur.parent
+    }
+    const flat = new Map<number | string, T[]>()
+    for (let i = chain.length - 1; i >= 0; i--) {
+      for (const [key, list] of chain[i].cells) {
+        if (list.length) flat.set(key, list)
+        else flat.delete(key)
+      }
+    }
+    return flat
+  }
+
   constructor(public entries: T[], previous?: SpatialIndex<T>, unchangedOrder?: { removed: readonly T[]; added: readonly T[] }) {
     if (previous) {
-      this.cells = new Map(previous.cells)
-      const touched = new Map<string, { removed: Set<T>; added: T[] }>()
+      const compact = !unchangedOrder || previous.grid.depth >= MAX_OVERLAY_DEPTH
+      if (compact) {
+        this.grid.cells = previous.materializeCells()
+      } else {
+        this.grid.parent = previous.grid
+        this.grid.depth = previous.grid.depth + 1
+      }
+      const touched = new Map<number | string, { removed: Set<T>; added: T[] }>()
       const large = { removed: new Set<T>(), added: [] as T[] }
       const update = (entry: T, add: boolean) => {
         const range = boundedCellRange(entry.hitBounds || entry.bounds, 256)
@@ -548,8 +604,9 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
           return
         }
         for (let x = 0; x < range.width; x++) {
+          const cx = range.x + x
           for (let y = 0; y < range.height; y++) {
-            const key = `${range.x + x},${range.y + y}`
+            const key = spatialCellKey(cx, range.y + y)
             let change = touched.get(key)
             if (!change) {
               change = { removed: new Set(), added: [] }
@@ -570,9 +627,11 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
         for (const entry of entries) if (previous.entries[previous.ranks.get(entry.id) ?? -1] !== entry) update(entry, true)
       }
       for (const [key, { removed, added }] of touched) {
-        const cell = (previous.cells.get(key) || []).filter(entry => !removed.has(entry)).concat(added)
-        if (cell.length) this.cells.set(key, cell)
-        else this.cells.delete(key)
+        const base = compact ? this.grid.cells.get(key) : previous.lookupCell(key)
+        const cell = (base || []).filter(entry => !removed.has(entry)).concat(added)
+        if (cell.length) this.grid.cells.set(key, cell)
+        else if (compact) this.grid.cells.delete(key)
+        else this.grid.cells.set(key, []) // tombstone shadows parent cell in O(1)
       }
       this.large = large.removed.size || large.added.length
         ? previous.large.filter(entry => !large.removed.has(entry)).concat(large.added)
@@ -586,13 +645,18 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
         this.large.push(e)
         return
       }
-      for (let x = 0; x < range.width; x++)
+      for (let x = 0; x < range.width; x++) {
+        const cx = range.x + x
         for (let y = 0; y < range.height; y++) {
-          const key = `${range.x + x},${range.y + y}`
-          const cell = this.cells.get(key) || []
+          const key = spatialCellKey(cx, range.y + y)
+          let cell = this.grid.cells.get(key)
+          if (!cell) {
+            cell = []
+            this.grid.cells.set(key, cell)
+          }
           cell.push(e)
-          this.cells.set(key, cell)
         }
+      }
     })
   }
   query(b: Bounds): T[] {
@@ -600,10 +664,15 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
     const range = boundedCellRange(b, 4096)
     if (!range)
       return this.entries.filter((e) => intersects(e.hitBounds || e.bounds, b))
-    for (let x = 0; x < range.width; x++)
-      for (let y = 0; y < range.height; y++)
-        for (const e of this.cells.get(`${range.x + x},${range.y + y}`) || [])
+    for (let x = 0; x < range.width; x++) {
+      const cx = range.x + x
+      for (let y = 0; y < range.height; y++) {
+        const cell = this.lookupCell(spatialCellKey(cx, range.y + y))
+        if (!cell) continue
+        for (const e of cell)
           if (intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+      }
+    }
     for (const e of this.large) if (intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
     return [...found.values()].sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
   }
