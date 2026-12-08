@@ -5,13 +5,14 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { electronAppDirectory } from './lib/electron-app-path.mjs'
 import { gzipSync } from 'node:zlib'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
-const desktop = fileURLToPath(new URL('..', import.meta.url))
+const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
 const option = name => process.argv.slice(2).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const largeSketch = option('large-sketch')

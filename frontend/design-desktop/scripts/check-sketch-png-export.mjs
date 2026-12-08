@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const option = name => process.argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture')
-const application = option('application') ?? fileURLToPath(new URL('..', import.meta.url))
+const application = normalizeElectronAppPath(option('application') ?? electronAppDirectory(import.meta.url))
 const requestedOutput = option('output')
 assert.ok(fixture && path.isAbsolute(fixture), 'Supply the original fixture with --fixture=/absolute/117.sketch')
 assert.ok(path.isAbsolute(application) && (!requestedOutput || path.isAbsolute(requestedOutput)))
