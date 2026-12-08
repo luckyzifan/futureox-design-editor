@@ -8,7 +8,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { acceptExactCpuFallback, assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
@@ -25,6 +25,7 @@ const openOnly = args.includes('--open-only')
 const measureBoardRelease = args.includes('--measure-board-release')
 const verifyCompositor = args.includes('--verify-compositor-pixels')
 const acceptCpuFallback = acceptExactCpuFallback(args)
+const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback)
 const secondFixture = option('workspace-cycle-fixture')
 const measureRevisit = args.includes('--measure-workspace-revisit')
 assert.ok(!measureRevisit || secondFixture, 'Workspace measurement requires a second file')
@@ -134,7 +135,7 @@ try {
       node: node && describe(node), roots: id ? undefined : (doc.pages.find(item => item.id === page)?.children ?? []).map(id => describe(doc.nodes[id])) }
   }, id)
   const ready = async ({ zoom, afterRevision } = {}) => {
-    const { current, ms, inPageMs } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: 60000, acceptCpuFallback })
+    const { current, ms, inPageMs } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback })
     try {
       assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback })
     } catch (error) {

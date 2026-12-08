@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptExactCpuFallback, assertNativeZoomFrame, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
 const ready = () => ({ dpr: 2, status: ['Ready'], tiles: [{ detailReady: 'true', previewActive: 'false', renderer: 'webgpu', samplingScale: '4', requestedCameraZoom: '2', revision: '7', requestedRevision: '7' }], presentation: [{ presentationReady: 'true', presentationBackend: 'gpu', previewActive: 'false', displayedDocument: 'owned-doc', requestedDocument: 'owned-doc', displayedEpoch: '3', requestedEpoch: '3', cameraX: '0', requestedCameraX: '0', cameraY: '-3', requestedCameraY: '-3', cameraZoom: '2', requestedCameraZoom: '2', pixelRatio: '2' }], compositor: [{ missingTextureCount: '0' }] })
 test('matching ready native-density frame is accepted, but is not a pixel oracle', () => {
   const current = ready(); assert.equal(assertNativeZoomFrame(current, { zoom: 2, afterRevision: 6 }), current)
@@ -222,6 +222,12 @@ for (const [name, change] of [
   change(current)
   const options = { zoom: 1, acceptCpuFallback: true, ...(name === 'unchanged revision' ? { afterRevision: 7 } : {}) }
   assert.throws(() => assertNativeZoomFrame(current, options), /exact CPU fallback|Renderer reported an error/)
+})
+test('CPU fallback opt-in waits 180s while the GPU frame bound stays 60s', () => {
+  assert.equal(exactFrameTimeoutMs(false), 60_000)
+  assert.equal(exactFrameTimeoutMs(undefined), 60_000)
+  assert.equal(exactFrameTimeoutMs('1'), 60_000)
+  assert.equal(exactFrameTimeoutMs(true), 180_000)
 })
 test('CPU fallback acceptance is an explicit host opt-in', () => {
   const env = {}

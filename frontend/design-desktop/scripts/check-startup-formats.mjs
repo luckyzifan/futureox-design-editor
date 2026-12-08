@@ -8,13 +8,14 @@ import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { acceptExactCpuFallback, assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, assertNativeZoomFrame, exactFrameTimeoutMs } from './lib/high-zoom-contract.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 await assertCurrentDesktopBuild(desktop)
 const option = name => process.argv.slice(2).find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
 const acceptCpuFallback = acceptExactCpuFallback(process.argv.slice(2))
+const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback)
 function frameSnapshot(acceptCpu) {
   const frame = {
     dpr: devicePixelRatio,
@@ -103,7 +104,7 @@ async function exactFrame() {
   await expect.poll(async () => {
     const frame = await page.evaluate(frameSnapshot, acceptCpuFallback)
     try { assertNativeZoomFrame(frame, { acceptCpuFallback }); lastFrame = frame; return true } catch { return false }
-  }, { timeout: 60000 }).toBe(true)
+  }, { timeout: detailTimeoutMs }).toBe(true)
   return Math.round(performance.now() - at)
 }
 function frameReport(detailMs) {

@@ -47,6 +47,11 @@ function cpuFrameReady(current, presenter, zoom, afterRevision) {
     canvas.renderer === 'cpu' && Number(canvas.bitmapWidth) === Number(reference.bitmapWidth) &&
     Number(canvas.bitmapHeight) === Number(reference.bitmapHeight) && sameCamera(canvas, presenter))
 }
+// The documented Windows cold-start handoff can commit after the first GPU
+// programs compile (measured 74–155 s). The strict GPU wait stays 60 s.
+export function exactFrameTimeoutMs(acceptCpuFallback) {
+  return acceptCpuFallback === true ? 180_000 : 60_000
+}
 export function acceptExactCpuFallback(args, env = process.env) {
   const value = env.FUTUREOX_ACCEPT_CPU_FALLBACK
   if (value !== undefined && value !== '' && value !== '0' && value !== '1')
