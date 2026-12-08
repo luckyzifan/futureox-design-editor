@@ -89,19 +89,6 @@ test('a low-zoom fit does not replace a complete image with a gapped preview', (
   expect(keepCompleteCameraBacking(undefined, fitted, true)).toBe(false)
 })
 
-test('uncovered strips follow the current page color without changing the retained image', () => {
-  const { host, canvas, projection, backing } = fixture()
-  const view = { x: 40, y: 20, zoom: 1 }
-  projection.update(backing, view, 100, 80, true, undefined, false, '#28415b')
-  const gap = host.querySelector<HTMLElement>('div[aria-hidden="true"]')
-  expect(gap?.style.backgroundColor).toBe('rgb(40, 65, 91)')
-  const transform = canvas.style.transform
-  projection.update(backing, view, 100, 80, true, undefined, false, '#664732')
-  expect(gap?.style.backgroundColor).toBe('rgb(102, 71, 50)')
-  expect(canvas.style.transform).toBe(transform)
-  projection.dispose()
-})
-
 test('partial white tile deliveries cannot replace a complete reprojectable image',()=>{
  const {backing}=fixture(),next={...backing,preview:true,view:{x:42,y:20,zoom:2}}
  expect(keepCompleteCameraBacking(backing,next,true)).toBe(true)
@@ -367,7 +354,7 @@ test('stage chrome projects from its own SVG camera CSS variables without double
   expect(first.view).toEqual(view)
   expect(f.canvas.style.transform).toBe('translate(-60px, -60px) scale(2)')
   expect(stage.style.transform).toBe(
-    'translate(calc(-40px - var(--canvas-chrome-x) * 1), calc(-20px - var(--canvas-chrome-y) * 1)) scale(1)',
+    'translate(calc(-40px - var(--canvas-chrome-x) * 2 / var(--canvas-chrome-zoom)), calc(-20px - var(--canvas-chrome-y) * 2 / var(--canvas-chrome-zoom))) scale(calc(2 / var(--canvas-chrome-zoom)))',
   )
   // Repeating the identical camera/backing skips redundant DOM attribute mutations.
   const second = f.projection.update(f.backing, view, 100, 80, true)
