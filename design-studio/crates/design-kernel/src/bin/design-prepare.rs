@@ -119,6 +119,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = Preparation::new(&font)?;
     session.enable_local_sketch_ui();
     session.enable_local_source_fonts();
+    #[cfg(windows)]
+    if let Ok(spec) = std::env::var("FUTUREOX_FONT_FALLBACKS") {
+        session.install_platform_fallbacks_json(&spec);
+    }
     // The bounded reader remains available while Rust computes. A stateless
     // packet and an in-flight CPU frame can be cancelled; ordered edits and
     // exact exports cannot. A cancelled frame keeps tiles it already committed.
