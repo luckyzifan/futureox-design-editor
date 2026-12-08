@@ -1,3 +1,4 @@
+import { zoomAt, type CanvasCamera } from './canvas-camera'
 import type { Point } from './model'
 
 /** Time after the last stylus contact during which a finger contact is treated
@@ -5,6 +6,8 @@ import type { Point } from './model'
  * between two pen strokes, short enough that a touch-only user who picks a
  * finger back up is not locked out. */
 export const PEN_PRIORITY_WINDOW_MS = 800
+/** Two fingers closer than this carry no usable scale; the gesture pans only. */
+export const MIN_PINCH_DISTANCE_PX = 4
 
 export type PointerKind = 'pen' | 'touch' | 'mouse' | 'other'
 
@@ -121,3 +124,31 @@ export class TouchContacts {
 
 /** Two finger positions in press order. */
 export type TouchPair = readonly [Point, Point]
+
+export function pairCentroid(pair: TouchPair): Point {
+  return { x: (pair[0].x + pair[1].x) / 2, y: (pair[0].y + pair[1].y) / 2 }
+}
+
+export function pairDistance(pair: TouchPair): number {
+  return Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y)
+}
+
+/** Camera for a two-finger gesture, integrated against the camera captured when
+ * the pair went down. The pinch anchor is the midpoint of the fingers: the world
+ * point under it stays under the moving midpoint, and the scale is the change in
+ * finger separation. Reversing the gesture returns to the original camera
+ * exactly, because nothing is accumulated frame over frame. */
+export function pinchCamera(base: CanvasCamera, from: TouchPair, to: TouchPair): CanvasCamera {
+  const centroid = pairCentroid(from)
+  const target = pairCentroid(to)
+  const scale = pairDistance(from) >= MIN_PINCH_DISTANCE_PX
+    ? pairDistance(to) / pairDistance(from)
+    : 1
+  const zoomed = zoomAt(base, base.zoom * scale, centroid)
+  const next = {
+    zoom: zoomed.zoom,
+    x: zoomed.x + (target.x - centroid.x),
+    y: zoomed.y + (target.y - centroid.y),
+  }
+  return Object.values(next).every(Number.isFinite) ? next : { ...base }
+}

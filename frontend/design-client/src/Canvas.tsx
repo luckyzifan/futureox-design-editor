@@ -86,7 +86,7 @@ import { CanvasTextEditor } from './TextEditor'
 import { createBox, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
 import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
-import { PenPriority, TouchContacts, decidePointerDown, pointerKind } from './pointer-gestures'
+import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge,type LocalPeer } from './desktop'
 import {
   kernelLayout,
@@ -1119,6 +1119,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }, [editor, editor.sessionGeneration, state.page])
   const queuePointerMove = (event: React.PointerEvent) => actionTrace.cpu.run(CpuStage.pointerQueue, () => queuePointerMoveImpl(event), drag.current?.actionToken)
   const queuePointerMoveImpl = (event: React.PointerEvent) => {
+    // The two finger camera is frame-exact: it must not be deferred behind
+    // gesture frame batching.
+    if (gesturePointerMove(event)) return
     const active = drag.current
     const hover = !active && !pencil.current && !utility.active()
     // These previews are functions of the captured gesture baseline and latest
@@ -1197,6 +1200,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   penPriority.current ??= new PenPriority()
   const touchContacts = useRef<TouchContacts | null>(null)
   touchContacts.current ??= new TouchContacts()
+  const pinch = useRef<{
+    ids: readonly [number, number]
+    from: readonly [Point, Point]
+    base: CanvasCamera
+  } | null>(null)
   const pencilFrame = useRef<number | null>(null)
   const pencilFitTick = useRef(0)
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
@@ -2785,7 +2793,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       setPenShift(false)
       // A window that lost focus reports no pointer releases: forget every
       // contact so the next finger draws instead of pairing with a phantom.
-      touchContacts.current?.clear(); penPriority.current?.reset()
+      touchContacts.current?.clear(); pinch.current = null; penPriority.current?.reset()
       if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
       flushView()
       cancelPencil()
@@ -2810,7 +2818,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       wheelModifiers.reset()
       // A hidden window reports no releases; drop every finger contact so the
       // next touch draws instead of pairing with a phantom.
-      touchContacts.current?.clear()
+      touchContacts.current?.clear(); pinch.current = null
       if (recoveringMouseCapture.current && drag.current) cancelCapturedDrag(drag.current, ActionReason.sessionEnd)
       closeKeyboardBox(); releaseTemporaryZoom(); releaseMarquee(); nudge.finish()
     }
@@ -2985,17 +2993,56 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     })
     if (decision.action === 'stroke' || decision.action === 'ignore') return false
     e.preventDefault()
-    // A second contact is a viewport gesture, never a stroke and never a drag.
-    if (decision.action === 'pinch') return true
+    // A second contact is a viewport gesture. Extra fingers keep the running
+    // gesture; they are tracked only so their release cannot end it early.
+    if (decision.action === 'pinch') { if (!pinch.current) beginPinch(e.pointerId); return true }
     actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked,
       decision.reason === 'palm' ? ActionReason.superseded : ActionReason.wrongOwner)
     return true
   }
-  /** Removes a finger contact. A finger that belonged to a two finger gesture
-   * never commits a stroke on release. */
+  function beginPinch(pointerId: number) {
+    // A pinch owns the camera. Neither a half-drawn finger stroke nor a palm
+    // drag may commit from it; a mouse stroke is left to the mouse.
+    if (pointerKind(pencil.current?.pointerType) === 'touch') cancelPencil(true, ActionReason.superseded)
+    const owner = drag.current
+    if (owner && touchContacts.current!.has(owner.pointerId)) cancelCapturedDrag(owner, ActionReason.superseded)
+    flushView()
+    const pair = touchContacts.current!.pair(), ids = touchContacts.current!.ids()
+    if (!pair || !ids) return
+    pinch.current = { ids, from: pair, base: pendingBase() }
+    try { host.current?.setPointerCapture(pointerId) }
+    catch { /* A pointer that already left the surface is cleaned up by its up/cancel. */ }
+  }
+  /** Returns true when this finger move drove the pinch camera. */
+  function gesturePointerMove(e: React.PointerEvent): boolean {
+    const contacts = touchContacts.current!
+    if (!contacts.has(e.pointerId)) return false
+    contacts.move(e.pointerId, { x: e.clientX, y: e.clientY })
+    const gesture = pinch.current
+    if (!gesture || !gesture.ids.includes(e.pointerId)) return false
+    const pair = contacts.pair()
+    if (!pair) return false
+    const next = pinchCamera(gesture.base, gesture.from, pair)
+    if (next.zoom !== editor.effectiveView().zoom) {
+      const anchor = pairCentroid(pair)
+      overviewAnchor.current = { x: (anchor.x - next.x) / next.zoom, y: (anchor.y - next.y) / next.zoom }
+    }
+    scheduleView(next)
+    return true
+  }
+  /** Remove a finger contact. A pinch that loses one of its pair continues with
+   * the remaining fingers from their current positions, and ends once fewer
+   * than two are down. */
   function gesturePointerEnd(pointerId: number): boolean {
     const contacts = touchContacts.current!
-    return contacts.remove(pointerId)
+    if (!contacts.has(pointerId)) return false
+    contacts.remove(pointerId)
+    const gesture = pinch.current
+    if (!gesture || !gesture.ids.includes(pointerId)) return false
+    flushView()
+    const pair = contacts.pair(), ids = contacts.ids()
+    pinch.current = pair && ids ? { ids, from: pair, base: pendingBase() } : null
+    return true
   }
   function start(
     e: React.PointerEvent,
@@ -4430,7 +4477,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   function end(e: CanvasPointerInput) {
     if (pointerKind(e.pointerType) === 'pen') penPriority.current!.note('pen', pointerTime(e))
-    gesturePointerEnd(e.pointerId)
+    // A finger that belonged to a pinch never commits a stroke on release.
+    if (gesturePointerEnd(e.pointerId)) return
     return actionTrace.cpu.run(CpuStage.pointerUp, () => endImpl(e), drag.current?.actionToken)
   }
   function endImpl(e: CanvasPointerInput) {

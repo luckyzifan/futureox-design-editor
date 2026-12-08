@@ -1,5 +1,19 @@
 import { describe, expect, test } from 'vitest'
-import { PEN_PRIORITY_WINDOW_MS, PenPriority, TouchContacts, decidePointerDown, pointerKind } from './pointer-gestures'
+import { MAX_CANVAS_ZOOM, zoomAt } from './canvas-camera'
+import {
+  MIN_PINCH_DISTANCE_PX,
+  PEN_PRIORITY_WINDOW_MS,
+  PenPriority,
+  TouchContacts,
+  decidePointerDown,
+  pairCentroid,
+  pairDistance,
+  pinchCamera,
+  pointerKind,
+} from './pointer-gestures'
+
+const base = { x: 40, y: -12, zoom: 1 }
+const pair = (ax: number, ay: number, bx: number, by: number) => [{ x: ax, y: ay }, { x: bx, y: by }] as const
 
 describe('pointerKind', () => {
   test('separates pen, touch, mouse and unknown pointers', () => {
@@ -124,5 +138,59 @@ describe('TouchContacts', () => {
     const start = contacts.pair()!
     contacts.move(1, { x: 100, y: 100 })
     expect(start).toEqual([{ x: 0, y: 0 }, { x: 10, y: 0 }])
+  })
+})
+
+describe('pinchCamera', () => {
+  test('derives scale and anchor from the finger midpoint', () => {
+    const from = pair(100, 100, 200, 100)
+    const to = pair(50, 100, 250, 100)
+    const next = pinchCamera(base, from, to)
+    expect(next.zoom).toBeCloseTo(2, 12)
+    // The world point under the midpoint stays under the midpoint.
+    const centroid = pairCentroid(from)
+    expect(pairCentroid(to)).toEqual(centroid)
+    const world = { x: (centroid.x - base.x) / base.zoom, y: (centroid.y - base.y) / base.zoom }
+    expect(world.x * next.zoom + next.x).toBeCloseTo(centroid.x, 9)
+    expect(world.y * next.zoom + next.y).toBeCloseTo(centroid.y, 9)
+  })
+
+  test('a moving midpoint pans without changing zoom', () => {
+    const from = pair(100, 100, 200, 100)
+    const to = pair(130, 140, 230, 140)
+    const next = pinchCamera(base, from, to)
+    expect(next.zoom).toBe(base.zoom)
+    expect(next.x).toBeCloseTo(base.x + 30, 12)
+    expect(next.y).toBeCloseTo(base.y + 40, 12)
+  })
+
+  test('reversing the gesture restores the captured camera exactly', () => {
+    const from = pair(120, 90, 260, 210)
+    const out = pinchCamera(base, from, pair(20, 10, 360, 300))
+    expect(out.zoom).toBeGreaterThan(base.zoom)
+    expect(pinchCamera(base, from, from)).toEqual(base)
+  })
+
+  test('uses the existing zoomAt clamp instead of its own limits', () => {
+    const from = pair(-30, 0, 30, 0)
+    const to = pair(-30_000, 0, 30_000, 0)
+    const next = pinchCamera(base, from, to)
+    expect(next).toEqual(zoomAt(base, base.zoom * 1_000, { x: 0, y: 0 }))
+    expect(next.zoom).toBe(MAX_CANVAS_ZOOM)
+  })
+
+  test('nearly touching fingers pan without exploding the scale', () => {
+    const from = pair(100, 100, 100 + MIN_PINCH_DISTANCE_PX - 1, 100)
+    const to = pair(100, 100, 190, 100)
+    const next = pinchCamera(base, from, to)
+    expect(next.zoom).toBe(base.zoom)
+    expect(Number.isFinite(next.x) && Number.isFinite(next.y)).toBe(true)
+  })
+
+  test('degenerate input never produces a non-finite camera', () => {
+    const from = pair(0, 0, 0, 0)
+    const next = pinchCamera(base, from, pair(Number.NaN, 0, 10, 10))
+    expect(next).toEqual(base)
+    expect(pairDistance(from)).toBe(0)
   })
 })

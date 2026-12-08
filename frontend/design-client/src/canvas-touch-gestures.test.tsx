@@ -135,3 +135,50 @@ test('a mouse still draws while the pen window is open', async () => {
   await act(async () => pointer('pointerup', 700, 500, { pointerType: 'mouse', pointerId: 1 }))
   expect(strokes()).toBe(2)
 })
+
+test('a second finger cancels the stroke and pinches the camera around the midpoint', async () => {
+  await render()
+  await act(async () => pointer('pointerdown', 400, 400, { pointerId: 11 }))
+  expect(editor.interactionActive).toBe(true)
+  await act(async () => pointer('pointerdown', 500, 400, { pointerId: 12, isPrimary: false }))
+  // The half-drawn finger stroke is retired when the gesture starts.
+  expect(editor.interactionActive).toBe(false)
+  const version = editor.state.version
+  await act(async () => {
+    pointer('pointermove', 350, 400, { pointerId: 11 })
+    pointer('pointermove', 550, 400, { pointerId: 12, isPrimary: false })
+  })
+  await flushFrames()
+  // Separation 100 -> 200 doubles the zoom; the anchor midpoint is unchanged.
+  expect(editor.state.view.zoom).toBeCloseTo(2, 9)
+  expect(editor.state.view.x + 450 * editor.state.view.zoom).toBeCloseTo(450, 9)
+  expect(editor.state.view.y + 400 * editor.state.view.zoom).toBeCloseTo(400, 9)
+  expect(editor.state.version).toBe(version)
+  // Releasing one finger ends the gesture without drawing or moving the view.
+  const pinched = { ...editor.state.view }
+  await act(async () => pointer('pointerup', 550, 400, { pointerId: 12, isPrimary: false }))
+  await act(async () => pointer('pointermove', 800, 600, { pointerId: 11 }))
+  await flushFrames()
+  expect(editor.state.view).toEqual(pinched)
+  await act(async () => pointer('pointerup', 800, 600, { pointerId: 11 }))
+  expect(strokes()).toBe(0)
+  expect(editor.interactionActive).toBe(false)
+})
+
+test('a two finger pan moves the camera without zooming or drawing', async () => {
+  await render('select')
+  await act(async () => pointer('pointerdown', 300, 300, { pointerId: 11 }))
+  await act(async () => pointer('pointerdown', 500, 400, { pointerId: 12, isPrimary: false }))
+  await act(async () => {
+    pointer('pointermove', 340, 350, { pointerId: 11 })
+    pointer('pointermove', 540, 450, { pointerId: 12, isPrimary: false })
+  })
+  await flushFrames()
+  expect(editor.state.view.zoom).toBeCloseTo(1, 12)
+  expect(editor.state.view.x).toBeCloseTo(40, 9)
+  expect(editor.state.view.y).toBeCloseTo(50, 9)
+  expect(strokes()).toBe(0)
+  await act(async () => pointer('pointerup', 540, 450, { pointerId: 12, isPrimary: false }))
+  await act(async () => pointer('pointerup', 340, 350, { pointerId: 11 }))
+  expect(editor.interactionActive).toBe(false)
+})
