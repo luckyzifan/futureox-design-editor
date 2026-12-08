@@ -3,8 +3,8 @@
  * missing tool raises a clear error instead of being skipped silently. Script
  * paths must come from fileURLToPath, never URL.pathname, which turns a Windows
  * drive path into a POSIX-looking "/D:/..." that spawn and Vite cannot open. */
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 
 /** Python 3 interpreter. Windows installers ship `python`; POSIX ships `python3`. */
 export function pythonCommand(
@@ -37,10 +37,13 @@ export function chromePath(
     env.PUPPETEER_EXECUTABLE_PATH,
     ...candidateChrome(env, platform),
   ].filter((value): value is string => !!value)
-  const found = candidates.find((candidate) => existsSync(candidate))
+  const found = candidates.find(candidate => {
+    try { return statSync(candidate, { throwIfNoEntry: false })?.isFile() === true }
+    catch { return false }
+  })
   if (!found)
     throw Error(
       `Chrome executable not found on ${platform}; set CHROME_PATH or PUPPETEER_EXECUTABLE_PATH (tried: ${candidates.join(', ') || 'no candidates'})`,
     )
-  return found
+  return resolve(found)
 }
