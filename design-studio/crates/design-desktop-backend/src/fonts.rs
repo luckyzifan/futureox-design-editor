@@ -31,6 +31,7 @@ const LIMITS: Limits = Limits {
 };
 /// Upper bound on registry values inspected per refresh. Registry data is host
 /// state, so it is read bounded exactly like directory listings.
+#[cfg(target_os = "windows")]
 const REGISTRY_VALUE_LIMIT: usize = 4096;
 const FONT_EXTENSIONS: [&str; 4] = ["ttf", "otf", "ttc", "otc"];
 
@@ -69,14 +70,17 @@ pub struct FontList {
     pub unavailable_directories: usize,
     /// Face bound this refresh stops at, so a `truncated` result is diagnosable
     /// instead of a bare boolean. Additive: older consumers ignore it.
+    #[cfg(any(target_os = "windows", test))]
     #[serde(default)]
     pub font_limit: usize,
     /// Faces that only the Windows font registry contributed, i.e. files no
     /// scanned directory reached.
+    #[cfg(any(target_os = "windows", test))]
     #[serde(default)]
     pub registry_fonts: usize,
     /// Font registry keys or values that could not be read (absent, denied, or
     /// not a string). Never fatal: directory scanning still runs.
+    #[cfg(any(target_os = "windows", test))]
     #[serde(default)]
     pub registry_unavailable: usize,
 }
@@ -100,6 +104,7 @@ pub struct FontCatalog {
     roots: Option<Vec<PathBuf>>,
     /// Host registry font files. `None` on platforms without one, and for
     /// test-only directory catalogs, so non-Windows behavior is unchanged.
+    #[cfg(any(target_os = "windows", test))]
     registry: Option<RegistrySource>,
     grants: Mutex<HashMap<String, Grant>>,
     limits: Limits,
@@ -294,6 +299,7 @@ fn windows_font_directory() -> PathBuf {
 /// `HKLM|HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`, whose value
 /// name is a display label such as `Arial (TrueType)`; only the data is used.
 #[derive(Debug, Default, Clone)]
+#[cfg(any(target_os = "windows", test))]
 pub(crate) struct RegistryFonts {
     pub values: Vec<String>,
     /// Enumeration stopped at [`REGISTRY_VALUE_LIMIT`].
@@ -305,12 +311,14 @@ pub(crate) struct RegistryFonts {
 
 /// Injection point for the registry read so enumeration stays testable without
 /// touching a live registry. Only host code supplies values.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) trait RegistryReader: Send + Sync {
     fn read(&self) -> RegistryFonts;
 }
 
 /// Host-owned registry source: the font directory relative names resolve
 /// against plus the reader itself.
+#[cfg(any(target_os = "windows", test))]
 struct RegistrySource {
     base: PathBuf,
     reader: Box<dyn RegistryReader>,
@@ -327,8 +335,9 @@ impl RegistryReader for WindowsRegistryReader {
 
         const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
         let mut read = RegistryFonts::default();
+        let mut inspected = 0;
         // 64-bit view by default; a redirected 32-bit view is not consulted.
-        for root in [HKLM, HKCU] {
+        'registry: for root in [HKLM, HKCU] {
             let key = match root.open_subkey(KEY) {
                 Ok(key) => key,
                 Err(_) => {
@@ -337,10 +346,11 @@ impl RegistryReader for WindowsRegistryReader {
                 }
             };
             for value in key.enum_values() {
-                if read.values.len() >= REGISTRY_VALUE_LIMIT {
+                if inspected == REGISTRY_VALUE_LIMIT {
                     read.truncated = true;
-                    break;
+                    break 'registry;
                 }
+                inspected += 1;
                 match value {
                     Ok((_, data)) => match String::from_reg_value(&data) {
                         Ok(text) => read.values.push(text),
@@ -363,13 +373,14 @@ fn system_registry_source() -> Option<RegistrySource> {
     })
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(test, not(target_os = "windows")))]
 fn system_registry_source() -> Option<RegistrySource> {
     None
 }
 
 /// Windows paths compare case-insensitively, so a registry file and the same
 /// scanned file must collapse onto one key.
+#[cfg(any(target_os = "windows", test))]
 fn font_file_key(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
@@ -382,6 +393,7 @@ fn font_file_key(path: &Path) -> String {
 /// A registry value is either a bare file name relative to the font directory
 /// or an absolute path / UNC share. Drive letters and UNC roots are detected by
 /// text so the rule does not depend on the compiling host.
+#[cfg(any(target_os = "windows", test))]
 fn rooted_font_path(value: &str) -> bool {
     let bytes = value.as_bytes();
     let drive = bytes.len() >= 3
@@ -394,7 +406,8 @@ fn rooted_font_path(value: &str) -> bool {
 /// Resolve one registry value to a candidate font file. Returns `None` for
 /// unsupported extensions and malformed data (DirectWrite-only labels such as
 /// Office cloud families resolve to a missing path later instead).
-fn resolve_registry_font(base: &Path, value: &str) -> Option<PathBuf> {
+#[cfg(any(target_os = "windows", test))]
+fn resolve_registry_font(base: &Path, value: &str) -> Option<(PathBuf, String)> {
     let value = value.trim();
     if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
         return None;
@@ -411,7 +424,7 @@ fn resolve_registry_font(base: &Path, value: &str) -> Option<PathBuf> {
         .to_ascii_lowercase();
     FONT_EXTENSIONS
         .contains(&extension.as_str())
-        .then_some(path)
+        .then_some((path, extension))
 }
 impl Default for FontCatalog {
     fn default() -> Self {
@@ -422,6 +435,7 @@ impl FontCatalog {
     pub fn system() -> Self {
         Self {
             roots: system_roots(),
+            #[cfg(any(target_os = "windows", test))]
             registry: system_registry_source(),
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
@@ -431,6 +445,7 @@ impl FontCatalog {
     pub fn for_directories(roots: Vec<PathBuf>) -> Self {
         Self {
             roots: Some(roots),
+            #[cfg(any(target_os = "windows", test))]
             registry: None,
             grants: Mutex::new(HashMap::new()),
             limits: LIMITS,
@@ -444,19 +459,12 @@ impl FontCatalog {
         source: &Path,
         file_path: &Path,
         file_len: u64,
+        extension: &str,
         output: &mut FontList,
         grants: &mut HashMap<String, Grant>,
         scanned_bytes: &mut usize,
     ) -> bool {
-        let extension = source
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !FONT_EXTENSIONS.contains(&extension.as_str()) {
-            return true;
-        }
-        let read_limit = if ["ttc", "otc"].contains(&extension.as_str()) {
+        let read_limit = if ["ttc", "otc"].contains(&extension) {
             font_collection::MAX_COLLECTION_BYTES
         } else {
             MAX_FONT_BYTES
@@ -535,6 +543,7 @@ impl FontCatalog {
 
     /// Merge host-registry font files after the directory scan. Bounded by the
     /// same limits, and a file a scan already reached is not listed twice.
+    #[cfg(any(target_os = "windows", test))]
     fn merge_registry(
         &self,
         output: &mut FontList,
@@ -557,7 +566,7 @@ impl FontCatalog {
                 return;
             }
             *entries += 1;
-            let Some(candidate) = resolve_registry_font(&registry.base, &value) else {
+            let Some((candidate, extension)) = resolve_registry_font(&registry.base, &value) else {
                 output.skipped_invalid += 1;
                 continue;
             };
@@ -579,7 +588,15 @@ impl FontCatalog {
                 }
             };
             let before = output.fonts.len();
-            if !self.ingest_file(&candidate, &path, file_len, output, grants, scanned_bytes) {
+            if !self.ingest_file(
+                &candidate,
+                &path,
+                file_len,
+                &extension,
+                output,
+                grants,
+                scanned_bytes,
+            ) {
                 return;
             }
             output.registry_fonts += output.fonts.len() - before;
@@ -588,6 +605,7 @@ impl FontCatalog {
     pub fn list(&self) -> Result<FontList> {
         let roots = self.roots.as_ref().ok_or_else(||error("FONT_PLATFORM_UNSUPPORTED", "System font discovery supports macOS, Windows and Linux font directories. Other platforms keep portable embedded fonts."))?;
         let mut output = FontList {
+            #[cfg(any(target_os = "windows", test))]
             font_limit: self.limits.fonts,
             ..FontList::default()
         };
@@ -704,6 +722,7 @@ impl FontCatalog {
                     &path,
                     &file_path,
                     file_len,
+                    &extension,
                     &mut output,
                     &mut grants,
                     &mut scanned_bytes,
@@ -712,6 +731,7 @@ impl FontCatalog {
                 }
             }
         }
+        #[cfg(any(target_os = "windows", test))]
         self.merge_registry(
             &mut output,
             &mut grants,
@@ -1206,7 +1226,7 @@ mod tests {
         let resolved = read
             .values
             .iter()
-            .filter_map(|value| resolve_registry_font(&base, value))
+            .filter_map(|value| resolve_registry_font(&base, value).map(|(path, _)| path))
             .filter(|path| path.is_file())
             .count();
         eprintln!(
