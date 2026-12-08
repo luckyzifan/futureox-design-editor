@@ -9,6 +9,30 @@ export function isStaleOverrideWarning(message: string): boolean {
   return MISSING_SWAP.test(message) || STALE_OVERRIDE_DETAIL.test(message) || STALE_OVERRIDE_SUMMARY.test(message)
 }
 
+const ROUTINE_COMPATIBILITY_WARNINGS = [
+  'Sketch: native-blur-portable-kernel',
+  'Sketch: legacy-mixed-flex-constraints-require-native-resize',
+  'Sketch: modern-layout-untranslated-fields-retained',
+  'Sketch: shapepath-point-corner-radius-not-modeled',
+  'Sketch: operand boolean flags remain source metadata',
+  'Sketch: zero-sized layers use a minimum selection box',
+  'Sketch: fonts without embedded resources use the default font',
+  '部分 FIG 导出预设选项超出支持范围',
+]
+
+/** Routine internal format/metadata diagnostics should stay out of the user's way
+ * on normal file open (Figma/Sketch parity). Only actionable loss, clipping, or
+ * missing-reference notices surface in the floating canvas banner. */
+export function isActionableImportWarning(message: string): boolean {
+  const trimmed = message.trim()
+  if (!trimmed) return false
+  return !ROUTINE_COMPATIBILITY_WARNINGS.some(prefix => trimmed.startsWith(prefix))
+}
+
+export function actionableImportWarnings(warnings: readonly string[]): string[] {
+  return warnings.filter(isActionableImportWarning)
+}
+
 export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN'): string {
   if (message.startsWith('Sketch: Some OpenType settings could not be applied.')) return locale==='en' ? message
     : '部分 OpenType 特性无法应用。文字、区段和字体保持不变时，导出 .sketch 可保留原始开关。'

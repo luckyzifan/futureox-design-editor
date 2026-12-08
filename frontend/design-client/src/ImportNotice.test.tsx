@@ -3,7 +3,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { ImportNotice, importWarningText, isStaleOverrideWarning } from './ImportNotice'
+import { ImportNotice, actionableImportWarnings, importWarningText, isActionableImportWarning, isStaleOverrideWarning } from './ImportNotice'
 import { interfacePreference } from './interface-preference'
 
 let dom: JSDOM
@@ -80,4 +80,24 @@ test('a missing nested replacement retains its identifier and shows the fallback
   expect(translated).toContain(id)
   expect(translated).toContain('原组件')
   expect(translated).toContain('保留')
+})
+
+test('routine internal format diagnostics stay quiet while actionable warnings remain visible', () => {
+  const routine = [
+    'Sketch: native-blur-portable-kernel;native-pixels-not-identical',
+    'Sketch: legacy-mixed-flex-constraints-require-native-resize',
+    'Sketch: modern-layout-untranslated-fields-retained',
+    'Sketch: shapepath-point-corner-radius-not-modeled',
+    'Sketch: operand boolean flags remain source metadata; executable boolean groups use the shared vector model.',
+    'Sketch: zero-sized layers use a minimum selection box; source dimensions remain in metadata.',
+    'Sketch: fonts without embedded resources use the default font; source font names remain in metadata.',
+    '部分 FIG 导出预设选项超出支持范围',
+  ]
+  for (const warning of routine) expect(isActionableImportWarning(warning)).toBe(false)
+  const actionable = [
+    'Sketch extended RGB fills preserve source color space',
+    'Sketch nested replacement 334AB8D7-4536-479D-A3F4-64376E65BC45 is missing. The original symbol is used and the override retained for export.',
+    '字体 Whyte 尚需匹配，已保留文字内容',
+  ]
+  expect(actionableImportWarnings([...routine, ...actionable])).toEqual(actionable)
 })

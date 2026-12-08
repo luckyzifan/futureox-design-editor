@@ -71,3 +71,13 @@ test('active document opening overlay suppresses the floating source status card
  expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).not.toContain('source-status-card')
  expect(renderToStaticMarkup(<SourceDocumentStatus source={{...source,error:'读取失败'}}/>)).toContain('role="alert"')
 })
+
+test('routine internal Sketch compatibility diagnostics do not pop up a floating compatibility card',()=>{
+ const source={error:'',notice:'',busy:false,warnings:[
+  'Sketch: native-blur-portable-kernel;native-pixels-not-identical',
+  'Sketch: fonts without embedded resources use the default font; source font names remain in metadata.',
+ ]} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={source}/>)).toBe('')
+ const withActionable={...source,warnings:[...source.warnings,'Sketch extended RGB fills']} as unknown as SourceWorkspace
+ expect(renderToStaticMarkup(<SourceDocumentStatus source={withActionable}/>)).toContain('source-compatibility-card')
+})

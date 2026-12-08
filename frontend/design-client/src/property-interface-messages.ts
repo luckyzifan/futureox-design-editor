@@ -314,6 +314,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "视图缩放": "Zoom",
   "画面": "Picture",
   "低分辨率预览": "Low-resolution preview",
+  "正在精修…": "Refining…",
   "清晰": "Sharp",
   "预览底色": "Preview background",
   "双击左侧素材进入原始图层。精修完整画板后，画面换成清晰的原始像素。": "Double-click a material to edit its original layers. Refine the full board to replace this with the sharp original pixels.",

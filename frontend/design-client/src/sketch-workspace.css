@@ -524,8 +524,8 @@
   .settings-card button:not(.primary), .settings-footer button:not(.primary) { background-color: var(--workspace-hover); }
 }
 
-/* Keep the resting artwork unobstructed. Progress and failures stay visible. */
-.editor-shell[data-ui-mode=sketch] .canvas-workspace:has([data-detail-ready=true]) .kernel-status:not(.error) {
+/* Keep the canvas unobstructed like Sketch & Figma mode. Only errors remain visible. */
+.editor-shell[data-ui-mode=sketch] .canvas-workspace .kernel-status:not(.error) {
   opacity: 0;
   pointer-events: none !important;
 }

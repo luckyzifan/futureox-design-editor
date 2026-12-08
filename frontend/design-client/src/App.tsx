@@ -111,7 +111,7 @@ import { CloudWorkspace, type CloudWorkspaceStatus } from './cloud-workspace'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 import { DocumentHistoryDialog } from './DocumentHistoryDialog'
-import { ImportNotice } from './ImportNotice'
+import { ImportNotice, actionableImportWarnings } from './ImportNotice'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
@@ -605,8 +605,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
         const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
         if (opened) trace.result(ActionOutcome.observed)
-        if (opened && request.isLatest() && editor.state.doc.id === document.id && warnings.length) {
-          setImportReport({ documentId: document.id, warnings })
+        const actionable = actionableImportWarnings(warnings)
+        if (opened && request.isLatest() && editor.state.doc.id === document.id && actionable.length) {
+          setImportReport({ documentId: document.id, warnings: actionable })
           editor.notify('导入完成，可以继续编辑', { key: 'designImportComplete' })
         }
         return opened
@@ -635,7 +636,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const roots = diagnostic.run(ImportStage.commit, () => editor.appendDocument(document))
         if (editor.state.version !== revision) showImportedCanvas()
         trace.result(editor.state.version !== revision ? ActionOutcome.committed : ActionOutcome.unchanged)
-        setImportReport(imported.warnings.length ? { documentId: editor.state.doc.id, warnings: imported.warnings } : null)
+        const actionable = actionableImportWarnings(imported.warnings)
+        setImportReport(actionable.length ? { documentId: editor.state.doc.id, warnings: actionable } : null)
         editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length })
         return
       }
@@ -2294,7 +2296,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (!opened || !request.isCurrent()) return
           setLibraryGap(null)
           setHomeImportError('')
-          if (imported.warnings.length) setImportReport({ documentId: document.id, warnings: imported.warnings })
+          const actionable = actionableImportWarnings(imported.warnings)
+          if (actionable.length) setImportReport({ documentId: document.id, warnings: actionable })
           editor.notify('已按库中的真实 ID 补齐并打开')
         } catch (error) {
           settleOpening(openingToken, 'failed')
