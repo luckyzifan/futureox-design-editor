@@ -11,13 +11,16 @@ export function compositeRasterQuad(p: TilePlacement, clip: Box, width: number, 
   const sx = w / width, sy = h / height
   // Equivalent edges calculated by neighbouring tiles can differ in the last
   // double bit. Canonicalize that noise before assigning a pixel centre.
-  const edge = (value: number, scale: number) => Math.ceil(value * scale - 0.5 - 1e-7)
-  const x = Math.max(0, edge(clip.left, sx)), y = Math.max(0, edge(clip.top, sy))
-  const right = Math.min(w, edge(clip.right, sx)), bottom = Math.min(h, edge(clip.bottom, sy))
+  const edge = (value: number) => Math.ceil(value * dpr - 0.5 - 1e-7)
+  const x = Math.max(0, edge(clip.left)), y = Math.max(0, edge(clip.top))
+  const right = clip.right >= width ? w : Math.min(w, edge(clip.right))
+  const bottom = clip.bottom >= height ? h : Math.min(h, edge(clip.bottom))
   if (right <= x || bottom <= y) return null
-  const left = x / sx, top = y / sy, pw = (right - x) / sx, ph = (bottom - y) / sy
+  // The quad projects through a rounded backing store. Sample its source at
+  // the original camera DPR so rounding cannot rescale every texel in view.
+  const left = x / dpr, top = y / dpr, pw = (right - x) / dpr, ph = (bottom - y) / dpr
   return { x, y, width: right - x, height: bottom - y,
-    box: [left, top, pw, ph] as const,
+    box: [x / sx, y / sy, (right - x) / sx, (bottom - y) / sy] as const,
     uv: [(left - p.left) / p.width, (top - p.top) / p.height, pw / p.width, ph / p.height] as const }
 }
 export function compositePlacement(item: { tile: RasterTile; placement?: TilePlacement }, view: CanvasCamera): TilePlacement {

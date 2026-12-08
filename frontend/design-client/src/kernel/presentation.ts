@@ -101,6 +101,14 @@ export function surfaceMetrics(
     cssHeight: pixelHeight / ratio,
   }
 }
+/** Keep a rounded backing store physically 1:1 inside its clipped viewport. */
+export function rasterCanvasCssSize(width: number, height: number, ratio: number) {
+  return {
+    width: Math.max(1, Math.ceil(width * ratio)) / ratio,
+    height: Math.max(1, Math.ceil(height * ratio)) / ratio,
+  }
+}
+
 export function frameTransform(view: CanvasCamera, frame: CanvasCamera) {
   const scale = view.zoom / frame.zoom
   return { x: view.x - frame.x * scale, y: view.y - frame.y * scale, scale }
