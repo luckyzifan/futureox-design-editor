@@ -69,7 +69,7 @@ import { gradient_blur_composite_uniforms, sketch_blur_plate_filter, sketch_blur
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
 import { RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
-import { sceneIndex, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
+import { sceneIndex, sceneParents, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
 import type {
   Driver,
   GpuAdmissionDiagnostic,
@@ -104,20 +104,15 @@ export function computeSuffixRequired(
   if (!w || !Object.values(w).every(Number.isFinite) || w.w <= 0 || w.h <= 0) return undefined
   if (scope.passthrough || scope.mask || scope.maskId || scope.effects.some(e => e.visible)) return undefined
   // Verify no ancestor of scope has effects, passthrough, masks, or following siblings.
+  const parents = sceneParents(scene)
   let cur = scope.id, depth = 0
   while (!scene.roots.includes(cur)) {
     if (++depth > 8) return undefined
-    let parent: GpuNode | undefined
-    for (const candidate of Object.values(scene.nodes)) {
-      const idx = candidate.children.indexOf(cur)
-      if (idx >= 0) {
-        if (idx !== candidate.children.length - 1) return undefined
-        parent = candidate
-        break
-      }
-    }
-    if (!parent || parent.passthrough || parent.mask || parent.maskId ||
-        parent.effects.some(e => e.visible)) return undefined
+    const parentId = parents.get(cur)
+    const parent = parentId !== undefined ? scene.nodes[parentId] : undefined
+    const idx = parent ? parent.children.indexOf(cur) : -1
+    if (!parent || idx !== parent.children.length - 1 || parent.passthrough ||
+        parent.mask || parent.maskId || parent.effects.some(e => e.visible)) return undefined
     cur = parent.id
   }
   if (scene.roots[scene.roots.length - 1] !== cur) return undefined

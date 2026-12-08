@@ -491,7 +491,7 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
+export const Canvas = React.memo(function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
   sketchPrototype?: boolean
   editor: Editor; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
@@ -6331,4 +6331,4 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <MemoizedViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
     </div>
   )
-}
+})

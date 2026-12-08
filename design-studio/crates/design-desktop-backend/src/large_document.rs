@@ -834,16 +834,12 @@ impl Sessions {
                             .transpose()?,
                     );
                 }
-                let mut undo = s.undo.clone();
-                let mut redo = s.redo.clone();
-                if method == "large.undo" {
-                    undo.pop();
-                    redo.push(s.state.clone());
+                let transition = if method == "large.undo" {
+                    HistoryTransition::Undo
                 } else {
-                    redo.pop();
-                    undo.push(s.state.clone());
-                }
-                let value = commit(s, next, undo, redo, None, cancel)?;
+                    HistoryTransition::Redo
+                };
+                let value = commit(s, next, transition, None, cancel)?;
                 for (part, index) in s.parts.iter_mut().zip(indices) {
                     if let Some(index) = index {
                         part.index = index;
@@ -1072,18 +1068,7 @@ fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value
         index.entries[n].name = name.chars().take(160).collect();
     }
     index.refresh_navigation();
-    let mut undo = s.undo.clone();
-    undo.push(s.state.clone());
-    while undo.len() > HISTORY_LIMIT
-        || undo
-            .iter()
-            .map(State::retained_bytes)
-            .sum::<usize>()
-            > HISTORY_BYTES
-    {
-        undo.remove(0);
-    }
-    commit(s, next, undo, Vec::new(), Some((p, index)), cancel)
+    commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)
 }
 fn adjusted_index(
     s: &Session,
@@ -1137,11 +1122,30 @@ fn rebuild_index(
     DiskIndex::build(reader, s.max_expanded_bytes, &s.directory)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum HistoryTransition {
+    PushEdit,
+    Undo,
+    Redo,
+}
+
+enum HistoryRollback {
+    PushEdit {
+        evicted_undo: Vec<State>,
+        previous_redo: Vec<State>,
+    },
+    Undo {
+        popped_undo: Option<State>,
+    },
+    Redo {
+        popped_redo: Option<State>,
+    },
+}
+
 fn commit(
     s: &mut Session,
     mut next: State,
-    undo: Vec<State>,
-    redo: Vec<State>,
+    transition: HistoryTransition,
     index: Option<(usize, DiskIndex)>,
     cancel: &AtomicBool,
 ) -> Result<Value> {
@@ -1200,15 +1204,67 @@ fn commit(
     for (p, _, additions) in &written {
         s.parts[*p].additions.extend(additions.iter().cloned());
     }
+    // Transfer ownership between `s.state`, `s.undo`, and `s.redo` without cloning
+    // up to 32 piece-table states, retaining only the moved items for atomic rollback.
     let previous = std::mem::replace(&mut s.state, next);
-    let old_undo = std::mem::replace(&mut s.undo, undo);
-    let old_redo = std::mem::replace(&mut s.redo, redo);
+    let rollback = match transition {
+        HistoryTransition::PushEdit => {
+            s.undo.push(previous);
+            let mut total_bytes: usize = s.undo.iter().map(State::retained_bytes).sum();
+            let mut evicted_undo = Vec::new();
+            while s.undo.len() > HISTORY_LIMIT || total_bytes > HISTORY_BYTES {
+                let removed = s.undo.remove(0);
+                total_bytes = total_bytes.saturating_sub(removed.retained_bytes());
+                evicted_undo.push(removed);
+            }
+            let previous_redo = std::mem::take(&mut s.redo);
+            HistoryRollback::PushEdit {
+                evicted_undo,
+                previous_redo,
+            }
+        }
+        HistoryTransition::Undo => {
+            let popped_undo = s.undo.pop();
+            s.redo.push(previous);
+            HistoryRollback::Undo { popped_undo }
+        }
+        HistoryTransition::Redo => {
+            let popped_redo = s.redo.pop();
+            s.undo.push(previous);
+            HistoryRollback::Redo { popped_redo }
+        }
+    };
     s.revision += 1;
     let result = persist(s);
     if let Err(error) = result {
-        s.state = previous;
-        s.undo = old_undo;
-        s.redo = old_redo;
+        match rollback {
+            HistoryRollback::PushEdit {
+                mut evicted_undo,
+                previous_redo,
+            } => {
+                let restored_state = s.undo.pop().expect("pushed edit state");
+                if !evicted_undo.is_empty() {
+                    evicted_undo.append(&mut s.undo);
+                    s.undo = evicted_undo;
+                }
+                s.redo = previous_redo;
+                s.state = restored_state;
+            }
+            HistoryRollback::Undo { popped_undo } => {
+                let restored_state = s.redo.pop().expect("pushed redo state");
+                if let Some(u) = popped_undo {
+                    s.undo.push(u);
+                }
+                s.state = restored_state;
+            }
+            HistoryRollback::Redo { popped_redo } => {
+                let restored_state = s.undo.pop().expect("pushed undo state");
+                if let Some(r) = popped_redo {
+                    s.redo.push(r);
+                }
+                s.state = restored_state;
+            }
+        }
         s.revision -= 1;
         for (p, start, additions) in &written {
             let retained = s.parts[*p].additions.len() - additions.len();

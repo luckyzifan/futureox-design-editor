@@ -95,7 +95,9 @@ where
             let md_lut = MultidimensionalLut::new(self.grid_size, 3, self.output_inks);
 
             for (src, dst) in src
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .zip(dst.chunks_exact_mut(self.dst_layout.channels()))
             {
                 tetra_3i_to_any_vec(
@@ -136,10 +138,10 @@ where
     f32: AsPrimitive<T>,
 {
     fn to_output(&self, src: &mut [f32], dst: &mut [T]) -> Result<(), CmsError> {
-        if src.len() % 3 != 0 {
+        if !src.len().is_multiple_of(3) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
-        if dst.len() % self.output_inks != 0 {
+        if !dst.len().is_multiple_of(self.output_inks) {
             return Err(CmsError::LaneMultipleOfChannels);
         }
 

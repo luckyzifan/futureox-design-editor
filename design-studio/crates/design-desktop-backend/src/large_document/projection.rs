@@ -1334,12 +1334,7 @@ pub(super) fn commit_canvas(
         return Err(issue("Source canvas identity is ambiguous; reload the source before saving"));
     }
     let next_key = format!("{p}:{}", roots[0]);
-    let mut undo = s.undo.clone();
-    undo.push(s.state.clone());
-    if undo.len() > HISTORY_LIMIT {
-        undo.remove(0);
-    }
-    let mut value = commit(s, next, undo, Vec::new(), Some((p, index)), cancel)?;
+    let mut value = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
     value["key"] = json!(next_key);
     s.projection = Some(Projection {
         key: next_key,

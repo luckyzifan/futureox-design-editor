@@ -57,10 +57,72 @@ pub struct AgentCore {
     inner: Arc<Inner>,
 }
 
+const MAX_SESSIONS: usize = 256;
+
+#[derive(Default)]
+struct BoundedSessions {
+    entries: HashMap<String, Vec<TurnItem>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl BoundedSessions {
+    fn get(&self, id: &str) -> Option<&Vec<TurnItem>> {
+        self.entries.get(id)
+    }
+
+    fn insert(&mut self, id: String, items: Vec<TurnItem>) {
+        if self.entries.contains_key(&id) {
+            self.order.retain(|existing| existing != &id);
+        } else if self.entries.len() >= MAX_SESSIONS {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        }
+        self.order.push_back(id.clone());
+        self.entries.insert(id, items);
+    }
+}
+
+struct CancelGuard {
+    cancels: Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+    session_id: String,
+    token: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CancelGuard {
+    fn register(
+        cancels: &Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
+        session_id: String,
+        token: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        if let Ok(mut map) = cancels.lock() {
+            map.insert(session_id.clone(), Arc::clone(&token));
+        }
+        Self {
+            cancels: Arc::clone(cancels),
+            session_id,
+            token,
+        }
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.cancels.lock() {
+            if map
+                .get(&self.session_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.token))
+            {
+                map.remove(&self.session_id);
+            }
+        }
+    }
+}
+
 struct Inner {
     providers: RwLock<ProviderSet>,
-    sessions: RwLock<HashMap<String, Vec<TurnItem>>>,
-    cancels: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    sessions: RwLock<BoundedSessions>,
+    cancels: Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     config: RwLock<GatewayConfig>,
     cooldowns: Arc<RwLock<CooldownTracker>>,
     usage: Arc<RwLock<UsageLedger>>,
@@ -154,8 +216,8 @@ impl AgentCore {
         Self {
             inner: Arc::new(Inner {
                 providers: RwLock::new(set),
-                sessions: RwLock::new(HashMap::new()),
-                cancels: RwLock::new(HashMap::new()),
+                sessions: RwLock::new(BoundedSessions::default()),
+                cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 config: RwLock::new(GatewayConfig::default()),
                 cooldowns: Arc::new(RwLock::new(CooldownTracker::default())),
                 usage: Arc::new(RwLock::new(UsageLedger::default())),
@@ -215,10 +277,8 @@ impl AgentCore {
                 .join("\n")
         };
         let cancel = turn::new_cancel();
-        self.inner.cancels.write().await.insert(request.session_id.clone(), Arc::clone(&cancel));
-        let outcome = run_turn(&self.inner.http, &provider, &request.message, &earlier, &request.context, &prior, &cancel, request.use_local_rules).await;
-        self.inner.cancels.write().await.remove(&request.session_id);
-        let outcome = outcome?;
+        let _cancel_guard = CancelGuard::register(&self.inner.cancels, request.session_id.clone(), Arc::clone(&cancel));
+        let outcome = run_turn(&self.inner.http, &provider, &request.message, &earlier, &request.context, &prior, &cancel, request.use_local_rules).await?;
         let new_items = outcome.items[prior.len()..].to_vec();
         let stored = compact::compact_session(outcome.items);
         self.inner.sessions.write().await.insert(request.session_id.clone(), stored);
@@ -239,8 +299,10 @@ impl AgentCore {
     }
 
     pub async fn cancel(&self, session_id: &str) {
-        if let Some(flag) = self.inner.cancels.read().await.get(session_id) {
-            flag.store(true, Ordering::Relaxed);
+        if let Ok(map) = self.inner.cancels.lock() {
+            if let Some(flag) = map.get(session_id) {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -303,15 +365,14 @@ async fn chat_stream_handler(
         return Err(ApiError("no active provider".into()));
     }
     let cancel = turn::new_cancel();
-    let session_id = request.session_id.clone();
-    core.inner.cancels.write().await.insert(session_id.clone(), Arc::clone(&cancel));
+    let cancel_guard = CancelGuard::register(&core.inner.cancels, request.session_id.clone(), Arc::clone(&cancel));
     let (tx, rx) = mpsc::channel(64);
     let http = core.inner.stream_http.clone();
     let cooldowns = Arc::clone(&core.inner.cooldowns);
     let usage = Arc::clone(&core.inner.usage);
     let salt = core.inner.privacy_salt;
-    let core_cleanup = core.clone();
     tokio::spawn(async move {
+        let _cancel_guard = cancel_guard;
         stream::run_routed_stream_step(
             http,
             candidates,
@@ -326,7 +387,6 @@ async fn chat_stream_handler(
             tx,
         )
         .await;
-        core_cleanup.inner.cancels.write().await.remove(&session_id);
     });
     Ok(Sse::new(SseChannelStream::new(rx))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))

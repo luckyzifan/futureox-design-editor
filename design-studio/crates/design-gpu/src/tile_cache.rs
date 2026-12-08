@@ -423,7 +423,8 @@ fn curves_bits(scene: &GpuScene, node: &GpuNode) -> Vec<u8> {
 /// Exact preimage witness for [`node_key`]: every JSON serializer event, then
 /// the same curve words `node_key` hashes. Byte equality is the only proof
 /// that the previously hashed JSON and curve words are unchanged.
-fn write_exact_witness(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) -> Result<(), String> {
+/// Returns the byte offset where the curve words start inside `out`.
+fn write_exact_witness(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) -> Result<usize, String> {
     out.extend_from_slice(b"exact-node-v1");
     let serde_at = out.len();
     out.extend_from_slice(&0u64.to_le_bytes());
@@ -433,19 +434,24 @@ fn write_exact_witness(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) -> R
     out[serde_at..serde_at + 8].copy_from_slice(&serde_len.to_le_bytes());
     let curve_at = out.len();
     out.extend_from_slice(&0u64.to_le_bytes());
+    let curve_bytes_start = out.len();
     write_curve_bits(out, scene, node);
     let curve_len =
         u64::try_from(out.len() - curve_at - 8).map_err(|_| "Exact witness overflow")?;
     out[curve_at..curve_at + 8].copy_from_slice(&curve_len.to_le_bytes());
-    Ok(())
+    Ok(curve_bytes_start)
+}
+
+fn node_key_with_curves(n: &GpuNode, curves: &[u8]) -> Result<Key, String> {
+    let json = serde_json::to_string(n).map_err(|e| e.to_string())?;
+    Ok(digest(&[json.as_bytes(), curves]))
 }
 
 /// Per-node content fingerprint: the serialized GPU command node plus the
 /// exact analytic curve segments it references.
 fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
-    let json = serde_json::to_string(n).map_err(|e| e.to_string())?;
     let curves = curves_bits(scene, n);
-    Ok(digest(&[json.as_bytes(), &curves]))
+    node_key_with_curves(n, &curves)
 }
 
 /// Influence rectangle per node: where edits to this node can change pixels.
@@ -873,10 +879,10 @@ impl TileCache {
     ) -> Result<Key, String> {
         let mut scratch = std::mem::take(&mut self.witness_scratch);
         scratch.clear();
-        if write_exact_witness(&mut scratch, scene, node).is_err() {
+        let Ok(curve_bytes_start) = write_exact_witness(&mut scratch, scene, node) else {
             self.witness_scratch = scratch;
             return node_key(scene, node);
-        }
+        };
         if self
             .fingerprints
             .get(id)
@@ -888,7 +894,7 @@ impl TileCache {
             self.witness_scratch = scratch;
             return Ok(key);
         }
-        let key = node_key(scene, node)?;
+        let key = node_key_with_curves(node, &scratch[curve_bytes_start..])?;
         self.witness_scratch = scratch;
         self.remember(id, key);
         Ok(key)
