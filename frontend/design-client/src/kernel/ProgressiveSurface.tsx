@@ -9,7 +9,7 @@ import { shouldUseExactCpuFallback } from './cpu-fallback'
 import { renderFailureFields } from './render-failure-telemetry'
 import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmFigCanvas } from './fig-canvas-warmup'
@@ -426,9 +426,9 @@ export function ProgressiveSurfaceImpl(
     props.interaction.document===doc&&!!props.interaction.control.current?.blocksCanvasRefinement?.(doc,props.interaction.selection,view)
   const capability = useDisplayCapability()
   const [rejectedDisplay, setRejectedDisplay] = useState<{ capability: string; reason: string }>()
-  const displayFallback = rejectedDisplay?.capability === capability ? rejectedDisplay.reason : undefined
-  const rejectDisplay = useCallback((error: FloatDisplayError) => {
-    setRejectedDisplay(previous => previous?.capability === capability ? previous
+  const displayFallback = rejectedDisplay && rejectedDisplay.capability === capability ? rejectedDisplay.reason : undefined
+  const rejectDisplay = useMemo(() => (error: FloatDisplayError) => {
+    setRejectedDisplay(previous => previous && previous.capability === capability ? previous
       : { capability, reason: floatDisplayFailureReason(error) })
   }, [capability])
   // HDR presentation follows the pinned host policy (default off). Managed
