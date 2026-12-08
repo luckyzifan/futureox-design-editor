@@ -62,7 +62,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
-import { gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
+import { applyWindowsShaderCacheFeatures, gpuPreferenceSwitches, selectGpuColdStartFallbackMs, selectGpuPreference, selectNativeRenderTimeoutMs } from './gpu-preference.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -104,6 +104,7 @@ if (cpuOnly) {
 } else {
   for (const name of gpuPreferenceSwitches(gpuPreference)) app.commandLine.appendSwitch(name)
 }
+applyWindowsShaderCacheFeatures(app.commandLine, process.env.CORE_GPU_SHADER_CACHE_LIMITS, { platform: process.platform, cpuOnly })
 const applicationName = app.isPackaged ? app.getName() : desktopProductName(process.platform)
 app.setName(applicationName)
 // Windows taskbar identity. It is set before any window exists so the first
