@@ -2502,6 +2502,18 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-kinds button:disabled { opacity: .35; }
 .property-color-area { position: relative; height: 148px; border-radius: 8px; touch-action: none; cursor: crosshair; }
 .property-color-area > i { position: absolute; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #0008; transform: translate(-50%, -50%); pointer-events: none; }
+.property-color-area > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.property-color-area > svg polyline { fill: none; stroke: #fff; stroke-width: 1.25; vector-effect: non-scaling-stroke; filter: drop-shadow(0 0 1px #000); }
+.property-color-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.property-color-tools label { display: flex; align-items: center; gap: 4px; }
+.property-color-tools select { width: auto; }
+.property-color-contrast { margin: 0; font-size: 11px; }
+.property-color-contrast[data-grade="不足"] { color: #8a4b00; }
+.color-gamut-badge { flex: none; height: 16px; padding: 0 4px; border-radius: 4px; font-size: 9px; font-weight: 650; letter-spacing: .02em; line-height: 16px; background: #e7f3ff; color: #0b5cab; }
+.color-gamut-badge[data-gamut="hdr"] { background: #f3e8ff; color: #5b21b6; }
+.color-gamut-badge[data-out-of-srgb] { background: #fff1e0; color: #8a4b00; }
+.color-space-choice { display: grid; gap: 8px; margin-top: 8px; }
+.color-space-choice p { margin: 0; }
 .property-color-sliders { display: grid; grid-template-columns: 24px 1fr; gap: 8px; align-items: center; }
 .property-color-sliders > div { display: grid; gap: 8px; }
 .property-color-dropper { width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #333; padding: 0; }

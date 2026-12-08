@@ -32,8 +32,8 @@ import { beginGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
-import { nearestStopIndex, normalizePaintHex } from './color-field'
-import { validColor } from './color'
+import { commitPaintReadout, nearestStopIndex, paintReadout } from './color-field'
+import { colorSpaceName, validColor } from './color'
 import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
 import type { PaintColorTarget } from './property-preview'
@@ -200,7 +200,7 @@ function PaintEditor({
   latestPaint.current = p
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; videoRead.current?.abort() } }, [])
   useEffect(() => { setStopAt(index => Math.min(index, Math.max(0, p.stops.length - 1))) }, [p.stops.length])
-  const hex = p.color.startsWith('#') ? p.color.slice(1).toUpperCase() : tr('扩展颜色')
+  const hex = paintReadout(p.color)
   const changeKind = (next: Paint['kind'] | 'none', patch?: { color: string; opacity: number }) => {
     const base = { ...latestPaint.current, ...patch }
     if (next === 'none') onChange({ ...base, visible: false })
@@ -287,10 +287,7 @@ function PaintEditor({
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
   const inline = !!target && !!editor?.canEditSolidFill(target)
-  const displayInlineColor = (value: string) => {
-    const parsed = normalizePaintHex(value.trim())
-    return /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(parsed) ? parsed.slice(1).toUpperCase() : parsed
-  }
+  const displayInlineColor = (value: string) => commitPaintReadout(value, latestPaint.current.color, editor?.state.doc.colorManagement?.documentSpace)
   const decimalOpacity = /^(?:\d+(?:\.\d*)?|\.\d+)$/
   const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
     if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
@@ -316,10 +313,10 @@ function PaintEditor({
             <DraftInput className="paint-inline-color"
               aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
               diagnosticFamily={InputFamily.color}
-              value={displayInlineColor(p.color)} normalize={displayInlineColor}
-              validate={value => validColor(normalizePaintHex(value), !!editor?.authoredDocument.colorManagement)}
+              value={paintReadout(p.color)} normalize={displayInlineColor}
+              validate={value => validColor(value, !!editor?.authoredDocument.colorManagement)}
               onFocus={event => event.currentTarget.select()} spellCheck={false}
-              onCommit={value => updateInline({ color: normalizePaintHex(value) })} />
+              onCommit={value => updateInline({ color: value })} />
             <span className="paint-inline-alpha">
               <DraftInput
                 aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}
@@ -335,7 +332,7 @@ function PaintEditor({
               <span aria-hidden="true">%</span>
             </span>
           </> : <>
-            <span className="paint-hex">{hex}</span>
+            <span className="paint-hex" title={p.color}>{hex}</span>
             <SolidFillColorInput target={target} label={tr('填充不透明度')} value={formatPercent(p.opacity * 100)} opacity kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
           </>}
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
@@ -706,7 +703,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   if (!n) {
     const space = s.doc.colorManagement?.documentSpace
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
-    const profile = space === 'display-p3' ? 'Display P3' : space === 'srgb' ? 'sRGB' : (space ?? defaultProfile)
+    const profile = space ? colorSpaceName(space) : defaultProfile
     const sketchColor = !!onOpenDocumentColors || (allowSourceCanvasColor && uiMode === 'sketch' && s.page === s.doc.pages[0].id)
     const PageColorRow = sketchColor ? 'div' : 'label'
     const page = s.doc.pages.find(p => p.id === s.page)!
