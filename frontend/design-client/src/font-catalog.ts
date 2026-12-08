@@ -251,6 +251,10 @@ const CATALOG_EXACT_INDEX: ReadonlyMap<string, CatalogFamily> = (() => {
   return index
 })()
 
+export function catalogFamilyForKey(key: string): CatalogFamily | undefined {
+  return CATALOG_EXACT_INDEX.get(key)
+}
+
 const CATALOG_PREFIX_TABLE: ReadonlyArray<readonly [CatalogFamily, string, number]> = FONT_CATALOG
   .flatMap(entry => [entry.family, ...entry.aliases].map(label => [entry, label, norm(label).length] as const))
   .sort((a, b) => b[2] - a[2])

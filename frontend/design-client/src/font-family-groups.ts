@@ -1,5 +1,5 @@
 import { bundledFontPath, bundledImportFonts, digestSourceFonts, isBundledTypeface } from './bundled-import-fonts'
-import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, FONT_CATALOG, parseFontStyle, recognizedFontStyle } from './font-catalog'
+import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, catalogFamilyForKey, parseFontStyle, recognizedFontStyle } from './font-catalog'
 import type { FontResource } from './font-matching'
 import type { DesignDocument } from './model'
 
@@ -131,11 +131,8 @@ export function splitFamilyAndStyle(
   return { family: trimmed, style: 'Regular', weight: 400, italic: false }
 }
 
-function aliasesForFamily(family: string): string[] {
-  const key = normalizeFamilyKey(family)
-  const hit = FONT_CATALOG.find(
-    (entry) => normalizeFamilyKey(entry.family) === key || entry.aliases.some((alias) => normalizeFamilyKey(alias) === key),
-  )
+function aliasesForFamily(key: string): string[] {
+  const hit = catalogFamilyForKey(key)
   if (!hit) return []
   return [...new Set([hit.family, ...hit.aliases].filter((item) => normalizeFamilyKey(item) !== key))]
 }
@@ -197,7 +194,7 @@ export function buildUnifiedFontFamilies(params: {
       group = {
         key,
         family: canonical,
-        aliases: aliasesForFamily(canonical),
+        aliases: aliasesForFamily(key),
         sources: { builtin: false, document: false, local: false },
         variable: false,
         styles: [],
