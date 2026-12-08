@@ -425,13 +425,30 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const outline = disabledOutlineItem(editor, context)
     if (outline) available.set('outline-stroke', outline)
   }
-  return contextOrder.flatMap(command => {
+  const listed = contextOrder.flatMap(command => {
     if ((command === 'paste-here' && origin !== 'canvas')
         || (command === 'rename' && origin === 'canvas')) return []
     const item = available.get(command)
     if (!item || (command === 'detach-instance' && item.disabled)) return []
     return [contextPresentation(item, locale)]
   })
+  // Layer rows keep the canvas list, then add the high-frequency clipboard
+  // commands desktop Figma shows on the layers panel (Cut, Duplicate, Delete).
+  if (origin !== 'layers') return listed
+  const take = (command: EditorCommand) => {
+    const item = available.get(command)
+    return item ? [item] : []
+  }
+  const insertAfter = (rows: CanvasMenuItem[], command: EditorCommand, extra: CanvasMenuItem[]) => {
+    if (!extra.length) return rows
+    const at = rows.findIndex(item => item.command === command)
+    if (at < 0) return [...extra, ...rows]
+    return [...rows.slice(0, at + 1), ...extra, ...rows.slice(at + 1)]
+  }
+  const withCut = insertAfter(listed, 'copy', take('cut'))
+  const anchor = withCut.some(item => item.command === 'paste-to-replace') ? 'paste-to-replace'
+    : withCut.some(item => item.command === 'cut') ? 'cut' : 'copy'
+  return insertAfter(withCut, anchor, [...take('duplicate'), ...take('delete')])
 }
 /** Plugins sits after Create component and before Show/Hide or Lock/Unlock. */
 export function pluginsMenuIndex(commands: readonly string[]): number {
