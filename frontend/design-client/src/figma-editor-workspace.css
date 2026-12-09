@@ -1361,15 +1361,6 @@
   line-height: 26px;
   box-sizing: border-box;
 }
-.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="typography"] :is(.text-editor textarea, textarea) {
-  min-height: 28px;
-  height: 28px;
-  max-height: 96px;
-  padding: 4px 8px;
-  font-size: 12px;
-  line-height: 18px;
-  resize: vertical;
-}
 .editor-shell[data-ui-mode="figma"] .inspector .text-style-panel .number-field > span {
   max-width: none;
   overflow: visible;
