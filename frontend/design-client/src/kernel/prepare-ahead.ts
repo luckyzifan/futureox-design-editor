@@ -4,6 +4,9 @@ export class PrepareAhead<T> {
   private pending?: { index: number; result: Promise<{ value: T } | { error: unknown }> }
   starts = 0
   hits = 0
+  /** Index whose speculative result is still pending, so a second slot can
+   * avoid re-speculating the same tile. */
+  get pendingIndex() { return this.pending?.index }
   start(index: number, work: () => Promise<T>) {
     if (this.pending) return
     this.starts++
@@ -20,5 +23,11 @@ export class PrepareAhead<T> {
   async drain() {
     const pending = this.pending; this.pending = undefined
     await pending?.result
+  }
+  /** Await and drop the pending result only when its index already passed.
+   * Speculation for later tiles stays owned by its consumer slot. */
+  async drainThrough(index: number) {
+    if (this.pending === undefined || this.pending.index > index) return
+    await this.drain()
   }
 }
