@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from './engine'
 import { blank, node } from './model'
 import { applyBatchRename, planBatchRename } from './batch-rename'
-import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, requestBatchRename } from './batch-rename-session'
+import { applyLastBatchRename, batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, lastBatchRenameFormat, recordBatchRenameFormat, requestBatchRename } from './batch-rename-session'
 import { dispatchEditorCommand } from './editor-commands'
 import { canvasMenuItems } from './canvas-menu-model'
 const editors: Editor[] = []
@@ -112,5 +112,51 @@ describe('batch rename pure plan and real Editor transaction', () => {
     if (reason === 'interaction') { editor.begin('drag'); editor.set({ message: 'drag' }); editor.cancel() }
     expect(batchRenameSnapshot(editor)?.stale).toBe(true); expect(batchRenameIsCurrent(editor, opened)).toBe(false)
     closeBatchRename(editor)
+  })
+
+  it('expands Sketch tokens %*, %n/%nn, %N, %w, %h and %p per layer', () => {
+    const { editor, a, b, group } = fixture(), doc = editor.state.doc, page = editor.state.page
+    doc.nodes[a.id].width = 24.5; doc.nodes[a.id].height = 10
+    expect(planBatchRename(doc, page, [a.id, b.id], { prefix: '%*-', suffix: '_%n/%nn/%N_%wx%h_%p' }).entries)
+      .toEqual([
+        { id: b.id, from: 'Item B', to: 'Item B-Item B_1/01/2_160x120_Group' },
+        { id: a.id, from: 'Item A', to: 'Item A-Item A_2/02/1_24.5x10_Group' },
+      ])
+    doc.nodes[group.id].name = ''
+    expect(planBatchRename(doc, page, [a.id], { suffix: '_%p' }).entries[0].to).toBe('Item A_')
+  })
+  it('supports case-insensitive literal replacement and regex capture groups with fail-closed validation', () => {
+    const { editor, a, b } = fixture(), doc = editor.state.doc, page = editor.state.page
+    expect(planBatchRename(doc, page, [a.id], { find: 'item', replace: 'Card', matchCase: false }).entries[0].to).toBe('Card A')
+    expect(() => planBatchRename(doc, page, [a.id], { find: 'item', replace: 'Card' })).not.toThrow()
+    expect(planBatchRename(doc, page, [a.id], { find: 'item', replace: 'Card' }).entries[0].to).toBe('Item A')
+    expect(planBatchRename(doc, page, [a.id, b.id], { find: 'Item (\\w)', replace: 'Card $1', useRegex: true }).entries.map(e => e.to))
+      .toEqual(['Card B', 'Card A'])
+    expect(() => planBatchRename(doc, page, [a.id], { find: '[', replace: 'x', useRegex: true })).toThrow('正则表达式无效')
+    expect(() => planBatchRename(doc, page, [a.id], { find: '(a+)+b', replace: 'x', useRegex: true })).toThrow('安全复杂度')
+    expect(() => planBatchRename(doc, page, [a.id], { find: '(a)\\1', replace: 'x', useRegex: true })).toThrow('安全复杂度')
+  })
+  it('replays the last committed format atomically through Rename with Last Format', async () => {
+    const { editor, a, b } = fixture()
+    expect(lastBatchRenameFormat(editor)).toBeUndefined()
+    recordBatchRenameFormat(editor, { suffix: '_%N' })
+    expect(lastBatchRenameFormat(editor)).toEqual({ suffix: '_%N' })
+    const before = editor.state.doc
+    editor.select([a.id, b.id])
+    await dispatchEditorCommand(editor, 'rename-with-last-format')
+    expect(editor.state.doc.nodes[b.id].name).toBe('Item B_2')
+    expect(editor.state.doc.nodes[a.id].name).toBe('Item A_1')
+    editor.undo(); expect(editor.state.doc).toBe(before)
+    editor.update([a.id], { locked: true })
+    await dispatchEditorCommand(editor, 'rename-with-last-format')
+    expect(editor.state.doc.nodes[a.id].name).toBe('Item A')
+  })
+  it('Rename All opens the batch sheet for a single selection while Rename keeps inline editing', async () => {
+    const { editor, a } = fixture()
+    editor.select([a.id])
+    await dispatchEditorCommand(editor, 'rename-all')
+    expect(batchRenameSnapshot(editor)?.selection).toEqual([a.id])
+    closeBatchRename(editor)
+    expect(batchRenameSnapshot(editor)).toBeNull()
   })
 })
