@@ -1835,13 +1835,20 @@ let workerQuiesced = false
 self.onmessage = (e) => {
   const request = e.data
   if (request?.command === 'quiesce') {
+    if (workerQuiesced) return
     workerQuiesced = true
+    previewGenerations.canvas++
+    previewGenerations.interaction++
+    for (const wait of packetWaits) wait.controller.abort()
+    for (const wait of canvasTilePreparations) wait.controller.abort()
     if (poseSession) {
       poseSession.stopped = true
       poseSession.controller.abort()
     }
     pendingPose = undefined
-    try { self.postMessage({ quiesced: true }) } catch {}
+    // This barrier runs after the current encoder owner and its queued work
+    // have drained, including an outstanding asynchronous GPU program build.
+    void queue.run(async () => self.postMessage({ quiesced: true }), -1).catch(() => {})
     return
   }
   if (workerQuiesced) return
@@ -2295,6 +2302,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     terminalDiagnostics.record('queue-start',{requestId:request.id,waitMs:diagnosticStarted-diagnosticQueuedAt,queueDepth:diagnosticQueueDepth,generation,fillGeneration,superseded:generation!==previewGenerations[channel]})
     if (navigationJournal.recording && request.options?.view) navigationJournal.record(3, { requestId: request.id, channel: channel === 'interaction' ? 1 : 0 })
     try {
+      if (workerQuiesced) return
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       const backend = effectiveBackend(executionPolicy, request.backend, request.png)
       const rasterProfile = request.options?.rasterProfile
