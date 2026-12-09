@@ -148,7 +148,10 @@ describe('bounded keyboard presets', () => {
     const { editor, a, b } = fixture(); editor.select([a.id, b.id]);
     for (const item of canvasMenuItems(editor, context)) expect(item.shortcut).toBe(shortcutLabel(item.command, context))
     expect(canvasMenuItems(editor, context).find(item => item.command === 'group')?.shortcut).toBe(context.platform === 'mac' ? '⌘ G' : 'Ctrl+G')
-    expect(canvasMenuItems(editor, context).find(item => item.command === 'paste-to-replace')?.shortcut).toBe(context.desktop ? (context.platform === 'mac' ? '⌘ ⇧ R' : 'Ctrl+Shift+R') : undefined)
+    const pasteReplace = context.profile === 'figma-like'
+      ? (context.platform === 'mac' ? '⇧ ⌥ ⌘ V' : 'Shift+Alt+Ctrl+V')
+      : (context.platform === 'mac' ? '⌘ ⇧ R' : 'Ctrl+Shift+R')
+    expect(canvasMenuItems(editor, context).find(item => item.command === 'paste-to-replace')?.shortcut).toBe(context.desktop ? pasteReplace : undefined)
   })
   test('preserves browser refresh/find/tabs, while native Sketch zoom changes actual view', async () => {
     const { editor } = fixture(), context: ShortcutContext = { profile: 'sketch-like', platform: 'windows' }
@@ -293,10 +296,12 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('PageDown', { code: 'PageDown' }), context)?.command).toBe('next-page')
     expect(resolveShortcut(key('PageUp', { code: 'PageUp' }), context)?.command).toBe('previous-page')
     expect(resolveShortcut(key('e', { shiftKey: true }), context)?.command).toBe('eraser-or-prototype')
-    expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), context)?.command).toBe('toggle-outlines')
-    expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, shiftKey: true }), { ...context, platform: 'windows' })?.command).toBe('toggle-outlines')
-    expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, altKey: true }), context)?.command).toBe('outline-stroke')
-    expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, altKey: true }), { ...context, platform: 'windows' })?.command).toBe('outline-stroke')
+    expect(resolveShortcut(key('O', { code: 'KeyO', shiftKey: true }), context)?.command).toBe('toggle-outlines')
+    expect(resolveShortcut(key('y', { code: 'KeyY', metaKey: true }), context)?.command).toBe('toggle-outlines')
+    expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), context)?.command).toBe('outline-stroke')
+    expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, shiftKey: true }), { ...context, platform: 'windows' })?.command).toBe('outline-stroke')
+    expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, altKey: true }), context)).toBeNull()
+    expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, altKey: true }), { ...context, platform: 'windows' })).toBeNull()
     expect(resolveShortcut(key('G', { code: 'KeyG', shiftKey: true }), context)?.command).toBe('toggle-layout-guides')
     expect(resolveShortcut(key('g', { code: 'KeyG', ctrlKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('g', { code: 'KeyG', ctrlKey: true }), { ...context, profile: 'sketch-like' })?.command).toBe('toggle-grid')
@@ -609,6 +614,10 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(key('PageUp', { code: 'PageUp' }), mac)?.command).toBe('previous-page')
   expect(resolveShortcut(key('m', { code: 'KeyM', metaKey: true, shiftKey: true }), mac)?.command).toBe('select-matching')
   expect(resolveShortcut(key('x', { code: 'KeyX', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-grid')
+  expect(resolveShortcut(key('p', { code: 'KeyP', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-preview')
+  expect(resolveShortcut(key('\u0010', { code: 'KeyP', ctrlKey: true }), mac)?.command).toBe('toggle-pixel-preview')
+  expect(resolveShortcut(key('p', { code: 'KeyP', metaKey: true }), mac)?.command).not.toBe('toggle-pixel-preview')
+  expect(resolveShortcut(key('c', { code: 'KeyC', ctrlKey: true, metaKey: true }), mac)).toBeNull()
   expect(resolveShortcut(key('o', { code: 'KeyO', metaKey: true, altKey: true }), mac)?.command).toBe('outline-stroke')
   expect(resolveShortcut(key('Enter', { code: 'Enter', metaKey: true }), mac)?.command).toBe('edit-selection')
   const figma = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true } as const
@@ -623,6 +632,26 @@ test('Sketch residual chords reach pages, matching, pixel grid, outlines and com
   expect(resolveShortcut(optionA, mac)?.command).toBe('boolean-add')
   expect(resolveShortcut({ ...optionA, key: 'Dead' }, figma)).toBeNull()
   expect(resolveShortcut(key("'", { code: 'Quote', shiftKey: true }), figma)?.command).toBe('toggle-pixel-grid')
+  expect(resolveShortcut(key('p', { code: 'KeyP', ctrlKey: true }), figma)).toBeNull()
+})
+
+test('Sketch Control+P toggles pixel preview and leaves the pixel grid and undo stack alone', async () => {
+  const { editor } = fixture()
+  const sketch = { profile: 'sketch-like', platform: 'linux', uiMode: 'sketch', desktop: true } as const
+  expect(editor.state.pixelPreview).toBe(0)
+  editor.set({ pixelGrid: false })
+  const before = editor.state.doc
+  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketch)
+  expect(editor.state.pixelPreview).toBe(1)
+  expect(editor.state.pixelGrid).toBe(false)
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+  await dispatchEditorShortcut(editor, key('x', { code: 'KeyX', ctrlKey: true }), sketch)
+  expect(editor.state.pixelGrid).toBeFalsy()
+  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), sketch)
+  expect(editor.state.pixelPreview).toBe(0)
+  await dispatchEditorShortcut(editor, key('p', { code: 'KeyP', ctrlKey: true }), { ...sketch, uiMode: 'figma', profile: 'figma-like' })
+  expect(editor.state.pixelPreview).toBe(0)
 })
 
 test('Figma and Sketch rulers and text alignment chords execute cleanly without cross-profile collisions', async () => {
