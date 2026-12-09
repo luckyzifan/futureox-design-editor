@@ -3539,6 +3539,12 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               import.meta.env.VITE_DESIGN_IMAGE_RESOLVE_FUSION !== '0'
             let filterColumnPlans = 0, filterColumnReorders = 0
             const ahead = new PrepareAhead<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>()
+            // Strict opt-in second speculation slot. Both preparation backends
+            // execute one compile at a time, so the flag never runs two compiles
+            // in parallel: it only lets a second compile_gpu_packet wait inside
+            // the serial compiler while the consumer digests the previous packet.
+            const parallelTileCompile = import.meta.env.VITE_DESIGN_PARALLEL_TILE_COMPILE === '1'
+            const aheadFar = parallelTileCompile ? new PrepareAhead<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>() : undefined
             let preparationWaitMs = 0, overlappedPreparations = 0
             const cancelOversampledTile = displayBackpressure && renderIntent === 'canvas' && !!tileOwner &&
               !!displayCanvas && !request.referenceGpu && !cameraDependent && !renderOptions.animation && backend === 'webgpu'
@@ -3708,7 +3714,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               }
               let prunedTile = false
               const prepareTile = async () => {
-                const prefetched = await ahead.take(tileIndex)
+                const prefetched = (await ahead.take(tileIndex)) ?? (aheadFar ? await aheadFar.take(tileIndex) : undefined)
                 if (prefetched && !prefetched.demand) return prefetched
                 if (repairDemand && kernel.canPrepareConcurrently &&
                     import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE !== '0') repair = beginRepair()
@@ -3729,6 +3735,38 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   }
                 }
                 return compileTile(tile)
+              }
+              // Speculation for one order position into the first free slot.
+              // Every input is decode-independent, so the flag-gated early call
+              // can run before the previous packet is decoded. Filter-column
+              // reordering mutates order indices from the decoded scene, so
+              // early and two-ahead calls are skipped when it is allowed.
+              const speculate = (position: number) => {
+                const index = order.indexAt(position)
+                const target = index === undefined ? undefined : tileViewport[index] as RasterTile
+                if (!target || ahead.pendingIndex === index || aheadFar?.pendingIndex === index ||
+                    target.prefetch || !current() || !kernel.canPrepareConcurrently ||
+                    import.meta.env.VITE_DESIGN_PREPARE_PIPELINE === '0' ||
+                    (disableExactCache || request.debug?.disableCertifiedTileReuse || !tileCache.certified(slot(target)))) return
+                let work: () => Promise<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>
+                if (!repairPlan || import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE === '0') work = () => compileTile(target)
+                else if (target.zoom === repairPlan.damage.zoom &&
+                    import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE_AHEAD !== '0') {
+                  const x = target.x+Math.floor(renderOptions.view.x), y = target.y+Math.floor(renderOptions.view.y)
+                  const camera = {x:renderOptions.view.x-x,y:renderOptions.view.y-y,zoom:target.zoom}
+                  const part = viewportDamage({full:false,rects:repairPlan.damage.rects},camera,target.width,target.height)
+                  if (!part) return
+                  const demand = guardedPixelWindow({...part,x:part.x+x,y:part.y+y})
+                  const parts = compileParts(copyParts(repairPlan.damage.rects,camera,target.width,target.height),{x,y})
+                  work = () => compileTile(target,demand,parts).catch(error => {
+                    if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
+                        !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
+                        !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
+                    return compileTile(target)
+                  })
+                } else return
+                if (ahead.pendingIndex === undefined) { ahead.start(index, work); overlappedPreparations++ }
+                else if (aheadFar && aheadFar.pendingIndex === undefined) { aheadFar.start(index, work); overlappedPreparations++ }
               }
               if (!result && repairPlan && repairDemand && repairDriver && current() &&
                   import.meta.env.VITE_DESIGN_CANONICAL_TILE_POSE_SOURCE !== '0' &&
@@ -3765,7 +3803,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               }
               let cameraFallback = false
               let wholeCompileFailure: unknown
-              if (result) { await ahead.drain(); certifiedHits++ }
+              if (result) { await ahead.drain(); if (aheadFar) await aheadFar.drainThrough(tileIndex); certifiedHits++ }
               else try {
                 const waiting = performance.now()
                 const prepared = await prepareTile()
@@ -3796,6 +3834,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // Optional page backing yields to a new viewport. Only an
                 // already prepared visible tile may supply useful pixels.
                 cameraFallback = preparedChoice === 'cover-gap'
+                // Flag-gated early issue: request the next packet before this
+                // tile's decode so the serial compiler never idles behind
+                // consumer-side reply processing. Reorderable filter-column
+                // orders keep their existing post-decode timing instead.
+                if (parallelTileCompile && !allowFilterOrder) speculate(tileOrderIndex + 1)
                 if (!prunedTile) witness = () => scenePacketWitness(rawScene)
                 result = !witness || disableExactCache ? undefined : tileCache.get(cacheKey, witness)
                 preparedScene = result ? undefined : decodeScenePacket(rawScene)
@@ -3825,37 +3868,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // No packet is ever consumed using a mutable order position.
                 nextColumnPlan = order.chooseNext(tileOrderIndex, support || undefined)
                 if (nextColumnPlan.changed) filterColumnReorders++
-                const nextIndex = order.indexAt(tileOrderIndex + 1)
-                const next = nextIndex === undefined ? undefined : tileViewport[nextIndex] as RasterTile
-                if (next && current() && !next.prefetch && kernel.canPrepareConcurrently &&
-                    import.meta.env.VITE_DESIGN_PREPARE_PIPELINE !== '0' &&
-                    (disableExactCache || request.debug?.disableCertifiedTileReuse || !tileCache.certified(slot(next)))) {
-                  if (!repairPlan || import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE === '0') {
-                    ahead.start(nextIndex, () => compileTile(next))
-                    overlappedPreparations++
-                  } else if (next.zoom === repairPlan.damage.zoom &&
-                      import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE_AHEAD !== '0') {
-                    const x = next.x+Math.floor(renderOptions.view.x), y = next.y+Math.floor(renderOptions.view.y)
-                    const camera = {x:renderOptions.view.x-x,y:renderOptions.view.y-y,zoom:next.zoom}
-                    const part = viewportDamage({full:false,rects:repairPlan.damage.rects},camera,next.width,next.height)
-                    if (part) {
-                      const demand = guardedPixelWindow({...part,x:part.x+x,y:part.y+y})
-                      const parts = compileParts(copyParts(repairPlan.damage.rects,camera,next.width,next.height),{x,y})
-                      // Only the CPU packet is speculative. The following
-                      // tile still acquires its own exact resident copy lease.
-                      ahead.start(nextIndex,async () => {
-                        try { return await compileTile(next,demand,parts) }
-                        catch (error) {
-                          if (!String(error).includes('CANONICAL_TILE_DEMAND_UNAVAILABLE') &&
-                              !isDisplayBudgetError(error) && !isCompilerSpatialBudget(error) &&
-                              !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error))) throw error
-                          return compileTile(next)
-                        }
-                      })
-                      overlappedPreparations++
-                    }
-                  }
-                }
+                speculate(tileOrderIndex + 1)
+                // Two positions ahead only when the order cannot be mutated by
+                // the decoded scene's filter-column support (see speculate).
+                if (parallelTileCompile && !allowFilterOrder) speculate(tileOrderIndex + 2)
                 const preparedCameraFallback=cameraFallback
                 // A pan may arrive AFTER the first draw, not just during
                 // compilation. Finish this one native-density world tile if
@@ -4066,7 +4082,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if (undelivered?.gpuTile) gpu?.driver.releasePresented?.([undelivered.gpuTile])
               }
             } } finally {
-              try { await ahead.drain() }
+              try { await ahead.drain(); if (aheadFar) await aheadFar.drain() }
               finally { gpu?.releaseFilterBatch(filterBatchLease) }
             }
             self.postMessage({
