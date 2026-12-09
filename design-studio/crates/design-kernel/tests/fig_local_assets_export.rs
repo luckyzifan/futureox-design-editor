@@ -69,6 +69,7 @@ fn orbit_doc() -> Document {
         slots: BTreeMap::new(),
         variants: BTreeMap::new(),
         properties: BTreeMap::new(),
+        ..Default::default()
     }));
     master.style_refs.insert("fills".into(), "violet".into());
     master
