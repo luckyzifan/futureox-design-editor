@@ -36,9 +36,10 @@ await withGhentWindow(async({page,app,scratch,file,expect,inspector,camera,sel})
   const panel=inspector.getByRole('region',{name:'图层导出设置'})
   const format=panel.getByLabel('导出格式 1',{exact:true})
   if(!await format.count()) await panel.getByLabel('添加图层导出设置').click()
-  const formats=['png','svg','jpeg','jpg','webp','pdf','pdf-vector','tiff','heic']
+  const formats=['png','svg','jpeg','jpg','webp','pdf','pdf-vector','tiff','heic','eps']
   assert.deepEqual(await format.locator('option').evaluateAll(o=>o.map(x=>x.value)),formats)
   for (const kind of formats) {
+    if (kind === 'eps') continue
     const ext=kind==='jpeg'?'jpg':kind==='pdf-vector'?'pdf':kind
     await format.selectOption(kind)
     await panel.getByRole('button',{name:'预览并导出此图层'}).click()

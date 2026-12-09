@@ -71,7 +71,7 @@ pub async fn run_turn_db(
     if !use_local_rules && provider.kind == ProviderKind::CcSwitch {
         let mut connected = false;
         let mut last_failure = None;
-        for candidate in crate::ccswitch::candidate_providers(provider, switch_db) {
+        for candidate in crate::ccswitch::candidate_providers(provider, switch_db).await {
             if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
             match sample(http, &candidate, message, earlier, &items, &skills, ctx).await {
                 Ok(turn) => {
@@ -407,7 +407,7 @@ mod tests {
             INSERT INTO providers VALUES ('api','codex','Shop API','{{"base_url":"http://{api_addr}/v1","api_key":"api-secret","model":"api-model"}}','{{}}',1);
             INSERT INTO providers VALUES ('plan','codex','Shop plan','{{"base_url":"http://{plan_addr}/v1","api_key":"plan-secret","model":"plan-model"}}','{{"usageScript":{{"templateType":"token_plan"}}}}',0);"#
         );
-        assert!(std::process::Command::new("sqlite3").arg(&db).arg(sql).status().unwrap().success());
+        crate::ccswitch::write_test_db(&db, &sql).await;
         let mut switch = Provider {
             id: "ccswitch".into(), name: "CC Switch".into(), kind: ProviderKind::CcSwitch,
             base_url: String::new(), secret: String::new(), model: "unused".into(),

@@ -9,15 +9,17 @@ import {
   paint,
   stroke,
   identity,
+  uid,
   defaultTextStyle,
   type DesignDocument,
   type DesignNode,
+  type Effect,
   type Matrix,
   type Paint,
 } from './model'
 import { multiply, translate, rotate } from './geometry'
 import { geometry_bounds_json } from './generated/design-kernel/design_kernel'
-import { svgPaintValue, svgPresentation, svgRootPresentation } from './svg-presentation'
+import { parseSvgClassStylesheet, svgPaintValue, svgPresentation, svgRootPresentation, type SvgStyle } from './svg-presentation'
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
 import { pathNetwork } from './path-network'
 import { svgAbsoluteLength, svgNumber, svgNumberList, svgFraction, svgStrokeDasharray } from './svg-values'
@@ -111,8 +113,19 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   const rootPresentation = svgRootPresentation(root)
   const doc = blank(name),
     warnings = new Set<string>()
-  fonts = readSvgEmbeddedFonts(root, fonts, budget.fontBytes)
+  fonts = readSvgEmbeddedFonts(root, fonts, budget.fontBytes, !budget.strictTree)
   doc.fonts = fonts
+  const classStyles = new Map<string, SvgStyle>()
+  if (!budget.strictTree) {
+    for (const styleEl of Array.from(root.getElementsByTagNameNS('*', 'style'))) {
+      if (styleEl.getAttribute('data-svg-font') === '1') continue
+      if (styleEl.children.length) throw new Error('SVG style 尚不能转换为可编辑图层')
+      const parsed = parseSvgClassStylesheet(styleEl.textContent || '')
+      for (const [cls, props] of parsed) {
+        classStyles.set(cls, { ...(classStyles.get(cls) || {}), ...props })
+      }
+    }
+  }
   const editableFontWarning = Array.from(root.getElementsByTagNameNS('*', 'style')).some(style => style.getAttribute('data-svg-font') === '1')
     ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING
   let editableText = false
@@ -134,6 +147,36 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const e = m && xml.getElementById(m[1])
     if (!e) throw new Error(`缺少 SVG 引用 ${value}`)
     return e
+  }
+  const resolveSvgFilterEffects = (filterValue: string): Effect[] => {
+    const match = filterValue.trim().match(/^url\(#([^\s)]+)\)$/)
+    const filterEl = match ? xml.getElementById(match[1]) : null
+    if (!filterEl || filterEl.localName !== 'filter') {
+      throw new Error('SVG 滤镜导入需要先展开；请在 Illustrator 中执行「对象 → 扩展外观」或导出为 PNG')
+    }
+    const primitives = Array.from(filterEl.children)
+    if (primitives.length === 1 && primitives[0].localName === 'feGaussianBlur') {
+      const raw = (primitives[0].getAttribute('stdDeviation') || '').trim().split(/[\s,]+/).filter(Boolean)
+      const sx = raw.length ? Number(raw[0]) : NaN
+      const sy = raw.length > 1 ? Number(raw[1]) : sx
+      if (raw.length >= 1 && raw.length <= 2 && Number.isFinite(sx) && Number.isFinite(sy) && sx >= 0 && sy >= 0 && Math.abs(sx - sy) <= 1e-6) {
+        return [{ id: uid(), kind: 'blur', visible: true, x: 0, y: 0, radius: sx * 2, spread: 0, color: '#000000', opacity: 1, amount: 0 }]
+      }
+    }
+    if (primitives.length === 1 && primitives[0].localName === 'feDropShadow') {
+      const p = primitives[0]
+      const dx = Number(p.getAttribute('dx') ?? '2')
+      const dy = Number(p.getAttribute('dy') ?? '2')
+      const raw = (p.getAttribute('stdDeviation') || '2').trim().split(/[\s,]+/).filter(Boolean)
+      const sx = Number(raw[0])
+      const sy = raw.length > 1 ? Number(raw[1]) : sx
+      const floodColor = color(p.getAttribute('flood-color') || '#000000')
+      const floodOpacity = svgFraction(p.getAttribute('flood-opacity') || '1', 'flood-opacity')
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(sx) && Number.isFinite(sy) && sx >= 0 && Math.abs(sx - sy) <= 1e-6 && Number.isFinite(floodOpacity) && floodOpacity >= 0 && floodOpacity <= 1) {
+        return [{ id: uid(), kind: 'shadow', visible: true, x: dx, y: dy, radius: sx * 2, spread: 0, color: floodColor, opacity: floodOpacity, amount: 0 }]
+      }
+    }
+    throw new Error('SVG 滤镜包含暂不支持的复合原语；请在 Illustrator 中执行「对象 → 扩展外观」或导出为 PNG')
   }
   const makePaint = (
     value: string,
@@ -219,19 +262,20 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     admitElement(depth)
     const tag = el.localName
     if (['defs', 'title', 'desc', 'metadata'].includes(tag)) return
+    if (tag === 'style' && !budget.strictTree) return
     if (tag === 'svg')
       throw new Error('嵌套 SVG 视口暂不能无损导入，请先展开为单一视口；原文件未修改')
     if (['script', 'foreignObject', 'style', 'animate', 'animateTransform', 'set'].includes(tag))
       throw new Error(`SVG ${tag} 尚不能转换为可编辑图层`)
     if (Array.from(el.attributes).some((a) => /^on/i.test(a.name)))
       throw new Error('SVG 事件脚本不能导入')
-    const { style, inline, opacity, display } = svgPresentation(el, inherited)
+    const { style, inline, opacity, display } = svgPresentation(el, inherited, classStyles)
     if ((inline.transform && inline.transform !== 'none') || inline['transform-origin'] || el.hasAttribute('transform-origin'))
       throw new Error('SVG CSS transform/transform-origin 暂不能无损导入，请转换为 transform 属性；原文件未修改')
     const transformValue = inline.transform === 'none' ? '' : el.getAttribute('transform') || ''
     if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error('SVG opacity 必须为 0–1')
-    if ((inline.filter || el.getAttribute('filter')) && (inline.filter || el.getAttribute('filter')) !== 'none')
-      throw new Error('SVG 滤镜导入需要先展开；请使用原始矢量或 PNG')
+    const filterValue = (inline.filter || el.getAttribute('filter') || '').trim()
+    const filterEffects = filterValue && filterValue !== 'none' ? resolveSvgFilterEffects(filterValue) : []
     if (tag === 'use') {
       const href = el.getAttribute('href') || el.getAttribute('xlink:href') || ''
       if (!href.startsWith('#')) throw new Error('SVG 外部引用不能导入')
@@ -240,6 +284,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const g = node('group')
       g.fills = []
       g.opacity = opacity
+      if (filterEffects.length) g.effects = filterEffects
       g.visible = display !== 'none'
       g.transform = multiply(
         svgTransform(transformValue),
@@ -266,6 +311,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     n.strokes = []
     n.transform = svgTransform(transformValue)
     n.opacity = opacity
+    if (filterEffects.length) n.effects = filterEffects
     // visibility inherits but may be overridden below a hidden container;
     // display:none suppresses the entire subtree and cannot be overridden.
     n.visible =

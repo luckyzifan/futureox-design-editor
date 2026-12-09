@@ -15,7 +15,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   const {tr}=useProfessionalDialogText()
   const readPanel = editor.panelSnapshot ?? (() => editor.state)
   const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
-  const host=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null)
+  const host=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
   const ids=editor.topSelection(),id=ids.length===1?ids[0]:null,n=id?panel.doc.nodes[id]:undefined
   const cancel=()=>{const a=active.current;active.current=null;setFeedback(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
@@ -53,12 +53,33 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   }
   const end=(e:React.PointerEvent)=>{const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setFeedback(null);if(a.session!==editor.sessionGeneration||a.page!==editor.state.page){a.action.cancel(ActionReason.staleSession);return};const resolved=JSON.stringify(editor.state.doc.nodes[a.id]?.layout);editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===JSON.stringify(editor.state.doc.nodes[a.id]?.layout)?1:2});if(!a.moved)setInput({handle:a.handle,alt:e.altKey,shift:e.shiftKey})}
   const screen=(p:Point)=>{const w=apply(matrix,p);return{x:w.x*view.zoom+view.x,y:w.y*view.zoom+view.y}}
-  return <div ref={host} className="canvas-layout-handles" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
-    <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>{handles.map(h=>{const p=screen(h.point);return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} style={{cursor:h.axis==='x'?'ew-resize':'ns-resize'}}>
+  const readout=(value:number)=>String(Math.round(value*100)/100)
+  const activeKey=drag?.id===nodeId?drag.handle.key:null
+  const capsuleHandle=handles.find(handle=>handle.key===(activeKey??hoverKey))
+  const capsuleText=activeKey&&feedback?feedback:capsuleHandle?readout(capsuleHandle.value):null
+  const capsulePoint=capsuleHandle?screen(capsuleHandle.point):null
+  const bandOf=(band:LayoutHandle['band'])=>{
+    if(band.width<=0.01||band.height<=0.01)return null
+    return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
+      .map(corner=>{const p=screen(corner);return `${p.x},${p.y}`}).join(' ')
+  }
+  return <div ref={host} className="canvas-layout-handles" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
+    <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
+      <defs><pattern id="layout-band-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill="rgba(242,78,170,0.14)"/>
+        <path d="M-2,2 l4,-4 M0,8 l8,-8 M6,10 l4,-4" stroke="#f24eaa" strokeWidth="1.5"/>
+      </pattern></defs>
+      {handles.map(h=>{
+        const points=h.key===(activeKey??hoverKey)?bandOf(h.band):null
+        return points&&<polygon key={`band-${h.key}`} data-testid={`layout-highlight-${h.key}`} points={points} pointerEvents="none"
+          fill={uiMode==='sketch'?'url(#layout-band-hatch)':'rgba(242,78,170,0.28)'}/>
+      })}
+      {handles.map(h=>{const p=screen(h.point);return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:h.axis==='x'?'ew-resize':'ns-resize'}}>
       <rect x={p.x-6} y={p.y-6} width={12} height={12} fill="transparent"/>
       <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke="#f24eaa" strokeWidth={2.5}/>
-    </g>})}</svg>
-    {feedback&&<div className="layout-handle-input">{feedback}</div>}
+    </g>})}
+    </svg>
+    {capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:capsulePoint.x,top:capsulePoint.y}}>{capsuleText}</div>}
     {input&&<div className="layout-handle-input" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
       <NumberField label={inputProperty?'间距':'内边距'}
         value={inputProperty?nodeLayout[inputProperty]:nodeLayout.padding[input.handle.padding!]}

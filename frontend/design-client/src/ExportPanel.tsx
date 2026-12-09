@@ -32,9 +32,10 @@ function snapshotExportDocument(doc: DesignDocument): DesignDocument {
   return immutableDocument(doc) ? Object.freeze({ ...doc }) : structuredClone(doc)
 }
 
-export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget }: {
+export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget, onOpenFramesPdf }: {
   editor: Editor; onClose: () => void; exportSelectedSketch?:()=>Promise<string|undefined>
   initialTarget?: 'assets' | 'selection-presets'
+  onOpenFramesPdf?: () => void
 }) {
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
   const { locale } = useInterfacePreferences()
@@ -53,6 +54,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
   const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
+  const [jpegQuality, setJpegQuality] = useState(100)
   const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
   const [svgScale, setSvgScale] = useState('1')
@@ -290,12 +292,25 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
       const { exportRasterBatch } = exportModule
       const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
+      const customJpegQuality = format === 'jpeg' && jpegQuality < 100
       const args: Parameters<typeof exportRasterBatch> = [
-        document, page, [...scales].sort((a, b) => a - b), target, colorOutput, controller.signal, format,
+        document, page, [...scales].sort((a, b) => a - b), target, colorOutput, controller.signal, customJpegQuality ? 'png' : format,
       ]
       if (format === 'png' && !document.colorManagement && figmaTarget !== 'document')
         args.push(undefined, figmaTarget)
-      const results = await exportRasterBatch(...args)
+      let results = await exportRasterBatch(...args)
+      if (customJpegQuality) {
+        const { kernelTranscodeExportPngWithQuality } = await import('./kernel/picking')
+        results = await Promise.all(results.map(async (asset) => {
+          const pngBytes = new Uint8Array(await asset.blob.arrayBuffer())
+          const jpegBytes = kernelTranscodeExportPngWithQuality(pngBytes, 'jpeg', asset.scale, jpegQuality)
+          return {
+            ...asset,
+            name: asset.name.replace(/\.png$/i, '.jpg'),
+            blob: new Blob([new Uint8Array(jpegBytes)], { type: 'image/jpeg' }),
+          }
+        }))
+      }
       if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       const next = results.map((asset) => {
         const url = URL.createObjectURL(asset.blob)
@@ -408,9 +423,24 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       >
         <header>
           <strong>{tx('导出图像', 'Export')}</strong>
-          <button type="button" className="dialog-close-btn" onClick={onClose} aria-label={tx('关闭切图', 'Close export')}>
-            {tx('关闭', 'Close')}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {onOpenFramesPdf && (
+              <button
+                type="button"
+                className="dialog-btn"
+                disabled={busy}
+                onClick={() => {
+                  onClose()
+                  onOpenFramesPdf()
+                }}
+              >
+                {tx('将画框导出为 PDF…', 'Export frames to PDF…')}
+              </button>
+            )}
+            <button type="button" className="dialog-close-btn" onClick={onClose} aria-label={tx('关闭切图', 'Close export')}>
+              {tx('关闭', 'Close')}
+            </button>
+          </div>
         </header>
 
         <div className="export-panel-body">
@@ -505,16 +535,20 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <label className="dialog-field">
                   <span>{tx('格式', 'Format')}</span>
                   <select aria-label={tx('导出图像格式', 'Export image format')} value={format} disabled={busy} onChange={e=>{const next=e.target.value as typeof format;setFormat(next);if(next==='sketch')setKind('selection');else if(next==='fig' && kind==='slice')setKind('page');setStatus('');release();setAssets([])}}>
-                    <option value="fig">{tx('Figma（原生 .fig）','Figma (native .fig)')}</option>
-                    <option value="sketch" disabled={!s.selection.length}>{tx('Sketch（可编辑）','Sketch (editable)')}</option>
-                    <option value="svg">{tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)')}</option>
-                    <option value="png">PNG</option>
-                    <option value="jpeg">JPEG</option>
-                    <option value="webp">{tx('WebP（无损）', 'WebP (lossless)')}</option>
-                    <option value="tiff">TIFF</option>
-                    <option value="heic">HEIC</option>
-                    <option value="pdf">{tx('PDF（精确位图）', 'PDF (exact bitmap)')}</option>
-                    <option value="pdf-vector" disabled={vectorIssues.length>0}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
+                    <optgroup label={tx('图像与矢量', 'Image & vector')}>
+                      <option value="png">PNG</option>
+                      <option value="jpeg">JPEG</option>
+                      <option value="webp">{tx('WebP（无损）', 'WebP (lossless)')}</option>
+                      <option value="svg">{tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)')}</option>
+                      <option value="pdf-vector" disabled={vectorIssues.length>0}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
+                      <option value="pdf">{tx('PDF（精确位图）', 'PDF (exact bitmap)')}</option>
+                      <option value="tiff">TIFF</option>
+                      <option value="heic">HEIC</option>
+                    </optgroup>
+                    <optgroup label={tx('设计归档', 'Design archive')}>
+                      <option value="fig">{tx('Figma（原生 .fig）','Figma (native .fig)')}</option>
+                      <option value="sketch" disabled={!s.selection.length}>{tx('Sketch（可编辑）','Sketch (editable)')}</option>
+                    </optgroup>
                   </select>
                 </label>
                 {format === 'png' && !s.doc.colorManagement && (
@@ -524,7 +558,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       onChange={event => { setFigmaTarget(event.target.value as typeof figmaTarget); release(); setAssets([]); setStatus('') }}>
                       <option value="document">{tx('跟随文档', 'Document setting')}</option>
                       <option value="browser">{tx('Figma 浏览器导出', 'Figma browser export')}</option>
-                      <option value="mcp">{tx('Figma MCP 导出', 'Figma MCP export')}</option>
                     </select>
                   </label>
                 )}
@@ -538,6 +571,43 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   </label>
                 )}
               </div>
+              {format === 'jpeg' && (
+                <div className="dialog-row" style={{ marginTop: 8, gap: 10, alignItems: 'center' }}>
+                  <span style={{ fontSize: 12 }}>{tx('JPEG 质量', 'JPEG quality')}</span>
+                  <input
+                    aria-label={tx('JPEG 质量滑块', 'JPEG quality slider')}
+                    type="range"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={jpegQuality}
+                    disabled={busy}
+                    style={{ flex: 1 }}
+                    onChange={event => {
+                      setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))
+                      release(); setAssets([]); setStatus('')
+                    }}
+                  />
+                  <input
+                    aria-label={tx('JPEG 质量', 'JPEG quality')}
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={jpegQuality}
+                    disabled={busy}
+                    style={{ width: 64, textAlign: 'right' }}
+                    onChange={event => {
+                      const next = Math.round(Number(event.target.value))
+                      if (Number.isFinite(next)) {
+                        setJpegQuality(Math.max(1, Math.min(100, next)))
+                        release(); setAssets([]); setStatus('')
+                      }
+                    }}
+                  />
+                  <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>%</span>
+                </div>
+              )}
               {vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
             </div>
           )}
@@ -603,7 +673,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <figcaption>
                   {asset.width} × {asset.height} {asset.pdfVector ? 'pt' : 'px'}
                 </figcaption>
-                <a href={asset.url} download={asset.name}>
+                <a href={asset.url} download={asset.name} title={`${tx('下载', 'Download')} ${asset.name}`}>
                   {tx('下载', 'Download')} {asset.name}
                 </a>
               </figure>
@@ -623,9 +693,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 'The default is sRGB: 8-bit PNG writes an sRGB chunk and an sRGB ICC profile. Display P3 converts those sRGB samples and writes an ICC profile plus cICP. JPEG, WebP, TIFF, HEIC and bitmap PDF carry the same profile. This does not change canvas compositing, and it is not the default PNG. Other color spaces still use PNG. Gzip SVG export is .svgz. On the desktop, when the bundled FFmpeg is installed, the current page animation can be baked to frames and encoded to MP4 or WebM by Rust invoking that binary, not a PATH lookup. Without that binary, including on the web, export stays a still image.',
               )}</p>}
               {format === 'svg' && <p>{tx('倍率仅改变矢量视口尺寸，不是像素分辨率。精度舍入会改变几何形状；无损 gzip 不改变解压后的 SVG。FD 和 Sketch 原生文件不使用这些矢量选项。', 'Scale changes the vector viewport, not pixel resolution. Precision rounding changes geometry; lossless gzip does not change the decompressed SVG. FD and Sketch files do not use these vector options.')}</p>}
-              {format === 'jpeg' && <p>{tx(`JPEG 为有损格式，使用质量 100，透明区域填充为白色，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC 描述文件。`, `JPEG is lossy, uses quality 100, fills transparent areas with white, and embeds a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)}</p>}
+              {format === 'jpeg' && <p>{tx(`JPEG 为有损格式，当前质量 ${jpegQuality}%，透明区域填充为白色，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC 描述文件。`, `JPEG is lossy, uses quality ${jpegQuality}%, fills transparent areas with white, and embeds a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)}</p>}
               {format === 'tiff' && <p>{tx(`TIFF 导出未压缩的 8 位图像，保留透明度以及 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} 配置。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。`, `TIFF exports an uncompressed 8-bit image with transparency and a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document.`)}</p>}
-              {format === 'heic' && <p>{tx(`HEIC 是无损 HEVC（I_PCM，4:4:4，不抽样、不量化），保留直线透明度，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。`, `HEIC is lossless HEVC (I_PCM, 4:4:4, no subsampling or quantisation), keeps straight transparency, and writes a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document.`)}</p>}
+              {format === 'heic' && <p>{tx(`HEIC 是无损 HEVC（I_PCM，4:4:4，不抽样、不量化），保留直线透明度，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。在 Windows 上使用系统照片查看器打开 HEIC 需安装 Microsoft HEVC 视频扩展。`, `HEIC is lossless HEVC (I_PCM, 4:4:4, no subsampling or quantisation), keeps straight transparency, and writes a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document. Viewing HEIC in Windows Photos requires Microsoft HEVC Video Extensions.`)}</p>}
               {format === 'pdf' && <p>{tx(`PDF 保留当前导出倍率的像素与透明度，页面按设计尺寸保存，并用 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased 标记颜色。使用 futureox-desgin 文件继续编辑图层。`, `PDF keeps the pixels and transparency of the chosen scale, stores the page at the design size, and tags colors with a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased space. Keep the futureox-desgin file to edit layers.`)}</p>}
               {format === 'pdf-vector' && <p>{tx('矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，按设计尺寸保存（1 设计单位 = 1 pt）。', 'Vector PDF writes paths, gradients and text outlines as native PDF objects at the design size (1 design unit = 1 pt).')}</p>}
               {format === 'png' && <p>{tx(gamut === 'display-p3' ? 'PNG 使用 CPU 导出。未启用色彩管理时，8 位样本从 sRGB 换算到 Display P3，并写入 ICC 与 cICP，不写 sRGB 色彩块。已启用色彩管理的文档仍走 16 位色彩输出。' : 'PNG 使用 CPU 导出。8 位 sRGB 写入 sRGB 色彩块和 sRGB ICC。已启用色彩管理时，显式色彩输出再写入 16 位 ICC 与 cICP。画布上的 HDR / 广色域数值仍留在文档里。', gamut === 'display-p3' ? 'PNG is exported on the CPU. Without color management, 8-bit samples are converted from sRGB to Display P3 and tagged with ICC and cICP, and no sRGB chunk is written. A color-managed document still uses the 16-bit color output.' : 'PNG is exported on the CPU. 8-bit sRGB writes an sRGB chunk and an sRGB ICC profile. A color-managed document still writes 16-bit ICC and cICP when a color output is explicit. HDR and wide-gamut values stay in the document.')}</p>}

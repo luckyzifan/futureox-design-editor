@@ -6,14 +6,16 @@ import { NativePreparationFrame } from './preparation-frame.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
 import { documentWrites } from './document-transport.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
+import { killProcessTree } from './process-tree.mjs'
 const fontFallbacks=platformFontFallbackSpec()
 const childEnv=documentChildEnvironment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(k))))
 if(fontFallbacks)childEnv.FUTUREOX_FONT_FALLBACKS=fontFallbacks
-const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,...(process.platform==='win32'?{windowsHide:true}:{}),env:childEnv})
+const child=spawn(workerData.binary,['--font',workerData.font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,env:childEnv})
 const queue=[];let active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
 function fail(error){
  if(stopped)return;stopped=true
  parentPort.postMessage({fatal:error.message||String(error)})
+ if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{})
  child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),2000);timer.unref()
  child.once('close',()=>{clearTimeout(timer);parentPort.close()})
 }
@@ -129,4 +131,4 @@ parentPort.on('message',message=>{
   queue.push({id:message.id,method:message.method,bytes,diagnostics,receivedAt});queuedBytes+=bytes.length;next()
  }catch(error){parentPort.postMessage({id:message.id,reply:{id:message.id,error:error.message}})}
 })
-parentPort.on('close',()=>{if(!stopped)child.kill('SIGTERM')})
+parentPort.on('close',()=>{if(!stopped){if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{});child.kill('SIGTERM')}})

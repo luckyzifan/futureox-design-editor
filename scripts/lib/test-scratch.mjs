@@ -70,21 +70,54 @@ export async function stopTestTree(child, signal = 'SIGTERM', graceMs = 2000) {
   if (!(await waitForTestTree(child, 2000))) throw new Error(`Test process tree ${child.pid} did not stop`)
 }
 
-export async function closeTestElectron(scratch, app, child = app?.process(), { closeTimeoutMs = 30_000 } = {}) {
+// Keep the failed assertion as the thrown error. A close timeout is its cause,
+// or the next AggregateError entry when the assertion already has a cause.
+export function preserveAcceptanceError(priorError, closeError) {
+  if (priorError == null) return closeError
+  if (closeError == null) return priorError
+  if (priorError instanceof Error && !Object.hasOwn(priorError, 'cause') && !Object.isFrozen(priorError)) {
+    priorError.cause = closeError
+    return priorError
+  }
+  const message = priorError instanceof Error && priorError.message ? priorError.message : String(priorError)
+  const nested = closeError instanceof AggregateError ? [...closeError.errors] : [closeError]
+  return new AggregateError([priorError, ...nested], message)
+}
+
+export async function closeTestElectron(scratch, app, child, { closeTimeoutMs = 30_000, priorError } = {}) {
   // Playwright drops its dispatcher during close(). Keep the ChildProcess
   // handle while the application is still connected.
   let timer
+  let closeError
+  let resolvedChild = child
   try {
+    if (resolvedChild === undefined) resolvedChild = app?.process()
     if (app) await Promise.race([
       app.close(),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Owned Electron close timed out')), closeTimeoutMs)
       }),
     ])
+  } catch (error) {
+    closeError = error
+    if (!priorError) throw error
   } finally {
     clearTimeout(timer)
-    await stopTestTree(child)
-    await scratch.remove()
+    if (priorError) {
+      try {
+        await stopTestTree(resolvedChild)
+        await scratch.remove()
+      } catch (cleanupError) {
+        closeError = preserveAcceptanceError(closeError, cleanupError)
+      }
+    } else {
+      await stopTestTree(resolvedChild)
+      await scratch.remove()
+    }
   }
-  return child
+  if (priorError) {
+    const preserved = preserveAcceptanceError(priorError, closeError)
+    if (preserved) throw preserved
+  }
+  return resolvedChild
 }

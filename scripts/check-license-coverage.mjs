@@ -43,7 +43,7 @@ export function inspectLicenseCoverage(root) {
     { crate: 'vendor/ttf-parser', license: quotedLicense(root, 'vendor/ttf-parser/Cargo.toml') },
   ]
   const problems = []
-  if (!license.startsWith('MIT License\n')) problems.push('root LICENSE is not the MIT text')
+  if (!/^MIT License\r?\n/.test(license)) problems.push('root LICENSE is not the MIT text')
   if (!license.includes('Copyright (c) 2026 Cookieboty and contributors')) problems.push('root copyright line changed')
   if (!/^license\s*=\s*"MIT"$/m.test(workspace)) problems.push('workspace license is not MIT')
   if (crates.length !== 5) problems.push(`expected 5 workspace crates, found ${crates.length}`)

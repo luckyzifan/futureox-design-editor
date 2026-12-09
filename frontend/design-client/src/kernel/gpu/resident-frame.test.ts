@@ -144,11 +144,22 @@ test('Sketch outlines and neutral handles survive the display-worker handoff and
     return [color(0), color(4), color(5)]
   }
   expect(colors(figma)).toEqual([[69, 151, 247], [69, 151, 247], [255, 255, 255]])
-  const [stroke, edge, center] = colors(sketch)
-  expect(stroke).toEqual([255, 91, 0])
-  expect(new Set(edge).size).toBe(1)
-  expect(edge[0]).toBeLessThan(center[0])
-  expect(center).toEqual([255, 255, 255])
+  const sketchVertices = overlayVertices(sketch.overlay!, view, 200, 200)
+  const stroke = Array.from(sketchVertices.slice(2, 5), value => Math.round(value * 255))
+  expect(stroke).toEqual([89, 91, 255])
+  const near = (x: number, y: number) => {
+    const found: number[][] = []
+    for (let index = 0; index < sketchVertices.length; index += 8) {
+      if (Math.abs(sketchVertices[index] - x) < 1e-4 && Math.abs(sketchVertices[index + 1] - y) < 1e-4)
+        found.push([sketchVertices[index + 2], sketchVertices[index + 3], sketchVertices[index + 4]].map(value => Math.round(value * 255)))
+    }
+    return found
+  }
+  // Top-edge midpoint is a circular handle: white rim and sketch-accent core.
+  const midpoint = near(35, 10)
+  expect(midpoint).toContainEqual([255, 255, 255])
+  expect(midpoint).toContainEqual([89, 91, 255])
+  expect(near(60, 30).length).toBeGreaterThan(0)
   const moved = residentFrameMessage({ ...sketch, overlay: translateOverlay(sketch.overlay!, new Map([['shape', { x: 7, y: 11 }]])) })
   expect(moved.overlay?.selection?.corners[0]).toEqual({ x: 17, y: 21 })
   expect(colors(moved)).toEqual(colors(sketch))

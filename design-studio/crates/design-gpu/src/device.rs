@@ -2456,8 +2456,12 @@ impl<'a> Frame<'a> {
             let mapped = buffer
                 .get_mapped_range(0..band_bytes)
                 .map_err(|e| format!("GPU mapped range: {e}"))?;
-            for row in mapped.chunks_exact(stride as usize) {
-                rgba.extend_from_slice(&row[..row_bytes]);
+            if row_bytes == stride as usize {
+                rgba.extend_from_slice(&mapped);
+            } else {
+                for row in mapped.chunks_exact(stride as usize) {
+                    rgba.extend_from_slice(&row[..row_bytes]);
+                }
             }
             drop(mapped);
             buffer.unmap();

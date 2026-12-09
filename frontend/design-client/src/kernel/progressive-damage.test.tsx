@@ -3187,3 +3187,66 @@ test('unmanaged analytic filtered pages skip wholeViewportCommit while managed/f
     view: { x: 0, y: 0, zoom: 2 },
   })
 })
+
+test('desktop WebGPU cold start skips sub-1x startup/continuity previews and submits exact native tiles directly', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  const filteredDoc = blank('unmanaged filtered sketch cold start')
+  filteredDoc.nodes['fx-rect'] = {
+    id: 'fx-rect', kind: 'rectangle', name: 'Card', visible: true, locked: false, opacity: 1, blend: 'normal',
+    width: 1920, height: 1080, transform: [1, 0, 0, 1, 0, 0], children: [], fills: [], strokes: [],
+    effects: [{ kind: 'shadow', visible: true, radius: 12, spread: 0, offset: [0, 4], color: [0, 0, 0, 0.25] } as any],
+  } as any
+  filteredDoc.pages[0].children = ['fx-rect']
+
+  const h = harness(false, filteredDoc)
+  h.render({ backend: 'webgpu', width: 940, height: 852, view: { x: 40, y: 300, zoom: 0.22 }, rasterProfile: 'analytic' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  if (worker.calls[0].options.tileViewport?.length === 0) {
+    worker.calls[0].resolve()
+    await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  }
+  expect(worker.calls.some(call => call.options.renderIntent === 'preview' || call.options.livePreview)).toBe(false)
+  const tileCall = worker.calls.find(call => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0)
+  expect(tileCall).toBeDefined()
+  expect(tileCall!.options.renderIntent).toBe('canvas')
+  expect(tileCall!.options.view.zoom).toBeCloseTo(0.44, 6)
+})
+
+test('cancelled optional coverage preview still proceeds to exact tile fill when the request stays current', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  Object.assign(worker.policy, { desktopFullMath: false, desktopDisplay: false })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  const filteredDoc = blank('cancelled coverage preview doc')
+  filteredDoc.nodes['fx-rect'] = {
+    id: 'fx-rect', kind: 'rectangle', name: 'Card', visible: true, locked: false, opacity: 1, blend: 'normal',
+    width: 1920, height: 1080, transform: [1, 0, 0, 1, 0, 0], children: [], fills: [], strokes: [],
+    effects: [{ kind: 'shadow', visible: true, radius: 12, spread: 0, offset: [0, 4], color: [0, 0, 0, 0.25] } as any],
+  } as any
+  filteredDoc.pages[0].children = ['fx-rect']
+
+  const h = harness(false, filteredDoc)
+  h.render({ backend: 'webgpu', width: 640, height: 480, view: { x: 0, y: 0, zoom: 1 }, rasterProfile: 'analytic' })
+  await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThanOrEqual(1))
+  if (worker.calls[0].options.tileViewport?.length === 0) {
+    worker.calls[0].resolve()
+    await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThanOrEqual(2))
+  }
+  const preview = worker.calls.find(call => call.options.renderIntent === 'preview' && call.options.livePreview)
+  expect(preview).toBeDefined()
+  preview!.reject(new Error('PREVIEW_CANCELLED'))
+  await vi.waitFor(() => expect(
+    worker.calls.some(call => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0 && call.options.renderIntent === 'canvas'),
+  ).toBe(true))
+})
