@@ -414,10 +414,10 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     editor.undo()
     editor.undo()
 
-    // 2. Rotate 90° Right, Rotate 90° Left, Rotate 180° in context menu & commands.
+    // 2. Rotate commands still transform the shape. Figma UI3's object menu does not list them.
     editor.select([shape.id])
     const menuCmds = canvasContextItems(editor, figmaMac, 'figma').map(item => item.command)
-    expect(menuCmds).toEqual(expect.arrayContaining(['rotate-180', 'rotate-90-left', 'rotate-90-right']))
+    for (const command of ['rotate-180', 'rotate-90-left', 'rotate-90-right'] as const) expect(menuCmds).not.toContain(command)
     const beforeRot = editor.state.doc
     await dispatchEditorCommand(editor, 'rotate-90-right')
     expect(editor.state.doc.nodes[shape.id].transform.slice(0, 4).map(v => Math.round(v))).toEqual([0, 1, -1, 0])
