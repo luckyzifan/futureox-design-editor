@@ -2,7 +2,7 @@
 
 Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. The desktop starts in local mode and can connect to the separately maintained collaboration service from Settings.
 
-Open `.fd` for the native editable document. The file menu imports Sketch, FIG, SVG and PDF with format-specific reporting. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
+Open `.fd` for the native editable document. The file menu opens native `.fd`/JSON and imports SVG directly, and routes Sketch and FIG through their dedicated entries with format-specific reporting. PDF vector import remains a kernel capability the menu does not expose yet. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and architecture.
 
 ## Develop and test
 
