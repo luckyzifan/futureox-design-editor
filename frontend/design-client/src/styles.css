@@ -4003,3 +4003,37 @@ html[data-reduced-motion=true] .animation-modal * {
 .rotate-copies-center-row { display: flex; align-items: flex-end; gap: 6px; margin: 8px 0; }
 .rotate-copies-center-row label { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
 .rotate-copies-center-row input { width: 100%; }
+
+/* Windows High Contrast (forced-colors) chrome legibility while keeping
+   rendered design canvas pixels exact and untouched (Issue #2023). */
+@media (forced-colors: active) {
+  :root {
+    --workspace-panel: Canvas;
+    --workspace-canvas: Canvas;
+    --workspace-text: CanvasText;
+    --workspace-muted: GrayText;
+    --workspace-border: CanvasText;
+    --workspace-hover: Highlight;
+    --workspace-accent: Highlight;
+    --workspace-accent-hover: Highlight;
+    --workspace-selected: Highlight;
+    --workspace-field: Field;
+    --workspace-danger: Mark;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    border: 1px solid ButtonBorder;
+  }
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+  canvas {
+    forced-color-adjust: none;
+  }
+}

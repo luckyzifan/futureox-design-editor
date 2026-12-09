@@ -55,14 +55,14 @@ pub(crate) fn is_storage_full_io(error: &std::io::Error) -> bool {
         return true;
     }
     match error.raw_os_error() {
-        // POSIX ENOSPC (28); platform quota/disk-full codes below.
-        Some(28) => true,
+        #[cfg(unix)]
+        Some(28) => true, // POSIX ENOSPC; Windows 28 is ERROR_OUT_OF_PAPER
         #[cfg(target_os = "macos")]
         Some(69) => true, // EDQUOT on macOS/BSD
         #[cfg(target_os = "linux")]
         Some(122) => true, // EDQUOT on Linux
         #[cfg(windows)]
-        Some(39 | 112) => true, // ERROR_HANDLE_DISK_FULL | ERROR_DISK_FULL
+        Some(39 | 112 | 129) => true, // ERROR_HANDLE_DISK_FULL | ERROR_DISK_FULL | ERROR_DISK_QUOTA_EXCEEDED
         _ => false,
     }
 }

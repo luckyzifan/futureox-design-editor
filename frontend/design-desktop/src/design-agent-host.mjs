@@ -50,14 +50,101 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   const store = () => typeof storePath === 'function' ? storePath() : storePath
   const cfgFile = () => (typeof configPath === 'function' ? configPath() : configPath) || (store() ? path.join(path.dirname(store()), 'design-agent-config.json') : '')
   const usageFile = () => (typeof usagePath === 'function' ? usagePath() : usagePath) || (store() ? path.join(path.dirname(store()), 'design-agent-usage.json') : '')
+  const pidFile = () => (store() ? path.join(path.dirname(store()), 'design-agent-pid.json') : '')
   const enqueue = task => {
     const run = tail.then(task, task)
     tail = run.then(() => undefined, () => undefined)
     return run
   }
 
+  function isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (error) {
+      return error?.code === 'EPERM'
+    }
+  }
+
+  async function readRecordedPid() {
+    const file = pidFile()
+    if (!file) return null
+    const raw = await readFile(file, 'utf8').catch(() => '')
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') return null
+      if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null
+      if (!Number.isInteger(parsed.parentPid) || parsed.parentPid <= 0) return null
+      if (parsed.port !== port) return null
+      return parsed
+    } catch {
+      return null
+    }
+  }
+
+  async function writeRecordedPid(pid) {
+    const file = pidFile()
+    if (!file || !Number.isInteger(pid) || pid <= 0) return
+    await writeJsonAtomic(file, { pid, parentPid: process.pid, port }).catch(() => {})
+  }
+
+  async function clearRecordedPid(expectedPid) {
+    const file = pidFile()
+    if (!file) return
+    if (expectedPid !== undefined) {
+      const current = await readRecordedPid()
+      if (current && current.pid !== expectedPid) return
+    }
+    await rm(file, { force: true }).catch(() => {})
+  }
+
+  async function probePortHolderPid() {
+    const attempt = new AbortController()
+    const timer = setTimeout(() => attempt.abort(), 350)
+    try {
+      const response = await fetchImpl(`${root()}/health`, { signal: attempt.signal })
+      if (!response.ok) return null
+      const body = await response.json().catch(() => null)
+      if (body?.ok === true && body?.service === 'futureox-design-agent' && Number.isSafeInteger(body.pid)) {
+        return body.pid
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function reapRecordedOrphan(reportedPid = null) {
+    const recorded = await readRecordedPid()
+    if (!recorded) return false
+    // Never terminate an agent owned by a still-living host process.
+    if (recorded.parentPid === process.pid || isPidAlive(recorded.parentPid)) return false
+    const holderPid = reportedPid ?? await probePortHolderPid()
+    if (holderPid !== recorded.pid) return false
+    if (platform === 'win32') {
+      await killTree(recorded.pid).catch(() => {})
+    } else {
+      try { process.kill(recorded.pid, 'SIGTERM') } catch {}
+    }
+    const deadline = Date.now() + 1000
+    while (Date.now() < deadline && isPidAlive(recorded.pid)) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    if (isPidAlive(recorded.pid)) {
+      if (platform === 'win32') await killTree(recorded.pid).catch(() => {})
+      else { try { process.kill(recorded.pid, 'SIGKILL') } catch {} }
+    }
+    await clearRecordedPid(recorded.pid)
+    return !isPidAlive(recorded.pid)
+  }
+
   function stop(proc) {
     if (proc && proc.exitCode == null && proc.signalCode == null) {
+      try { proc.stdin?.end() } catch {}
       if (platform === 'win32' && Number.isInteger(proc.pid)) void killTree(proc.pid).catch(() => {})
       proc.kill()
     }
@@ -80,7 +167,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
         const body = await response.json().catch(() => null)
         if (body?.ok === true && body?.service === 'futureox-design-agent') {
           if (Number.isSafeInteger(body.pid) && body.pid === snap.pid) return
-          throw Object.assign(new Error(`设计助手端口 ${port} 已被另一个进程占用，健康检查不属于本次启动的程序。`), { code: 'AGENT_PORT' })
+          throw Object.assign(new Error(`设计助手端口 ${port} 已被另一个进程占用，健康检查不属于本次启动的程序。`), { code: 'AGENT_PORT', holderPid: Number.isSafeInteger(body.pid) ? body.pid : null })
         }
         throw Object.assign(new Error('设计助手健康检查返回了无法识别的内容'), { code: 'AGENT_HEALTH' })
       } catch (error) {
@@ -102,15 +189,18 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     throw Object.assign(new Error(detail), { code: 'AGENT_TIMEOUT' })
   }
 
-  async function start() {
-    const token = generation
+  async function startOnce(token) {
     if (!bin) throw Object.assign(new Error('未找到设计助手程序。请重新构建桌面版。'), { code: 'AGENT_BIN' })
-    const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    // Keep stdin open as a pipe so OS pipe-close delivers immediate EOF to
+    // design-agent if Electron crashes or is killed via Task Manager.
+    const childEnv = { ...env, DESIGN_AGENT_WATCH_STDIN: '1' }
+    const proc = spawn(bin, ['serve', '--bind', `127.0.0.1:${port}`], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     child = proc
     let stderr = ''
     let spawnError = null
     let closed = null
     proc.on('error', error => { if (!spawnError) spawnError = error })
+    proc.stdin?.on('error', () => {})
     proc.stdout?.on('error', () => {})
     proc.stderr?.on('error', () => {})
     proc.stdout?.resume()
@@ -125,6 +215,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     try {
       await waitUntilReady(() => ({ spawnError, closed, stderr, pid: proc.pid }))
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
+      await writeRecordedPid(proc.pid)
       base = root()
       await restore().catch(() => {})
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
@@ -133,6 +224,21 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       if (child === proc) child = null
       base = ''
       stop(proc)
+      throw error
+    }
+  }
+
+  async function start() {
+    const token = generation
+    try {
+      return await startOnce(token)
+    } catch (error) {
+      if (error?.code === 'AGENT_PORT' && token === generation) {
+        const reaped = await reapRecordedOrphan(error.holderPid ?? null)
+        if (reaped && token === generation) {
+          return startOnce(token)
+        }
+      }
       throw error
     }
   }
@@ -477,6 +583,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       const proc = child
       child = null
       base = ''
+      if (proc?.pid) void clearRecordedPid(proc.pid)
       stop(proc)
     },
   }
