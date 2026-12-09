@@ -139,6 +139,26 @@ test('stop closes the slot and removes the temporary directory', async t => {
   assert.equal(existsSync(path.dirname(slot)), false)
   assert.deepEqual(f.signals, ['SIGTERM'])
 })
+test('stopping rejects the frame before closing a slot with a pending read', async t => {
+  const f = fixture(t)
+  const reading = Promise.withResolvers()
+  f.bridge.readFrameSlot = () => reading.promise
+  const frame = assert.rejects(f.bridge.frame({ width: 6, height: 4 }), /Bridge stopped/)
+  const request = f.writes.at(-1)
+  f.feed(reply({ ...metadata, session: request.session, id: request.id }, raw.length))
+
+  const stopping = f.bridge.stop()
+  try {
+    await frame
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(existsSync(f.slot), true)
+    assert.deepEqual(f.signals, ['SIGTERM'])
+  } finally {
+    reading.resolve(raw)
+    await stopping
+  }
+  assert.equal(existsSync(path.dirname(f.slot)), false)
+})
 test('the default transport parses FRB1 and creates no files', async t => {
   const f = fixture(t, { frameTransport: undefined })
   assert.equal(f.slot, undefined)

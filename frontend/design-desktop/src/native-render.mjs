@@ -10,7 +10,8 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { NativeRenderFrame } from './native-render-frame.mjs'
 import { FRAME_SLOT_BYTES, NativeRenderShmFrame } from './native-render-shm.mjs'
-import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, read as readAt, rmSync } from 'node:fs'
+import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, read as readAt } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { MAX_FRAME_BYTES } from './security.mjs'
@@ -37,16 +38,16 @@ export function createFrameSlot() {
     ftruncateSync(fd, FRAME_SLOT_BYTES)
   } catch (error) {
     if (fd !== undefined) { try { closeSync(fd) } catch {} }
-    removeFrameSlotDir(dir)
+    void removeFrameSlotDir(dir)
     throw error
   }
   return { dir, path: file, fd }
 }
 
-function removeFrameSlotDir(dir) {
+async function removeFrameSlotDir(dir) {
   // Windows can hold the handle briefly after the child exits; retry a few
   // times, and stay content-free when it still fails.
-  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
+  try { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
   catch { console.warn('原生渲染桥:临时帧槽清理失败') }
 }
 
@@ -70,7 +71,7 @@ export class NativeRenderProcess {
       console.warn('原生渲染桥:CORE_FRAME_TRANSPORT=shm 需要 CORE_NATIVE_RENDER_PROTOCOL=frb1,已忽略')
     }
     this.shm = undefined
-    this.slotRead = false
+    this.slotRead = undefined
     this.platform = platform
     this.killTree = killTree
     this.sessionId = randomUUID()
@@ -156,15 +157,16 @@ export class NativeRenderProcess {
         }
         const { reply, pixels } = frame.decode(identity)
         if (!pixels) { this.dispatch(reply); return }
-        this.slotRead = true
-        void this.readFrameSlot(pixels).then(rgba => {
-          this.slotRead = false
+        const reading = this.readFrameSlot(pixels)
+        this.slotRead = reading
+        void reading.then(rgba => {
+          this.slotRead = undefined
           if (this.closed) return
           try {
             reply.rgba = rgba
             this.dispatch(reply)
           } catch (error) { void this.stop(error) }
-        }, error => { this.slotRead = false; void this.stop(error) })
+        }, error => { this.slotRead = undefined; void this.stop(error) })
       } catch (error) { void this.stop(error) }
       return
     }
@@ -276,14 +278,15 @@ export class NativeRenderProcess {
     })
   }
 
-  releaseFrameSlot() {
+  async releaseFrameSlot() {
     const slot = this.shm
     this.shm = undefined
-    this.slotRead = false
-    if (!slot) return Promise.resolve()
+    if (!slot) return
+    // Stop rejects the frame first. A queued filesystem read still owns the
+    // descriptor until its callback has run.
+    if (this.slotRead) await this.slotRead.catch(() => {})
     try { closeSync(slot.fd) } catch {}
-    removeFrameSlotDir(slot.dir)
-    return Promise.resolve()
+    await removeFrameSlotDir(slot.dir)
   }
 
   stop(error = new Error('Bridge stopped')) {
