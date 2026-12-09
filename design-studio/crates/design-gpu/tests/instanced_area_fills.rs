@@ -287,9 +287,11 @@ async fn clipped_fractional_rectangles_batch_with_identical_bytes() {
 fn fused_layer_scene() -> (Value, Value) {
     let mut nodes = serde_json::Map::new();
     let mut roots = Vec::new();
-    let mut push = |id: &str, node: Value| {
+    let mut push = |id: &str, node: Value, root: bool| {
         nodes.insert(id.to_owned(), node);
-        roots.push(Value::String(id.to_owned()));
+        if root {
+            roots.push(Value::String(id.to_owned()));
+        }
     };
     let mut frame_children = Vec::new();
     for i in 0..3 {
@@ -297,6 +299,7 @@ fn fused_layer_scene() -> (Value, Value) {
         push(
             &id,
             solid(&id, 14. + i as f64 * 44., 14.25, 34., 26., "#336699"),
+            false,
         );
         frame_children.push(Value::String(id));
     }
@@ -306,6 +309,7 @@ fn fused_layer_scene() -> (Value, Value) {
             "width":180.,"height":110.,
             "fills":[{"kind":"solid","color":"#ffffff","opacity":0.6}],
             "children":frame_children}),
+        true,
     );
     let group = |name: &str, y: f64, opacity: f64, blend: &str, children: Vec<Value>| {
         json!({"id":name,"kind":"group","transform":[1,0,0,1,6,y],"width":200.,"height":90.,
@@ -318,82 +322,115 @@ fn fused_layer_scene() -> (Value, Value) {
         if i == 1 {
             node["radii"] = json!([6, 6, 6, 6]);
         }
-        push(&id, node);
+        push(&id, node, false);
         plain_children.push(Value::String(id));
     }
-    push("plain", group("plain", 128., 1., "normal", plain_children));
+    push(
+        "plain",
+        group("plain", 128., 1., "normal", plain_children),
+        true,
+    );
     let mut faded_children = Vec::new();
     for i in 0..2 {
         let id = format!("t{i}");
-        push(&id, solid(&id, 12. + i as f64 * 40., 236.5, 32., 24., "#228855"));
+        push(
+            &id,
+            solid(&id, 12. + i as f64 * 40., 236.5, 32., 24., "#228855"),
+            false,
+        );
         faded_children.push(Value::String(id));
     }
-    push("faded", group("faded", 220., 0.5, "normal", faded_children));
+    push(
+        "faded",
+        group("faded", 220., 0.5, "normal", faded_children),
+        true,
+    );
     let mut multiply_children = Vec::new();
     for i in 0..2 {
         let id = format!("m{i}");
-        push(&id, solid(&id, 12. + i as f64 * 40., 324.5, 32., 24., "#665588"));
+        push(
+            &id,
+            solid(&id, 12. + i as f64 * 40., 324.5, 32., 24., "#665588"),
+            false,
+        );
         multiply_children.push(Value::String(id));
     }
-    push("multiply", group("multiply", 306., 1., "multiply", multiply_children));
+    push(
+        "multiply",
+        group("multiply", 306., 1., "multiply", multiply_children),
+        true,
+    );
     let mut pass_children = Vec::new();
     for i in 0..2 {
         let id = format!("q{i}");
-        push(&id, solid(&id, 12. + i as f64 * 40., 416.5, 32., 24., "#996633"));
+        push(
+            &id,
+            solid(&id, 12. + i as f64 * 40., 416.5, 32., 24., "#996633"),
+            false,
+        );
         pass_children.push(Value::String(id));
     }
     push(
         "pass",
         group("pass", 398., 1., "pass-through", pass_children),
+        true,
     );
     // General-paint leaves: a translucent solid and a linear gradient keep the
     // per-plane mask and paint draws and exercise the fused merge behind them.
     let mut translucent = solid("translucent", 210., 140., 44., 30., "#333333");
-    translucent["fills"] =
-        json!([{"kind":"solid","color":"#333333","opacity":0.45}]);
-    push("translucent", translucent);
+    translucent["fills"] = json!([{"kind":"solid","color":"#333333","opacity":0.45}]);
+    push("translucent", translucent, true);
     let mut gradient = solid("gradient", 210., 236., 44., 30., "#4455dd");
     gradient["fills"] = json!([{"kind":"linear","color":"#4455dd","angle":0.,
         "stops":[{"offset":0.,"color":"#4455dd"},{"offset":1.,"color":"#dd7744"}]}]);
-    push("gradient", gradient);
+    push("gradient", gradient, true);
     // A leaf that paints nothing at all: the empty group must cost no pass.
     push(
         "empty",
         json!({"id":"empty","kind":"group","transform":[1,0,0,1,210,320],
             "width":44.,"height":30.,"children":[]}),
+        true,
     );
     // A group with a constant fill and one child: the fill goes through the
     // fused mode-35 MRT inside the layer path (not the in-place frame branch),
     // then through the fused merge. A masked group: its content clear plus the
-    // mode-3 combine read the drawn mask targets. The children pushed below
-    // are removed from `roots` afterwards so only their parent renders them
-    // and the mask node is never painted standalone.
-    let base = roots.len();
-    push("maskedmask", {
-        let mut mask = solid("maskedmask", 214., 284., 70., 40., "#ffffff");
-        mask["mask"] = json!(true);
-        mask
-    });
+    // mode-3 combine read the drawn mask targets. Only the groups are roots;
+    // the mask node is never painted standalone.
+    push(
+        "maskedmask",
+        {
+            // Narrower than the child: the combine reads both covered and
+            // uncovered mask bytes over the content.
+            let mut mask = solid("maskedmask", 214., 284., 40., 40., "#ffffff");
+            mask["mask"] = json!(true);
+            mask
+        },
+        false,
+    );
     push(
         "maskedchild",
         solid("maskedchild", 218., 288., 50., 28., "#227799"),
+        false,
     );
     push(
         "masked",
         json!({"id":"masked","kind":"group","transform":[1,0,0,1,210,280],
             "width":100.,"height":60.,"children":["maskedmask","maskedchild"]}),
+        true,
     );
-    push("filledchild", solid("filledchild", 220., 360., 40., 20., "#227755"));
+    push(
+        "filledchild",
+        solid("filledchild", 220., 360., 40., 20., "#227755"),
+        false,
+    );
     push(
         "filled",
         json!({"id":"filled","kind":"group","transform":[1,0,0,1,210,350],
             "width":100.,"height":60.,
             "fills":[{"kind":"solid","color":"#774411","opacity":0.8}],
             "children":["filledchild"]}),
+        true,
     );
-    roots.remove(base);
-    roots.remove(base);
-    roots.remove(base + 1);
     (Value::Object(nodes), Value::Array(roots))
 }
 
@@ -464,10 +501,14 @@ async fn empty_leaf_costs_no_passes() {
         if with_empties {
             for i in 0..4 {
                 let id = format!("empty{i}");
+                // Only an invisible fill: the node survives compilation but
+                // paints nothing, so the historical path still pays its eight
+                // plane passes and the exact skip must drop them.
                 nodes.insert(
                     id.clone(),
-                    json!({"id":id,"kind":"group","transform":[1,0,0,1,8,60],"width":60.,
-                        "height":40.,"children":[]}),
+                    json!({"id":id,"kind":"rectangle","transform":[1,0,0,1,8,60],
+                        "width":60.,"height":40.,
+                        "fills":[{"kind":"solid","color":"#336699","visible":false}]}),
                 );
                 roots.push(json!(id));
             }
@@ -486,18 +527,19 @@ async fn empty_leaf_costs_no_passes() {
             scene.nodes.len(),
         )
     };
-    // Negative control: with fusion off the empty groups keep their twelve
-    // passes, which proves the scene really carries them into the compositor.
+    // Negative control: with fusion off the invisible-fill leaves keep their
+    // eight plane passes, which proves the scene really carries them into the
+    // compositor.
     gpu.set_plane_fusion(false);
     let (old_with, old_with_passes, old_nodes) = render_doc(&mut gpu, &build(true));
     let (old_without, old_without_passes, without_nodes) = render_doc(&mut gpu, &build(false));
     assert!(
         old_nodes > without_nodes,
-        "empty groups must survive compilation ({old_nodes} vs {without_nodes} nodes)"
+        "invisible-fill leaves must survive compilation ({old_nodes} vs {without_nodes} nodes)"
     );
     assert!(
         old_with_passes > old_without_passes,
-        "the no-op groups must cost passes on the old path ({} vs {old_without_passes})",
+        "the no-op leaves must cost passes on the old path ({} vs {old_without_passes})",
         old_with_passes
     );
     // With fusion on the exact no-op skip must make the groups invisible: the
