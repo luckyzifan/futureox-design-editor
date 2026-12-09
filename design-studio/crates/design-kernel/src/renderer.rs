@@ -1280,15 +1280,23 @@ impl Engine {
         for node in nodes.values() {
             crate::render_cancellation::checkpoint()?;
             let mut bindings = serde_json::Map::new();
-            for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill", crate::sketch_round::RECEIPT] {
+            for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill", "sketchSourceGroup", "sketchPortableZoomBlur", crate::sketch_round::RECEIPT] {
                 if crate::interop::sketch_binding(source, node, key) == Some("true") {
                     bindings.insert(key.into(), serde_json::json!("true"));
                 }
             }
-            if node.backdrop_effect().is_some() && crate::interop::sketch_binding(source, node, "sketchSourceBlur").is_some() {
+            if (node.backdrop_effect().is_some() || node.effects.iter().any(|effect| effect.visible))
+                && crate::interop::sketch_binding(source, node, "sketchSourceBlur").is_some()
+            {
                 // The painter checks presence only. The raw archive payload
                 // belongs to the complete document's exporter.
                 bindings.insert("sketchSourceBlur".into(), serde_json::json!(""));
+            }
+            if let Some(raw) = crate::interop::sketch_binding(source, node, "sketchLineSpacingBehaviour") {
+                bindings.insert("sketchLineSpacingBehaviour".into(), serde_json::json!(raw));
+            }
+            if crate::interop::sketch_binding(source, node, "sketchSourceStyleFontDescriptor").is_some() {
+                bindings.insert("sketchSourceStyleFontDescriptor".into(), serde_json::json!(""));
             }
             if node.fills.first().is_some_and(|paint| paint.kind == "linear")
                 && let Some(binding) = crate::sketch_gradient::render_paint_binding(source, node)

@@ -290,3 +290,21 @@ test('multi-material detail images are bounded and must match the opening catalo
  detailIndex=1;await assert.rejects(()=>host.openingView(arg),/Invalid material thumbnail/)
  detailIndex=0;h.writeUInt32BE(769,16);await assert.rejects(()=>host.openingView(arg),/Invalid material PNG/)
 })
+
+test('opening base material thumbnails admit 384px side matching native MAX_THUMB_SIDE and reject 385px',async()=>{
+ const win={isDestroyed:()=>false,webContents:{id:31}},dialog={showOpenDialog:async()=>({canceled:false,filePaths:['/111.sketch']})}
+ const h=Buffer.alloc(24);h.writeUInt32BE(0x89504e47,0);h.writeUInt32BE(0x0d0a1a0a,4);h.write('IHDR',12);h.writeUInt32BE(384,16);h.writeUInt32BE(216,20)
+ const rect={x:0,y:0,width:1920,height:1080}
+ const host=new LargeDocumentHost(async(method,p)=>{
+   if(method==='large.open')return {...status({documentId:p.documentId,sessionEpoch:p.sessionEpoch}),format:'sketch'}
+   return {phase:'available',owner:p.owner,revision:0,bounds:rect,offset:0,nextOffset:1,total:1,
+     items:[{key:'preview-0',id:'board-1',kind:'artboard',name:'111-1',pageId:'p1',pageName:'页面 1',source:rect,placed:rect}],
+     pages:[['p1','页面 1',1]],images:[{index:0,png:h.toString('base64')}],cursor:1,moreImages:false,finished:true}
+ },dialog,()=>win)
+ const owner=(await host.open()).owner
+ const ok=await host.openingView({owner,offset:0,cursor:0})
+ assert.equal(ok.images.length,1)
+ assert.equal(ok.images[0].index,0)
+ h.writeUInt32BE(385,16)
+ await assert.rejects(()=>host.openingView({owner,offset:0,cursor:0}),/Invalid material PNG/)
+})
