@@ -80,9 +80,6 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const bindings = common.filter(binding => (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
     (!sketchMacSelection || binding.command !== 'select-inverse'))
     .map(binding => ({ ...binding }))
-  // Windows and Linux follow the platform convention: Ctrl+Y redoes in
-  // addition to Ctrl+Shift+Z. Mac keeps Command+Shift+Z only.
-  if (platform !== 'mac') bindings.push({ command: 'redo', combo: 'Ctrl+Y' })
   if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') {
     for (const command of ['set-tool-brush', 'set-tool-annotate']) tools.delete(command)
   } else bindings.push(...figmaBindings, {

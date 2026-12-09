@@ -24,15 +24,13 @@ function key(key: string, overrides: Partial<ShortcutKey> & { target?: EventTarg
 function mod(context: ShortcutContext) { return context.platform === 'mac' ? { metaKey: true } : { ctrlKey: true } }
 const contexts: ShortcutContext[] = ['figma-like', 'sketch-like'].flatMap(profile => ['mac', 'windows', 'linux'].flatMap(platform => [false, true].map(desktop => ({ profile, platform, desktop } as ShortcutContext))))
 
-test('Windows and Linux redo accept the platform-standard Ctrl+Y', () => {
-  for (const profile of ['figma-like', 'sketch-like'] as const) {
-    for (const platform of ['windows', 'linux'] as const) {
-      const context: ShortcutContext = { profile, platform, desktop: true }
-      expect(resolveShortcut(key('y', { ctrlKey: true }), context)?.command).toBe('redo')
-    }
+test('Windows and Linux Ctrl+Y follows the active editor layout', () => {
+  for (const platform of ['windows', 'linux'] as const) {
+    const context: ShortcutContext = { profile: 'figma-like', platform, desktop: true, uiMode: 'figma' }
+    const ctrlY = key('y', { ctrlKey: true })
+    expect(resolveShortcut(ctrlY, context)?.command).toBe('toggle-outlines')
+    expect(resolveShortcut(ctrlY, { ...context, uiMode: 'sketch' })?.command).toBe('redo')
   }
-  const mac: ShortcutContext = { profile: 'figma-like', platform: 'mac', desktop: true }
-  expect(resolveShortcut(key('y', { ctrlKey: true }), mac)?.command).not.toBe('redo')
 })
 
 test('Windows Sketch keeps the Mac-only Sketch commands reachable', () => {
