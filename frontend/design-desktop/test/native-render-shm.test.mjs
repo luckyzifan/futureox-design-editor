@@ -178,19 +178,25 @@ test('default JSON and FRB1 launches leave the slot implementation unloaded', ()
   delete env.CORE_FRAME_TRANSPORT
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict'
-    import { createRequire } from 'node:module'
+    import { registerHooks } from 'node:module'
     const host = new URL(process.argv[1])
-    const require = createRequire(host)
-    const slot = require.resolve('./native-render-shm.mjs')
+    const slot = new URL('./native-render-shm.mjs', host).href
+    let slotLoads = 0
+    registerHooks({
+      load(url, context, next) {
+        if (url === slot) slotLoads++
+        return next(url, context)
+      },
+    })
     const { NativeRenderProcess } = await import(host.href)
-    assert.strictEqual(require.cache[slot], undefined)
+    assert.equal(slotLoads, 0)
     for (const protocol of ['json', 'frb1']) {
       assert.strictEqual(new NativeRenderProcess('x', undefined, 'cpu', { protocol }).slotTransport, undefined)
     }
-    assert.strictEqual(require.cache[slot], undefined)
+    assert.equal(slotLoads, 0)
     const active = new NativeRenderProcess('x', undefined, 'cpu', { protocol: 'frb1', frameTransport: 'shm' })
     assert.ok(active.slotTransport)
-    assert.ok(require.cache[slot])
+    assert.ok(slotLoads > 0)
   `, host], { encoding: 'utf8', env, timeout: 5000 })
   assert.ifError(run.error)
   assert.equal(run.status, 0, run.stderr)
