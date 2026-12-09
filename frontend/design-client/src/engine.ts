@@ -339,6 +339,10 @@ type CanvasMoveIntent = {
   allowOversize?: boolean
 }
 class GeometryCancelled extends Error {}
+/** Strict opt-in wide drag-preview fast path. Only the exact string '1'
+ * enables it; unset, '0', 'true' and every other value keep the baseline
+ * preview routes bit-identical. */
+const wideMovePreview = () => import.meta.env.VITE_DESIGN_WIDE_MOVE_PREVIEW === '1'
 export type EditorEditEvent = { documentId: string; session: number; revision: number; source: 'user' | 'automation'; kind: 'edit' | 'undo' | 'redo'; summary: string }
 export class Editor {
   private mutationRestriction?:string
@@ -377,6 +381,10 @@ export class Editor {
     this.operationDiagnostics.acknowledge(frame.epoch, this.state.version, frame.document, frame.pageId, !!frame.preview)
   }
   lastPreviewTiming = { prepareMs: 0, layoutMs: 0, publishMs: 0 }
+  /** Content-free preview-path call counters for deterministic drag fast-path
+   * probes and tests, in the spirit of lastPreviewTiming. Counts call totals
+   * only; never node ids, geometry, document content, payload sizes or errors. */
+  previewPathCounts = { cachedMoveHits: 0, posePublications: 0, layoutPrepares: 0, slowTableCopies: 0, structureValidations: 0, structureWitnessHits: 0, kernelLayouts: 0, publishes: 0 }
   pointerLocation:Point|null=null
   pointerScreen:Point|null=null
   preservedViewSession=-1
@@ -468,7 +476,7 @@ export class Editor {
     }
     return next
   }
-  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> } }) | null = null
+  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; reparent?: { target: string; moving: readonly string[] }; validatedReparent?: { target: string; moving: readonly string[] } }) | null = null
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
     targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
@@ -1464,7 +1472,7 @@ export class Editor {
   private certifiedGesturePose(base: DesignDocument, patches: Record<string,Partial<DesignNode>>, reuseOwnedPose = false) {
     if (!this.publicationValid(base)) return
     const ids=Object.keys(patches)
-    if (!ids.length || ids.length>256 || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
+    if (!ids.length || ids.length>(wideMovePreview()?4096:256) || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
     const key=JSON.stringify(ids),epoch=pickingGeometryEpoch()
     const reusePlan = this.posePreview && this.posePreview.epoch === epoch && this.posePreview.key === key &&
       (this.posePreview.base === base || (this.posePreview.allowed && poseDocumentSource(this.posePreview.base, base)))
@@ -1486,6 +1494,7 @@ export class Editor {
       candidate = produceBoundedPose(base, patches)
       if (!candidate) {
         const nodes = {...base.nodes}
+        this.previewPathCounts.slowTableCopies++
         for (const [id,patch] of Object.entries(patches)) nodes[id]={...base.nodes[id],...patch}
         candidate={...base,nodes}
       }
@@ -1494,11 +1503,16 @@ export class Editor {
     // The cross-frame exception requires containment of the current pose.
     if (multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, candidate, move.allowOversize)) return false
     const resolved=pose ?? kernelLayout(candidate,base,true)
+    if (!pose) this.previewPathCounts.kernelLayouts++
+    else this.previewPathCounts.posePublications++
     const published = performance.now()
+    this.previewPathCounts.publishes++
     this.set({ doc: resolved })
     if (this.transaction === previewOwner && previewOwner && this.state.doc === resolved) {
       previewOwner.placement = { ...move, ids: [...move.ids], point: { ...move.point }, document: resolved }
-      if (move.ids.length === 1 && Object.keys(patches).length === 1 && !previewOwner.copy && !previewOwner.flow) {
+      if (wideMovePreview()
+        ? Object.keys(patches).length === move.ids.length
+        : move.ids.length === 1 && Object.keys(patches).length === 1 && !previewOwner.copy && !previewOwner.flow) {
         const plan = this.movePlacement(candidate, move)
         const parents = this.pickContext(resolved).parents
         previewOwner.movePreview = { source: base, document: resolved, published: resolved, key: plan.key,
@@ -1533,6 +1547,7 @@ export class Editor {
       const cached=this.cachedMovePreview(patches,move)
       if(cached){
         const document=this.posePublication(this.state.doc,cached.patches,reuseOwnedPose)||produceDocumentDraft(this.state.doc,draft=>{for(const id of move.ids)draft.nodes[id].transform=cached.patches[id].transform!})
+        this.previewPathCounts.publishes++
         const published=performance.now();this.set({doc:document})
         if(this.transaction===previewOwner&&previewOwner?.movePreview&&this.state.doc===document){
           previewOwner.movePreview.published=document
@@ -1547,6 +1562,8 @@ export class Editor {
     if (!move && this.transaction && !paused) {
       const pose=this.certifiedGesturePose(base,patches,reuseOwnedPose)
       if (pose) {
+        this.previewPathCounts.posePublications++
+        this.previewPathCounts.publishes++
         const published=performance.now()
         this.set({doc:pose})
         if(this.diagnosticOperation!==null)this.operationDiagnostics.preview(this.diagnosticOperation,true)
@@ -1557,11 +1574,13 @@ export class Editor {
       try {
         const resolved = measureCpuStage(CpuStage.previewLayout, () => this.previewLayout!.prepare(patches))
         if (resolved) {
+          this.previewPathCounts.layoutPrepares++
           for (const id of Object.keys(documentPatch(base, resolved).nodes)) {
             const n = resolved.nodes[id]
             if (n && (n.pathOffset || n.vectorBrush)) kernelBounds(n)
           }
           const published = performance.now()
+          this.previewPathCounts.publishes++
           measureCpuStage(CpuStage.previewPublish, () => this.set({ doc: resolved }))
           if (this.diagnosticOperation !== null) this.operationDiagnostics.preview(this.diagnosticOperation, true)
           this.lastPreviewTiming = { prepareMs:0, layoutMs:published-previewStarted, publishMs:performance.now()-published }
@@ -1573,6 +1592,7 @@ export class Editor {
       }
     }
     const nodes = { ...base.nodes }
+    this.previewPathCounts.slowTableCopies++
     for (const [id, patch] of Object.entries(patches)) nodes[id] = { ...nodes[id], ...patch }
     try {
       const visible = measureCpuStage(CpuStage.previewPrepare, () => {
@@ -1586,8 +1606,10 @@ export class Editor {
         // topology/ID edits must be checked before any dependency traversal.
         const patchEntries = Object.entries(patches)
         if (patchEntries.some(([id, patch]) => !base.nodes[id] ||
-            Object.hasOwn(patch, 'children') || Object.hasOwn(patch, 'id')))
+            Object.hasOwn(patch, 'children') || Object.hasOwn(patch, 'id'))) {
           validateStructure(candidate)
+          this.previewPathCounts.structureValidations++
+        }
         if (!editScope) {
           const topologyKeys = ['id', 'kind', 'children', 'instance', 'instanceOrigin', 'component', 'componentSet', 'componentKey'] as const
           const topologyEdited = patchEntries.some(([id, patch]) => !base.nodes[id] ||
@@ -1627,11 +1649,28 @@ export class Editor {
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
         const visible=move?this.movePreviewDocument(candidate, move):candidate
-        if (visible !== candidate) validateStructure(visible)
+        if (visible !== candidate) {
+          // A recorded reparent witness stands in for the full structural walk
+          // only when this frame edits the exact same membership that already
+          // validated against the same transaction document and gesture index.
+          const witness = wideMovePreview() ? previewOwner?.validatedReparent : undefined
+          const reparent = previewOwner?.reparent
+          if (witness && reparent && witness.target === reparent.target &&
+              witness.moving.length === reparent.moving.length &&
+              witness.moving.every((id, i) => id === reparent.moving[i])) {
+            this.previewPathCounts.structureWitnessHits++
+          } else {
+            validateStructure(visible)
+            this.previewPathCounts.structureValidations++
+            if (wideMovePreview() && previewOwner && reparent)
+              previewOwner.validatedReparent = { target: reparent.target, moving: [...reparent.moving] }
+          }
+        }
         return visible
       })
       const layoutStarted = performance.now()
       const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
+      this.previewPathCounts.kernelLayouts++
       const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
       const resolvedEpoch=pickingGeometryEpoch()
       // A failed derived offset must never become the React scene. Scene/hit
@@ -1644,11 +1683,13 @@ export class Editor {
         }
       })
       const published = performance.now()
+      this.previewPathCounts.publishes++
       measureCpuStage(CpuStage.previewPublish, () => this.set({ doc: resolved }))
       if(this.transaction===previewOwner&&previewOwner&&this.state.doc===resolved)
         previewOwner.placement=move?{...move,ids:[...move.ids],point:{...move.point},document:resolved}:undefined
-      if(move&&this.transaction===previewOwner&&previewOwner&&this.state.doc===resolved&&resolvedEpoch===pickingGeometryEpoch()&&move.ids.length===1&&!previewOwner.copy&&!previewOwner.flow&&
-          Object.keys(patches).length===1&&Object.keys(patches[move.ids[0]]||{}).every(key=>key==='transform')){
+      if(move&&this.transaction===previewOwner&&previewOwner&&this.state.doc===resolved&&resolvedEpoch===pickingGeometryEpoch()&&
+          Object.keys(patches).length===move.ids.length&&Object.keys(patches).every(id=>Object.keys(patches[id]||{}).every(key=>key==='transform'))&&
+          (wideMovePreview()||move.ids.length===1&&!previewOwner.copy&&!previewOwner.flow&&Object.keys(patches).length===1)){
         const plan=this.movePlacement({ ...base,nodes }, move)
         previewOwner.movePreview={source:base,document:resolved,published:resolved,key:plan.key,parents:allParents(resolved),epoch:resolvedEpoch,translation:new TranslationPreviewPlan(resolved,move.ids)}
       }
@@ -3399,8 +3440,9 @@ export class Editor {
   }
   private cachedMovePreview(patches:Record<string,Partial<DesignNode>>,move:CanvasMoveIntent,pruneClippedRoots=false){
     const tx=this.transaction,cache=tx?.movePreview,source=tx?.previewBase||tx?.doc
+    const wide=wideMovePreview()
     if(!tx||!cache||source!==cache.source||cache.published!==this.state.doc||tx.page!==this.state.page||
-        cache.epoch!==pickingGeometryEpoch()||tx.copy||tx.flow||move.ids.length!==1||
+        cache.epoch!==pickingGeometryEpoch()||(!wide&&(tx.copy||tx.flow||move.ids.length!==1))||
         Object.keys(patches).length!==move.ids.length||move.ids.some(id=>!source.nodes[id]||!patches[id]?.transform||Object.keys(patches[id]).some(key=>key!=='transform')))return
     const index=tx.dropIndex??=createCanvasDropIndex(source,this.state.page,pruneClippedRoots?this.parentMap(source):undefined)
     const query=this.moveQuery(source,patches)
@@ -3415,6 +3457,7 @@ export class Editor {
       poses[id]={transform}
     }
     if(!cache.translation.accepts(poses))return
+    this.previewPathCounts.cachedMoveHits++
     return {patches:poses}
   }
   canvasMovePreview(patches:Record<string,Partial<DesignNode>>,move:CanvasMoveIntent,pruneClippedRoots=false){
@@ -3427,7 +3470,7 @@ export class Editor {
     const plan=this.movePlacement(this.moveQuery(base,patches), move, index, pruneClippedRoots, base)
     const current=topology??this.parentMap()
     const retainsParents=plan.moving.length===0&&move.ids.every(id=>current.get(id)===index.parents.get(id))
-    if(retainsParents&&base===this.state.doc&&!tx.copy&&!tx.flow&&move.ids.length===1){
+    if(retainsParents&&base===this.state.doc&&(wideMovePreview()||!tx.copy&&!tx.flow&&move.ids.length===1)){
       // GPU-only movement has not published a preview document yet. Seed the
       // same validated translation plan from the already resolved source so
       // pointer-up need not resolve every component/layout island again.
@@ -3524,7 +3567,7 @@ export class Editor {
     if(!tx || move.preserveParent)return source
     const plan=this.movePlacement(source, move)
     const retained = plan.retained
-    if (retained) return retained
+    if (retained) { tx.reparent = undefined; return retained }
     const {parents,target,moving}=plan
     if(!moving.length)return source
     const worlds=new Map(moving.map(id=>[id,worldMatrix(source,id,parents)])),basis=inverse(worldMatrix(source,target,parents))
@@ -3544,6 +3587,9 @@ export class Editor {
     })
     // The next pointer sample starts again from previewBase. Only this visible
     // draft is reparented, keeping matrices independent of pointer event count.
+    // Record the exact membership edit so a structural witness can stand in for
+    // the next full validateStructure of the identical reparent (see previewCore).
+    tx.reparent = { target, moving: [...moving] }
     return next
   }
   finishCanvasMove(point: Point, force = false, absolute = false, preserveParent = false, allowOversize = false) {

@@ -31,6 +31,7 @@ export const EXPERIMENTAL_OPT_IN_FLAGS = [
   'VITE_DESIGN_TILE_BATCH',
   'VITE_DESIGN_VECTOR_SELECTION_WARM',
   'VITE_DESIGN_VIEWPORT_POSE_WARM',
+  'VITE_DESIGN_WIDE_MOVE_PREVIEW',
 ] as const
 
 /** Promoted paths that default ON and retain an explicit `'0'` kill switch
