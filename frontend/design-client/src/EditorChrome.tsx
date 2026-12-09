@@ -3,7 +3,7 @@ import { canvasText } from './canvas-interface-messages'
 import { figmaStatusClearance, figmaViewCapsuleOffset } from './figma-toolbar-layout'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, FolderOpen, Layers, Shapes, SlidersHorizontal, Variable } from 'lucide-react'
+import { ChevronDown, FolderOpen, SlidersHorizontal, Variable } from 'lucide-react'
 import { clampAnchoredMenu } from './anchored-menu'
 
 /** Canvas and toolbelt form a two-region F6 cycle. Text fields, open menus,
@@ -206,10 +206,7 @@ export function DesignToolbar({ children, disabled = false, className = '' }: { 
 }
 
 export type WorkspaceSection = 'layers' | 'assets'
-export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariables, toolsOpen, variablesOpen, variablesTrigger, toolsTrigger, agents }: {
-  section: WorkspaceSection
-  onSection: (section: WorkspaceSection) => void
-  /** Omitted when this control would repeat the header library entry. */
+export function WorkspaceSidebarActions({ onFiles, onTools, onVariables, toolsOpen, variablesOpen, variablesTrigger, toolsTrigger, agents }: {
   onFiles?: () => void
   onTools: () => void
   onVariables: () => void
@@ -220,18 +217,13 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
   variablesTrigger?: Ref<HTMLButtonElement>
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
-  return <nav className="workspace-rail" aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
-    {onFiles && <>
-      <button type="button" onClick={onFiles} title={text.localDesignFiles}><FolderOpen size={19} aria-hidden="true" /><span>{text.files}</span></button>
-      <div className="workspace-rail-divider" role="separator" />
-    </>}
-    <button type="button" title={text.pagesAndLayers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={19} aria-hidden="true" /><span>{text.layers}</span></button>
-    <button type="button" title={text.componentsAndAssets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={19} aria-hidden="true" /><span>{text.assets}</span></button>
+  return <div className="workspace-sidebar-actions" role="group" aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
+    {onFiles && <button type="button" onClick={onFiles} title={text.localDesignFiles}><FolderOpen size={17} aria-hidden="true" /><span>{text.files}</span></button>}
     <button type="button" ref={toolsTrigger} title={text.designTools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" /><span>{text.tools}</span></button>
     <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-pressed={!!variablesOpen}
       aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={19} aria-hidden="true" /><span>{text.variables}</span></button>
     {agents}
-  </nav>
+  </div>
 }
 
 /** First paint uses the trigger box so the menu is not parked at 0,0 while it measures.

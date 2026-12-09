@@ -54,7 +54,7 @@ afterEach(async () => {
 
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent?.includes(text))!
 const location = () => document.querySelector<HTMLButtonElement>('.document-location')!
-const railFiles = () => document.querySelector<HTMLButtonElement>('.workspace-rail button[title="本机设计文件"]')
+const railFiles = () => document.querySelector<HTMLButtonElement>('.workspace-sidebar-actions button[title="本机设计文件"]')
 const shell = () => document.querySelector<HTMLElement>('.app-shell')!
 
 async function render(bridge?: DesktopBridge) {
@@ -96,9 +96,8 @@ test('Figma workspace keeps one persistent library entry and Sketch, the file sh
   expect(location().textContent).toBe('本机设计')
   expect(location().title).toBe('打开本机文档库')
   expect(railFiles()).toBeNull()
-  expect(document.querySelector('.workspace-rail-divider')).toBeNull()
-  expect(document.querySelector('.workspace-rail [title="页面与图层"]')).not.toBeNull()
-  const assets = document.querySelector<HTMLButtonElement>('.workspace-rail [title="组件与资源"]')!
+  expect(document.querySelector('.layer-tabs [role="tab"][aria-controls$="-layers-panel"]')).not.toBeNull()
+  const assets = document.querySelector<HTMLButtonElement>('.layer-tabs [role="tab"][aria-controls$="-assets-panel"]')!
   await act(async () => assets.click())
   expect(assets.getAttribute('aria-pressed')).toBe('true')
   await act(async () => { location().focus(); location().click() })

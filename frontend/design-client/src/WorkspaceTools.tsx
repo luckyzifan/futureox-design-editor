@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Search } from 'lucide-react'
 import type { GlyphIcon } from './chrome-icons'
 import { useInterfacePreferences } from './interface-preference'
@@ -8,8 +8,7 @@ export type WorkspaceToolGroup = {
   items: { label: string; icon: GlyphIcon; shortcut?: string; disabled?: boolean; activate: () => void }[]
 }
 
-export function WorkspaceTools({ title, groups, onClose }: {
-  title: ReactNode
+export function WorkspaceTools({ groups, onClose }: {
   groups: WorkspaceToolGroup[]
   onClose: () => void
 }) {
@@ -32,7 +31,6 @@ export function WorkspaceTools({ title, groups, onClose }: {
       else onClose()
     }
   }}>
-    {title}
     <div className="workspace-tool-search">
       <h2>{label}</h2>
       <label>

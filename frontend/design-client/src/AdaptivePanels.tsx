@@ -91,7 +91,9 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
     const element = handle.current
     const panel = element?.closest<HTMLElement>(side === 'left' ? '.adaptive-layers-shell' : '.properties-workspace') || element?.parentElement
     const measured = panel?.getBoundingClientRect().width
-    return measured && Number.isFinite(measured) && measured > 0 ? measured : width
+    const offset = panel && side === 'left'
+      ? Number.parseFloat(window.getComputedStyle(panel).getPropertyValue('--workspace-sidebar-width-offset')) || 0 : 0
+    return measured && Number.isFinite(measured) && measured > offset ? measured - offset : width
   }
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null)
   useLayoutEffect(() => {

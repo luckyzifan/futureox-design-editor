@@ -158,8 +158,7 @@ function probeHtml() {
     </div>
   </header>
   <main class="editor-workspace">
-    <nav class="workspace-rail" aria-label="工作区"></nav>
-    <div class="adaptive-layers-shell"><aside class="layers-panel"></aside></div>
+    <div class="adaptive-layers-shell" data-workspace-host="figma-layers"><aside class="layers-panel"></aside></div>
     <div class="canvas-workspace"><div class="toolbar floating-toolbar" id="toolbar"><button type="button">选择</button><div class="figma-view-tools"><div class="figma-view-zoom"></div></div></div></div>
     <div class="properties-workspace">
       <div class="properties-tabs">
