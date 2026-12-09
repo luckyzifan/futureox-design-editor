@@ -6,6 +6,7 @@ import {
 import { defaultColorSettings, type ColorSettings } from '../color'
 import { currentDisplayPresentation } from './host-display-policy'
 import { encodeDisplayHalfFloat } from './display-encode'
+import type { DisplayEncodeLane } from './display-encode-channel'
 import { DisplayEncodeChannel } from './display-encode-channel'
 import {
   FloatDisplayError,
@@ -35,6 +36,9 @@ export class ColorPresenter {
   private lost = false
   private disposed = false
   bitmapTransport = false
+  /** This presenter's serial present stream on the shared encode Worker.
+   * Forks (progressive tiles) present concurrently on their own lanes. */
+  private readonly encodeLane: DisplayEncodeLane = {}
   private constructor(
     private canvas: HTMLCanvasElement,
     private device: GPUDevice,
@@ -268,7 +272,7 @@ export class ColorPresenter {
       )
       throw shared.encodeUnavailable
     }
-    return shared.encode.encode(linear, settingsJson, this.space)
+    return shared.encode.encode(this.encodeLane, linear, settingsJson, this.space)
   }
   fork(canvas: HTMLCanvasElement) {
     if (this.lost || this.disposed) throw new FloatDisplayError('浮点显示设备已关闭', 'device-lost')

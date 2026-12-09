@@ -9,22 +9,30 @@ export type DisplayEncodeCounters = Readonly<{
   maxQueueDepth: number
 }>
 
+/** Identity of one presenter's serial present stream on the shared worker.
+ * The progressive surface forks one presenter per tile and presents those
+ * tiles concurrently, so backpressure is scoped to a lane: a frame only ever
+ * supersedes an older unsettled frame of the same presenter. */
+export type DisplayEncodeLane = object
+
 type Pending = {
+  lane: DisplayEncodeLane
   resolve: (half: Uint16Array) => void
   reject: (error: unknown) => void
   settled: boolean
 }
 
-/** One channel per float presenter; presenters forked from the same device
- * share one encode Worker (ColorPresenter keeps it on its shared reference
- * bag and disposes it with the last presenter). Backpressure is strict
- * latest-frame-only per channel: a newer `encode` supersedes every older
- * unsettled request, which is rejected with a structured 'encode-superseded'
- * FloatDisplayError — never resolved with pixels that must not be written.
- * Worker failures (message failure, worker error, dispose) reject outstanding
- * and future requests through the existing FloatDisplayError semantics, so
- * presentation fails closed to the exact SDR byte path instead of ever
- * showing wrong colours. */
+/** One channel per device group: the presenters forked from one device share
+ * one encode Worker (ColorPresenter keeps it on its shared reference bag and
+ * disposes it with the last presenter). Backpressure is strict
+ * latest-frame-only per lane: a newer `encode` supersedes every older
+ * unsettled request of the same lane, which is rejected with a structured
+ * 'encode-superseded' FloatDisplayError — never resolved with pixels that
+ * must not be written. Requests of other lanes stay pending; the worker holds
+ * at most one frame per presenter. Worker failures (message failure, worker
+ * error, dispose) reject outstanding and future requests through the existing
+ * FloatDisplayError semantics, so presentation fails closed to the exact SDR
+ * byte path instead of ever showing wrong colours. */
 export class DisplayEncodeChannel {
   static create(): DisplayEncodeChannel {
     return new DisplayEncodeChannel(
@@ -44,15 +52,17 @@ export class DisplayEncodeChannel {
   }
 
   encode(
+    lane: DisplayEncodeLane,
     linear: Float32Array,
     settingsJson: string,
     space: DisplayEncodeSpace,
   ): Promise<Uint16Array> {
     if (this.dead) return Promise.reject(this.dead)
-    for (const [id, pending] of this.pending) this.supersede(id, pending)
+    for (const [id, pending] of this.pending)
+      if (pending.lane === lane) this.supersede(id, pending)
     const id = ++this.nextId
     return new Promise<Uint16Array>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, settled: false })
+      this.pending.set(id, { lane, resolve, reject, settled: false })
       this.counts.maxQueueDepth = Math.max(this.counts.maxQueueDepth, this.pending.size)
       // A private copy keeps caller-owned buffers usable (a tile's linear
       // bytes can be presented again); the copy's ownership transfers to the

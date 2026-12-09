@@ -32,17 +32,20 @@ const frame = (scale = 1) =>
     0, -0.0125, 2, 0.75,
   ])
 
-type Write = { data: unknown; bytesPerRow: number; size: unknown }
+type Write = { texture: unknown; data: unknown; bytesPerRow: number; size: unknown }
 function fakeSurface() {
   const writes: Write[] = []
   const configurations: Array<Record<string, unknown>> = []
   const unconfigured = vi.fn()
+  // A fork writes through the root's device, so each canvas carries its own
+  // current-texture token to attribute the recorded writes.
+  const texture = {}
   const context = {
     configure(value: Record<string, unknown>) {
       configurations.push(value)
     },
     getConfiguration: () => configurations[configurations.length - 1],
-    getCurrentTexture: () => ({}),
+    getCurrentTexture: () => texture,
     unconfigure: unconfigured,
   }
   const canvas = {
@@ -57,15 +60,20 @@ function fakeSurface() {
     limits: { maxTextureDimension2D: 8192 },
     destroy: destroyed,
     queue: {
-      writeTexture: (_destination: unknown, data: unknown, layout: { bytesPerRow: number }, size: unknown) => {
-        writes.push({ data, bytesPerRow: layout.bytesPerRow, size })
+      writeTexture: (
+        destination: { texture: unknown },
+        data: unknown,
+        layout: { bytesPerRow: number },
+        size: unknown,
+      ) => {
+        writes.push({ texture: destination.texture, data, bytesPerRow: layout.bytesPerRow, size })
       },
       onSubmittedWorkDone: async () => {},
     },
     pushErrorScope: vi.fn(),
     popErrorScope: async () => undefined,
   }
-  return { canvas: canvas as unknown as HTMLCanvasElement, device: device as unknown as GPUDevice, writes, unconfigured }
+  return { canvas: canvas as unknown as HTMLCanvasElement, device: device as unknown as GPUDevice, texture, writes, unconfigured }
 }
 
 function stubGpu(device: GPUDevice) {
@@ -209,13 +217,84 @@ test('forked presenters share one encode worker, terminated only with the last d
   expect(worker.instances[0].terminated).toBe(true)
 })
 
-test('channel backpressure keeps only the latest frame and counts content-free drops', async () => {
+test('forked presenters presenting concurrently each receive their own bit-identical bytes', async () => {
+  import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
+  // Replies are held until released, so both forks are in flight at once.
+  const release: Array<() => void> = []
+  const worker = fakeWorkerClass(
+    (request) =>
+      new Promise((resolve) => {
+        release.push(() => resolve(handleDisplayEncodeRequest(request)))
+      }),
+  )
+  vi.stubGlobal('Worker', worker.klass)
+  const { presenter: root, surface } = await createdPresenter()
+  const second = fakeSurface()
+  stubGpu(second.device)
+  const forked = root.fork(second.canvas)
+  const rootLinear = frame(),
+    forkLinear = frame(2)
+  const rootFrame = root.present(rootLinear, 4, 2, settings)
+  const forkFrame = forked.present(forkLinear, 4, 2, settings)
+  // Progressive tiles present concurrently: one shared worker, both frames in flight.
+  expect(worker.instances).toHaveLength(1)
+  expect(worker.instances[0].posted).toHaveLength(2)
+  // Let both requests reach the held responder before answering either.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(release).toHaveLength(2)
+  for (const reply of release) reply()
+  await Promise.all([rootFrame, forkFrame])
+  // A fork writes through the shared device; the texture token attributes each write.
+  const landed = (texture: unknown) => surface.writes.filter((write) => write.texture === texture)
+  expect(second.writes).toHaveLength(0)
+  expect(landed(surface.texture)).toHaveLength(1)
+  expect(landed(second.texture)).toHaveLength(1)
+  expect(sha256(landed(surface.texture)[0].data as Uint16Array)).toBe(
+    sha256(encodeDisplayHalfFloat(rootLinear, settingsJson, 'srgb')),
+  )
+  expect(sha256(landed(second.texture)[0].data as Uint16Array)).toBe(
+    sha256(encodeDisplayHalfFloat(forkLinear, settingsJson, 'srgb')),
+  )
+  root.dispose()
+  forked.dispose()
+  expect(worker.instances[0].terminated).toBe(true)
+})
+
+test('overlapping presents of one presenter keep only the latest frame', async () => {
+  import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
+  const release: Array<() => void> = []
+  const worker = fakeWorkerClass(
+    (request) =>
+      new Promise((resolve) => {
+        release.push(() => resolve(handleDisplayEncodeRequest(request)))
+      }),
+  )
+  vi.stubGlobal('Worker', worker.klass)
+  const { presenter, surface } = await createdPresenter()
+  const older = presenter.present(frame(), 4, 2, settings)
+  const latest = presenter.present(frame(2), 4, 2, settings)
+  await expect(older).rejects.toMatchObject({ code: 'encode-superseded' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(release).toHaveLength(2)
+  for (const reply of release) reply()
+  await latest
+  // The superseded frame never reaches the GPU queue.
+  expect(surface.writes).toHaveLength(1)
+  expect(surface.writes[0].texture).toBe(surface.texture)
+  expect(sha256(surface.writes[0].data as Uint16Array)).toBe(
+    sha256(encodeDisplayHalfFloat(frame(2), settingsJson, 'srgb')),
+  )
+  presenter.dispose()
+})
+
+test('channel backpressure keeps only the latest frame of a lane and counts content-free drops', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
   vi.stubGlobal('Worker', worker.klass)
   const channel = DisplayEncodeChannel.create()
-  const first = channel.encode(frame(), settingsJson, 'srgb')
-  const latest = channel.encode(frame(2), settingsJson, 'srgb')
+  const lane = {}
+  const first = channel.encode(lane, frame(), settingsJson, 'srgb')
+  const latest = channel.encode(lane, frame(2), settingsJson, 'srgb')
   await expect(first).rejects.toMatchObject({ code: 'encode-superseded' })
   // The stale reply (id 1) is discarded; only the latest request may land.
   worker.instances[0].onmessage?.({ data: { id: 1, half: new Uint16Array(16) } })
@@ -228,16 +307,38 @@ test('channel backpressure keeps only the latest frame and counts content-free d
   channel.dispose()
 })
 
+test('concurrent lanes on one worker never supersede each other', async () => {
+  import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
+  const worker = fakeWorkerClass()
+  vi.stubGlobal('Worker', worker.klass)
+  const channel = DisplayEncodeChannel.create()
+  const tile = {},
+    otherTile = {}
+  const first = channel.encode(tile, frame(), settingsJson, 'srgb')
+  const neighbour = channel.encode(otherTile, frame(2), settingsJson, 'srgb')
+  const latest = channel.encode(tile, frame(3), settingsJson, 'srgb')
+  await expect(first).rejects.toMatchObject({ code: 'encode-superseded' })
+  await expect(neighbour).resolves.toBeInstanceOf(Uint16Array)
+  await expect(latest).resolves.toBeInstanceOf(Uint16Array)
+  // Only the older frame of the same lane is dropped; the queue never exceeds
+  // one in-flight frame per lane.
+  expect(channel.counters().droppedFrames).toBe(1)
+  expect(channel.counters().encodedFrames).toBe(2)
+  expect(channel.counters().maxQueueDepth).toBe(2)
+  channel.dispose()
+})
+
 test('disposing the channel rejects pending frames, terminates the worker and fails later encodes closed', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
   vi.stubGlobal('Worker', worker.klass)
   const channel = DisplayEncodeChannel.create()
-  const pending = channel.encode(frame(), settingsJson, 'srgb')
+  const lane = {}
+  const pending = channel.encode(lane, frame(), settingsJson, 'srgb')
   channel.dispose()
   await expect(pending).rejects.toMatchObject({ code: 'device-lost' })
   expect(worker.instances[0].terminated).toBe(true)
-  await expect(channel.encode(frame(), settingsJson, 'srgb')).rejects.toMatchObject({
+  await expect(channel.encode(lane, frame(), settingsJson, 'srgb')).rejects.toMatchObject({
     code: 'device-lost',
   })
 })
