@@ -62,6 +62,7 @@ import { SettingsDialog } from './SettingsDialog'
 import { DesktopCloudSettings } from './DesktopCloudSettings'
 import { cloudResult, desktopCloudWorkspace } from './desktop-cloud'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
+import { useBodyWorkspaceState } from './workspace-body-state'
 import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { bindEditorSettings } from './settings-preference'
@@ -784,6 +785,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     beginDesktopOpening,
   ) : undefined)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  // Body-portaled backdrops read the shell's mode attributes through <body>
+  // instead of document-wide body:has(...) selectors.
+  useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
+    !largeDocument || !desktop?.largeDocument)
   const workspaceFramePending = desktopSession?.workspaceFramePending(s.doc)
   const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
     if (status === 'ready' && workspaceFramePending) desktopSession?.markWorkspaceFrame(s.doc)

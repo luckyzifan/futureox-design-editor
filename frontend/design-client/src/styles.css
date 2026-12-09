@@ -2395,7 +2395,7 @@ footer button {
 .guide-properties{position:absolute;top:28px;left:28px;display:flex;align-items:center;gap:8px;padding:8px;background:#fff;border:1px solid #ddd;border-radius:6px;box-shadow:0 2px 8px #0002;pointer-events:auto;font-size:11px}.guide-properties .number-field{width:130px}
 .canvas-rotation-hint{position:absolute;z-index:60;pointer-events:none;background:#3459d4;color:white;border-radius:3px;padding:3px 6px;font-size:11px;font-variant-numeric:tabular-nums}
 .canvas[data-transform-gesture="rotate"] .selection *{cursor:inherit!important}
-body:has(.app-shell[data-color-picking="true"]) .feature-backdrop{visibility:hidden;pointer-events:none}
+body[data-color-picking="true"] .feature-backdrop{visibility:hidden;pointer-events:none}
 
 .canvas-smart-selection{position:absolute;inset:0;z-index:11;pointer-events:none}.canvas-smart-selection svg{position:absolute;inset:0;pointer-events:none}.canvas-tidy-up{position:absolute;z-index:2;width:28px;height:28px;display:grid;place-items:center;padding:0;border:0;border-radius:6px;background:#fff;color:#333;box-shadow:0 1px 4px #0003;pointer-events:auto;cursor:pointer}.canvas-tidy-up:hover{background:#f7f7f8}
 

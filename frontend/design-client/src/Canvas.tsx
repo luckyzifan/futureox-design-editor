@@ -133,6 +133,7 @@ import {
   multiply,
   worldMatrix,
   type ParentMap,
+  movingSubtreeIds,
   scene,
   SpatialIndex,
   unionBounds,
@@ -3651,7 +3652,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       releaseGuideIndex()
       const targetEntries = d.sourceEntries || entries, targetDocument = d.sourceDocument || editor.state.doc
       const movingIds = new Set(d.ids)
-      const others = targetEntries.filter(v => !movingIds.has(v.id) && !v.ancestors.some(id => movingIds.has(id)))
+      const insideMoving = movingSubtreeIds(targetEntries, movingIds)
+      const others = targetEntries.filter(v => !movingIds.has(v.id) && !insideMoving.has(v.id))
       const movingEntry = targetEntries.find(v => v.id === (d.originalIds?.[0] || d.ids[0]))
       const parentId = d.ids.length === 1 ? movingEntry?.ancestors.at(-1) : undefined
       const parent = parentId ? targetEntries.find(v => v.id === parentId)?.bounds : undefined
@@ -3665,7 +3667,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
       }
       if (editor.state.rulers) {
-        const moving = new Set(targetEntries.filter(v => movingIds.has(v.id) || v.ancestors.some(id => movingIds.has(id))).map(v => v.id))
+        const moving = new Set(targetEntries.filter(v => movingIds.has(v.id) || insideMoving.has(v.id)).map(v => v.id))
         for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
           if (moving.has(guide.owner)) continue
           if (Math.abs(guide.to.x - guide.from.x) < 1e-9) siblings.push({ x: guide.from.x, y: Math.min(guide.from.y, guide.to.y), width: 0, height: Math.abs(guide.to.y - guide.from.y) })
