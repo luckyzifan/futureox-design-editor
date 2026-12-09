@@ -218,7 +218,7 @@ export function buildDragScenario({ variant, count }) {
     holdKey: variant === 'hand-pan' ? 'Space' : null,
     grab: variant.startsWith('multi-') ? 'selection-member' : variant === 'resize' ? 'resize-handle-2'
       : variant === 'hand-pan' ? 'canvas-center' : 'selection-outline',
-    minGrabPx: variant === 'hand-pan' ? 150 : variant === 'cross-parent' ? 20 : 40,
+    minGrabPx: variant === 'hand-pan' ? 150 : variant === 'cross-parent' ? 20 : variant === 'resize' ? 4 : 40,
     postcondition: variant === 'single' || variant.startsWith('multi-') ? 'move-delta'
       : variant === 'alt-copy' ? 'duplicate-count' : variant === 'cross-parent' ? 'reparent-chain'
       : variant === 'flow-dragout' ? 'layout-exit' : variant === 'resize' ? 'resize-axes' : 'view-pan',
