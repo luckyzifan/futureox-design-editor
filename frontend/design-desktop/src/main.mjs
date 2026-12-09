@@ -64,6 +64,7 @@ import { planLegacyUserDataMigration, runLegacyUserDataMigration } from './legac
 import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
+import { createMemoryGovernor, selectMemoryGovernorPolicy } from './memory-policy.mjs'
 import {
   applyWindowsShaderCacheFeatures,
   gpuPreferenceSwitches,
@@ -98,6 +99,13 @@ const cpuOnly = process.argv.includes('--core-cpu-only') || smoke
 if (smoke && process.platform === 'darwin') app.setActivationPolicy('accessory')
 const gpuWorkingBudgetMiB = selectGpuWorkingBudgetMiB(process.env.CORE_GPU_WORKING_BUDGET_MIB,
   { platform: process.platform, arch: process.arch, ...STARTUP_MEMORY })
+// Host-owned renderer working-set ceiling derived from the same trusted
+// document allowance the kernel admits against. Invalid host configuration
+// fails closed at startup instead of silently disabling the governor.
+const desktopMemoryPolicy = selectMemoryGovernorPolicy({
+  documentMemoryBytes: DOCUMENT_MEMORY_BYTES,
+  configured: process.env.CORE_DESKTOP_MEMORY_BUDGET_MIB,
+})
 const guiTest = process.argv.includes('--desktop-gui-test')
 // Manual/native UI validation uses its own catalog/recovery without running
 // the scripted GUI test menu or touching a developer's regular profile.
@@ -1732,6 +1740,18 @@ async function buildWindow() {
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     window.on(event, () => { clearTimeout(windowStateTimer); windowStateTimer = setTimeout(() => void saveWindowState(ownedWindow), 200) })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // Bounded, aggregate-only pressure sampling. Only the editor renderer's own
+  // working set counts: the renderer cannot relieve pressure attributed to the
+  // GPU/utility or plugin windows. It hears about a level, never byte detail.
+  const memoryGovernor = createMemoryGovernor({
+    policy: desktopMemoryPolicy,
+    metrics: () => app.getAppMetrics(),
+    processId: () => ownedWindow.webContents.getOSProcessId(),
+    notify: ({ level }) => {
+      if (!ownedWindow.isDestroyed()) ownedWindow.webContents.send('design-desktop:memory-pressure', { level })
+    },
+  })
+  memoryGovernor.start()
 
   // Forward renderer console logs to terminal (for debugging)
   window.webContents.on('console-message', (event, level, message, line, sourceId) => {
@@ -1816,6 +1836,7 @@ async function buildWindow() {
     })
   }
   window.on('closed', () => {
+    memoryGovernor.stop()
     prototypeWindow.close()
     designAi.dispose()
     designAgent.dispose()

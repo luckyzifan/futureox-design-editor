@@ -176,6 +176,13 @@ contextBridge.exposeInMainWorld(
       search: value => invoke('design-knowledge-search', value),
     }),
     ...(documentMemoryBytes === undefined ? {} : { documentCapacity: Object.freeze({ memoryBytes: documentMemoryBytes }) }),
+    // Aggregate process-memory pressure from the trusted host governor. The
+    // payload carries a level only; no process identifiers or byte detail.
+    memory: Object.freeze({
+      onPressure: callback => subscribe('design-desktop:memory-pressure', callback,
+        value => !!value && typeof value === 'object' &&
+          (value.level === 'elevated' || value.level === 'over')),
+    }),
     renderDiagnostics: process.argv.includes('--core-render-diagnostics'),
     renderDiagnosticsDetail: process.argv.includes('--core-render-diagnostics-detail'),
     plugins: Object.freeze({

@@ -29,6 +29,7 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
+import { subscribeDesktopMemoryPressure } from './memory-pressure'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -666,10 +667,14 @@ export class KernelClient {
     }
   >()
   private readonly hostFonts = wasmHostFontSource()
+  private readonly stopMemoryPressure?: () => void
   constructor() {
     activeClients.add(this)
     this.startWorker()
-
+    // The desktop host samples the aggregate process working set and emits
+    // bounded pressure transitions. Critical pressure releases retained
+    // document copies; exact pixels of the next frame are unaffected.
+    this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => this.releaseRetainedDocument())
   }
   private startWorker() {
     if (this.worker || this.disposed) return
@@ -1402,6 +1407,7 @@ export class KernelClient {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.stopMemoryPressure?.()
     this.stopFrameObservers?.()
     this.gridMeasurements.flush();this.gridMeasurements.close()
     activeClients.delete(this)
