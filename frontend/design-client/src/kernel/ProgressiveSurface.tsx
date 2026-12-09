@@ -11,7 +11,7 @@ import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceProps, PresentedFrame } from './Surface'
-import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
+import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
 import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
@@ -416,6 +416,7 @@ export function ProgressiveSurfaceImpl(
     onFallback: (message: string) => void
     paused?: boolean
     visible?: boolean
+    releaseRetainedSource?: boolean
   },
 ) {
   const { document: doc, pageId, view, width, height, backend } = props
@@ -1196,6 +1197,11 @@ export function ProgressiveSurfaceImpl(
       pageResidency.clear()
     }
   }, [owner, lodSnapshots, damageHandler, navigationIntentOwner, nativeNavigationHandoff])
+  useEffect(() => {
+    if (!props.releaseRetainedSource) return
+    const timer = window.setTimeout(() => client.current?.releaseRetainedDocument(), RETAINED_DOCUMENT_RELEASE_MS)
+    return () => window.clearTimeout(timer)
+  }, [props.releaseRetainedSource])
   useEffect(() => {
     if (rasterClient && props.navigationInputOwner && !props.paused && props.visible !== false)
       return rasterClient.bindNavigationInput(props.navigationInputOwner)
