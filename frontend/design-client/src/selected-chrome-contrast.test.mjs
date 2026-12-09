@@ -15,6 +15,7 @@ import test from 'node:test'
 const root = new URL('.', import.meta.url)
 const styles = await readFile(new URL('./styles.css', root), 'utf8')
 const polish = await readFile(new URL('./chrome-polish.css', root), 'utf8')
+const figmaWorkspace = await readFile(new URL('./figma-editor-workspace.css', root), 'utf8')
 
 function channel(value) {
   const scaled = value / 255
@@ -81,17 +82,16 @@ test('the measured selected accent fails 4.5:1 and the on-selected ink does not'
   assert.match(sketch, /--workspace-selected-ink:\s*#1d1d1f;/)
   assert.match(sketch, /--workspace-text:\s*#1d1d1f;/)
   const ink = /color:\s*var\(--workspace-selected-ink,\s*var\(--workspace-accent\)\)/
-  for (const rule of blocks(styles, '.workspace-rail button[aria-pressed=true]')) {
-    assert.match(rule, ink)
-    assert.match(rule, /background:\s*var\(--workspace-selected\)/)
-  }
+  const sidebarAction = block(figmaWorkspace, '.workspace-sidebar-actions button[aria-pressed="true"]')
+  assert.match(sidebarAction, /color:\s*var\(--workspace-selected-ink\)/)
+  assert.match(sidebarAction, /background:\s*var\(--workspace-selected\)/)
   assert.match(block(styles, '.floating-toolbar .tool-popover > button.active'), ink)
   assert.match(styles, /\.floating-toolbar \.tool-popover > button\.active:hover \{ color: var\(--workspace-selected-ink, var\(--workspace-accent\)\);/)
   const tab = blocks(styles, '.properties-tabs button[aria-selected=true]').at(-1)
   assert.match(tab, ink)
   assert.match(tab, /background:\s*transparent/)
   assert.match(tab, /box-shadow:\s*inset 0 -2px 0 var\(--workspace-accent\)/)
-  assert.match(styles, /\.workspace-rail button \{[^}]*color:\s*var\(--workspace-muted\)/)
+  assert.match(block(figmaWorkspace, '.workspace-sidebar-actions button'), /color:\s*var\(--workspace-muted\)/)
   assert.match(polish, /--workspace-muted:\s*#5d6673;/)
 })
 

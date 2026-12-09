@@ -4,7 +4,6 @@ import { expect, test } from 'vitest'
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
 
 test('neither layout reserves a far-left icon rail or mark column', () => {
-  expect(css).toContain('.editor-shell .workspace-rail { display: none; }')
   expect(css).toContain('.editor-shell .document-title > .brand')
   expect(css).not.toContain('.editor-shell .editor-header > .brand')
   expect(css).not.toContain('.editor-shell[data-ui-mode="sketch"] .editor-header > .brand')

@@ -77,7 +77,7 @@ async function press(target: EventTarget, key: string, init: KeyboardEventInit =
   return event
 }
 const sidebarTab = (section: "layers" | "assets") => document.querySelector<HTMLButtonElement>(`.layer-tabs [role="tab"][aria-controls$="-${section}-panel"]`)!
-const sidebarHeading = () => document.querySelector('.layer-heading h2')?.textContent
+const sidebarHeading = () => document.querySelector('.layer-tabs [aria-selected=true]')?.textContent
 
 test('Figma Option-1/2 open the layers and assets pages and Option-3 opens the design-system dialog', async () => {
   await render()
