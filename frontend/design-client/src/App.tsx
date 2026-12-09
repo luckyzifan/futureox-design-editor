@@ -67,6 +67,7 @@ import { useShortcutProfile } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { prototypeFlowsOnPage } from './prototype-flows'
+import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
@@ -2088,11 +2089,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const presentationChoices = <ToolPopover label={locale === 'en' ? 'Presentation options' : '演示选项'}
     className="presentation-options" icon={<ChevronDown size={14} />}
     disabled={!canPreviewPrototype} open={showPresentationMenu} onOpenChange={setShowPresentationMenu}>
-    {([['inline', 'Preview in editor', '在编辑器中预览'], ['present', 'Present prototype', '演示原型']] as const).map(([kind, en, zh]) =>
+    {([
+      ['inline', 'Preview in editor', '在编辑器中预览', formatShortcutCombo('Shift+Space', shortcutContext.platform)],
+      ['present', 'Present prototype', '演示原型', formatShortcutCombo('Mod+Alt+Enter', shortcutContext.platform)],
+    ] as const).map(([kind, en, zh, combo]) =>
       <button key={kind} type="button" role="menuitem" tabIndex={-1} onClick={() => {
         setShowPresentationMenu(false)
         setShowPrototype({ kind })
-      }}>{locale === 'en' ? en : zh}</button>)}
+      }}><span>{locale === 'en' ? en : zh}</span><kbd>{combo}</kbd></button>)}
   </ToolPopover>
   const handToolLabel = localizedToolLabel('hand', locale, '平移')
   const codeToolLabel = localizedToolLabel('code-block', locale, boardToolNames['code-block'])
@@ -2750,7 +2754,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}/>}
       {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
-        startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
+        startNode={resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline')}
         onTogglePresent={() => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false)}
         onClose={() => setShowPrototype(false)} />}
       {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
