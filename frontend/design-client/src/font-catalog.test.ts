@@ -121,6 +121,9 @@ test('bundled CJK assets and script-aware substitutes select TC/HK/JP/KR/SC per 
   expect(suggestFontFace('PingFang TC', [sc]).face).toBe(sc)
 
   expect(substitutionDiagnosticFamily(tcHit.face?.family)).toBe('Noto Sans TC')
+  // Embedded document faces carry the "<Family> <Style>" suffix.
+  expect(substitutionDiagnosticFamily('Noto Sans TC Regular')).toBe('Noto Sans TC')
+  expect(substitutionDiagnosticFamily('Noto Sans KR Bold')).toBe('Noto Sans KR')
   expect(substitutionDiagnosticFamily(jp.family)).toBe('Noto Sans JP')
   expect(substitutionDiagnosticFamily(kr.family)).toBe('Noto Sans KR')
   expect(substitutionDiagnosticFamily(sc.family)).toBe('Noto Sans SC')
