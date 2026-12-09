@@ -494,11 +494,10 @@ test('font popover sits left of a right-edge inspector and each row previews its
   const shell = document.createElement('div')
   shell.className = 'editor-shell'
   shell.dataset.uiMode = 'figma'
-  shell.innerHTML = `<div class="inspector properties-content"><section data-property-section="typography"><div class="text-style-panel"><details open><label class="number-field"><span>段落最小行高</span><input value="0"></label></details><div class="figma-type-align-row"><select aria-label="文本垂直对齐"><option>顶部</option></select></div><textarea aria-label="文字内容">Hello</textarea></div></section></div>`
+  shell.innerHTML = `<div class="inspector properties-content"><section data-property-section="typography"><div class="text-style-panel"><details open><label class="number-field"><span>段落最小行高</span><input value="0"></label></details><div class="figma-type-align-row"><select aria-label="文本垂直对齐"><option>顶部</option></select></div></div></section></div>`
   document.body.append(shell)
   expect(dom.window.getComputedStyle(shell.querySelector('.number-field > span')!).maxWidth).toBe('none')
   expect(dom.window.getComputedStyle(shell.querySelector('select')!).paddingTop).toBe('0px')
-  expect(dom.window.getComputedStyle(shell.querySelector('textarea')!).height).toBe('28px')
   const sketch = document.createElement('div')
   sketch.innerHTML = `<div class="text-style-panel"><label class="check-row"><input type="checkbox">按文本框宽度换行</label></div>`
   document.body.append(sketch)

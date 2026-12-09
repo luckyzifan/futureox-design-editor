@@ -73,7 +73,7 @@ import {
   selectGpuPreference,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, selectDisplayDither, selectHdrDisplay } from './display-policy.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
@@ -113,6 +113,13 @@ const gpuColdStartPrograms = selectGpuColdStartPrograms(process.env.CORE_GPU_COL
 const hdrDisplay = !cpuOnly && selectHdrDisplay({
   flag: process.argv.includes('--desktop-hdr-display'),
   env: process.env.CORE_HDR_DISPLAY,
+})
+// Host-owned 8-bit display dither launch policy, default off. It only changes
+// the final canvas present (never a texture pass), so exports and readbacks stay
+// byte-identical; a strict CPU launch has no display surface to dither.
+const displayDither = !cpuOnly && selectDisplayDither({
+  flag: process.argv.includes('--desktop-display-dither'),
+  env: process.env.CORE_DISPLAY_DITHER,
 })
 // Host-owned request bound for the native design-render sidecar. It is read only
 // from the trusted host environment: a renderer or document never selects it.
@@ -1700,6 +1707,7 @@ async function buildWindow() {
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
+        ...(displayDither ? ['--desktop-display-dither'] : []),
         ...displayCapabilityArguments(screen.getPrimaryDisplay()),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
         ...(gpuColdStartFallbackMs === undefined || cpuOnly ? [] : [`--core-gpu-cold-start-fallback-ms=${gpuColdStartFallbackMs}`]),
