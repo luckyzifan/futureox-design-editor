@@ -992,13 +992,39 @@ register('workspace-reveal', async (value) => {
 }, false)
 register('fonts-list', async (value) => {
   if (value !== undefined) throw new Error('Unexpected arguments')
-  // Reuse the first bounded enumeration across document/window changes. Reads
-  // still validate the actual font hash; expiration or stale reads trigger a rescan.
+  // Reuse the first bounded enumeration across document/window changes. Only a
+  // completed listing is shared; a chunked partial page is returned once so the
+  // next request resumes the backend scan instead of pinning one partial page.
+  // Reads still validate the actual font hash; expiration or stale reads trigger
+  // a rescan.
   if (!fontListing || Date.now() - fontListedAt > 5 * 60_000) {
-    fontListedAt = Date.now()
-    fontListing = backend.request('fonts.list').catch(error => { fontListing = undefined; throw error })
+    const pending = backend.request('fonts.list')
+    fontListing = pending
+    try {
+      const result = await pending
+      if (result.complete !== false) fontListedAt = Date.now()
+      else if (fontListing === pending) fontListing = undefined
+      return { status: 'ok', ...result }
+    } catch (error) {
+      if (fontListing === pending) fontListing = undefined
+      throw error
+    }
   }
   return { status: 'ok', ...await fontListing }
+}, false)
+// The picker's refresh action is an explicit host command: it bypasses the
+// five minute listing TTL and restarts the backend scan from the first root.
+// Changed files are still re-hashed because the backend validates metadata.
+register('fonts-refresh', async (value) => {
+  if (value !== undefined) throw new Error('Unexpected arguments')
+  fontListing = undefined
+  fontListedAt = 0
+  const result = await backend.request('fonts.list', { fresh: true })
+  if (result.complete !== false) {
+    fontListing = Promise.resolve(result)
+    fontListedAt = Date.now()
+  }
+  return { status: 'ok', ...result }
 }, false)
 register('fonts-read', async (value) => {
   const r = record(value, ['id']); workspaceIdentity(r.id)

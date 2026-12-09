@@ -93,7 +93,7 @@ export function PluginHostDialog({ editor, desktop, onClose }: { editor: Editor;
       const next = await openPlugin(editor, bundle, {
         onPostMessage: postToFrame, onUi: setUi, command, storage: undefined,
         systemFonts: desktop?.fonts ? {
-          list: async () => { const listed = await desktop.fonts!.list(); return listed.status === 'ok' ? listed.fonts : null },
+          list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
           read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? { face: read.font, data: read.data } : null },
         } : undefined,
       })

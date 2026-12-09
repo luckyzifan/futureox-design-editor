@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { Sidecar } from '../src/sidecar.mjs'
 import { DOCUMENT_TRANSFER_BYTES } from '../src/document-capacity.mjs'
 
-function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn = false } = {}) {
+function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn = false, skip = new Set() } = {}) {
   const process = new EventEmitter()
   process.stdin = new PassThrough()
   process.stdout = new PassThrough()
@@ -25,6 +25,7 @@ function fake({ ignoreTerm = false, respond = true, malformed = false, failSpawn
     while ((end = input.indexOf('\n')) >= 0) {
       const request = JSON.parse(input.slice(0, end))
       input = input.slice(end + 1)
+      if (skip.has(request.method)) continue
       queueMicrotask(() =>
         process.stdout.write(
           malformed
@@ -69,6 +70,19 @@ test('request timeout never retries and escalates unresponsive child termination
   await assert.rejects(client.request('save', {}), { code: 'BACKEND_TIMEOUT' })
   assert.equal(await client.stop(), true)
   assert.deepEqual(fixture.process.signals, ['SIGTERM', 'SIGKILL'])
+})
+test('font listing timeout is a recoverable structured error that keeps the sidecar serving', async () => {
+  const fixture = fake({ skip: new Set(['fonts.list']) })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 10 })
+  await assert.rejects(
+    client.request('fonts.list'),
+    (error) => error.code === 'BACKEND_TIMEOUT' && error.recoverable === true,
+  )
+  assert.equal(client.stopped, false)
+  // The cancelled read's cancellation roundtrip and normal work continue.
+  assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
+  assert.equal(client.stopped, false)
+  assert.equal(await client.stop(), true)
 })
 test('pending queue is bounded and all requests fail after backend loss', async () => {
   const fixture = fake({ respond: false })

@@ -221,7 +221,13 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
-      if (method === 'fonts.list') return { fonts: [{ id: 'font-1' }], truncated: false }
+      if (method === 'fonts.list') {
+        if (state.fontPartialOnce) {
+          state.fontPartialOnce = false
+          return { fonts: [], truncated: false, complete: false, scanId: 'scan-1' }
+        }
+        return { fonts: [{ id: 'font-1' }], truncated: false, complete: true }
+      }
       if (method === 'fonts.read') {
         if (state.fontChanged) throw Object.assign(new Error('changed'), { code: 'FONT_CHANGED' })
         return { font: { id: params.id }, data: 'AA==' }
@@ -1225,6 +1231,33 @@ test('font listing is shared across repeated requests and invalidated by a chang
     assert.equal((await state.invoke('fonts-read', { id: 'font-1' })).code, 'FONT_CHANGED')
     await state.invoke('fonts-list')
     assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
+  } finally { await state.dispose() }
+})
+
+test('a partial font listing is never pinned to the TTL cache', async () => {
+  const state = await host()
+  try {
+    state.fontPartialOnce = true
+    const partial = await state.invoke('fonts-list')
+    assert.equal(partial.complete, false)
+    const complete = await state.invoke('fonts-list')
+    assert.equal(complete.complete, true)
+    assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
+    assert.deepEqual(await state.invoke('fonts-list'), complete)
+    assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 2)
+  } finally { await state.dispose() }
+})
+
+test('font refresh bypasses the listing TTL and restarts the backend scan', async () => {
+  const state = await host()
+  try {
+    await state.invoke('fonts-list')
+    assert.equal(state.requests.filter(request => request.method === 'fonts.list').length, 1)
+    const refreshed = await state.invoke('fonts-refresh')
+    assert.equal(refreshed.status, 'ok')
+    const calls = state.requests.filter(request => request.method === 'fonts.list')
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[1].params, { fresh: true })
   } finally { await state.dispose() }
 })
 

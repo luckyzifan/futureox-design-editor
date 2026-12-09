@@ -43,6 +43,11 @@ for(const method of ['large.open','large.apply','large.commitCanvas','large.scen
 // Keep execution deadlines and cooperative cancellation on the same long-job set.
 // Chunk reads are bounded control/data transfers, not another scene preparation.
 const largeDocumentJobs = new Set(['large.open','large.export','large.project','large.scene','large.canvasLayout','large.canvasSnapshot','large.apply','large.commitCanvas','large.sceneCommit','large.undo','large.redo'])
+// Read-only enumeration jobs are safe to time out per request: the result is
+// not a durable write, and the backend scan observes cooperative cancellation.
+// A timed-out read never stops the sidecar; it gets a structured error and the
+// next request proceeds (unless the process itself fails later).
+const cancellableReads = new Set(['fonts.list'])
 
 export class Sidecar extends EventEmitter {
   constructor(executable, recoveryDir, { timeoutMs = 30_000, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
@@ -174,8 +179,10 @@ export class Sidecar extends EventEmitter {
     if (Object.hasOwn(response, 'desktopScheduling')) {
       const event=response.desktopScheduling, pending=this.pending.get(event?.id)
       if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 || !pending ||
-        !['queued','running'].includes(event.phase) ||
-        event.phase==='queued' && pending.phase!=='submitted' ||
+        !['queued','running'].includes(event.phase)) throw Error('Invalid scheduling receipt')
+      // A read we already timed out and cancelled may still report progress.
+      if (pending.expired) return
+      if(event.phase==='queued' && pending.phase!=='submitted' ||
         event.phase==='running' && pending.phase!=='queued') throw Error('Invalid scheduling receipt')
       clearTimeout(pending.timer);pending.phase=event.phase
       pending.timer=setTimeout(()=>this.fail(failure('BACKEND_TIMEOUT',event.phase==='queued'?'Backend queue wait exceeded its bound':'Backend execution timed out; verify files before retrying')),
@@ -186,6 +193,14 @@ export class Sidecar extends EventEmitter {
     if (!pending || !!response.error === Object.hasOwn(response, 'result'))
       throw new Error('Invalid response')
     clearTimeout(pending.timer)
+    if (pending.expired) {
+      // The caller already received a structured timeout. Consume the late
+      // reply so it cannot corrupt correlation and release its admission slot.
+      this.pending.delete(response.id)
+      pending.completed = true
+      this.releaseBytes(pending)
+      return
+    }
     this.pending.delete(response.id)
     pending.completed = true
     this.releaseBytes(pending)
@@ -274,10 +289,23 @@ export class Sidecar extends EventEmitter {
   enqueue(method, id, frame, bytes) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        if (cancellableReads.has(method)) {
+          // Bounded font enumeration is recoverable: fail only this read with a
+          // structured error, ask the backend to cancel the scan, and keep the
+          // sidecar serving. A late reply is swallowed in applyResponse.
+          pending.expired = true
+          clearTimeout(pending.timer)
+          pending.reject(Object.assign(
+            failure('BACKEND_TIMEOUT', 'Font catalog scan exceeded its bound; refresh the font list to retry'),
+            { recoverable: true },
+          ))
+          this.request('cancel', { requestId: id }).catch(() => {})
+          return
+        }
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
       }, this.executionTimeout(method))
-      const pending = { resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0 }
+      const pending = { resolve, reject, timer, bytes, method, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
       this.pendingBytes += bytes
       this.admittedCount++
       this.pending.set(id, pending)
