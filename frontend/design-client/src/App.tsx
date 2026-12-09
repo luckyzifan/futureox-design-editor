@@ -34,7 +34,8 @@ import { classifyEditorDrop } from './editor-drop'
 import { libraryHostKind, libraryRailVisible } from './library-chrome'
 import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
-import { appendImageFiles, captureImageImportAnchor, StaleImageImport } from './append-image-files'
+import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImageImport } from './append-image-files'
+import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
 import { imageData, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION } from './image-import'
@@ -701,6 +702,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else { const detail = error instanceof Error ? error.message : String(error); const status = importInputStatus(error); editor.notify(status ? detail : `图片导入失败: ${detail}`, status || { key: 'imageImportFailed', error: detail }) }
     } finally { setImporting(false); trace.finish() }
   }
+  async function placeVideoFiles(list: File[]) {
+    const videos = list.filter(file => /\.(webm|mp4)$/i.test(file.name))
+    for (const file of videos) {
+      try { await appendVideoFile(editor, file) }
+      catch (error) {
+        if (error instanceof StaleImageImport) editor.notify('图片导入期间画布已变化，请重新导入')
+        else {
+          const detail = error instanceof Error ? error.message : '视频导入失败'
+          editor.notify(detail, { key: 'imageImportFailed', error: detail })
+        }
+      }
+    }
+  }
+  const placeVideoInput = useRef<HTMLInputElement>(null)
   const placeImageInput = useRef<HTMLInputElement>(null)
   const placePickerGeneration = useSyncExternalStore(subscribePlaceImage, placeImagePickerGeneration)
   const lastPlacePickerGen = useRef(placePickerGeneration)
@@ -804,7 +819,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
   }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
   const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
-    (s.tool === 'select' || s.tool === 'hand')
+    (s.tool === 'select' || s.tool === 'hand' || s.tool === 'eyedropper')
   useEffect(() => {
     if (uiMode !== 'sketch') {
       if (s.sketchWire) editor.set({ sketchWire: false })
@@ -2215,6 +2230,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 }}>
                   <ImagePlus size={16} /><span>{locale === 'en' ? 'Place image…' : '置入图片…'}</span><kbd>{shortcutLabel('place-image', shortcutContext)}</kbd>
                 </button>
+                <button type="button" role="menuitem" tabIndex={-1} aria-label={english ? 'Place video' : '置入视频'} onClick={() => {
+                  if (!commitPendingEdits(editor)) return
+                  setShowShapes(false)
+                  placeVideoInput.current?.click()
+                }}><span>{english ? 'Place video' : '置入视频'}</span></button>
               </ToolPopover>
               {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
                 <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
@@ -2348,6 +2368,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     </button>}
   </>
   return (<>
+    <input ref={placeVideoInput} type="file" hidden multiple data-testid="place-video-input"
+      accept={LOCAL_VIDEO_ACCEPT}
+      aria-label={english ? 'Place video' : '置入视频'}
+      onChange={event => {
+        const chosen = [...(event.currentTarget.files ?? [])]
+        event.currentTarget.value = ''
+        if (chosen.length) void placeVideoFiles(chosen)
+      }} />
     <div
       ref={panelHost}
       onFocusCapture={event => {

@@ -208,7 +208,7 @@ export function canvasPixelAt(host: HTMLElement, x:number, y:number): string {
 
 export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement|null>) {
   const [hover,setHover]=useState<{x:number;y:number;color:string;cells:string[]}|null>(null)
-  const [model,setModel]=useState<SampleColorModel>(models.get(editor)||'HSB')
+  const [model,setModel]=useState<SampleColorModel>(models.get(editor)||'HEX')
   const pointer=useRef<{x:number;y:number}|null>(null)
   useLayoutEffect(()=>{
     const r=pending.get(editor)
@@ -271,7 +271,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       }
       if(editor.state.tool==='eyedropper'&&event.key==='Tab'){
         event.preventDefault();event.stopImmediatePropagation()
-        const current=sampleColorModels.indexOf(models.get(editor)||'HSB'), next=sampleColorModels[(current+(event.shiftKey?3:1))%4]
+        const current=sampleColorModels.indexOf(models.get(editor)||'HEX'), next=sampleColorModels[(current+(event.shiftKey?3:1))%4]
         models.set(editor,next);setModel(next);return
       }
       if(event.key==='Escape'&&(pending.has(editor)||editor.state.tool==='eyedropper')){event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);if(editor.state.tool==='eyedropper')editor.set({tool:'select'})}
@@ -279,5 +279,6 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('keydown',key,true)
     return()=>{alive=false;queued=null;window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('keydown',key,true);cancelCanvasColorPicker(editor)}
   },[editor,host])
-  return hover?{...hover,label:eyedropperReadout(hover.color,model),model,span:LOUPE_SPAN,center:(LOUPE_SPAN*LOUPE_SPAN-1)/2}:null
+  const label=hover?(model==='HEX'?hover.color.toUpperCase():eyedropperReadout(hover.color,model)):''
+  return hover?{...hover,label,model,span:LOUPE_SPAN,center:(LOUPE_SPAN*LOUPE_SPAN-1)/2}:null
 }
