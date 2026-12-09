@@ -369,9 +369,13 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     top('Arrange').submenu.find(item => item.label === 'Make Grid…').click()
     top('View').submenu.find(item => item.label === 'Fit Canvas').click()
     top('View').submenu.find(item => item.label === 'Zoom to Selection').click()
+    const pixelPreviewItem = top('View').submenu.find(item => item.label === 'Show Pixels on Zoom')
+    assert.equal(pixelPreviewItem.accelerator, 'Control+P')
+    assert.equal(pixelPreviewItem.registerAccelerator, false)
     const pixelGridItem = top('View').submenu.find(item => item.label === 'Toggle Pixel Grid')
     assert.equal(pixelGridItem.accelerator, 'Control+X')
     assert.equal(pixelGridItem.registerAccelerator, false)
+    pixelPreviewItem.click()
     pixelGridItem.click()
 
     assert.deepEqual(state.sent.map(([, cmd]) => cmd), [
@@ -384,8 +388,13 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       'make-grid',
       'zoom-fit',
       'zoom-selection',
+      'toggle-pixel-preview',
       'toggle-pixel-grid',
     ])
+    const collapseGroups = top('View').submenu.find(item => item.label === 'Sidebar').submenu.find(item => item.label === 'Collapse All Groups')
+    assert.equal(collapseGroups.accelerator, 'Control+Command+C')
+    assert.equal(collapseGroups.registerAccelerator, false)
+    assert.equal(top('Edit').submenu.find(item => item.label === 'Paste to Replace'), undefined)
 
     // Every command dispatched from every Sketch menu leaf passes the preload allowlist.
     const leaves = menu => (menu.submenu ?? [])
@@ -416,6 +425,8 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.ok(top('排列').submenu.find(item => item.label === '层叠').submenu.some(item => item.label === '添加层叠布局'))
     assert.ok(top('排列').submenu.some(item => item.label === '制作网格…'))
     assert.ok(top('视图').submenu.some(item => item.label === '切换像素网格'))
+    assert.ok(top('视图').submenu.some(item => item.label === '缩放时显示像素'))
+    assert.ok(top('视图').submenu.find(item => item.label === '侧栏').submenu.some(item => item.label === '折叠所有编组'))
   } finally {
     await state.dispose()
   }

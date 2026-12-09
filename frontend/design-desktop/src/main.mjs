@@ -1867,7 +1867,7 @@ async function buildWindow() {
       }, { type: 'separator' }] : []),
       ...(figmaMenu ? [
         { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Layout Grids', accelerator: 'Control+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
+        { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
         { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
         { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
@@ -1880,7 +1880,7 @@ async function buildWindow() {
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
           { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
-          { label: 'Collapse All Groups', click: () => sendCommand('sketch-collapse-layers') },
+          { label: 'Collapse All Groups', accelerator: 'Control+Command+C', registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
         { label: 'Canvas Display', submenu: [
@@ -1905,6 +1905,7 @@ async function buildWindow() {
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', click: () => sendCommand('zoom-selection') },
+        { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
         { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
         { type: 'separator' },
       ] : figmaMenu ? [
@@ -2016,7 +2017,7 @@ async function buildWindow() {
         { label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
         ...(!sketchMenu ? [
-          { label: 'Paste to Replace', accelerator: 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
+          { label: 'Paste to Replace', accelerator: figmaMenu ? 'CmdOrCtrl+Shift+Alt+V' : 'CmdOrCtrl+Shift+R', click: () => sendCommand('paste-to-replace') },
         ] : []),
         { label: 'Paste Over Selection', accelerator: 'CmdOrCtrl+Shift+V', click: () => sendCommand('paste-over-selection') },
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },

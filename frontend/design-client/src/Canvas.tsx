@@ -2535,7 +2535,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       // View shortcuts must not commit an in-progress pen path.
       // Sketch shows the pixel grid with Control+X. Command+' is not that chord.
-      if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-snapping' || shortcut?.command === 'toggle-grid') && !drag.current && !pencil.current) {
+      if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-preview' || shortcut?.command === 'toggle-pixel-snapping' || shortcut?.command === 'toggle-grid') && !drag.current && !pencil.current) {
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
@@ -2562,13 +2562,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if ((drag.current || pencil.current) && !['Escape', 'Shift', 'Alt'].includes(e.key) && e.code !== 'Space' &&
           !(pencil.current && mod && e.key.toLowerCase() === 'z')) {
         e.preventDefault()
-        return
-      }
-      const mac = /Mac|iPhone|iPad/.test(navigator.platform)
-      if (e.ctrlKey && e.key.toLowerCase() === 'p' && (mac || e.altKey)) {
-        e.preventDefault()
-        const s = editor.state
-        editor.set({ pixelPreview: s.pixelPreview ? 0 : s.lastPixelPreview })
         return
       }
       if (pencil.current && mod && e.key.toLowerCase() === 'z') {
