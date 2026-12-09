@@ -367,9 +367,12 @@ export function FigmaFontPicker({
     let left = rect.left
     let top = rect.bottom + 6
 
-    if (variant === 'inspector' && rect.left > popoverWidth + 20) {
-      // Anchor beside the right inspector like Figma UI3 when space permits, or align under trigger
-      left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.right - popoverWidth))
+    if (variant === 'inspector') {
+      // Sit against the inspector's left edge so the list does not cover the
+      // property column. Fall back under the trigger only when that side is
+      // narrower than the popover.
+      const beside = rect.left - popoverWidth - 16
+      left = beside >= 8 ? beside : Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
     } else {
       left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
     }
@@ -703,6 +706,7 @@ export function FigmaFontPicker({
               data-family-key={family.key}
               disabled={busy}
               className={`figma-font-item${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
+              style={{ fontFamily: familyPreviewCssStack(family) }}
               onMouseEnter={() => setHighlightIndex(index)}
               onClick={() => void selectFamily(family)}
             >

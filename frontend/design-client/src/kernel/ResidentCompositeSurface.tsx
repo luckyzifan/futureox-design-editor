@@ -409,6 +409,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const cameraMatchesTarget = !!camera &&
       camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
       camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
+    // Inline edits can settle a draft before the selection chrome adopts it.
+    // Holding the old chrome after that point would also block the draft's ACK.
     const holdCommitTransition = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       atomicCanvas.current && !p.progressiveBlurDragActive && !p.zoomInputActive && !p.panGestureActive &&
       !!camera && camera.client === p.client && cameraMatchesTarget &&
@@ -416,9 +418,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.source.document.id === p.sourceDocument.id &&
       camera.source.pageId === p.pageId &&
       camera.source.epoch === (p.presentation?.epoch ?? p.presentationEpoch) &&
-      ((!p.interaction?.active &&
-        ((p.settledDocument !== p.sourceDocument && p.presentation?.document !== p.sourceDocument) ||
-          (!!p.presentation?.preview && p.settledDocument !== p.sourceDocument &&
+      ((!p.interaction?.active && p.settledDocument !== p.sourceDocument &&
+        (p.presentation?.document !== p.sourceDocument ||
+          (!!p.presentation?.preview &&
             (camera.source.document !== p.sourceDocument || camera.actual.interaction)) ||
           (!!scopedOverlay && scopedOverlay.document.id === p.sourceDocument.id &&
             scopedOverlay.document !== p.sourceDocument && !!camera.actual.gpuOverlay))) ||
