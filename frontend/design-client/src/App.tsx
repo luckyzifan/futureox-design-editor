@@ -56,6 +56,7 @@ import { importSketchWithLibraries, preparedImportFormat } from './import-file-w
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
+import { SettingsDialog } from './SettingsDialog'
 import { DesktopCloudSettings } from './DesktopCloudSettings'
 import { cloudResult, desktopCloudWorkspace } from './desktop-cloud'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
@@ -186,6 +187,7 @@ import { Layers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
+import { ExportPanel } from './ExportPanel'
 import { ExportFramesPdfDialog } from './ExportFramesPdfDialog'
 import { SketchDataDialog } from './SketchDataDialog'
 import { refreshSketchData } from './sketch-data'
@@ -200,10 +202,8 @@ import { ExportOwner, commitExportEdits, type ExportRequest } from './export-own
 // (fallback null) until the chunk arrives.
 const DevInspector = lazy(() => import('./DevInspector').then(module => ({ default: module.DevInspector })))
 const ShapeBuilderDialog = lazy(() => import('./ShapeBuilderDialog').then(module => ({ default: module.ShapeBuilderDialog })))
-const SettingsDialog = lazy(() => import('./SettingsDialog').then(module => ({ default: module.SettingsDialog })))
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(module => ({ default: module.PluginPanel })))
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(module => ({ default: module.AnimationPanel })))
-const ExportPanel = lazy(() => import('./ExportPanel').then(module => ({ default: module.ExportPanel })))
 const toolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
   { id: 'select', label: '选择', icon: toolGlyph.select },
   { id: 'hand', label: '平移', icon: toolGlyph.hand },
@@ -2834,7 +2834,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <button type="button" disabled={desktopStatus.busy} onClick={() => void (desktopSession?.supportsWorkspace ? desktopSession.saveCopy() : desktopSession?.save(true))}>{translateProfessional(desktopSession?.supportsWorkspace ? '保存本机副本' : '另存为', locale)}</button>
         <button type="button" disabled={desktopStatus.busy} onClick={() => { fileImports.invalidate(); if (desktopSession?.supportsWorkspace) setShowWorkspaceLibrary(true); else void desktopSession?.open() }}>{translateProfessional(desktopSession?.supportsWorkspace ? '打开本机库' : '打开磁盘文件', locale)}</button>
       </div>}
-      {showExport && <Suspense fallback={null}><ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onOpenFramesPdf={() => setShowFramesPdf(true)} onClose={() => { setShowExport(false); setExportEntry('merged') }} /></Suspense>}
+      {showExport && <ExportPanel editor={editor} exportSelectedSketch={source?.exportSelectedSketch} initialTarget={exportEntry === 'merged' ? undefined : exportEntry} onOpenFramesPdf={() => setShowFramesPdf(true)} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
       {showFramesPdf && <ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} />}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
@@ -3018,7 +3018,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }} />}
       {showAnimation && <Suspense fallback={null}><AnimationPanel editor={editor} onClose={() => setShowAnimation(false)} /></Suspense>}
       {showPlugins && <Suspense fallback={null}><PluginPanel editor={editor} desktop={desktop} launch={pluginLaunch} returnFocus={fileMenuTrigger.current} onClose={() => { setShowPlugins(false); setPluginLaunch(null) }} /></Suspense>}
-      {showSettings && <Suspense fallback={null}><SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
+      {showSettings && <SettingsDialog editor={editor} desktop={!!desktop} returnFocus={showHome ? homeSettingsFocus.current : fileMenuTrigger.current}
         cloudControls={desktop?.cloud && cloudWorkspace && <DesktopCloudSettings status={cloudStatus} locale={locale} configure={configureDesktopCloud} />}
         busy={workspaceRootBusy} workspaceControls={desktop?.workspaceRoot && <>{!ready && <p role="status">{translateProfessional('设计尚未就绪，暂不能切换工作区目录。', locale)}</p>}<WorkspaceRootControls bridge={desktop.workspaceRoot}
           busy={workspaceRootBusy || !ready || desktopStatus.busy} onChoose={original => {
@@ -3029,7 +3029,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               .catch(error => { const detail = String(error); editor.notify(`工作区切换失败，当前设计已保留：${detail}`, { key: 'workspaceSwitchFailedDocumentRetained', error: detail }) })
               .finally(() => { workspaceRootPending.current = false; setWorkspaceRootBusy(false) })
           }} /></>}
-        onClose={() => setShowSettings(false)} /></Suspense>}
+        onClose={() => setShowSettings(false)} />}
       {showColor && (
         <PendingEditContext.Provider value={editor} key={editor.sessionGeneration}><ColorPanel editor={editor} onClose={() => setShowColor(false)} exports={exports} /></PendingEditContext.Provider>
       )}
