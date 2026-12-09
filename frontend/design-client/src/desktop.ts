@@ -437,7 +437,7 @@ export interface DesktopBridge {
   }
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
-  setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean }): Promise<DesktopResult>
+  setSketchViewOptions?(options: { frameOrder?: 'ltr'|'rtl'; libraryEdit?: 'none' | 'available' | 'unavailable'; librarySwap?: 'none' | 'all' | 'selection'; commandBar: string; selection: boolean; highlight: boolean; guides: boolean; comments: boolean; resolved: boolean; renameFormat?: boolean }): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   rendererReady?(): Promise<DesktopResult>

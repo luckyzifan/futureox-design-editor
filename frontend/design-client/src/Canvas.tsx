@@ -79,6 +79,8 @@ import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboa
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
+import { SketchCanvasGrid } from './SketchCanvasGrid'
+import { useCanvasGridSettings } from './canvas-grid-preference'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
@@ -573,6 +575,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const { locale, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder } = useInterfacePreferences()
+  const canvasGridSettings = useCanvasGridSettings()
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const selectionColor = selectionStroke(uiMode)
@@ -5502,6 +5505,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
+      {uiMode === 'sketch' && state.grid && !hidePanChrome && <SketchCanvasGrid view={displayView} settings={canvasGridSettings} />}
       <CanvasGuides editor={editor} view={displayView} size={size} entries={entries} guidesHidden={hidePanChrome || (uiMode === 'sketch' && !sketchGuides)} onGuideMeasure={onGuideMeasure} intercept={(() => {
         interceptGuideRef.current = e => {
           if(!showTransformHandles||e.button!==0)return false
@@ -5557,7 +5561,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         width={size.width}
         height={size.height}
         view={state.view}
-        grid={state.grid && !hidePanChrome}
+        // Sketch paints the parameterized regular grid as view chrome; the
+        // kernel raster grid is Figma-only here so the sheet parameters apply.
+        grid={state.grid && !hidePanChrome && uiMode !== 'sketch'}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
       />}

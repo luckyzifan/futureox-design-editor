@@ -13,6 +13,10 @@
 .batch-rename-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; }
 .batch-rename-fields label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11px; color: var(--workspace-muted); }
 .batch-rename-fields input, .batch-rename-fields select { width: 100%; min-height: 30px; padding: 4px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 12px; }
+.batch-rename-tokens { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.batch-rename-tokens button { padding: 3px 8px; min-height: 26px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; cursor: pointer; }
+.batch-rename-tokens button:hover { border-color: var(--workspace-accent); color: var(--workspace-accent); }
+.batch-rename-options { display: flex; flex-wrap: wrap; gap: 16px; }
 .batch-rename-toggle { display: inline-flex; gap: 8px; align-items: center; margin: 12px 0 8px; font-size: 12px; cursor: pointer; }
 .batch-rename-toggle input { accent-color: var(--workspace-accent); margin: 0; }
 .batch-rename-preview { max-height: 200px; overflow: auto; border: 1px solid var(--workspace-border); border-radius: 8px; }
