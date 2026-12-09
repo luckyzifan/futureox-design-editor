@@ -360,7 +360,12 @@
   --context-menu-highlight: var(--menu-accent);
   width: 226px; max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px); overflow: auto; padding: 5px; border: 1px solid #e5e5e6;
-  border-radius: 12px; color: #252526; background: #f9f9faf2; backdrop-filter: blur(24px);
+  /* blur 24px→10px: the effective surface is already var(--context-menu-surface)
+     = #f9f9faf5 (the chrome-polish !important rule overrides this block's
+     background), so the 3.9% see-through share is unchanged and only blur
+     sharpness under the menu differs. Blur cost scales with radius, so the
+     right-click menu stops re-filtering the live canvas at 24px per frame. */
+  border-radius: 12px; color: #252526; background: #f9f9faf5; backdrop-filter: blur(10px);
   box-shadow: 0 8px 24px #1717202e, 0 1px 4px #17172014;
   [role=separator] { height: 1px; margin: 4px 6px; background: #87878b35; }
   button[role=menuitem] {
