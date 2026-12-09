@@ -476,7 +476,7 @@ export class Editor {
     }
     return next
   }
-  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; reparent?: { target: string; moving: readonly string[] }; validatedReparent?: { target: string; moving: readonly string[] } }) | null = null
+  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; reparent?: { target: string; moving: readonly string[] }; validatedReparent?: { base: DesignDocument; target: string; moving: readonly string[] } }) | null = null
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
     targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
@@ -1651,11 +1651,14 @@ export class Editor {
         const visible=move?this.movePreviewDocument(candidate, move):candidate
         if (visible !== candidate) {
           // A recorded reparent witness stands in for the full structural walk
-          // only when this frame edits the exact same membership that already
-          // validated against the same transaction document and gesture index.
+          // only when this frame starts from the identical transaction base
+          // object and edits the exact same membership that already validated
+          // against it. validateStructure reads parent/child links alone, so
+          // the same base and the same target + ordered moving list decide
+          // the same verdict; any other base re-validates.
           const witness = wideMovePreview() ? previewOwner?.validatedReparent : undefined
           const reparent = previewOwner?.reparent
-          if (witness && reparent && witness.target === reparent.target &&
+          if (witness && reparent && witness.base === base && witness.target === reparent.target &&
               witness.moving.length === reparent.moving.length &&
               witness.moving.every((id, i) => id === reparent.moving[i])) {
             this.previewPathCounts.structureWitnessHits++
@@ -1663,7 +1666,7 @@ export class Editor {
             validateStructure(visible)
             this.previewPathCounts.structureValidations++
             if (wideMovePreview() && previewOwner && reparent)
-              previewOwner.validatedReparent = { target: reparent.target, moving: [...reparent.moving] }
+              previewOwner.validatedReparent = { base, target: reparent.target, moving: [...reparent.moving] }
           }
         }
         return visible
