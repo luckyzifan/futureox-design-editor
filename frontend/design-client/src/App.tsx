@@ -787,7 +787,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
-  useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' })
+  useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
+    !largeDocument || !desktop?.largeDocument)
   const workspaceFramePending = desktopSession?.workspaceFramePending(s.doc)
   const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
     if (status === 'ready' && workspaceFramePending) desktopSession?.markWorkspaceFrame(s.doc)

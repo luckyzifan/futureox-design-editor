@@ -49,3 +49,17 @@ test('unmount removes the mirrored body state', async () => {
   expect(body().hasAttribute('data-window-controls')).toBe(false)
   expect(body().hasAttribute('data-color-picking')).toBe(false)
 })
+
+test('the ordinary editor regains body state when the large-document editor exits', async () => {
+  function EditorHost({ large }: { large: boolean }) {
+    useBodyWorkspaceState({ uiMode: 'figma', insetWindowControls: true, colorPicking: false }, !large)
+    return large ? <Shell uiMode="figma" insetWindowControls colorPicking /> : <div className="editor-shell" />
+  }
+  await render(<EditorHost large={false} />)
+  await render(<EditorHost large />)
+  expect(body().dataset.colorPicking).toBe('true')
+  await render(<EditorHost large={false} />)
+  expect(body().dataset.uiMode).toBe('figma')
+  expect(body().dataset.windowControls).toBe('inset')
+  expect(body().dataset.colorPicking).toBe('false')
+})

@@ -6,8 +6,11 @@ import { useLayoutEffect } from 'react'
  * body:has(...) selectors, which re-resolve against the whole document on
  * every style recalc. Syncing the same values here keeps those rules local
  * (body[data-ui-mode=...] ...) with identical show/hide behavior. */
-export function useBodyWorkspaceState(state: { uiMode: string; insetWindowControls: boolean; colorPicking: boolean }) {
+export function useBodyWorkspaceState(
+  state: { uiMode: string; insetWindowControls: boolean; colorPicking: boolean }, ownsEditorShell = true,
+) {
   useLayoutEffect(() => {
+    if (!ownsEditorShell) return
     const body = document.body
     body.dataset.uiMode = state.uiMode
     if (state.insetWindowControls) body.dataset.windowControls = 'inset'
@@ -18,5 +21,5 @@ export function useBodyWorkspaceState(state: { uiMode: string; insetWindowContro
       delete body.dataset.windowControls
       delete body.dataset.colorPicking
     }
-  }, [state.uiMode, state.insetWindowControls, state.colorPicking])
+  }, [ownsEditorShell, state.uiMode, state.insetWindowControls, state.colorPicking])
 }
