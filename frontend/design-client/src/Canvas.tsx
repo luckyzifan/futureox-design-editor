@@ -1535,6 +1535,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
   const penRef = useRef(pen)
   penRef.current = pen
+  const finishPenRef = useRef<(mode?: 'select' | 'deselect') => void>(() => {})
+  const penUiMode = useRef(uiMode)
   const [penKeys, setPenKeys] = useState({ shift: false, alt: false })
   const rememberPenKeys = (shift: boolean, alt: boolean) => {
     setPenKeys(previous => previous.shift === shift && previous.alt === alt ? previous : { shift, alt })
@@ -1553,6 +1555,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       penRef.current = null; setPen(null); drag.current = null; pendingEditsChanged(editor)
     }
   }, [editor, editor.sessionGeneration, state.page])
+  useEffect(() => {
+    if (penUiMode.current === uiMode) return
+    penUiMode.current = uiMode
+    // A layout switch must not keep a pen draft, the pen tool, or its hint.
+    if (penRef.current) finishPenRef.current()
+    if (editor.state.tool === 'pen') editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+  }, [uiMode, editor])
   const [cursor, setCursor] = useState<Point | null>(null)
   const cursorPoint = useRef<Point | null>(null)
   const [measureKeys,setMeasureKeys]=useState({alt:false,deep:false,text:false})
@@ -2212,6 +2221,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (mode === 'deselect') editor.set({ tool: 'pen', selection: [], editingVertex: null, editingVertices: [] })
     else editor.set({ tool: 'select', ...(created ? {} : { editingVertex: null }) })
   }
+  finishPenRef.current = finishPen
   handleKeyboardBox.current = event => {
     const gesture = keyboardBox.current
     if (!gesture) return false
@@ -2568,7 +2578,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       if (e.key === 'Escape' && penRef.current?.network.edges.length && (!drag.current || (drag.current.kind === 'vertex' && !drag.current.node))) {
         e.preventDefault()
-        finishPen('deselect')
+        // An open path stays on the pen. A closed path returns to the move tool.
+        finishPen(penRef.current.closed ? 'select' : 'deselect')
         return
       }
       if (shortcut?.command === 'select-containing-symbol' && !drag.current && !pencil.current && !penRef.current) {
@@ -6662,9 +6673,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <VectorEditBar editor={editor} node={vectorBarNode} tool={state.tool} locale={locale} />
       )}
       {pen && (
-        <div className="pen-hint">
-          {chromeCopy.penHint}
+        <div className="pen-hint" data-testid="pen-hint" data-pen-closed={pen.closed ? 'true' : 'false'}>
+          {pen.closed ? chromeCopy.penClosedHint : chromeCopy.penHint}
           <button
+            type="button"
+            data-testid="pen-done"
             onClick={(e) => {
               e.stopPropagation()
               finishPen()
