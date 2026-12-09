@@ -274,12 +274,18 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     clearTrailingClickSuppression()
     suppressClick.current = true
     const swallow = (clickEvent: MouseEvent) => {
+      if (clickEvent.detail === 0) { clearTrailingClickSuppression(); return }
       clickEvent.preventDefault()
       clickEvent.stopImmediatePropagation()
       clearTrailingClickSuppression()
     }
+    // A new press starts its own interaction, including on another control.
+    window.addEventListener('pointerdown', clearTrailingClickSuppression, true)
     window.addEventListener('click', swallow, true)
-    trailingClickCleanup.current = () => window.removeEventListener('click', swallow, true)
+    trailingClickCleanup.current = () => {
+      window.removeEventListener('pointerdown', clearTrailingClickSuppression, true)
+      window.removeEventListener('click', swallow, true)
+    }
     clickReset.current = setTimeout(clearTrailingClickSuppression, 120)
   }
   const cancelPointerDrag = (keepRange = false) => {

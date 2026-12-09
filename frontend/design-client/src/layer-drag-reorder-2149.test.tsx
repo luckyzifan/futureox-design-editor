@@ -150,7 +150,7 @@ test('issue #2149: dragging 01_Dashboard below 02 in Figma Layers resolves to 02
 
     // Trailing synthetic click landing on row3 right after pointerup must NOT steal selection to 03.
     act(() => {
-      row3.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      row3.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
     })
 
     expect(displayedNames(editor)).toEqual([
@@ -159,6 +159,21 @@ test('issue #2149: dragging 01_Dashboard below 02 in Figma Layers resolves to 02
       '03_E-Commerce_Products_Quick Add',
     ])
     expect(editor.state.selection).toEqual([f.f1.id])
+
+    // A drag can end without the browser emitting a click. A deliberate press
+    // immediately afterward must still reach its target.
+    const toolbar = document.createElement('button')
+    mount.append(toolbar)
+    let clicks = 0
+    toolbar.addEventListener('click', () => { clicks++ })
+    act(() => {
+      row1.dispatchEvent(pointerEvent('pointerdown', 80, 148))
+      row1.dispatchEvent(pointerEvent('pointermove', 3, 160))
+      row1.dispatchEvent(pointerEvent('pointerup', 3, 160))
+      toolbar.dispatchEvent(pointerEvent('pointerdown', 400, 60))
+      toolbar.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    })
+    expect(clicks).toBe(1)
 
     editor.undo()
     expect(displayedNames(editor)).toEqual([
