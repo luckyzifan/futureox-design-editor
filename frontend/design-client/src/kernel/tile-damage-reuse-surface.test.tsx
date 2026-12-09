@@ -44,7 +44,7 @@ vi.mock('./tile-plan-aligned', async importOriginal => {
   return {
     clipAlignedTile,
     planTilesAligned,
-    tilePrefetchRingsFromHost: () => 0,
+    tilePrefetchRings: () => 0,
     planTilesWithPrefetchRim: (bounds: any, scale: number, limit?: number, phase?: { x: number; y: number }) => ({
       viewport: planTilesAligned(bounds, scale, limit, phase),
       rim: [],
@@ -54,6 +54,7 @@ vi.mock('./tile-plan-aligned', async importOriginal => {
 })
 vi.mock('./client', () => ({
   renderExecutionPolicy: worker.policy,
+  currentTileSchedulePolicy: () => ({}),
   KernelClient: class {
     onDamage?: (damage: unknown) => void
     recordViewportDiagnostic = vi.fn()
