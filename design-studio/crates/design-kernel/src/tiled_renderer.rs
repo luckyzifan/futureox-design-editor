@@ -47,26 +47,6 @@ fn default_worker_limit() -> usize {
         .min(8)
 }
 
-/// Worker cap for native frame batches. Windows desktops commonly have 16-24
-/// logical cores, so keep two cores for the host/UI and follow the machine up
-/// to the same 16-thread ceiling as the scanline pool. Other platforms keep
-/// their measured four-thread cap.
-#[cfg(not(target_arch = "wasm32"))]
-fn native_frame_worker_limit() -> usize {
-    #[cfg(windows)]
-    {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .saturating_sub(2)
-            .clamp(2, 16)
-    }
-    #[cfg(not(windows))]
-    {
-        default_worker_limit().min(4)
-    }
-}
-
 /// One tile the renderer wants rasterised: level index, world-anchored
 /// address, the world rectangle it covers, and a ready-to-use per-tile
 /// `RenderOptions` whose camera isolates the tile
@@ -708,7 +688,7 @@ impl TiledRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.flags_explicit && !self.flags.rasterize_concurrently {
             self.flags.rasterize_concurrently = true;
-            self.flags.worker_limit = Some(native_frame_worker_limit());
+            self.flags.worker_limit = Some(default_worker_limit().min(4));
         }
     }
 

@@ -150,12 +150,7 @@ fn main() {
         return;
     }
     let phase = std::env::var("SHAPING_117_PHASE").unwrap_or_else(|_| "measure".into());
-    let path = std::env::var("SHAPING_117_PATH").unwrap_or_else(|_| {
-        std::env::temp_dir()
-            .join("117.sketch")
-            .to_string_lossy()
-            .into_owned()
-    });
+    let path = std::env::var("SHAPING_117_PATH").unwrap_or_else(|_| "/tmp/117.sketch".into());
     let bytes = std::fs::read(&path).expect("117.sketch");
     assert!(
         !bytes.starts_with(b"version https://git-lfs.github.com"),

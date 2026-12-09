@@ -482,24 +482,11 @@ async fn serve(a: Args) -> Result<(), String> {
     // A CPU backend renders through the Sketch-parity tiled host, keeping the
     // debugging counters the bridge protocol was shaped around.
     let cpu_tiled = a.cpu_tiled || gpu.is_none();
-    let allow_gpu_recreate = !backends.is_empty() && !cpu_tiled;
     // A single bounded blocking task owns the engine, the device and the
     // protocol loop, exactly like the batch mode's worker.
-    let rt_handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
-        serve_loop(
-            gpu,
-            font,
-            cpu_tiled,
-            a.serve_protocol,
-            frame_shm,
-            backends,
-            allow_gpu_recreate,
-            rt_handle,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || serve_loop(gpu, font, cpu_tiled, a.serve_protocol, frame_shm))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[derive(Default)]
@@ -511,53 +498,15 @@ struct NativeServeTiles {
     full_frames: usize,
 }
 
-fn recover_lost_gpu(
-    gpu: &mut Option<NativeGpu>,
-    backend: &mut Option<String>,
-    native_tiles: &mut NativeServeTiles,
-    engine: Option<&Engine>,
-    backends: wgpu::Backends,
-    allow_gpu_recreate: bool,
-    rt_handle: &tokio::runtime::Handle,
-) -> Result<bool, String> {
-    if !gpu.as_ref().is_some_and(NativeGpu::is_device_lost) {
-        return Ok(false);
-    }
-    // Clear every cached tile surface and drop the lost device before creating
-    // a replacement so stale handles never leak across TDR recovery.
-    native_tiles.cache.clear();
-    *gpu = None;
-    *backend = None;
-    if !allow_gpu_recreate {
-        return Err("GPU_DEVICE_LOST: native GPU device was lost".into());
-    }
-    eprintln!("Native GPU device lost; clearing tile cache and recreating device");
-    let recreated = rt_handle.block_on(NativeGpu::new(backends));
-    match recreated {
-        Ok(mut replacement) => {
-            if let Some(engine) = engine {
-                replacement.set_memory_ledger(engine.gpu_memory_ledger());
-            }
-            *backend = Some(replacement.description().backend.clone());
-            *gpu = Some(replacement);
-            Ok(true)
-        }
-        Err(error) => Err(format!("GPU_DEVICE_LOST: device recovery failed ({error})")),
-    }
-}
-
 fn serve_loop(
     mut gpu: Option<NativeGpu>,
     font: Option<Vec<u8>>,
     cpu_tiled: bool,
     protocol: Protocol,
     mut frame_shm: Option<FrameShm>,
-    backends: wgpu::Backends,
-    allow_gpu_recreate: bool,
-    rt_handle: tokio::runtime::Handle,
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
-    let mut backend = gpu.as_ref().map(|g| g.description().backend.clone());
+    let backend = gpu.as_ref().map(|g| g.description().backend.clone());
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -614,58 +563,16 @@ fn serve_loop(
                     native_tiles.cache.clear();
                     Reply::control(json!({"type":"loaded"}))
                 }),
-            Some("frame") => {
-                if let Err(err) = recover_lost_gpu(
-                    &mut gpu,
-                    &mut backend,
-                    &mut native_tiles,
-                    engine.as_ref(),
-                    backends,
-                    allow_gpu_recreate,
-                    &rt_handle,
-                ) {
-                    Err(err)
-                } else {
-                    let first = serve_frame(
-                        &message,
-                        engine.as_mut(),
-                        host.as_mut(),
-                        gpu.as_mut(),
-                        backend.as_deref(),
-                        &mut native_tiles,
-                        &mut frames,
-                        &mut total_render_ms,
-                    );
-                    match first {
-                        Ok(reply) => Ok(reply),
-                        Err(err) if gpu.as_ref().is_some_and(NativeGpu::is_device_lost) => {
-                            match recover_lost_gpu(
-                                &mut gpu,
-                                &mut backend,
-                                &mut native_tiles,
-                                engine.as_ref(),
-                                backends,
-                                allow_gpu_recreate,
-                                &rt_handle,
-                            ) {
-                                Ok(true) => serve_frame(
-                                    &message,
-                                    engine.as_mut(),
-                                    host.as_mut(),
-                                    gpu.as_mut(),
-                                    backend.as_deref(),
-                                    &mut native_tiles,
-                                    &mut frames,
-                                    &mut total_render_ms,
-                                ),
-                                Ok(false) => Err(err),
-                                Err(recovery_err) => Err(recovery_err),
-                            }
-                        }
-                        Err(err) => Err(err),
-                    }
-                }
-            }
+            Some("frame") => serve_frame(
+                &message,
+                engine.as_mut(),
+                host.as_mut(),
+                gpu.as_mut(),
+                backend.as_deref(),
+                &mut native_tiles,
+                &mut frames,
+                &mut total_render_ms,
+            ),
             Some("stats") => match &engine {
                 Some(engine) => serde_json::to_value(engine.gpu_memory_breakdown())
                     .map(|gpu_memory| Reply::control(json!({"type":"stats","stats":{"gpu_memory":gpu_memory}})))

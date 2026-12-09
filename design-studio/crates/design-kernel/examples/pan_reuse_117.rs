@@ -13,10 +13,7 @@ fn main() {
         return;
     }
     let path = std::env::var("PAN_REUSE_FILE").unwrap_or_else(|_| {
-        std::env::temp_dir()
-            .join("117.sketch")
-            .to_string_lossy()
-            .into_owned()
+        "/tmp/117.sketch".to_owned()
     });
     let bytes = std::fs::read(&path).expect("117.sketch");
     assert!(!bytes.starts_with(b"version https://git-lfs.github.com"), "lfs pointer");

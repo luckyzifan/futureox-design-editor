@@ -7,6 +7,7 @@ import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
 import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
+import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
@@ -1083,8 +1084,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const extraLayerControls = uiMode === 'figma' ? <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
-      <NumberField historyLabel="路径偏移距离" diagnosticFamily={2} unit="number" label={tr('路径偏移距离')}
-        value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
+      <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} />
     <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
@@ -1093,8 +1093,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   </> : <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
-      <NumberField historyLabel="路径偏移距离" diagnosticFamily={2} unit="number" label={tr('路径偏移距离')}
-        value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
+      <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} />
     <RepeatPanel editor={editor} node={n} />
   </>
@@ -1397,12 +1396,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {n.kind === 'text' && (
             <section data-property-section="typography">
               <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>
-              {uiMode === 'figma' ? <>
-                <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />
-                <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
-                  applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
-                  searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
-              </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
+              {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />}
+              {uiMode !== 'figma' && <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
               {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
               {(() => {
                 const fontSizeControl = (

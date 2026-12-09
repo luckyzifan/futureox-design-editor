@@ -1790,15 +1790,6 @@ export class ResidentPresenter {
     )
   }
   lost(message: string) {
-    // Release presented bitmap/navigation surfaces and unconfigure the swapchain
-    // immediately so Chromium never leaves a frozen stale frame on screen after TDR.
-    this.clearBitmapPresentation()
-    if (this.navigationBacking) {
-      this.payload.retire(this.navigationBacking)
-      this.navigationBacking = undefined
-    }
-    if (this.navigationTransfer) this.releaseNavigationTransfer(this.navigationTransfer.token)
-    try { this.context.unconfigure() } catch {}
     this.payload.close('lost')
     this.report({ ...this.diagnosticFields(), error: `GPU display device lost: ${message}` })
   }

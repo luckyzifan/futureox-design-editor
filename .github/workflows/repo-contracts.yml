@@ -116,50 +116,6 @@ jobs:
           npm run test:integration
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-  repo-contracts-windows-2022:
-    # Verify Windows 10 / Server 2022 host contracts, desktop unit suites, and
-    # packaging scripts alongside windows-2025 (Issue #2023).
-    runs-on: windows-2022
-    timeout-minutes: 30
-    env:
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Check repository architecture, hygiene, and link contracts
-        run: node scripts/check-repo-contracts.mjs
-      - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs
-      - name: Install the locked desktop dependencies
-        shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
-      - name: Install the locked client dependencies
-        shell: pwsh
-        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
-      - name: Check the Electron host sources
-        working-directory: frontend/design-desktop
-        run: npm run build:host
-      - name: Run the desktop host unit suites
-        working-directory: frontend/design-desktop
-        run: npm run test:windows-ci
-      - name: Run packaging and Windows release script tests
-        working-directory: frontend/design-desktop
-        run: node --test test/release-windows-zip.test.mjs test/ffmpeg-bundle.test.mjs test/windows-sign.test.mjs test/windows-installer.test.mjs test/windows-update-feed.test.mjs test/release-windows-current.test.mjs
-      - name: Run the MCP host contracts
-        working-directory: frontend/design-mcp
-        shell: pwsh
-        run: |
-          npm run check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run test:integration
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
   wasm-kernel-windows:
     # Optional WASM/kernel build on Windows. This validates the wasm-bindgen and
     # Python fallbacks in design-studio/scripts/build-web.py on a non-POSIX host.

@@ -345,7 +345,7 @@ export class WebGpuDriver implements Driver {
     this.presenter?.cancelQueuedPoseRepaint(frame,slot,owner,sequence)
   }
   waitForQueuedFrame(frame:ResidentFrame, signal?:AbortSignal) { return this.presenter?.waitForQueuedFrame(frame, signal) }
-  presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame); this.schedulePipelineWarmup() }
+  presentFrame(frame: ResidentFrame) { this.presenter?.draw(frame) }
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
   replacePresented(slot:number,next:number){this.presenter?.replace(slot,next)}
   snapshotExactClippedViewport(...args: Parameters<ResidentPresenter['snapshotExactClippedViewport']>) { return this.presenter?.snapshotExactClippedViewport(...args) }
@@ -907,7 +907,6 @@ private queuedNativeInteractionPresentation = false
         return
       }
       this.lost = true
-      this.cancelPipelineWarmup()
       this.presentationDevice?.destroy()
       this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
       if (this.disposed) {
@@ -1553,8 +1552,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.managed && paths.length) { required.add('binary'); required.add('scalar') }
     if (!this.managed) for (const path of paths)
       if (path.count && !path.area && !path.analytic) required.add(`mask:${path.rule}`)
-    // Every remaining demand input is a pure synchronous scene/flag read, so
-    // the compositor mode set is finalized before any compilation starts.
+    await this.pipelines.prepare(required)
+    if (this.sampleOnlyRequested && required.has('area')) {
+      await this.prepareSampleOnlyCoverage()
+      if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
+    }
     const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62))
     // Filter preparation runs concurrently. Its prefix may become ready only
     // after this method finishes, so pipeline demand must use requested policy
@@ -1574,39 +1576,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !this.hdr && !this.displayMath && !scene.softwareRaster && scene.sourceDetailTile===true && (!scene.colorManagement || scene.colorManagement.documentSpace==='srgb')
     if (this.gestureSoftEffects||this.sourceSoftEffects||this.displayPyramidBlur) { modes.add(74); modes.add(75) }
     if(displayOnly && this.canvasBlurRequested && hasSourceFilters)modes.add(74)
+    if(displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly))await this.prepareSourceLayers()
+    if (displayOnly && scene.densePaint) {
+      await this.prepareDensePaint()
+      if (Object.keys(scene.densePaint.sources ?? {}).length >= 8) await this.prepareDensePairs()
+    }
     if(this.exactGradientPaintOver&&(gradientFusion??gradientFusionWorthwhile(scene)))modes.add(GRADIENT_PAINT_OVER_MODE)
     this.zoomFocusMaskRequested = !!scene.zoomFocusNode && this.canvasBlurRequested && modes.has(62)
     this.focusCaptureRequested = !!(scene.zoomFocusNode || scene.progressiveBlurRepair) && displayOnly && !this.presentationDevice
-    // Mutually read/write-independent compilation groups run concurrently
-    // through the same device-owned registry, which dedups repeated and
-    // in-flight keys. Every optional group publishes atomically or records
-    // its own sticky failure, so the published-or-failed end state matches
-    // the sequential order; only the scene demand can reject in this wave,
-    // so rejection identity is unchanged. Validation scopes are pushed and
-    // popped synchronously inside each optional candidate, so concurrent
-    // groups cannot interleave device error scopes.
-    await Promise.all([
-      this.pipelines.prepare(required),
-      this.sampleOnlyRequested && required.has('area')
-        ? this.prepareSampleOnlyCoverage().then(() => {
-            if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
-          })
-        : undefined,
-      displayOnly&&scene.sourceDetailTile||sourceSolidLayerDisplay(scene,this,displayOnly)
-        ? this.prepareSourceLayers() : undefined,
-      displayOnly && scene.densePaint
-        ? this.prepareDensePaint().then(() => {
-            if (scene.densePaint && Object.keys(scene.densePaint.sources ?? {}).length >= 8) return this.prepareDensePairs()
-          })
-        : undefined,
-      displayImageRequested ? this.prepareDisplayImagePipeline() : undefined,
-    ])
-    // Mode demand consumes the set before the zoom-mask modes join it; the
-    // spatial blur group reads the completed set (prepareModes snapshots the
-    // set synchronously, exactly as the previous sequential order did). The
-    // mode demand is the only rejection source in this wave.
-    const modesPrepared = this.prepareModes(modes)
-    const blurTail = this.canvasBlurRequested ? (async () => {
+    await this.prepareModes(modes)
+    if (this.canvasBlurRequested) {
       if (this.zoomFocusMaskRequested) {
         modes.add(ZOOM_MASK_SUMMARY_MODE)
         modes.add(ZOOM_MASK_COMPOSITE_MODE)
@@ -1672,8 +1651,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           console.warn('Canvas procedural texture unavailable; using CPU displacement field', error)
         }
       }
-    })() : undefined
-    await Promise.all([modesPrepared, blurTail])
+    }
+    if (displayImageRequested) await this.prepareDisplayImagePipeline()
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -1683,67 +1662,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.prepareSourceLayers(),this.prepareFilters(true),
       ...(import.meta.env.VITE_DESIGN_DENSE_PAINT!=='0'?[this.prepareDensePaint()]:[])
     ])
-  }
-  /** Strict opt-in idle warmup (`VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1'`):
-   * after the first presented frame, compile the fixed base compositor mode
-   * set and the two canvas spatial blur programs while the device is idle.
-   * The warmup set is a code constant, never inferred from document content,
-   * and every entry goes through the ordinary preparation admission (registry
-   * dedup, sticky failure, publication owner checks) with the same descriptors
-   * a first real use would build. Real frames keep absolute priority: the task
-   * defers while a frame scope is open, holds no exclusive device resource,
-   * and is cancelled on loss, park and disposal. Failures only increment a
-   * content-free counter. */
-  private static readonly warmupIdleTimeoutMs = 2_000
-  private static readonly warmupFallbackDelayMs = 50
-  private static readonly warmupTimeBudgetMs = 250
-  private static readonly warmupMaxDefers = 32
-  private static readonly warmupBlurModes: readonly number[] = [61, 62]
-  private pipelineWarmupArmed = false
-  private pipelineWarmupCancel?: () => void
-  pipelineWarmups = 0
-  pipelineWarmupDefers = 0
-  pipelineWarmupFailures = 0
-  private schedulePipelineWarmup() {
-    if (this.pipelineWarmupArmed) return
-    this.pipelineWarmupArmed = true
-    if (import.meta.env.VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1') this.armPipelineWarmup()
-  }
-  private armPipelineWarmup() {
-    if (typeof requestIdleCallback === 'function') {
-      const id = requestIdleCallback(() => { this.pipelineWarmupCancel = undefined; this.beginPipelineWarmup() },
-        { timeout: WebGpuDriver.warmupIdleTimeoutMs })
-      this.pipelineWarmupCancel = () => cancelIdleCallback(id)
-    } else {
-      // Worker-side equivalent: a bounded timer stands in for idle callbacks.
-      const timer = setTimeout(() => { this.pipelineWarmupCancel = undefined; this.beginPipelineWarmup() },
-        WebGpuDriver.warmupFallbackDelayMs)
-      this.pipelineWarmupCancel = () => clearTimeout(timer)
-    }
-  }
-  private beginPipelineWarmup() {
-    if (this.disposed || this.lost || this.parkedForReuse || !this.initialized) return
-    // Real rendering has absolute priority over speculative compilation.
-    if (this.frameScopeOpen || this.activeOver) {
-      if (++this.pipelineWarmupDefers > WebGpuDriver.warmupMaxDefers) return
-      this.armPipelineWarmup()
-      return
-    }
-    this.pipelineWarmups++
-    void this.runPipelineWarmup()
-  }
-  private async runPipelineWarmup() {
-    const start = performance.now()
-    try {
-      await this.prepareModes(new Set(baseCompositorModes))
-      if (performance.now() - start >= WebGpuDriver.warmupTimeBudgetMs) return
-      if (this.disposed || this.lost || this.parkedForReuse || this.frameScopeOpen || this.activeOver) return
-      if (this.displayImageBaseSource) await this.prepareCanvasSpatialBlur(new Set(WebGpuDriver.warmupBlurModes))
-    } catch { this.pipelineWarmupFailures++ }
-  }
-  private cancelPipelineWarmup() {
-    this.pipelineWarmupCancel?.()
-    this.pipelineWarmupCancel = undefined
   }
   private async prepareModes(modes:Set<number>){
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
@@ -4466,7 +4384,6 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!this.lost) throw new Error('WebGPU device loss was not observed')
   }
   dispose() {
-    this.cancelPipelineWarmup()
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
     this.bindingCache.clear()
     this.renderBundles.clear()

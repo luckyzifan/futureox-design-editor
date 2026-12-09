@@ -15,12 +15,6 @@ use std::{
     time::Duration,
 };
 
-/// Helpers beyond the calling thread. Windows editors commonly run on 16-24
-/// logical cores; the caller plus 15 helpers stays at the 16-thread ceiling the
-/// scanline pool already uses. Other platforms keep the measured seven.
-#[cfg(windows)]
-const MAX_POOL_WORKERS: usize = 15;
-#[cfg(not(windows))]
 const MAX_POOL_WORKERS: usize = 7;
 
 struct BatchJob {

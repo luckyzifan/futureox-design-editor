@@ -37,12 +37,13 @@ function DistributionChoices({ editor, request, close }: {
   const { locale } = useInterfacePreferences()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLButtonElement>(null)
+  const [remember, setRemember] = useState(false)
   const description = useId()
   useSyncExternalStore(editor.subscribe, editor.snapshot)
   useModalOwnership(dialog, first)
   const current = request.isCurrent()
   const choose = (choice: SketchDistributionChoice) => {
-    if (request.isCurrent()) request.apply(choice)
+    if (request.isCurrent()) request.apply(choice, remember)
     close()
   }
 
@@ -57,6 +58,10 @@ function DistributionChoices({ editor, request, close }: {
       <p id={description}>{current
         ? label('贴合整像素会使间距略有不同。选择子像素可保持精确等距。', 'Use whole pixels with slightly different gaps, or use subpixels to keep equal spacing.')
         : label('选区或设置已变化，请重新分布。', 'The selection or settings changed. Distribute again.')}</p>
+      <label className="sketch-check-row">
+        <input type="checkbox" checked={remember} disabled={!current} onChange={event => setRemember(event.currentTarget.checked)} />
+        {label('记住此选择（设置 > 图层）', 'Remember this choice (Settings > Layers)')}
+      </label>
       <div className="remote-actions">
         <button ref={first} type="button" onClick={close}>{label('取消', 'Cancel')}</button>
         <button type="button" disabled={!current} onClick={() => choose('pixels')}>{label('按整像素分布', 'Distribute Unevenly')}</button>

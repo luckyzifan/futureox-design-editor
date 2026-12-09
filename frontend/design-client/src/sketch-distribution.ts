@@ -3,7 +3,9 @@ import type { Editor } from './engine'
 export type SketchDistributionChoice = 'pixels' | 'subpixels'
 export type SketchDistributionRequest = {
   isCurrent: () => boolean
-  apply: (choice: SketchDistributionChoice) => void
+  /** `remember` mirrors the dialog's "Remember this choice" shortcut into the
+   * host-owned Settings > Layers distribution policy. */
+  apply: (choice: SketchDistributionChoice, remember?: boolean) => void
   cancel: () => void
 }
 

@@ -103,7 +103,6 @@ async function startDesktopHost(platform = 'darwin') {
       on: (name, fn) => state.listeners.set(name, fn),
     },
     Menu: { buildFromTemplate: value => value, setApplicationMenu(value) { state.menu = value } },
-    nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false, shouldUseHighContrastColors: false }),
     protocol: { registerSchemesAsPrivileged() {} },
     session: { fromPartition: () => isolated },
     nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) },
@@ -140,8 +139,8 @@ async function startDesktopHost(platform = 'darwin') {
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("import { spawn } from 'node:child_process'", `const { spawn } = globalThis[${JSON.stringify(key)}]`)
   source = source.replace("import { Sidecar } from './sidecar.mjs'", `const { Sidecar } = globalThis[${JSON.stringify(key)}]`)

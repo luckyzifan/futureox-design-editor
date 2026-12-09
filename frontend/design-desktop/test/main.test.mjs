@@ -42,7 +42,6 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     platform,
     windows: [],
     recent: [],
-    userTasks: [],
     revealed: [],
     quitCalls: 0,
     stopCalls: 0,
@@ -57,7 +56,6 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   Object.assign(app, {
     setName() {},
     setAppUserModelId() {},
-    setUserTasks(tasks) { state.userTasks = tasks },
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => true,
@@ -97,7 +95,6 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       return Boolean(this.destroyed)
     }
     setDocumentEdited() {}
-    setBackgroundColor(color) { this.backgroundColor = color }
     getNormalBounds() { return this.bounds }
     getMinimumSize() { return this.minimum || [this.options.minWidth, this.options.minHeight] }
     setMinimumSize(width, height) { this.minimum = [width, height] }
@@ -150,15 +147,9 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   state.displays = displays ?? [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }]
   Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
   state.screen = screen
-  const nativeTheme = Object.assign(new EventEmitter(), {
-    shouldUseDarkColors: false,
-    shouldUseHighContrastColors: false,
-  })
-  state.nativeTheme = nativeTheme
   state.electron = {
     app,
     screen,
-    nativeTheme,
     BrowserWindow: Window,
     dialog,
     ipcMain: {
@@ -279,8 +270,8 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("from './render-terminal-diagnostics.mjs'", `from ${JSON.stringify(new URL('../src/render-terminal-diagnostics.mjs', import.meta.url).href)}`)
   source = source.replace("from './pet/host.mjs'", `from ${JSON.stringify(new URL('../src/pet/host.mjs', import.meta.url).href)}`)

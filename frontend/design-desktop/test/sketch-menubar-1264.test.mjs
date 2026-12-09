@@ -102,7 +102,6 @@ async function startDesktopHost(platform = 'darwin') {
       on: (name, fn) => state.listeners.set(name, fn),
     },
     Menu: { buildFromTemplate: value => value, setApplicationMenu(value) { state.menu = value } },
-    nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false, shouldUseHighContrastColors: false }),
     protocol: { registerSchemesAsPrivileged() {} },
     session: { fromPartition: () => isolated },
     nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) },
@@ -139,8 +138,8 @@ async function startDesktopHost(platform = 'darwin') {
   const src = new URL('../src/main.mjs', import.meta.url)
   let source = await readFile(src, 'utf8')
   source = source.replace(
-    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
-    `const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } = globalThis[${JSON.stringify(key)}].electron`,
   )
   source = source.replace("import { spawn } from 'node:child_process'", `const { spawn } = globalThis[${JSON.stringify(key)}]`)
   source = source.replace("import { Sidecar } from './sidecar.mjs'", `const { Sidecar } = globalThis[${JSON.stringify(key)}]`)
@@ -311,6 +310,38 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       action.click()
     }
     assert.deepEqual(state.sent.map(([,id]) => id), ['detach-instance','sketch-detach-all-contents'])
+
+    const layer = top('Layer').submenu
+    const style = layer.find(item => item.label === 'Style')
+    assert.ok(style?.submenu, 'Layer > Style')
+    state.sent = []
+    for (const item of style.submenu.filter(item => item.click)) item.click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['style-add-tint', 'style-add-fill', 'style-add-border',
+      'style-add-shadow', 'style-add-inner-shadow', 'toggle-sketch-fills', 'toggle-sketch-borders',
+      'swap-fills-and-strokes', 'set-tool-eyedropper', 'sketch-remove-unused-styles'])
+    assert.equal(style.submenu.find(item => item.label === 'Toggle Fills').accelerator, 'Shift+F')
+    assert.equal(style.submenu.find(item => item.label === 'Toggle Borders').accelerator, 'Shift+B')
+    assert.equal(style.submenu.find(item => item.label === 'Swap Fills and Borders').accelerator, 'Shift+X')
+
+    assert.equal(layer.find(item => item.label === 'Edit Parent Component').accelerator, 'Shift+Command+Return')
+    assert.equal(layer.find(item => item.label === 'Round to Pixel').accelerator, 'Shift+Command+P')
+    const pin = layer.find(item => item.label === 'Pin')?.submenu
+    assert.deepEqual(pin.filter(item => item.click).map(item => item.label), ['Auto Pin', 'Auto Pin Contents'])
+    state.sent = []
+    pin.filter(item => item.click).forEach(item => item.click())
+    layer.find(item => item.label === 'Round to Pixel').click()
+    layer.find(item => item.label === 'Edit Parent Component').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['auto-pin-selection', 'auto-pin-contents', 'round-to-pixel', 'edit-selection'])
+    state.sent = []
+    layer.find(item => item.label === 'Path').submenu.find(item => item.label === 'Offset…').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['set-tool-offset-path'])
+    assert.equal(allowPreload('set-tool-offset-path'), 'set-tool-offset-path')
+
+    const file = top('File').submenu
+    state.sent = []
+    file.find(item => item.label === 'Convert Groups to Frames…').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['convert-groups-to-frames'])
+    assert.equal(allowPreload('convert-groups-to-frames'), 'convert-groups-to-frames')
 
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
     assert.ok(mask?.submenu, 'Layer > Mask')

@@ -13,6 +13,7 @@ import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
 import { shortcutPreference } from './shortcut-preference'
 import { settingsPreference, useSettingsPersistence, type CanvasSetting } from './settings-preference'
+import { useSketchLayerPreferences, sketchLayerPreference, type SketchDistributionPolicy, type SketchFlattenScale } from './sketch-layer-preference'
 import { pageMemoryPreference, useRenderMemoryTier } from './page-memory-preference'
 import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
@@ -47,6 +48,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     ? [...commonSections.slice(0,2), {id:'layers',label:'layersTab'}, ...commonSections.slice(2)] : commonSections
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const persistence = useSettingsPersistence()
+  const layerPreferences = useSketchLayerPreferences()
   const memoryTier = useRenderMemoryTier()
   const memoryPersistence = useSyncExternalStore(pageMemoryPreference.subscribe, pageMemoryPreference.getPersistenceSnapshot)
   const petMode = useSyncExternalStore(desktopPet.subscribe, desktopPet.snapshot)
@@ -193,8 +195,44 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <p className="settings-help">{locale==='en'
                 ? 'Auto Link follows this order on each row, then continues on the row below.'
                 : '自动链接按此顺序连接每一行的画框，再继续连接下一行。'}</p>
-              {!interfacePreference.getPersistenceSnapshot() && <p role="status">{text.temporary}</p>}
             </div>
+            <div className="settings-card">
+              <h3>{locale==='en' ? 'Pixel Fitting' : '像素对齐'}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-distribution-policy`}>{locale==='en' ? 'When Distributing' : '分布时'}</label>
+                <select id={`${id}-distribution-policy`} value={layerPreferences.distributionPolicy}
+                  data-testid="sketch-distribution-policy"
+                  onChange={event => sketchLayerPreference.set({
+                    distributionPolicy: event.currentTarget.value as SketchDistributionPolicy,
+                  })}>
+                  <option value="ask">{locale==='en' ? 'Ask Every Time' : '每次询问'}</option>
+                  <option value="subpixels">{locale==='en' ? 'Place on Sub-pixels' : '置于亚像素上'}</option>
+                  <option value="pixels">{locale==='en' ? 'Distribute Unevenly' : '不均匀整像素分布'}</option>
+                </select>
+              </div>
+              <p className="settings-help">{locale==='en'
+                ? 'Applies when Snap to Pixel Grid is on and equal spacing does not land on whole pixels.'
+                : '开启像素吸附且等距分布无法落在整像素上时生效。'}</p>
+            </div>
+            <div className="settings-card">
+              <h3>{locale==='en' ? 'Flatten Bitmaps' : '拼合位图'}</h3>
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-flatten-scale`}>{locale==='en' ? 'Flatten to' : '拼合倍率'}</label>
+                <select id={`${id}-flatten-scale`} value={String(layerPreferences.flattenBitmapScale)}
+                  data-testid="sketch-flatten-scale"
+                  onChange={event => sketchLayerPreference.set({
+                    flattenBitmapScale: Number(event.currentTarget.value) as SketchFlattenScale,
+                  })}>
+                  <option value="1">@1x</option>
+                  <option value="2">@2x</option>
+                  <option value="3">@3x</option>
+                </select>
+              </div>
+              <p className="settings-help">{locale==='en'
+                ? 'Raster resolution used by Flatten Selection to Bitmap.'
+                : '“拼合选中图像”使用的栅格分辨率。'}</p>
+            </div>
+            {(!interfacePreference.getPersistenceSnapshot() || !sketchLayerPreference.getPersistenceSnapshot()) && <p role="status">{text.temporary}</p>}
           </section>}
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>
             <InterfaceSettings />

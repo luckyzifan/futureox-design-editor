@@ -16,17 +16,10 @@ export function parseGpuWorkingBudgetMiB(value) {
 export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, available, constrained } = {}) {
   const configured = parseGpuWorkingBudgetMiB(value)
   if (configured !== undefined) return configured
+  if (platform !== 'darwin' || arch !== 'arm64') return undefined
   if (!Number.isSafeInteger(total) || !Number.isSafeInteger(available)) return undefined
   const usable = constrained > 0 ? Math.min(available, constrained) : available
-  if (platform === 'darwin' && arch === 'arm64') {
-    // macOS reports unified memory. Allow a larger working set only when
-    // startup has enough reclaimable memory for both the renderer and the OS.
-    return total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
-  }
-  if (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) {
-    // Align Windows 16+ GiB hosts with the renderer's 512 MiB surface budget
-    // ceiling while keeping lower-memory machines on the 256 MiB default.
-    return total >= 16 * GiB && usable >= 4 * GiB ? 512 : undefined
-  }
-  return undefined
+  // macOS reports unified memory. Allow a larger working set only when
+  // startup has enough reclaimable memory for both the renderer and the OS.
+  return total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
 }

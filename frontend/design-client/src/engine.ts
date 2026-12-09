@@ -15,6 +15,7 @@ import { SelectionCommandError, containerContentBounds, directChildInParent, low
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
 import type { SketchDistributionRequest } from './sketch-distribution'
+import { sketchLayerPreference } from './sketch-layer-preference'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
@@ -3742,6 +3743,11 @@ export class Editor {
       }
       const pixels = plan.pixelPatches
       if (prompt && pixels) {
+        // Settings > Layers owns the distribution policy; a document or caller
+        // never supplies it. Only an explicit "Ask Every Time" opens the dialog.
+        const policy = sketchLayerPreference.getSnapshot().distributionPolicy
+        if (policy === 'subpixels') return commit(plan.patches)
+        if (policy === 'pixels') return commit(pixels)
         const ids = [...selection]
         const current = () => !this.disposed && ownsDocument() && !this.state.busy && !this.interactionActive &&
           this.state.page === page && this.state.selection.length === ids.length &&
@@ -3749,9 +3755,10 @@ export class Editor {
         let settled = false
         prompt({
           isCurrent: () => !settled && current(),
-          apply: choice => {
+          apply: (choice, remember) => {
             if (settled || !current()) return
             settled = true
+            if (remember) sketchLayerPreference.set({ distributionPolicy: choice })
             commit(choice === 'pixels' ? pixels : plan.patches, current)
           },
           cancel: () => { settled = true },
@@ -4166,6 +4173,120 @@ export class Editor {
       if (current()) this.set({ busy: false })
     }
   }
+
+  /** Sketch Path > Offset: atomically bake the live `pathOffset` preview into
+   * exact vector geometry through the same kernel offset used for rendering.
+   * The un-baked field never survives a Finish, so .sketch export stays valid.
+   * `createNewLayer` keeps the source unchanged and adds a baked sibling. */
+  async bakePathOffset(id: string, offset: number, createNewLayer: boolean): Promise<boolean> {
+    if (this.disposed || this.state.busy || this.interactionActive) return false
+    if (!Number.isFinite(offset) || Math.abs(offset) > 10000) {
+      this.notify('路径偏移距离无效')
+      return false
+    }
+    const before = this.state.doc, source = before.nodes[id]
+    if (!source || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(source.kind)) {
+      this.notify('请选择可偏移的矢量图层')
+      return false
+    }
+    const parents = allParents(before), parent = parents.get(id)
+    if (!parent) return false
+    if (!createNewLayer && this.state.selection.length !== 1) return false
+    const matrix = worldMatrix(before, id, parents)
+    if (!matrix.every(Number.isFinite)) return false
+    const parentMatrix = parent === this.state.page ? identity() : worldMatrix(before, parent, parents)
+    if (!parentMatrix.every(Number.isFinite)) return false
+    const epoch = this.sessionEpoch, version = this.state.version
+    const current = () => !this.disposed && this.sessionEpoch === epoch && this.state.doc === before &&
+      this.state.version === version && !this.interactionActive
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    if (offset !== 0) {
+      this.set({ busy: true, message: en ? 'Baking path offset…' : '正在烘焙路径偏移…' })
+      try {
+        const operand: DesignNode = { ...source, transform: matrix, strokes: [], children: [] }
+        const results = await this.runGeometry({ operation: 'union', nodes: [{ ...operand, pathOffset: offset }] })
+        if (!current()) return false
+        const contours = results[0] ?? []
+        if (!contours.length) {
+          this.notify(en ? 'The offset removed every contour.' : '偏移结果为空，无法烘焙。')
+          return false
+        }
+        const toLocal = inverse(matrix)
+        const localContours = contours.map(points => points.map(point => ({
+          x: toLocal[0] * point.x + toLocal[2] * point.y + toLocal[4],
+          y: toLocal[1] * point.x + toLocal[3] * point.y + toLocal[5],
+        })))
+        const box = bounds(localContours.flat())
+        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || !(box.width > 0) || !(box.height > 0)) {
+          this.notify(en ? 'The offset result is degenerate.' : '偏移结果退化，无法烘焙。')
+          return false
+        }
+        const network = contoursToNetwork(localContours.map(points => points.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
+        const transform = multiply(inverse(parentMatrix), multiply(matrix, translate(box.x, box.y)))
+        const bakedId = createNewLayer ? uid() : id
+        const bakedName = `${source.name} ${en ? '/ Offset' : '/ 偏移'}`
+        const result = this.change(en ? 'Bake path offset' : '烘焙路径偏移', draft => {
+          const original = draft.nodes[id]
+          if (original !== undefined) {
+            delete original.pathOffset
+            if (!createNewLayer) {
+              original.kind = 'vector'
+              original.network = network
+              original.width = Math.max(0.01, box.width)
+              original.height = Math.max(0.01, box.height)
+              original.transform = transform as DesignNode['transform']
+              original.radii = [0, 0, 0, 0]
+              original.smoothing = 0
+              delete original.arc
+              delete original.cornerRadius
+              delete original.vectorGeometry
+            }
+          }
+          if (!createNewLayer) return
+          const baked = node('vector', 0, 0, Math.max(0.01, box.width), Math.max(0.01, box.height))
+          baked.id = bakedId
+          baked.name = bakedName
+          baked.network = network
+          baked.transform = transform as DesignNode['transform']
+          baked.fills = cloneValue(source.fills)
+          baked.strokes = cloneValue(source.strokes)
+          baked.effects = cloneValue(source.effects)
+          baked.opacity = source.opacity
+          baked.blend = source.blend
+          baked.visible = source.visible
+          baked.mask = source.mask
+          if (source.maskType) baked.maskType = source.maskType
+          baked.variableModes = cloneValue(source.variableModes)
+          baked.sizing = cloneValue(source.sizing)
+          baked.constraints = cloneValue(source.constraints)
+          draft.nodes[bakedId] = baked
+          const list = draft.nodes[parent]?.children ?? draft.pages.find(page => page.id === parent)!.children
+          const at = list.indexOf(id)
+          list.splice(at >= 0 ? at + 1 : list.length, 0, bakedId)
+        }, createNewLayer ? [bakedId] : [id])
+        if (result.status !== 'committed') return false
+        this.set({ tool: 'select' })
+        return true
+      } catch (error) {
+        if (current() && !(error instanceof GeometryCancelled)) {
+          this.notify(error instanceof Error ? error.message : String(error))
+        }
+        return false
+      } finally {
+        if (current()) this.set({ busy: false })
+      }
+    }
+    // A zero offset carries no geometry; Finish only drops the live field.
+    const result = this.change(en ? 'Bake path offset' : '烘焙路径偏移', draft => {
+      delete draft.nodes[id].pathOffset
+    }, [id])
+    if (result.status === 'committed' || result.status === 'unchanged') {
+      this.set({ tool: 'select' })
+      return true
+    }
+    return false
+  }
+
   private runGeometry(payload: unknown): Promise<Point[][][]> {
     if (this.disposed) return Promise.reject(new GeometryCancelled())
     this.geometryJob?.cancel()

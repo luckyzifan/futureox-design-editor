@@ -1,7 +1,6 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
 import { appUserModelId, desktopProductName } from './app-identity.mjs'
 import { ensureLinuxFdMimeRegistered, pendingNativeFileMenuLabel } from './linux-mime.mjs'
-import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } from './windows-shell.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
@@ -23,7 +22,7 @@ import { assertIndependentExport } from './independent-export.mjs'
 import { launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
 import { killProcessTree } from './process-tree.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -390,16 +389,6 @@ function enqueueNativeFile(filePath) {
   return true
 }
 for (const filePath of launchFilesFromArgv(process.argv, process.platform)) enqueueNativeFile(filePath)
-const initialJumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(process.argv) : undefined
-if (initialJumpCommand) pendingCommands.push(initialJumpCommand)
-function refreshWindowsJumpList() {
-  if (process.platform !== 'win32' || smoke || renderCheck || guiTest) return
-  try {
-    app.setUserTasks?.(windowsJumpListTasks({ execPath: process.execPath, locale: interfaceLocale }))
-  } catch (error) {
-    console.warn('Could not register Windows Jump List tasks:', error.message)
-  }
-}
 function reportPendingOverflow() {
   if (!pendingOverflow) return
   pendingOverflow = false
@@ -802,9 +791,6 @@ const closeNativeRender = registerNativeRender(ipcMain, {
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
   timeoutMs: nativeRenderTimeoutMs,
-  gpuPreference,
-  gpuWorkingBudgetMiB,
-  pipelineCacheDir: path.join(app.getPath('userData'), 'gpu-pipeline-cache'),
   assertSender: (event) => assertSender(event, window),
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {
@@ -1697,7 +1683,7 @@ async function buildWindow() {
     minHeight: placement.minHeight,
     title: applicationName,
     show: false,
-    backgroundColor: windowBackgroundColor(nativeTheme),
+    backgroundColor: '#e8eaee',
     // The editor draws its own top bar; keep the native menu reachable with Alt
     // on Windows instead of a permanent second menu row.
     autoHideMenuBar: process.platform === 'win32',
@@ -1972,6 +1958,7 @@ async function buildWindow() {
           ...(sketchMenu ? [
             { label: 'Open Workspace Document…', accelerator: 'Command+O', click: () => sendCommand('sketch-open-workspace') },
             { label: 'Document Settings…', accelerator: 'Shift+Command+,', click: () => sendCommand('sketch-document-settings') },
+            { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
           ] : []),
           { label: 'Open…', accelerator: sketchMenu ? 'Shift+Command+O' : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
           ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(process.platform), click: () => sendCommand('openPending') }] : []),
@@ -2114,17 +2101,37 @@ async function buildWindow() {
         submenu: [
           { id: 'sketch-edit-source', label: sketchLibraryEdit==='none'?'Edit':'Edit in Library',
             enabled: sketchLibraryEdit!=='unavailable', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
+          { label: 'Edit Parent Component', accelerator: 'Shift+Command+Return', registerAccelerator: false, click: () => sendCommand('edit-selection') },
           { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
+          { label: 'Round to Pixel', accelerator: 'Shift+Command+P', registerAccelerator: false, click: () => sendCommand('round-to-pixel') },
           { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
           { label: 'Component', submenu: [
             { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
             { label: 'Detach', accelerator: 'CmdOrCtrl+Shift+Y', registerAccelerator: false, click: () => sendCommand('detach-instance') },
             { label: 'Detach All Contents', accelerator: 'CmdOrCtrl+Alt+Shift+Y', registerAccelerator: false, click: () => sendCommand('sketch-detach-all-contents') },
           ] },
+          { label: 'Style', submenu: [
+            { label: 'Add Tint', click: () => sendCommand('style-add-tint') },
+            { label: 'Add Fill', click: () => sendCommand('style-add-fill') },
+            { label: 'Add Border', click: () => sendCommand('style-add-border') },
+            { label: 'Add Shadow', click: () => sendCommand('style-add-shadow') },
+            { label: 'Add Inner Shadow', click: () => sendCommand('style-add-inner-shadow') },
+            { type: 'separator' },
+            { label: 'Toggle Fills', accelerator: 'Shift+F', registerAccelerator: false, click: () => sendCommand('toggle-sketch-fills') },
+            { label: 'Toggle Borders', accelerator: 'Shift+B', registerAccelerator: false, click: () => sendCommand('toggle-sketch-borders') },
+            { label: 'Swap Fills and Borders', accelerator: 'Shift+X', registerAccelerator: false, click: () => sendCommand('swap-fills-and-strokes') },
+            { type: 'separator' },
+            { label: 'Pick Color', accelerator: 'Control+C', registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
+            { label: 'Remove Unused Styles', click: () => sendCommand('sketch-remove-unused-styles') },
+          ] },
           { type: 'separator' },
           { label: 'Transform', submenu: [
             { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
             { label: 'Flip Vertical', click: () => sendCommand('flip-vertical') },
+          ] },
+          { label: 'Pin', submenu: [
+            { label: 'Auto Pin', accelerator: 'Shift+A', registerAccelerator: false, click: () => sendCommand('auto-pin-selection') },
+            { label: 'Auto Pin Contents', accelerator: 'Alt+Shift+A', registerAccelerator: false, click: () => sendCommand('auto-pin-contents') },
           ] },
           { label: 'Path', submenu: [
             { label: 'Join', click: () => sendCommand('join-paths') },
@@ -2134,6 +2141,7 @@ async function buildWindow() {
             { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
             { type: 'separator' },
             { label: 'Rotate Copies…', click: () => sendCommand('rotate-copies') },
+            { label: 'Offset…', click: () => sendCommand('set-tool-offset-path') },
           ] },
           { label: 'Combine', submenu: [
             { label: 'Combine Shapes', click: () => sendCommand('boolean-add') },
@@ -2407,14 +2415,7 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', (_event, argv = []) => {
     if (process.platform !== 'darwin') for (const value of argv) enqueueNativeFile(value)
-    const jumpCommand = process.platform === 'win32' ? jumpListCommandFromArgv(argv) : undefined
-    if (hostReady) {
-      void createWindow().then(() => {
-        if (jumpCommand) sendCommand(jumpCommand)
-      }).catch(reportWindowError)
-    } else if (jumpCommand) {
-      pendingCommands.push(jumpCommand)
-    }
+    if (hostReady) void createWindow().catch(reportWindowError)
   })
   app.on('activate', () => { if (hostReady && !quitRequested) void createWindow().catch(reportWindowError) })
   app.on('window-all-closed', () => { if (process.platform !== 'darwin' || quitRequested) void shutdown() })
@@ -2453,10 +2454,6 @@ else {
       const constrainWindow = () => constrainEditorWindow(window)
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
-      nativeTheme?.on?.('updated', () => {
-        if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
-      })
-      refreshWindowsJumpList()
       await createWindow()
       if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       if (process.platform === 'linux' && !quitRequested && !smoke && !renderCheck) {

@@ -12478,7 +12478,6 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
 // ---------------------------------------------------------------------------
 
 /// Default helper location inside a Sketch install (see 17-fig2sketch.md).
-#[cfg(target_os = "macos")]
 pub const DEFAULT_FIG2SKETCH: &str = "/Applications/Sketch.app/Contents/MacOS/fig2sketch";
 
 /// A caller-visible import route and the full native failure if conversion was needed.
@@ -12537,106 +12536,16 @@ pub fn import_fig_report(bytes: &[u8]) -> Result<FigImportReport> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fig2sketch_path() -> Option<std::path::PathBuf> {
+fn fig2sketch_path() -> std::path::PathBuf {
     if let Ok(path) = std::env::var("FIG2SKETCH_BIN") {
-        return Some(std::path::PathBuf::from(path));
+        return std::path::PathBuf::from(path);
     }
-    #[cfg(target_os = "macos")]
-    {
-        Some(std::path::PathBuf::from(DEFAULT_FIG2SKETCH))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // Windows/Linux hosts ship the converter next to the application binary;
-        // a hardcoded Sketch.app path would silently point at a directory that
-        // cannot exist on these platforms.
-        let name = if cfg!(windows) {
-            "fig2sketch.exe"
-        } else {
-            "fig2sketch"
-        };
-        let candidate = std::env::current_exe().ok()?.parent()?.join(name);
-        candidate.is_file().then_some(candidate)
-    }
+    std::path::PathBuf::from(DEFAULT_FIG2SKETCH)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn import_fig_via_converter(bytes: &[u8]) -> Result<SketchImportReport> {
-    let helper = fig2sketch_path().ok_or_else(|| {
-        Error::Fig2Sketch(
-            "converter not found; set FIG2SKETCH_BIN to the fig2sketch executable".into(),
-        )
-    })?;
-    import_fig_via_converter_at(bytes, &helper)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run_fig2sketch(
-    helper: &std::path::Path,
-    input: &std::path::Path,
-    output: &std::path::Path,
-) -> Result<()> {
-    let mut command = std::process::Command::new(helper);
-    command
-        .arg(input)
-        .arg(output)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| Error::Fig2Sketch(error.to_string()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| Error::Fig2Sketch("converter stderr is unavailable".into()))?;
-    let reader = std::thread::spawn(move || {
-        let mut stderr = stderr;
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 512];
-        while bytes.len() < 4096 {
-            match stderr.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(_) => break,
-            }
-        }
-        bytes
-    });
-    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
-    let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() > TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err(Error::Fig2Sketch("converter timed out after 300 s".into()));
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = reader.join();
-                return Err(Error::Fig2Sketch(format!("converter wait failed: {error}")));
-            }
-        }
-    };
-    let stderr = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Err(Error::Fig2Sketch(format!(
-            "exit {:?}: {}",
-            status.code(),
-            String::from_utf8_lossy(&stderr).chars().take(400).collect::<String>()
-        )));
-    }
-    Ok(())
+    import_fig_via_converter_at(bytes, &fig2sketch_path())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -12654,7 +12563,10 @@ fn import_fig_via_converter_at(bytes: &[u8], helper: &std::path::Path) -> Result
     let _cleanup=OwnedDirectory(dir.clone());
     let input=dir.join("input.fig");let output=dir.join("output.sketch");
     std::fs::write(&input,bytes).map_err(|e|Error::Io(e.to_string()))?;
-    run_fig2sketch(helper,&input,&output)?;
+    let status=std::process::Command::new(helper).arg(&input).arg(&output).output().map_err(|e|Error::Fig2Sketch(e.to_string()))?;
+    if !status.status.success() {
+        return Err(Error::Fig2Sketch(format!("exit {:?}: {}",status.status.code(),String::from_utf8_lossy(&status.stderr).chars().take(400).collect::<String>())));
+    }
     let size=std::fs::metadata(&output).map_err(|e|Error::Fig2Sketch(format!("no output file: {e}")))?.len();
     if size>archive_limits().input as u64 {return Err(archive_limit("converted FIG input bytes"));}
     let sketch_bytes=std::fs::read(&output).map_err(|e|Error::Fig2Sketch(format!("cannot read converter output: {e}")))?;
