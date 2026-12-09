@@ -686,3 +686,38 @@ test('aggregate multi-board DOCUMENT_RESOURCE_LIMIT halves the refinement batch 
  expect(binding.source!.parkNative).toBe(false)
  expect(binding.source!.stageReport?.refine.status).toBe('ready')
 })
+
+test('native-dialog Sketch opens prepare source display immediately and honor outer global opening overlay through exit fade',async()=>{
+ const owner={documentId:'source-dialog-open',sessionEpoch:1}
+ const status={owner,revision:0,name:'dialog.sketch',format:'sketch' as const,expandedBytes:100,maxExpandedBytes:1e12,indexedObjects:1,dirty:false,undoCount:0,redoCount:0}
+ const bounds={x:0,y:0,width:200,height:100}
+ const bridge={
+  cancel:async()=>({status:'ok' as const}),
+  open:async()=>({status:'ok' as const,...status}),
+  openingView:async()=>({status:'ok' as const,phase:'pending' as const}),
+  canvasLayout:async()=>({status:'ok' as const,items:[],total:0,hasMore:false,boundsAreLayoutHints:true as const,bounds}),
+  canvasSnapshot:async()=>({status:'ok' as const,owner,revision:0,token:'s0',bytes:10,nodes:1,roots:0,pageId:'p1',stageId:'s',bounds,warnings:[],rasterProfile:'analytic' as const,colorManaged:false}),
+  children:async()=>({status:'ok' as const,items:[],total:0,hasMore:false}),
+ } as unknown as LargeDocumentBridge
+ const stages:string[]=[]
+ await act(async()=>root.render(<LargeDocumentWorkspace
+  initialResult={{status:'ok',...status}}
+  onInitialOpening={stage=>stages.push(stage)}
+  outerOpeningOverlayActive={true}
+  renderWorkbench={s=>{binding.source=s;return <div ref={s.canvas}>{s.navigation}<SourceDocumentStatus source={s}/></div>}}
+  bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
+ expect(binding.source!.prepareSourceDisplay).toBe(true)
+ expect(binding.source!.openingOverlayActive).toBe(true)
+ // Even after the workspace reports first pixels ready, keep inner placeholders
+ // suppressed while the outer global DocumentOpening card is still fading out.
+ await act(async()=>{binding.source!.onOpeningStatus?.('ready')})
+ expect(stages).toContain('ready')
+ expect(binding.source!.openingOverlayActive).toBe(true)
+ await act(async()=>root.render(<LargeDocumentWorkspace
+  initialResult={{status:'ok',...status}}
+  onInitialOpening={stage=>stages.push(stage)}
+  outerOpeningOverlayActive={false}
+  renderWorkbench={s=>{binding.source=s;return <div ref={s.canvas}>{s.navigation}<SourceDocumentStatus source={s}/></div>}}
+  bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
+ expect(binding.source!.openingOverlayActive).toBe(false)
+})

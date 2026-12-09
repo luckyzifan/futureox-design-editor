@@ -121,7 +121,7 @@ import { canvasText } from './canvas-interface-messages'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
-import { DocumentOpening, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
+import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -1999,7 +1999,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showFileActivity = !openingActivity && !source?.onOpeningStatus && !showHome && !source?.openingPreview &&
     (!ready || switching || (transitionBlocksInput && !desktopPrompt && !desktopStatus.managedOpening))
   const openingOverlayActive = Boolean(
-    (openingActivity && openingActivity.phase !== 'ready') ||
+    documentOpeningSuppressesCanvasLoading(openingActivity) ||
     showFileActivity ||
     (importing && !showHome) ||
     source?.openingOverlayActive,
@@ -2008,6 +2008,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const canvasEmpty = !source && (s.doc.pages.find(page => page.id === s.page)?.children.length ?? 0) === 0
   if (largeDocument && desktop?.largeDocument) return <><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
+    outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
     onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}} onWindowClose={async requestId=>{
       const approved=!!desktopSession&&await desktopSession.requestClose()
@@ -2430,7 +2431,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale))}
+        onNew={() => openWebDesign(() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale)))}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
@@ -2885,7 +2886,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
             onCapturePreview={source || desktopSession && (desktopStatus.dirty || !desktopStatus.revision) ? undefined : capturePreview}
             zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
-          {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
+          {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && !openingOverlayActive && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
           {uiMode === 'sketch' ? null : designToolbar}
           {uiMode === 'figma' && !showHome && !figmaChromeHidden && (
             <button

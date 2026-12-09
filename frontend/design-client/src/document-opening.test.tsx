@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { DocumentOpening, openingMatches, useDocumentOpening } from './document-opening'
+import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening } from './document-opening'
 
 let mount: HTMLDivElement
 let root: Root
@@ -81,4 +81,19 @@ test('the opening frame must belong to the same snapshot, page, and edit session
   expect(openingMatches(scope, { ...scope, document: {} })).toBe(false)
   expect(openingMatches(scope, { ...scope, epoch: 2 })).toBe(false)
   expect(openingMatches(scope, { ...scope, pageId: 'another' })).toBe(false)
+})
+
+test('global opening overlay keeps inner canvas drawing placeholders suppressed throughout ready exit fade', () => {
+  expect(documentOpeningSuppressesCanvasLoading(opening.activity)).toBe(false)
+  let token = 0
+  act(() => { token = opening.begin('import') })
+  expect(documentOpeningSuppressesCanvasLoading(opening.activity)).toBe(true)
+  act(() => opening.canvas(token, scope))
+  expect(documentOpeningSuppressesCanvasLoading(opening.activity)).toBe(true)
+  act(() => opening.settle(token, 'ready'))
+  expect(overlay()?.dataset.phase).toBe('ready')
+  expect(documentOpeningSuppressesCanvasLoading(opening.activity)).toBe(true)
+  act(() => vi.advanceTimersByTime(180))
+  expect(overlay()).toBeNull()
+  expect(documentOpeningSuppressesCanvasLoading(opening.activity)).toBe(false)
 })
